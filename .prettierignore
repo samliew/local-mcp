@@ -5,3 +5,4 @@ spec/
 README.md
 AGENTS.md
 .github/
+src/mcp-app/inspector.html

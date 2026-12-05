@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Browser MCP Inspector</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 12px 14px;
+        background: var(--color-background-primary, #ffffff);
+        color: var(--color-text-primary, #1f2937);
+        font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--color-border-primary, #e5e7eb);
+        margin-bottom: 10px;
+      }
+      .title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 600;
+        margin: 0;
+      }
+      .badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--color-background-secondary, #f3f4f6);
+        color: var(--color-text-secondary, #4b5563);
+        border: 1px solid var(--color-border-primary, #e5e7eb);
+      }
+      .badge.ok {
+        background: var(--color-background-success, #dcfce7);
+        color: var(--color-text-success, #166534);
+      }
+      .badge.warn {
+        background: var(--color-background-warning, #fef3c7);
+        color: var(--color-text-warning, #92400e);
+      }
+      .badge.err {
+        background: var(--color-background-danger, #fee2e2);
+        color: var(--color-text-danger, #991b1b);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      button {
+        appearance: none;
+        border: 1px solid var(--color-border-primary, #d1d5db);
+        background: var(--color-background-secondary, #f9fafb);
+        color: var(--color-text-primary, #1f2937);
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: var(--color-background-tertiary, #f3f4f6);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .tab-btn.active {
+        background: var(--color-background-inverse, #111827);
+        color: var(--color-text-inverse, #ffffff);
+        border-color: var(--color-border-inverse, #111827);
+      }
+      .card {
+        background: var(--color-background-secondary, #f9fafb);
+        border: 1px solid var(--color-border-primary, #e5e7eb);
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 10px;
+      }
+      .muted {
+        color: var(--color-text-secondary, #6b7280);
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+      }
+      .kv-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .kv {
+        background: var(--color-background-primary, #ffffff);
+        border: 1px solid var(--color-border-primary, #e5e7eb);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .kv-label {
+        font-size: 11px;
+        color: var(--color-text-secondary, #6b7280);
+      }
+      .kv-val {
+        font-size: 13px;
+        font-weight: 600;
+        word-break: break-word;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--color-border-primary, #e5e7eb);
+        vertical-align: top;
+      }
+      th {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--color-text-secondary, #6b7280);
+      }
+      pre {
+        margin: 6px 0 0;
+        padding: 8px;
+        border-radius: 6px;
+        background: var(--color-background-primary, #ffffff);
+        border: 1px solid var(--color-border-primary, #e5e7eb);
+        overflow-x: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .shots-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: 10px;
+      }
+      .shot-card {
+        background: var(--color-background-primary, #ffffff);
+        border: 1px solid var(--color-border-primary, #e5e7eb);
+        border-radius: 6px;
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .shot-card img {
+        width: 100%;
+        height: auto;
+        border-radius: 4px;
+        border: 1px solid var(--color-border-primary, #e5e7eb);
+        display: block;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local Browser MCP</h1>
+        <div class="badges">
+          <span id="badge-status" class="badge">Connecting...</span>
+          <span id="badge-mode" class="badge hidden"></span>
+          <span id="badge-approvals" class="badge hidden"></span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-refresh" type="button" title="Refresh live state from server">Refresh</button>
+        <button id="btn-attach-ctx" type="button" class="hidden" title="Attach summary to next chat message">
+          Attach Context
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Inspector views">
+      <button id="tab-btn-trace" class="tab-btn active" type="button">Task &amp; Trace</button>
+      <button id="tab-btn-shots" class="tab-btn" type="button">Screenshots</button>
+      <button id="tab-btn-status" class="tab-btn" type="button">Policy &amp; Approvals</button>
+    </nav>
+
+    <main>
+      <section id="panel-trace">
+        <div id="trace-empty" class="card muted">Waiting for tool execution or inspector refresh...</div>
+        <div id="trace-content" class="hidden">
+          <div id="trace-kpis" class="kv-grid"></div>
+          <div id="trace-summary" class="card"></div>
+          <div id="trace-steps-card" class="card hidden">
+            <strong>Execution Steps</strong>
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Tool</th>
+                  <th>Outcome</th>
+                  <th>Latency</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody id="trace-steps-body"></tbody>
+            </table>
+          </div>
+          <div id="trace-data-card" class="card hidden">
+            <strong>Extracted Data</strong>
+            <pre id="trace-data-pre"></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-shots" class="hidden">
+        <div id="shots-empty" class="card muted">No screenshots captured yet in this session.</div>
+        <div id="shots-grid" class="shots-grid"></div>
+      </section>
+
+      <section id="panel-status" class="hidden">
+        <div id="status-kpis" class="kv-grid"></div>
+        <div class="card">
+          <strong>Operator Controls</strong>
+          <p class="muted" style="margin: 6px 0 0">
+            Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard:
+            <span id="dashboard-url" class="mono">http://127.0.0.1:41520/</span>
+          </p>
+        </div>
+        <div id="approvals-card" class="card hidden">
+          <strong>Pending Approvals</strong>
+          <pre id="approvals-pre"></pre>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>

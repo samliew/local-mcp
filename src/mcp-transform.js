@@ -197,6 +197,15 @@ async function transformRpcObject(obj, ctx) {
   let bytesSaved = 0;
   let toolsFiltered = 0;
 
+  // 0. Ensure `initialize` advertises `resources` capability for MCP Apps (`ui://`)
+  if (ctx.rpcMethod === 'initialize' && resObj.capabilities && typeof resObj.capabilities === 'object') {
+    const caps = /** @type {Record<string, unknown>} */ (resObj.capabilities);
+    if (!caps.resources || typeof caps.resources !== 'object') {
+      caps.resources = { listChanged: false };
+      modified = true;
+    }
+  }
+
   // 1. Read-Only tools/list filtering
   if (ctx.readOnlyMode && Array.isArray(resObj.tools)) {
     const before = resObj.tools.length;

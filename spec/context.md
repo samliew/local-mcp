@@ -133,3 +133,13 @@
   - Upgraded `browser_run_task`: runs cached semantic recipe replay (Stage A) and deterministic fast-path compilation (Stage B) with **0 LLM calls**, seamlessly preserving progress and escalating to the LLM (Stage C) on ambiguity, complex instructions, or UI changes (self-healing the recipe on completion).
 - Verified:
   - `npm run ci` exited `0`: 0 lint errors, 100% Prettier-formatted, 49 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **72/72** unit + security tests passing across 21 suites.
+
+## 2026-12-05 — MCP Protocol Compliance & SEP-1865 MCP App (`ui://`) Support (`00012`)
+- Audited and upgraded MCP protocol & MCP Apps compliance across `src/mcp-transform.js`, `src/proxy-server.js`, `src/browser-agent.js`, `src/policy-engine.js`, and `src/dashboard-ui.js`:
+  - **Bundled MCP App UI (`src/mcp-app/`, `scripts/build-mcp-app.mjs`)**: Built a self-contained, host-themed (`applyDocumentTheme` / `applyHostStyleVariables`) single-file HTML inspector (`src/mcp-app/inspector.html`, ~663 KB) using `@modelcontextprotocol/ext-apps` + `esbuild` (`devDependencies`, 0 runtime dependencies), with `build:app:check` enforced in `npm run ci`.
+  - **Protocol & Resource Support (`src/proxy-server.js`, `src/mcp-transform.js`)**: Injected `capabilities.resources = { listChanged: false }` into `initialize` responses, implemented `resources/list`, `resources/read` (`text/html;profile=mcp-app`), and `resources/templates/list` for `ui://local-browser-mcp/inspector.html` (returning `-32002` for unknown URIs).
+  - **Tool Metadata, Annotations & `structuredContent` (`src/browser-agent.js`, `src/policy-engine.js`)**: Added `title`, `annotations`, `_meta.ui.resourceUri`, and redacted `structuredContent` to `browser_run_task` and `browser_batch_steps`; added `browser_open_monitor` (Antigravity `aux_pane` + `global` entrypoints, all-optional args) and read-only `visibility: ['app']` tools (`browser_app_get_state`, `browser_app_get_screenshot`) added to `READ_ONLY_ALLOWED_TOOLS`. Mutating operator controls remain strictly on the loopback dashboard.
+- Verified:
+  - `npm run ci` exited `0`: `build:app:check` passed, 0 lint errors, 100% Prettier-formatted, 52 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **77/77** unit + security tests passing across 21 suites.
+  - `npm run test:integration` exited `0` (**1/1** live `@playwright/mcp` headless smoke test passing).
+  - `npm audit --audit-level=high` reported **0 vulnerabilities**.

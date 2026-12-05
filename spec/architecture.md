@@ -33,6 +33,7 @@
 |-- bin/
 |   `-- local-browser-mcp.js     # Executable CLI (start, --daemon, status, token, rotate-token, stop, help)
 |-- scripts/
+|   |-- build-mcp-app.mjs        # esbuild bundler for self-contained ui://local-browser-mcp/inspector.html (`--check` in CI)
 |   `-- typecheck.mjs            # Zero-dep // @ts-check, import, and JSDoc contract verifier
 |-- spec/
 |   |-- requirements.md          # Product scope and security requirements
@@ -53,11 +54,15 @@
 |   |-- aria-resolver.js         # <1ms ARIA tree parser, semantic ref matcher, and zero-LLM fast-path task compiler
 |   |-- recipe-store.js          # Owner-only 0o600 LRU cache for secret-free self-healing semantic browser recipes
 |   |-- browser-agent.js         # Deterministic-first + local/cloud LLM browser_run_task & browser_batch_steps with {{secret}} substitution, snapshot reuse & vision fallback
-|   |-- mcp-transform.js         # Read-Only tools/list filtering, dynamic extraTools injection, sharp screenshot optimizer, live gallery
+|   |-- mcp-app/
+|   |   |-- app.js               # SEP-1865 MCP App UI (@modelcontextprotocol/ext-apps) for live traces, screenshots & status
+|   |   |-- template.html        # Self-contained HTML/CSS host-themed shell
+|   |   `-- inspector.html       # Compiled single-file MCP App served at ui://local-browser-mcp/inspector.html
+|   |-- mcp-transform.js         # initialize capability injection, Read-Only filtering, extraTools, sharp screenshot optimizer
 |   |-- telemetry.js             # Latency p50/p95, HTTP/screenshot bandwidth savings, top tools, session recovery
 |   |-- doctor.js                # Environment, Playwright, sharp, Tailscale, token, port, and LLM runner diagnostics
 |   |-- startup-installer.js     # Windows Startup folder hidden-window VBS login autostart installer
-|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE + keep-alive + br/gzip + recovery + browser_run_task)
+|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE + resources/* + recovery + synthetic tools)
 |   |-- playwright-manager.js    # Local @playwright/mcp launcher, port-collision check, crash auto-restart
 |   |-- tailscale-manager.js     # Tailscale Funnel JSON inspection, conflict guard, targeted enable/disable
 |   |-- idle-monitor.js          # Activity tracker & automatic Tailscale Funnel idle shutoff

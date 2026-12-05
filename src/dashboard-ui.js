@@ -240,7 +240,7 @@ export function renderDashboardHtml() {
           <div class="tabs">
             <button class="tab active" data-snippet="web">Claude Web / ChatGPT</button>
             <button class="tab" data-snippet="desktop">Claude Desktop</button>
-            <button class="tab" data-snippet="cursor">Cursor / Windsurf</button>
+            <button class="tab" data-snippet="cursor">Antigravity / Cursor / Windsurf</button>
             <button class="tab" data-snippet="curl">cURL Test</button>
             <button id="btn-copy-snippet" class="primary" style="margin-left:auto;">Copy Snippet</button>
           </div>

@@ -1,10 +1,20 @@
 // @ts-check
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { Transform } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from './audit-log.js';
-import { BROWSER_BATCH_STEPS_TOOL, BROWSER_RUN_TASK_TOOL } from './browser-agent.js';
+import {
+  BROWSER_APP_GET_SCREENSHOT_TOOL,
+  BROWSER_APP_GET_STATE_TOOL,
+  BROWSER_BATCH_STEPS_TOOL,
+  BROWSER_OPEN_MONITOR_TOOL,
+  BROWSER_RUN_TASK_TOOL,
+  MCP_APP_INSPECTOR_URI,
+} from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
@@ -26,6 +36,21 @@ const HOP_BY_HOP_HEADERS = new Set([
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB
 const MAX_TRANSFORM_RESPONSE_BYTES = 25 * 1024 * 1024; // 25 MiB
+
+const INSPECTOR_HTML_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-app', 'inspector.html');
+/** @type {string} */
+let MCP_APP_INSPECTOR_HTML = '';
+try {
+  MCP_APP_INSPECTOR_HTML = fs.readFileSync(INSPECTOR_HTML_PATH, 'utf8');
+} catch {
+  MCP_APP_INSPECTOR_HTML = '';
+}
+
+const SYNTHETIC_INSPECTOR_TOOLS = new Set([
+  'browser_open_monitor',
+  'browser_app_get_state',
+  'browser_app_get_screenshot',
+]);
 
 /**
  * @typedef {'mcp' | 'sse' | 'messages'} McpEndpoint
@@ -995,8 +1020,12 @@ export class AuthProxyServer {
       parsed.endpoint === 'mcp' &&
       httpMethod === 'POST' &&
       bodyBuf !== null &&
-      (rpcInfo.rpcMethod === 'tools/list' ||
+      (rpcInfo.rpcMethod === 'initialize' ||
+        rpcInfo.rpcMethod === 'tools/list' ||
         rpcInfo.rpcMethod === 'tools/call' ||
+        rpcInfo.rpcMethod === 'resources/list' ||
+        rpcInfo.rpcMethod === 'resources/read' ||
+        rpcInfo.rpcMethod === 'resources/templates/list' ||
         (Boolean(clientSessionId) && this._isSessionRecoveryEnabled()));
 
     let finished = false;
@@ -1011,9 +1040,9 @@ export class AuthProxyServer {
       try {
         if (
           parsed.endpoint === 'mcp' &&
-          rpcInfo.rpcMethod === 'tools/call' &&
-          (rpcInfo.toolName === 'browser_run_task' || rpcInfo.toolName === 'browser_batch_steps') &&
-          this._browserAgent
+          (rpcInfo.rpcMethod === 'resources/list' ||
+            rpcInfo.rpcMethod === 'resources/read' ||
+            rpcInfo.rpcMethod === 'resources/templates/list')
         ) {
           let singleRpc = null;
           try {
@@ -1025,11 +1054,45 @@ export class AuthProxyServer {
             singleRpc = null;
           }
           if (singleRpc) {
+            const handled = this._handleMcpResourceRpc({
+              res,
+              rpcReq: singleRpc,
+              rpcMethod: rpcInfo.rpcMethod,
+              clientSessionId,
+              clientIp,
+              httpMethod,
+              rawUrl,
+              activeToken,
+              startedAt,
+            });
+            if (handled) {
+              return;
+            }
+          }
+        }
+
+        if (
+          parsed.endpoint === 'mcp' &&
+          rpcInfo.rpcMethod === 'tools/call' &&
+          ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
+            ((rpcInfo.toolName === 'browser_run_task' || rpcInfo.toolName === 'browser_batch_steps') &&
+              this._browserAgent))
+        ) {
+          let singleRpc = null;
+          try {
+            const parsedReq = JSON.parse(bodyText);
+            if (parsedReq && !Array.isArray(parsedReq) && typeof parsedReq === 'object') {
+              singleRpc = /** @type {Record<string, unknown>} */ (parsedReq);
+            }
+          } catch {
+            singleRpc = null;
+          }
+          if (singleRpc && rpcInfo.toolName) {
             await this._handleSyntheticAgentToolCall({
               req,
               res,
               rpcReq: singleRpc,
-              syntheticToolName: rpcInfo.toolName,
+              syntheticToolName: /** @type {any} */ (rpcInfo.toolName),
               clientSessionId,
               mappedSessionId,
               clientEncoding,
@@ -1433,20 +1496,19 @@ export class AuthProxyServer {
     let finalBuf = upstream.body;
     let extraNote = recoveredSession ? 'Session auto-recovered' : null;
 
+    /** @type {http.OutgoingHttpHeaders} */
     /** @type {Array<Record<string, unknown>> | undefined} */
     let extraTools;
-    if (
-      upstream.statusCode >= 200 &&
-      upstream.statusCode < 300 &&
-      rpcInfo.rpcMethod === 'tools/list' &&
-      this._browserAgent
-    ) {
+    if (upstream.statusCode >= 200 && upstream.statusCode < 300 && rpcInfo.rpcMethod === 'tools/list') {
       /** @type {Array<Record<string, unknown>>} */
-      const injected = [BROWSER_BATCH_STEPS_TOOL];
-      if (this._llmRouter && this._isAgentEnabled()) {
-        const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
-        if (hasProvider) {
-          injected.push(BROWSER_RUN_TASK_TOOL);
+      const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
+      if (this._browserAgent) {
+        injected.push(BROWSER_BATCH_STEPS_TOOL);
+        if (this._llmRouter && this._isAgentEnabled()) {
+          const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
+          if (hasProvider) {
+            injected.push(BROWSER_RUN_TASK_TOOL);
+          }
         }
       }
       extraTools = injected;
@@ -1569,7 +1631,199 @@ export class AuthProxyServer {
   }
 
   /**
-   * Intercepts `tools/call` for synthetic local tools (`browser_run_task` and `browser_batch_steps`),
+   * Handles MCP `resources/list`, `resources/read`, and `resources/templates/list` for built-in `ui://` MCP App resources.
+   *
+   * @param {{
+   *   res: http.ServerResponse,
+   *   rpcReq: Record<string, unknown>,
+   *   rpcMethod: string,
+   *   clientSessionId: string | null,
+   *   clientIp: string,
+   *   httpMethod: string,
+   *   rawUrl: string,
+   *   activeToken: string,
+   *   startedAt: number
+   * }} ctx
+   * @returns {boolean} True if handled locally.
+   */
+  _handleMcpResourceRpc(ctx) {
+    const { res, rpcReq, rpcMethod, clientSessionId, clientIp, httpMethod, rawUrl, activeToken, startedAt } = ctx;
+    const params =
+      rpcReq.params && typeof rpcReq.params === 'object' ? /** @type {Record<string, unknown>} */ (rpcReq.params) : {};
+
+    /** @type {Record<string, unknown> | null} */
+    let rpcResponse = null;
+
+    if (rpcMethod === 'resources/list') {
+      rpcResponse = {
+        jsonrpc: '2.0',
+        id: rpcReq.id ?? null,
+        result: {
+          resources: MCP_APP_INSPECTOR_HTML
+            ? [
+                {
+                  uri: MCP_APP_INSPECTOR_URI,
+                  name: 'Browser Inspector',
+                  description:
+                    'Interactive Local Browser MCP task trace, screenshot gallery, and policy/approval inspector.',
+                  mimeType: 'text/html;profile=mcp-app',
+                  _meta: { ui: { prefersBorder: false } },
+                },
+              ]
+            : [],
+        },
+      };
+    } else if (rpcMethod === 'resources/templates/list') {
+      rpcResponse = {
+        jsonrpc: '2.0',
+        id: rpcReq.id ?? null,
+        result: { resourceTemplates: [] },
+      };
+    } else if (rpcMethod === 'resources/read') {
+      const requestedUri = typeof params.uri === 'string' ? params.uri : '';
+      if (requestedUri === MCP_APP_INSPECTOR_URI) {
+        rpcResponse = MCP_APP_INSPECTOR_HTML
+          ? {
+              jsonrpc: '2.0',
+              id: rpcReq.id ?? null,
+              result: {
+                contents: [
+                  {
+                    uri: MCP_APP_INSPECTOR_URI,
+                    mimeType: 'text/html;profile=mcp-app',
+                    text: MCP_APP_INSPECTOR_HTML,
+                    _meta: { ui: { prefersBorder: false } },
+                  },
+                ],
+              },
+            }
+          : {
+              jsonrpc: '2.0',
+              id: rpcReq.id ?? null,
+              error: { code: -32603, message: 'MCP App inspector bundle is not built.' },
+            };
+      } else {
+        rpcResponse = {
+          jsonrpc: '2.0',
+          id: rpcReq.id ?? null,
+          error: { code: -32002, message: `Resource not found: ${requestedUri || '(empty)'}` },
+        };
+      }
+    }
+
+    if (!rpcResponse) return false;
+
+    if (clientSessionId) {
+      res.setHeader('mcp-session-id', clientSessionId);
+    }
+    sendJson(res, 200, rpcResponse);
+
+    const durationMs = Date.now() - startedAt;
+    this._telemetry?.recordRequest(durationMs, null);
+    this._auditLog.record(
+      {
+        clientIp,
+        httpMethod,
+        transport: 'mcp',
+        path: rawUrl,
+        rpcMethod,
+        toolName: null,
+        argsSummary: typeof params.uri === 'string' ? params.uri : '',
+        statusCode: 200,
+        durationMs,
+        outcome: 'error' in rpcResponse ? 'error' : 'allowed',
+        note: 'Served local MCP App resource',
+      },
+      activeToken
+    );
+    return true;
+  }
+
+  /**
+   * Executes read-only synthetic MCP App inspector & state tools (`browser_open_monitor`,
+   * `browser_app_get_state`, `browser_app_get_screenshot`) without mutating operator state.
+   *
+   * @param {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot'} toolName
+   * @param {Record<string, unknown>} toolArgs
+   * @param {string} activeToken
+   * @returns {{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent: Record<string, unknown> }}
+   */
+  _executeInspectorTool(toolName, toolArgs, activeToken) {
+    const policy = this._getPolicy();
+    const rateSummary = this._rateLimiter?.getSummary?.() ?? null;
+    const pendingApprovals = (this._approvalQueue?.getPending?.() ?? []).map((item) => ({
+      id: item.id,
+      toolName: item.toolName,
+      clientIp: item.clientIp,
+      requestedAt: item.requestedAt,
+      expiresAt: item.expiresAt,
+      remainingMs: item.remainingMs,
+      argsSummary: redactToken(String(item.argsSummary ?? ''), activeToken),
+    }));
+    const screenshots = this._screenshotGallery?.list?.() ?? [];
+
+    const statePayload = {
+      readOnlyMode: Boolean(policy.readOnlyMode),
+      dashboardUrl: 'http://127.0.0.1:41520/',
+      activeSessions: this._sessionMap.size,
+      totalRequests: this._totalForwarded,
+      blockedRequests: rateSummary?.totalBlockedResponses ?? 0,
+      pendingApprovals,
+      screenshots,
+    };
+
+    if (toolName === 'browser_app_get_state') {
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(statePayload, null, 2) }],
+        structuredContent: statePayload,
+      };
+    }
+
+    if (toolName === 'browser_app_get_screenshot') {
+      const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
+      const shot = id ? this._screenshotGallery?.get?.(id) : null;
+      if (!shot) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Screenshot "${id}" not found.` }],
+          structuredContent: { id, found: false },
+        };
+      }
+      return {
+        isError: false,
+        content: [{ type: 'text', text: `Loaded screenshot ${id} (${shot.mimeType}, ${shot.optimizedBytes} bytes).` }],
+        structuredContent: {
+          id: shot.id,
+          found: true,
+          mimeType: shot.mimeType,
+          optimizedBytes: shot.optimizedBytes,
+          dataUrl: `data:${shot.mimeType};base64,${shot.buffer.toString('base64')}`,
+        },
+      };
+    }
+
+    const rawTab = typeof toolArgs.tab === 'string' ? toolArgs.tab : 'overview';
+    const activeTab = rawTab === 'gallery' || rawTab === 'approvals' ? rawTab : 'overview';
+    return {
+      isError: false,
+      content: [
+        {
+          type: 'text',
+          text: `Browser Inspector ready (mode=${policy.readOnlyMode ? 'read-only' : 'full'}, screenshots=${screenshots.length}, pendingApprovals=${pendingApprovals.length}).`,
+        },
+      ],
+      structuredContent: {
+        kind: 'monitor_state',
+        activeTab,
+        ...statePayload,
+      },
+    };
+  }
+
+  /**
+   * Intercepts `tools/call` for synthetic local tools (`browser_run_task`, `browser_batch_steps`,
+   * `browser_open_monitor`, `browser_app_get_state`, `browser_app_get_screenshot`),
    * sharing the caller's Playwright MCP session (with stale-session recovery) and streaming SSE
    * `notifications/progress` heartbeats when the client accepts `text/event-stream`.
    *
@@ -1577,7 +1831,7 @@ export class AuthProxyServer {
    *   req: http.IncomingMessage,
    *   res: http.ServerResponse,
    *   rpcReq: Record<string, unknown>,
-   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps',
+   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot',
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
    *   clientEncoding: 'br' | 'gzip' | null,
@@ -1607,7 +1861,11 @@ export class AuthProxyServer {
       startedAt,
     } = ctx;
 
-    if (!this._browserAgent || (syntheticToolName === 'browser_run_task' && !this._isAgentEnabled())) {
+    const isInspectorTool = SYNTHETIC_INSPECTOR_TOOLS.has(syntheticToolName);
+    if (
+      !isInspectorTool &&
+      (!this._browserAgent || (syntheticToolName === 'browser_run_task' && !this._isAgentEnabled()))
+    ) {
       sendJson(res, 200, {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,
@@ -1622,6 +1880,62 @@ export class AuthProxyServer {
       params.arguments && typeof params.arguments === 'object'
         ? /** @type {Record<string, unknown>} */ (params.arguments)
         : {};
+
+    if (isInspectorTool) {
+      const result = this._executeInspectorTool(
+        /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot'} */ (
+          syntheticToolName
+        ),
+        toolArgs,
+        activeToken
+      );
+      const rpcResponse = {
+        jsonrpc: '2.0',
+        id: rpcReq.id ?? null,
+        result,
+      };
+      const acceptHdr = String(req.headers.accept ?? '').toLowerCase();
+      const wantsSse = acceptHdr.includes('text/event-stream');
+      if (wantsSse) {
+        /** @type {http.OutgoingHttpHeaders} */
+        const sseHeaders = {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          connection: 'keep-alive',
+          'x-content-type-options': 'nosniff',
+        };
+        if (clientSessionId) sseHeaders['mcp-session-id'] = clientSessionId;
+        res.writeHead(200, sseHeaders);
+        res.end(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
+      } else {
+        if (clientSessionId) res.setHeader('mcp-session-id', clientSessionId);
+        sendJson(res, 200, rpcResponse);
+      }
+      const durationMs = Date.now() - startedAt;
+      this._telemetry?.recordRequest(durationMs, syntheticToolName);
+      this._auditLog.record(
+        {
+          clientIp,
+          httpMethod,
+          transport: 'mcp',
+          path: rawUrl,
+          rpcMethod: rpcInfo.rpcMethod,
+          toolName: syntheticToolName,
+          argsSummary: rpcInfo.argsSummary,
+          statusCode: 200,
+          durationMs,
+          outcome: result.isError ? 'error' : 'allowed',
+          note: 'Local MCP App inspector tool',
+        },
+        activeToken
+      );
+      return;
+    }
+
+    const browserAgent = this._browserAgent;
+    if (!browserAgent) {
+      return;
+    }
     const meta =
       params._meta && typeof params._meta === 'object' ? /** @type {Record<string, unknown>} */ (params._meta) : {};
     const progressToken = meta.progressToken ?? null;
@@ -1739,8 +2053,8 @@ export class AuthProxyServer {
       };
       const result =
         syntheticToolName === 'browser_batch_steps'
-          ? await this._browserAgent.runBatchSteps(runCtx)
-          : await this._browserAgent.runTask(runCtx);
+          ? await browserAgent.runBatchSteps(runCtx)
+          : await browserAgent.runTask(runCtx);
 
       if (res.writableEnded || res.destroyed) return;
 

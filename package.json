@@ -21,6 +21,8 @@
     "stop": "node bin/local-browser-mcp.js stop",
     "install-startup": "node bin/local-browser-mcp.js install-startup",
     "uninstall-startup": "node bin/local-browser-mcp.js uninstall-startup",
+    "build:app": "node scripts/build-mcp-app.mjs",
+    "build:app:check": "node scripts/build-mcp-app.mjs --check",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -28,7 +30,7 @@
     "test": "node --test tests/unit/*.test.js tests/security/*.test.js",
     "test:coverage": "node --test --experimental-test-coverage tests/unit/*.test.js tests/security/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js",
-    "ci": "npm run lint && npm run format:check && npm run typecheck && npm test"
+    "ci": "npm run build:app:check && npm run lint && npm run format:check && npm run typecheck && npm test"
   },
   "dependencies": {
     "@playwright/mcp": "^0.0.86",
@@ -40,7 +42,9 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",

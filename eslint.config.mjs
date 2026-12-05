@@ -5,9 +5,19 @@ import globals from 'globals';
 /** @type {import('eslint').Linter.Config[]} */
 export default [
   {
-    ignores: ['node_modules/**', 'coverage/**', '.git/**'],
+    ignores: ['node_modules/**', 'coverage/**', '.git/**', 'src/mcp-app/inspector.html'],
   },
   js.configs.recommended,
+  {
+    files: ['src/mcp-app/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      globals: {
+        ...globals.browser,
+      },
+    },
+  },
   {
     files: ['bin/**/*.js', 'src/**/*.js', 'scripts/**/*.mjs', 'tests/**/*.js', 'eslint.config.mjs'],
     languageOptions: {

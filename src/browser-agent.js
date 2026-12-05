@@ -31,14 +31,31 @@ const CORE_AGENT_TOOLS = new Set([
 ]);
 
 /**
+ * MCP App resource URI for the interactive Browser & Task Inspector.
+ */
+export const MCP_APP_INSPECTOR_URI = 'ui://local-browser-mcp/inspector.html';
+
+/**
  * Synthetic MCP tool definition exposed to remote AI clients when an enabled local or cloud LLM provider is ready.
  */
 export const BROWSER_RUN_TASK_TOOL = {
   name: 'browser_run_task',
+  title: 'Run Browser Task (Local/Cloud LLM)',
   description:
     'Execute a multi-step browser workflow locally in one call using the configured fast local LLM (or cloud fallback). ' +
     'Describe the task in plain language (e.g. "Login with username {{username}} and password {{password}}, then download the latest invoice from the payments page"). ' +
     'Pass sensitive credentials in the optional `secrets` object and reference them as {{key}} placeholders in `task` so they are never logged or sent to the LLM.',
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  _meta: {
+    ui: {
+      resourceUri: MCP_APP_INSPECTOR_URI,
+    },
+  },
   inputSchema: {
     type: 'object',
     properties: {
@@ -83,11 +100,23 @@ export const BROWSER_RUN_TASK_TOOL = {
  */
 export const BROWSER_BATCH_STEPS_TOOL = {
   name: 'browser_batch_steps',
+  title: 'Run Deterministic Browser Steps',
   description:
     'Execute multiple Playwright MCP tool calls locally in a single round-trip with zero LLM latency. ' +
     'Supports dynamic semantic `match: { role?, text?, index? }` selectors to resolve live element refs across page navigations without hardcoded refs, ' +
     '`optional: true` steps (e.g. cookie banners), `waitMs` auto-retry polling, consecutive `parallel: true` concurrent groups, ' +
     '`fallbackToAgent: true` automatic escalation to the local LLM if a step fails, and `secrets` with {{key}} substitution.',
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  _meta: {
+    ui: {
+      resourceUri: MCP_APP_INSPECTOR_URI,
+    },
+  },
   inputSchema: {
     type: 'object',
     properties: {
@@ -168,6 +197,103 @@ export const BROWSER_BATCH_STEPS_TOOL = {
       },
     },
     required: ['steps'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * MCP App entrypoint tool (`aux_pane` and `global` in Antigravity) that opens the interactive Browser Inspector UI.
+ * All arguments are optional so entrypoint launches with `{}` work cleanly.
+ */
+export const BROWSER_OPEN_MONITOR_TOOL = {
+  name: 'browser_open_monitor',
+  title: 'Browser Inspector',
+  description:
+    'Open the interactive Local Browser MCP Inspector UI to view live browser task traces, captured screenshots, and policy/approval status.',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  _meta: {
+    ui: {
+      resourceUri: MCP_APP_INSPECTOR_URI,
+    },
+    'com.google.antigravity/ui': {
+      entrypoints: [
+        { type: 'aux_pane', title: 'Browser Inspector' },
+        { type: 'global', title: 'Browser Inspector' },
+      ],
+    },
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      tab: {
+        type: 'string',
+        enum: ['overview', 'gallery', 'approvals'],
+        description: 'Optional initial tab to open inside the inspector (default: overview).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Read-only app-only tool (`visibility: ['app']`) used by the MCP App UI to fetch live telemetry,
+ * gallery metadata, and pending approvals without exposing mutating operator controls.
+ */
+export const BROWSER_APP_GET_STATE_TOOL = {
+  name: 'browser_app_get_state',
+  title: 'Get Browser Inspector State',
+  description: 'Internal read-only state query for the Local Browser MCP Inspector UI.',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  _meta: {
+    ui: {
+      visibility: ['app'],
+    },
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Read-only app-only tool (`visibility: ['app']`) used by the MCP App UI to fetch a captured
+ * screenshot on demand by ID so CallToolResult stays well below the 1 MiB trajectory cap.
+ */
+export const BROWSER_APP_GET_SCREENSHOT_TOOL = {
+  name: 'browser_app_get_screenshot',
+  title: 'Get Browser Inspector Screenshot',
+  description: 'Internal read-only screenshot fetch for the Local Browser MCP Inspector UI.',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  _meta: {
+    ui: {
+      visibility: ['app'],
+    },
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'Screenshot ID from browser_app_get_state.',
+      },
+    },
+    required: ['id'],
     additionalProperties: false,
   },
 };
@@ -1033,7 +1159,7 @@ export class BrowserTaskAgent {
    * concurrent groups, and optional `fallbackToAgent: true` automatic escalation to `browser_run_task`.
    *
    * @param {AgentRunContext} ctx
-   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }> }>}
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
    */
   async runBatchSteps(ctx) {
     const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
@@ -1182,6 +1308,22 @@ export class BrowserTaskAgent {
     return {
       isError: !planOut.allOk,
       content: [{ type: /** @type {'text'} */ ('text'), text: JSON.stringify(payload, null, 2) }],
+      structuredContent: redactSecretsInValue(
+        {
+          kind: 'batch_steps',
+          status: payload.status,
+          summary: `Executed ${payload.stepsExecuted}/${payload.stepsRequested} steps (${payload.status})`,
+          steps: planOut.results.map((r, idx) => ({
+            step: idx + 1,
+            tool: r.tool,
+            outcome: r.ok ? 'ok' : 'error',
+            latencyMs: r.latencyMs,
+            summary: r.output?.slice(0, 240) || (r.ok ? 'OK' : 'Failed'),
+          })),
+        },
+        secrets,
+        ctx.activeToken
+      ),
     };
   }
 
@@ -1194,7 +1336,7 @@ export class BrowserTaskAgent {
    * - Supports multi-action batching per LLM turn and parallel vision screenshot capture.
    *
    * @param {AgentRunContext} ctx
-   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }> }>}
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
    */
   async runTask(ctx) {
     const settings = this._getSettings();
@@ -1270,7 +1412,7 @@ export class BrowserTaskAgent {
      * @param {'completed' | 'handoff' | 'max_steps_reached' | 'timeout' | 'aborted' | 'error'} status
      * @param {string} summary
      * @param {Record<string, unknown>} [extra]
-     * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }> }>}
+     * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
      */
     const formatOutcome = async (status, summary, extra = {}) => {
       if (returnSnapshot && !lastSnapshot && !ctx.signal?.aborted && !this._isPaused()) {
@@ -1306,9 +1448,24 @@ export class BrowserTaskAgent {
       );
 
       cleanupTaskSignal();
+      const payloadRec = /** @type {Record<string, unknown>} */ (payload);
       return {
         isError: status === 'error',
         content: [{ type: /** @type {'text'} */ ('text'), text: JSON.stringify(payload, null, 2) }],
+        structuredContent: redactSecretsInValue(
+          {
+            kind: 'browser_task',
+            status: payload.status,
+            summary: payload.summary,
+            provider: payload.provider,
+            model: payload.model,
+            steps: payload.trace,
+            ...(payloadRec.extractedData !== undefined ? { extractedData: payloadRec.extractedData } : {}),
+            ...(payloadRec.finalUrl ? { finalUrl: payloadRec.finalUrl } : {}),
+          },
+          secrets,
+          ctx.activeToken
+        ),
       };
     };
 
