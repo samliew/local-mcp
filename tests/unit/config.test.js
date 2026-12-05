@@ -208,6 +208,27 @@ s.listen(port, '127.0.0.1');
       try {
         assert.equal(mgr.getSnapshot().browserMode, 'profile');
         assert.ok(mgr.getSnapshot().logs.some((l) => l.text.includes('launching managed browser window')));
+
+        /** @type {string[]} */
+        const seenMethods = [];
+        const warmed = await mgr.warmupProfile({
+          force: true,
+          fetchFn: async (_url, init) => {
+            const method = init?.method || 'POST';
+            if (method === 'DELETE') {
+              seenMethods.push('DELETE');
+              return new Response('', { status: 200 });
+            }
+            const parsed = JSON.parse(String(init?.body || '{}'));
+            seenMethods.push(parsed.method);
+            return new Response(JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? null, result: {} }), {
+              status: 200,
+              headers: { 'content-type': 'application/json', 'mcp-session-id': 'warm-1' },
+            });
+          },
+        });
+        assert.equal(warmed, true);
+        assert.deepEqual(seenMethods, ['initialize', 'notifications/initialized', 'tools/call', 'DELETE']);
       } finally {
         await mgr.stop();
       }

@@ -177,3 +177,7 @@
 - Updated `PlaywrightManager._startUnlocked()` so when `browserMode === 'extension'` and the Playwright Extension is not detected in Chrome/Edge profiles, it automatically falls back to launching `@playwright/mcp` in managed `profile` mode (`--user-data-dir ~/.local-browser-mcp/chrome-profile`), preventing 60s `browser_navigate` timeouts.
 - Updated `src/orchestrator.js` to log the fallback and added unit tests in `tests/unit/config.test.js`.
 - Verified with `npm run ci` (**78/78** tests passing across 21 suites), `npm run test:integration` (**1/1** passing), and live `npm start` + `npm run status` (`mode=profile`).
+
+## 2026-12-06 — Background Managed Profile Warmup (`00018`)
+- Added `PlaywrightManager.warmupProfile()` (`src/playwright-manager.js`) and wired it in the background during `Orchestrator.start()` (`src/orchestrator.js`) when running in `profile` mode so `--user-data-dir` is initialized and warmed up immediately on startup without delaying `READY` or causing a 60s cold-start timeout on the first remote `browser_navigate`.
+- Added unit test in `tests/unit/config.test.js` and verified `npm run ci` (**78/78** passing) and `npm run test:integration` (**1/1** passing).

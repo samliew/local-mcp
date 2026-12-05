@@ -713,6 +713,88 @@ export class PlaywrightManager extends EventEmitter {
   }
 
   /**
+   * Pre-warms a newly launched managed `profile` browser context in the background by
+   * performing an internal `initialize` + `about:blank` navigation and closing the session.
+   * This initializes `--user-data-dir` on startup so the first remote `browser_navigate` is fast.
+   *
+   * @param {{ timeoutMs?: number, fetchFn?: typeof fetch, force?: boolean }} [options]
+   * @returns {Promise<boolean>}
+   */
+  async warmupProfile(options = {}) {
+    if (this._effectiveBrowserMode !== 'profile' || this._status !== 'running' || this._stopping) {
+      return false;
+    }
+    if (!options.force && this.options.playwrightCmd) {
+      return false;
+    }
+    const fetchFn = options.fetchFn ?? fetch;
+    const timeoutMs = options.timeoutMs ?? 20_000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const baseUrl = `http://127.0.0.1:${this.options.port}/mcp`;
+    const headers = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    };
+
+    try {
+      const initRes = await fetchFn(baseUrl, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'local-browser-mcp-warmup', version: '1.0' },
+          },
+        }),
+      });
+      const sessionId = initRes.headers.get('mcp-session-id');
+      await initRes.text();
+      if (!initRes.ok) return false;
+
+      const sessionHeaders = sessionId ? { ...headers, 'mcp-session-id': sessionId } : headers;
+      await fetchFn(baseUrl, {
+        method: 'POST',
+        headers: sessionHeaders,
+        signal: controller.signal,
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      });
+      const navRes = await fetchFn(baseUrl, {
+        method: 'POST',
+        headers: sessionHeaders,
+        signal: controller.signal,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_navigate', arguments: { url: 'about:blank' } },
+        }),
+      });
+      await navRes.text();
+      if (sessionId) {
+        await fetchFn(baseUrl, {
+          method: 'DELETE',
+          headers: { 'mcp-session-id': sessionId },
+          signal: controller.signal,
+        }).catch(() => {});
+      }
+      this._appendLog('system', 'Managed browser profile initialized and warmed up.');
+      return navRes.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Returns a dashboard-safe snapshot of Playwright MCP state and recent logs.
    *
    * @returns {{ status: PlaywrightStatus, pid: number | null, port: number, browserMode: import('./config.js').BrowserMode, autoRestart: boolean, restartCount: number, lastError: string | null, exitCode: number | null, logs: PlaywrightLogLine[] }}

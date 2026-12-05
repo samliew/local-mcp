@@ -615,6 +615,17 @@ export class LocalBrowserMcpOrchestrator {
         })
         .catch(() => {});
 
+      if (pwSnap.browserMode === 'profile' && !this.config.playwrightCmd) {
+        void this.playwright
+          .warmupProfile()
+          .then((ok) => {
+            if (ok) {
+              this._log('[playwright] Managed browser profile initialized and ready.');
+            }
+          })
+          .catch(() => {});
+      }
+
       if (this.config.autoOpenDashboard) {
         void open(`http://127.0.0.1:${dashPort}`).catch(() => {});
       }
