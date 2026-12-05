@@ -54,6 +54,10 @@ describe('Dashboard UI markup and inline script contract', () => {
       'shots-strip',
       'approval-list',
       'audit-tbody',
+      'sec-settings-io',
+      'btn-export-settings',
+      'btn-import-settings',
+      'import-settings-file',
     ];
     for (const id of requiredIds) {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);
@@ -77,5 +81,6 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /agent\.secrets/);
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
+    assert.ok(!html.includes('href="#sec-settings-io"'), 'sec-settings-io must be excluded from header nav');
   });
 });

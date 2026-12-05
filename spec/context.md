@@ -227,3 +227,10 @@
   - Wrapped all 8 main dashboard sections in uniform `<details class="sec-details" data-section-id="...">` collapsible sections that persist across restarts via `config.json` and auto-expand when targeted by header nav links.
   - Grouped **Security Guardrails** (`#sec-security`) into 3 sub-panels (**Access, Network & Funnel Guardrails**, **Screenshots, Sessions & Desktop**, **Playwright Browser Options**) and wired `wireAutoSave()` for immediate save on checkbox/`<select>` changes and 700ms debounced save on text/number inputs with live `#autosave-pill` status (`Auto-save ON` / `Saving…` / `Saved & Applied`).
 - Updated `tests/unit/dashboard-ui.test.js` and `tests/unit/settings-store.test.js`, formatted with `npm run format`, and verified `npm run ci` (**82/82** passing), `npm run test:integration` (**1/1** passing), and live Chrome UI verification on `http://127.0.0.1:8933`.
+
+## 2026-12-06 — Dashboard Export / Import Settings Section (`00027`)
+- Added `#sec-settings-io` (**Export / Import Settings**) at the bottom of `src/dashboard-ui.js` (after `#sec-logs`, intentionally excluded from `.section-nav`):
+  - **Export Settings JSON** (`#btn-export-settings`): Downloads `state.settings` (`config.json` settings, excluding `agent.secrets.json` API keys and `token.json` auth tokens) as `local-browser-mcp-settings-YYYY-MM-DD.json`.
+  - **Import Settings JSON…** (`#btn-import-settings` + `#import-settings-file`): Parses uploaded `.json` files (supporting both raw `UserSettings` objects and `{ settings: ... }` wrappers), validates non-empty object shape, and applies them immediately via `saveSettingPatch()` (`POST /api/settings`).
+- Updated `tests/unit/dashboard-ui.test.js` to verify the new controls and confirm `href="#sec-settings-io"` is excluded from the header nav.
+- Verified with `npm run format`, `npm run ci` (**82/82** passing), and live browser verification on `http://127.0.0.1:8933`.

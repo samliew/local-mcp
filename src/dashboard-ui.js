@@ -775,6 +775,30 @@ export function renderDashboardHtml() {
         </div>
       </details>
     </div>
+
+    <div id="sec-settings-io" class="card section">
+      <details class="sec-details" data-section-id="sec-settings-io" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Export / Import Settings</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:260px;">
+              <div class="field-desc" style="margin-top:0;">
+                Download your current <code>config.json</code> settings as a portable JSON file, or upload a previously exported settings JSON file to validate and apply immediately.
+                API keys (<code>agent.secrets.json</code>) and auth tokens (<code>token.json</code>) are excluded for security.
+              </div>
+              <div id="settings-io-status" class="muted" style="font-size:12px;margin-top:6px;"></div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;">
+              <button id="btn-export-settings" class="primary">Export Settings JSON</button>
+              <button id="btn-import-settings">Import Settings JSON…</button>
+              <input id="import-settings-file" type="file" accept=".json,application/json" style="display:none" />
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
   </div>
   <div id="lightbox" class="lightbox"><img id="lightbox-img" alt="Zoomed screenshot" /></div>
   <div id="toast" class="toast" role="status" aria-live="polite">
@@ -1900,6 +1924,59 @@ export function renderDashboardHtml() {
 
       wireAutoSave('sec-security', collectSecuritySettingsPatch);
       wireAutoSave('sec-agent', collectAgentSettingsPatch);
+
+      $('btn-export-settings').addEventListener('click', () => {
+        const settings = state?.settings;
+        if (!settings || typeof settings !== 'object') {
+          showToast('Settings not loaded yet', { type: 'error' });
+          return;
+        }
+        const json = JSON.stringify(settings, null, 2) + '\\n';
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const date = new Date().toISOString().slice(0, 10);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'local-browser-mcp-settings-' + date + '.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const statusEl = $('settings-io-status');
+        if (statusEl) statusEl.textContent = 'Exported ' + a.download;
+        showToast('Exported settings JSON', { type: 'success' });
+      });
+
+      $('btn-import-settings').addEventListener('click', () => {
+        $('import-settings-file').click();
+      });
+
+      $('import-settings-file').addEventListener('change', async (ev) => {
+        const input = ev.target;
+        const file = input?.files?.[0];
+        if (!file) return;
+        const statusEl = $('settings-io-status');
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const candidate =
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+              ? parsed.settings
+              : parsed;
+          if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || Object.keys(candidate).length === 0) {
+            throw new Error('File must contain a non-empty JSON settings object.');
+          }
+          clearTimeout(autoSaveTimer);
+          await saveSettingPatch(candidate, 'Imported settings from ' + file.name);
+          if (statusEl) statusEl.textContent = 'Imported and applied settings from ' + file.name;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (statusEl) statusEl.textContent = 'Import failed: ' + msg;
+          showToast('Import failed: ' + msg, { type: 'error' });
+        } finally {
+          input.value = '';
+        }
+      });
 
       document.querySelectorAll('button[data-extend]').forEach((btn) => {
         btn.addEventListener('click', async () => {
