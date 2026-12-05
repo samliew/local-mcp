@@ -95,7 +95,18 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
 
       const lm = summary.localRunners.find((r) => r.id === 'lmstudio');
       assert.ok(lm?.online);
-      assert.deepEqual(lm?.models, ['qwen2.5-14b-instruct']);
+      // Loaded model ranked first, followed by other discovered non-embedding models
+      assert.deepEqual(lm?.models, ['qwen2.5-14b-instruct', 'other-not-loaded']);
+
+      // User can switch LM Studio to another discovered model via agentLocalModels
+      settings = mergeUserSettings(
+        { agentDisabledProviders: ['custom_local'], agentLocalModels: { lmstudio: 'other-not-loaded' } },
+        settings
+      );
+      router.invalidateCache();
+      const switched = await router.probeAll({ force: true });
+      assert.equal(switched.activeProvider, 'lmstudio');
+      assert.equal(switched.activeModel, 'other-not-loaded');
 
       // Dynamically disable custom_local and lmstudio -> automatically selects ollama
       settings = mergeUserSettings({ agentDisabledProviders: ['custom_local', 'lmstudio'] }, settings);

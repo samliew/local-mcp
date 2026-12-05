@@ -55,6 +55,7 @@ import path from 'node:path';
  * @property {boolean} agentVisionFallback
  * @property {boolean} agentFallbackEnabled
  * @property {ToggleableProviderId[]} agentDisabledProviders
+ * @property {Record<string, string>} agentLocalModels
  * @property {CloudProviderId[]} agentCloudFallbackOrder
  * @property {string} agentCustomLocalUrl
  * @property {string} agentCustomLocalModel
@@ -135,6 +136,7 @@ export const DEFAULT_USER_SETTINGS = {
   agentVisionFallback: true,
   agentFallbackEnabled: true,
   agentDisabledProviders: [],
+  agentLocalModels: {},
   agentCloudFallbackOrder: ['google_ai_studio', 'openrouter', 'openai', 'google_vertex', 'anthropic', 'custom_cloud'],
   agentCustomLocalUrl: '',
   agentCustomLocalModel: '',
@@ -154,6 +156,7 @@ const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_TOGGLEABLE_PROVIDER_IDS]);
 const VALID_CLOUD_SET = new Set(VALID_CLOUD_PROVIDER_IDS);
+const VALID_LOCAL_SET = new Set(VALID_LOCAL_RUNNER_IDS);
 const VALID_TOGGLEABLE_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
 
 /**
@@ -245,6 +248,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     allowedDomains: [...base.allowedDomains],
     approvalTools: [...base.approvalTools],
     agentDisabledProviders: [...base.agentDisabledProviders],
+    agentLocalModels: { ...base.agentLocalModels },
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
   };
 
@@ -367,6 +371,21 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       next.agentDisabledProviders,
       true
     );
+  }
+  if (patch.agentLocalModels && typeof patch.agentLocalModels === 'object' && !Array.isArray(patch.agentLocalModels)) {
+    const mergedModels = { ...next.agentLocalModels };
+    for (const [rawKey, rawVal] of Object.entries(/** @type {Record<string, unknown>} */ (patch.agentLocalModels))) {
+      const id = rawKey.trim().toLowerCase();
+      if (!VALID_LOCAL_SET.has(/** @type {LocalRunnerId} */ (id))) continue;
+      if (rawVal === null || rawVal === '') {
+        delete mergedModels[id];
+      } else if (typeof rawVal === 'string') {
+        const trimmed = rawVal.trim();
+        if (trimmed) mergedModels[id] = trimmed;
+        else delete mergedModels[id];
+      }
+    }
+    next.agentLocalModels = mergedModels;
   }
   if (patch.agentCloudFallbackOrder !== undefined) {
     next.agentCloudFallbackOrder = normalizeProviderIdList(

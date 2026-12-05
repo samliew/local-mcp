@@ -660,6 +660,21 @@ export function renderDashboardHtml() {
         }
       }
 
+      async function selectLocalRunnerModel(runnerId, model) {
+        const currentMap =
+          state?.settings?.agentLocalModels && typeof state.settings.agentLocalModels === 'object'
+            ? { ...state.settings.agentLocalModels }
+            : {};
+        currentMap[runnerId] = model;
+        try {
+          await apiPost('/api/settings', { agentLocalModels: currentMap });
+          showToast(model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto');
+        } catch (err) {
+          showToast('Model switch failed: ' + err.message);
+          renderState();
+        }
+      }
+
       function renderAgentSection() {
         const agent = state?.agent;
         if (!agent) return;
@@ -675,14 +690,28 @@ export function renderDashboardHtml() {
           $('agent-meta').textContent = 'No enabled runner or cloud key detected (tool hidden)';
         }
 
+        const savedLocalModels = state?.settings?.agentLocalModels || {};
+
         const renderProviderCards = (items, containerId, isLocal) => {
           const el = $(containerId);
           if (!el) return;
           el.innerHTML = (items || []).map((p) => {
             const ready = isLocal ? p.online : p.configured;
             const dotClass = !p.enabled ? 'dot' : (ready ? 'dot ok' : (isLocal ? 'dot' : 'dot warn'));
-            const stateText = !p.enabled ? 'Disabled' : (ready ? (isLocal ? 'Online' : 'Ready (' + p.authSource + ')') : (p.error || 'Offline'));
+            const stateText = !p.enabled ? 'Disabled' : (ready ? (isLocal ? 'Online (' + (p.models?.length || 0) + ' models)' : 'Ready (' + p.authSource + ')') : (p.error || 'Offline'));
             const detailText = p.selectedModel ? 'Model: ' + p.selectedModel : (p.baseUrl || p.maskedSecret || '');
+            let modelPickerHtml = '';
+            if (isLocal && p.online && Array.isArray(p.models) && p.models.length > 0) {
+              const savedChoice = savedLocalModels[p.id] || '';
+              const modelOptions = savedChoice && !p.models.includes(savedChoice) ? [savedChoice, ...p.models] : p.models;
+              modelPickerHtml =
+                '<select data-select-model="' + escapeHtml(p.id) + '" aria-label="Select model for ' + escapeHtml(p.name) + '" style="width:100%;margin-top:2px;font-size:12px;padding:4px 8px;">'
+                + '<option value=""' + (!savedChoice ? ' selected' : '') + '>Auto (' + escapeHtml(p.models[0]) + ')</option>'
+                + modelOptions.map((m) =>
+                    '<option value="' + escapeHtml(m) + '"' + (savedChoice === m ? ' selected' : '') + '>' + escapeHtml(m) + '</option>'
+                  ).join('')
+                + '</select>';
+            }
             return '<div class="provider-card' + (p.enabled ? '' : ' disabled') + '">'
               + '<div class="provider-head">'
               + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escapeHtml(p.name) + '</span></div>'
@@ -691,13 +720,19 @@ export function renderDashboardHtml() {
               + '<span class="slider"></span></label>'
               + '</div>'
               + '<div class="meta">' + escapeHtml(stateText) + '</div>'
-              + (detailText ? '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(detailText) + '</div>' : '')
+              + (modelPickerHtml || (detailText ? '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(detailText) + '</div>' : ''))
               + '</div>';
           }).join('');
           el.querySelectorAll('input[data-toggle-provider]').forEach((chk) => {
             chk.addEventListener('change', () => {
               const id = chk.getAttribute('data-toggle-provider');
               if (id) void toggleProviderEnabled(id, chk.checked);
+            });
+          });
+          el.querySelectorAll('select[data-select-model]').forEach((sel) => {
+            sel.addEventListener('change', () => {
+              const id = sel.getAttribute('data-select-model');
+              if (id) void selectLocalRunnerModel(id, sel.value);
             });
           });
         };

@@ -476,7 +476,11 @@ export class LlmProviderRouter {
         loaded.push(id.trim());
       }
     }
-    return loaded.length > 0 ? rankLocalModels(loaded) : rankLocalModels(all);
+    const rankedLoaded = loaded.length > 0 ? rankLocalModels(loaded) : [];
+    const rankedAll = rankLocalModels(all);
+    if (rankedLoaded.length === 0) return rankedAll;
+    const loadedSet = new Set(rankedLoaded);
+    return [...rankedLoaded, ...rankedAll.filter((m) => !loadedSet.has(m))];
   }
 
   /**
@@ -629,12 +633,14 @@ export class LlmProviderRouter {
           probeResult = await shared;
         }
 
+        const perRunnerModel = settings.agentLocalModels?.[spec.id] || '';
         const overrideModel =
-          settings.agentProvider === spec.id && settings.agentModel
-            ? settings.agentModel
-            : spec.id === 'custom_local' && settings.agentCustomLocalModel
-              ? settings.agentCustomLocalModel
-              : settings.agentModel || probeResult.models[0] || null;
+          perRunnerModel ||
+          (settings.agentProvider === spec.id && settings.agentModel ? settings.agentModel : '') ||
+          (spec.id === 'custom_local' && settings.agentCustomLocalModel ? settings.agentCustomLocalModel : '') ||
+          settings.agentModel ||
+          probeResult.models[0] ||
+          null;
 
         /** @type {LocalRunnerStatus} */
         const status = {
@@ -788,6 +794,7 @@ export class LlmProviderRouter {
     const addLocal = (lr) => {
       if (added.has(lr.id) || disabled.has(lr.id) || !lr.online || !lr.baseUrl) return;
       const model =
+        (settings.agentLocalModels?.[lr.id] || '') ||
         (settings.agentProvider === lr.id && settings.agentModel) ||
         (lr.id === 'custom_local' && settings.agentCustomLocalModel) ||
         settings.agentModel ||

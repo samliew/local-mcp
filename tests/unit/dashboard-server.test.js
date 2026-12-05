@@ -213,6 +213,7 @@ describe('DashboardServer', () => {
     const htmlRes = await rawReq(port, 'GET', '/', { host: `127.0.0.1:${port}` });
     assert.equal(htmlRes.statusCode, 200);
     assert.match(htmlRes.body, /Local Browser MCP/);
+    assert.match(htmlRes.body, /data-select-model/);
 
     const pauseRes = await rawReq(
       port,

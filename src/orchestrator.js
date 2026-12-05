@@ -77,6 +77,7 @@ export class LocalBrowserMcpOrchestrator {
       agentVisionFallback: this.config.agentVisionFallback,
       agentFallbackEnabled: this.config.agentFallbackEnabled,
       agentDisabledProviders: this.config.agentDisabledProviders,
+      agentLocalModels: this.config.agentLocalModels,
       agentCloudFallbackOrder: this.config.agentCloudFallbackOrder,
       agentCustomLocalUrl: this.config.agentCustomLocalUrl,
       agentCustomLocalModel: this.config.agentCustomLocalModel,

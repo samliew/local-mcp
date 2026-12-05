@@ -82,3 +82,9 @@
 - Verified:
   - `npm run ci` exited `0`: 42 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **56/56** tests passing across 17 suites.
   - Live `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed Easy MCP `/` -> `http://127.0.0.1:9494` untouched.
+
+## 2026-12-05 — Per-Runner Discovered Model Selector (`00007`)
+- Added `agentLocalModels: Record<string, string>` to `src/settings-store.js`, `src/config.js`, `src/orchestrator.js`, and `src/doctor.js`.
+- Updated `src/llm-providers.js` so LM Studio (`/api/v0/models`) and all other local runners expose all discovered non-embedding models (with loaded chat models ranked first) and honor per-runner `agentLocalModels[id]` overrides.
+- Added live model selector dropdowns (`<select data-select-model>`) inside online local runner cards in `src/dashboard-ui.js` (with `Auto (<recommended>)` + all discovered models), persisting immediately via `POST /api/settings`.
+- Verified with `npm run ci` (42 files typechecked, **56/56** tests passing) and `npm run doctor` (`Overall: READY`).
