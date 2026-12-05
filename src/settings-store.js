@@ -69,6 +69,16 @@ import path from 'node:path';
  * @property {string} agentVertexLocation
  * @property {string} agentVertexModel
  * @property {string} agentAnthropicModel
+ * @property {boolean} playwrightIgnoreRoots
+ * @property {number} playwrightNavigationTimeoutMs
+ * @property {number} playwrightActionTimeoutMs
+ * @property {number} playwrightSettleTimeoutMs
+ * @property {string} playwrightCaps
+ * @property {string} playwrightViewportSize
+ * @property {'error' | 'warning' | 'info' | 'debug'} playwrightConsoleLevel
+ * @property {string} playwrightRedactUrlParams
+ * @property {boolean} playwrightBlockServiceWorkers
+ * @property {string} playwrightOutputDir
  */
 
 /** @type {readonly LocalRunnerId[]} */
@@ -166,11 +176,23 @@ export const DEFAULT_USER_SETTINGS = {
   agentVertexLocation: 'us-central1',
   agentVertexModel: 'gemini-2.5-flash',
   agentAnthropicModel: 'claude-3-5-haiku-latest',
+  playwrightIgnoreRoots: true,
+  playwrightNavigationTimeoutMs: 30_000,
+  playwrightActionTimeoutMs: 5_000,
+  playwrightSettleTimeoutMs: 250,
+  playwrightCaps: 'vision,pdf',
+  playwrightViewportSize: '1280x800',
+  playwrightConsoleLevel: 'warning',
+  playwrightRedactUrlParams: 'access_token,code,token,key,secret,api_key,apikey,password',
+  playwrightBlockServiceWorkers: false,
+  playwrightOutputDir: '',
 };
 
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
+const VALID_CONSOLE_LEVELS = new Set(['error', 'warning', 'info', 'debug']);
+const VALID_PW_CAPS = new Set(['vision', 'pdf', 'devtools']);
 const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_TOGGLEABLE_PROVIDER_IDS]);
 const VALID_CLOUD_SET = new Set(VALID_CLOUD_PROVIDER_IDS);
 const VALID_LOCAL_SET = new Set(VALID_LOCAL_RUNNER_IDS);
@@ -447,6 +469,67 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.agentAnthropicModel === 'string' && patch.agentAnthropicModel.trim()) {
     next.agentAnthropicModel = patch.agentAnthropicModel.trim();
+  }
+  if (typeof patch.playwrightIgnoreRoots === 'boolean') {
+    next.playwrightIgnoreRoots = patch.playwrightIgnoreRoots;
+  }
+  if (
+    typeof patch.playwrightNavigationTimeoutMs === 'number' &&
+    Number.isFinite(patch.playwrightNavigationTimeoutMs) &&
+    patch.playwrightNavigationTimeoutMs >= 3_000 &&
+    patch.playwrightNavigationTimeoutMs <= 180_000
+  ) {
+    next.playwrightNavigationTimeoutMs = Math.round(patch.playwrightNavigationTimeoutMs);
+  }
+  if (
+    typeof patch.playwrightActionTimeoutMs === 'number' &&
+    Number.isFinite(patch.playwrightActionTimeoutMs) &&
+    patch.playwrightActionTimeoutMs >= 1_000 &&
+    patch.playwrightActionTimeoutMs <= 60_000
+  ) {
+    next.playwrightActionTimeoutMs = Math.round(patch.playwrightActionTimeoutMs);
+  }
+  if (
+    typeof patch.playwrightSettleTimeoutMs === 'number' &&
+    Number.isFinite(patch.playwrightSettleTimeoutMs) &&
+    patch.playwrightSettleTimeoutMs >= 0 &&
+    patch.playwrightSettleTimeoutMs <= 10_000
+  ) {
+    next.playwrightSettleTimeoutMs = Math.round(patch.playwrightSettleTimeoutMs);
+  }
+  if (typeof patch.playwrightCaps === 'string') {
+    const caps = patch.playwrightCaps
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => VALID_PW_CAPS.has(s));
+    next.playwrightCaps = [...new Set(caps)].join(',');
+  }
+  if (typeof patch.playwrightViewportSize === 'string') {
+    const vp = patch.playwrightViewportSize.trim().toLowerCase();
+    if (!vp) {
+      next.playwrightViewportSize = '';
+    } else if (/^\d{3,4}x\d{3,4}$/.test(vp)) {
+      next.playwrightViewportSize = vp;
+    }
+  }
+  if (typeof patch.playwrightConsoleLevel === 'string' && VALID_CONSOLE_LEVELS.has(patch.playwrightConsoleLevel)) {
+    next.playwrightConsoleLevel = /** @type {'error' | 'warning' | 'info' | 'debug'} */ (patch.playwrightConsoleLevel);
+  }
+  if (typeof patch.playwrightRedactUrlParams === 'string') {
+    const params = patch.playwrightRedactUrlParams
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[A-Za-z0-9_.-]+$/.test(s));
+    next.playwrightRedactUrlParams = [...new Set(params)].join(',');
+  }
+  if (typeof patch.playwrightBlockServiceWorkers === 'boolean') {
+    next.playwrightBlockServiceWorkers = patch.playwrightBlockServiceWorkers;
+  }
+  if (typeof patch.playwrightOutputDir === 'string') {
+    const outDir = patch.playwrightOutputDir.trim();
+    if (!/[\r\n\0]/.test(outDir)) {
+      next.playwrightOutputDir = outDir;
+    }
   }
 
   return next;

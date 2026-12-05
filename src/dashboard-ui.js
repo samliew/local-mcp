@@ -443,6 +443,66 @@ export function renderDashboardHtml() {
             <div class="field-desc">Port 8443 avoids root (/) OAuth discovery conflicts with EasyMCP on port 443.</div>
           </div>
         </div>
+        <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+          <div class="meta" style="margin-bottom:8px;font-weight:700;color:var(--text);">Playwright Browser Options (auto-restarts Playwright MCP when changed)</div>
+          <div class="settings-grid">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-pw-ignore-roots">
+                    <span class="toggle-title">Ignore Client Roots (--ignore-roots)</span>
+                    <span class="switch"><input id="set-pw-ignore-roots" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Prevents @playwright/mcp from stalling 60s waiting on unanswered roots/list requests from cloud clients.</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-pw-block-sw">
+                    <span class="toggle-title">Block Service Workers (--block-service-workers)</span>
+                    <span class="switch"><input id="set-pw-block-sw" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks page service workers from caching or intercepting network requests across navigations.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div>
+                  <label for="set-pw-nav-ms">Nav Timeout (ms)</label>
+                  <input id="set-pw-nav-ms" type="number" min="3000" max="180000" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-pw-act-ms">Action (ms)</label>
+                  <input id="set-pw-act-ms" type="number" min="1000" max="60000" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-pw-settle-ms">Settle (ms)</label>
+                  <input id="set-pw-settle-ms" type="number" min="0" max="10000" style="width:100%;" />
+                </div>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+                <div>
+                  <label for="set-pw-viewport">Viewport Size (WxH)</label>
+                  <input id="set-pw-viewport" type="text" placeholder="1280x800" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-pw-console">Console Level</label>
+                  <select id="set-pw-console" style="width:100%;">
+                    <option value="error">error</option>
+                    <option value="warning">warning</option>
+                    <option value="info">info</option>
+                    <option value="debug">debug</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-pw-caps">Capabilities (comma-separated: vision, pdf, devtools)</label>
+              <input id="set-pw-caps" type="text" placeholder="vision,pdf" />
+              <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
+              <input id="set-pw-redact" type="text" placeholder="access_token,code,token,key,secret" />
+            </div>
+          </div>
+        </div>
         <div class="controls">
           <button id="btn-save-settings" class="primary">Save &amp; Apply Settings</button>
         </div>
@@ -827,6 +887,15 @@ export function renderDashboardHtml() {
         $('set-idle-min').value = String(Math.round((s.idleTimeoutMs || 0) / 60000));
         $('set-funnel-port').value = String(s.funnelHttpsPort || 8443);
         $('set-funnel-path').value = s.funnelPath || '/';
+        $('set-pw-ignore-roots').checked = s.playwrightIgnoreRoots !== false;
+        $('set-pw-block-sw').checked = Boolean(s.playwrightBlockServiceWorkers);
+        $('set-pw-nav-ms').value = String(s.playwrightNavigationTimeoutMs || 30000);
+        $('set-pw-act-ms').value = String(s.playwrightActionTimeoutMs || 5000);
+        $('set-pw-settle-ms').value = String(s.playwrightSettleTimeoutMs ?? 250);
+        $('set-pw-viewport').value = s.playwrightViewportSize ?? '1280x800';
+        $('set-pw-console').value = s.playwrightConsoleLevel || 'warning';
+        $('set-pw-caps').value = s.playwrightCaps ?? 'vision,pdf';
+        $('set-pw-redact').value = s.playwrightRedactUrlParams ?? '';
 
         $('set-agent-enabled').checked = s.agentEnabled !== false;
         $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
@@ -1526,6 +1595,15 @@ export function renderDashboardHtml() {
             idleTimeoutMs: idleMin * 60000,
             funnelHttpsPort: Number($('set-funnel-port').value || 8443),
             funnelPath: $('set-funnel-path').value.trim(),
+            playwrightIgnoreRoots: $('set-pw-ignore-roots').checked,
+            playwrightBlockServiceWorkers: $('set-pw-block-sw').checked,
+            playwrightNavigationTimeoutMs: Number($('set-pw-nav-ms').value || 30000),
+            playwrightActionTimeoutMs: Number($('set-pw-act-ms').value || 5000),
+            playwrightSettleTimeoutMs: Number($('set-pw-settle-ms').value || 250),
+            playwrightViewportSize: $('set-pw-viewport').value.trim(),
+            playwrightConsoleLevel: $('set-pw-console').value,
+            playwrightCaps: $('set-pw-caps').value.trim(),
+            playwrightRedactUrlParams: $('set-pw-redact').value.trim(),
           });
           populateSettingsForm();
           showToast('Settings saved to config.json', { type: 'success' });

@@ -103,6 +103,34 @@ describe('config parsing', () => {
       'https://example.com',
     ]);
 
+    const fullArgs = buildPlaywrightArgs({
+      port: 8931,
+      browserMode: 'profile',
+      profileDir: '/tmp/p',
+      headless: false,
+      sharedBrowserContext: true,
+      playwrightExtraArgs: [],
+      playwrightIgnoreRoots: true,
+      playwrightOutputDir: '/tmp/out',
+      playwrightNavigationTimeoutMs: 30000,
+      playwrightActionTimeoutMs: 5000,
+      playwrightSettleTimeoutMs: 250,
+      playwrightCaps: 'vision,pdf',
+      playwrightViewportSize: '1280x800',
+      playwrightConsoleLevel: 'warning',
+      playwrightRedactUrlParams: 'access_token,code',
+      playwrightBlockServiceWorkers: true,
+    });
+    assert.ok(fullArgs.includes('--ignore-roots'));
+    assert.ok(fullArgs.includes('--output-dir'));
+    assert.ok(fullArgs.includes('--timeout-navigation'));
+    assert.ok(fullArgs.includes('--timeout-settle'));
+    assert.ok(fullArgs.includes('--caps'));
+    assert.ok(fullArgs.includes('--viewport-size'));
+    assert.ok(fullArgs.includes('--console-level'));
+    assert.ok(fullArgs.includes('--redact-url-params'));
+    assert.ok(fullArgs.includes('--block-service-workers'));
+
     assert.throws(
       () =>
         buildPlaywrightArgs({

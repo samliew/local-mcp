@@ -190,3 +190,9 @@
 ## 2026-12-06 — Enable `--shared-browser-context` for Managed Profile Mode (`00020`)
 - Enabled `--shared-browser-context` automatically in `buildPlaywrightArgs()` (`src/playwright-manager.js`) when `browserMode === 'profile'` and updated `DEFAULT_USER_SETTINGS.sharedBrowserContext` to `true` (`src/settings-store.js`) so multi-session / re-initialized cloud MCP requests share the same browser tab and never collide with `Browser is already in use for chrome-profile` or reset to `about:blank`.
 - Verified with `npm run ci` (**79/79** passing), `npm run test:integration` (**1/1** passing), and a live two-session test (`S1` `browser_navigate` → `S2` `browser_evaluate` returning `https://samliew.com/` and `Sam Liew / samliew – Personal Website`).
+
+## 2026-12-06 — Configurable `@playwright/mcp` Reliability & Hygiene Defaults (`00021`)
+- Added persistent `@playwright/mcp` browser options to `src/settings-store.js`, `src/config.js`, `src/playwright-manager.js`, `src/doctor.js`, and `src/orchestrator.js`:
+  - Defaults: `--ignore-roots`, `--output-dir ~/.local-browser-mcp/output`, `--timeout-navigation 30000`, `--timeout-action 5000`, `--timeout-settle 250`, `--caps vision,pdf`, `--viewport-size 1280x800`, `--console-level warning`, `--redact-url-params access_token,code,token,key,secret,api_key,apikey,password`, and toggleable `--block-service-workers` (off by default).
+- Exposed all Playwright browser options in the **Security Guardrails** section of `src/dashboard-ui.js`, with automatic `PlaywrightManager.restart()` when changed in `Orchestrator.updateSettings()`.
+- Updated `tests/unit/config.test.js` and `tests/unit/dashboard-ui.test.js`, and verified `npm run ci` (**79/79** passing) + `npm run test:integration` (**1/1** passing).

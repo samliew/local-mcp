@@ -37,6 +37,16 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {number} startupTimeoutMs
  * @property {string | null} playwrightCmd
  * @property {string[]} playwrightExtraArgs
+ * @property {boolean} [playwrightIgnoreRoots]
+ * @property {number} [playwrightNavigationTimeoutMs]
+ * @property {number} [playwrightActionTimeoutMs]
+ * @property {number} [playwrightSettleTimeoutMs]
+ * @property {string} [playwrightCaps]
+ * @property {string} [playwrightViewportSize]
+ * @property {'error' | 'warning' | 'info' | 'debug'} [playwrightConsoleLevel]
+ * @property {string} [playwrightRedactUrlParams]
+ * @property {boolean} [playwrightBlockServiceWorkers]
+ * @property {string} [playwrightOutputDir]
  * @property {boolean} [autoRestart]
  * @property {() => string} [getActiveToken]
  * @property {() => Promise<boolean>} [detectExtensionFn]
@@ -205,12 +215,13 @@ export function resolveNpxCliScript(execPath = process.execPath) {
  * Builds validated CLI arguments for `@playwright/mcp`.
  * Always binds strictly to `127.0.0.1` and blocks unsafe host/allowed-hosts overrides.
  *
- * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs'>} options
+ * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightOutputDir'>} options
  * @returns {string[]}
  */
 export function buildPlaywrightArgs(options) {
   /** @type {string[]} */
   const args = ['--port', String(options.port), '--host', '127.0.0.1'];
+  const extraSet = new Set(options.playwrightExtraArgs.map((t) => t.split('=')[0]));
 
   if (options.browserMode === 'extension') {
     args.push('--extension');
@@ -225,6 +236,36 @@ export function buildPlaywrightArgs(options) {
   }
   if (options.sharedBrowserContext || options.browserMode === 'profile') {
     args.push('--shared-browser-context');
+  }
+  if (options.playwrightIgnoreRoots && !extraSet.has('--ignore-roots')) {
+    args.push('--ignore-roots');
+  }
+  if (options.playwrightOutputDir && !extraSet.has('--output-dir')) {
+    args.push('--output-dir', options.playwrightOutputDir);
+  }
+  if (typeof options.playwrightNavigationTimeoutMs === 'number' && !extraSet.has('--timeout-navigation')) {
+    args.push('--timeout-navigation', String(options.playwrightNavigationTimeoutMs));
+  }
+  if (typeof options.playwrightActionTimeoutMs === 'number' && !extraSet.has('--timeout-action')) {
+    args.push('--timeout-action', String(options.playwrightActionTimeoutMs));
+  }
+  if (typeof options.playwrightSettleTimeoutMs === 'number' && !extraSet.has('--timeout-settle')) {
+    args.push('--timeout-settle', String(options.playwrightSettleTimeoutMs));
+  }
+  if (options.playwrightCaps && !extraSet.has('--caps')) {
+    args.push('--caps', options.playwrightCaps);
+  }
+  if (options.playwrightViewportSize && options.browserMode !== 'extension' && !extraSet.has('--viewport-size')) {
+    args.push('--viewport-size', options.playwrightViewportSize);
+  }
+  if (options.playwrightConsoleLevel && !extraSet.has('--console-level')) {
+    args.push('--console-level', options.playwrightConsoleLevel);
+  }
+  if (options.playwrightRedactUrlParams && !extraSet.has('--redact-url-params')) {
+    args.push('--redact-url-params', options.playwrightRedactUrlParams);
+  }
+  if (options.playwrightBlockServiceWorkers && !extraSet.has('--block-service-workers')) {
+    args.push('--block-service-workers');
   }
 
   for (let i = 0; i < options.playwrightExtraArgs.length; i++) {
@@ -510,6 +551,9 @@ export class PlaywrightManager extends EventEmitter {
 
     if (effectiveBrowserMode === 'profile') {
       await mkdir(this.options.profileDir, { recursive: true, mode: 0o700 });
+    }
+    if (this.options.playwrightOutputDir) {
+      await mkdir(this.options.playwrightOutputDir, { recursive: true, mode: 0o700 });
     }
 
     this._stopping = false;

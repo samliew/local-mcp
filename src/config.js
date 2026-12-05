@@ -72,6 +72,16 @@ import {
  * @property {string} agentVertexLocation
  * @property {string} agentVertexModel
  * @property {string} agentAnthropicModel
+ * @property {boolean} playwrightIgnoreRoots
+ * @property {number} playwrightNavigationTimeoutMs
+ * @property {number} playwrightActionTimeoutMs
+ * @property {number} playwrightSettleTimeoutMs
+ * @property {string} playwrightCaps
+ * @property {string} playwrightViewportSize
+ * @property {'error' | 'warning' | 'info' | 'debug'} playwrightConsoleLevel
+ * @property {string} playwrightRedactUrlParams
+ * @property {boolean} playwrightBlockServiceWorkers
+ * @property {string} playwrightOutputDir
  * @property {boolean} daemon
  * @property {boolean} daemonChild
  * @property {number} rateLimitMaxFailures
@@ -362,6 +372,16 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentVertexLocation = env.LBM_VERTEX_LOCATION ?? persisted.agentVertexLocation;
   const agentVertexModel = persisted.agentVertexModel;
   const agentAnthropicModel = persisted.agentAnthropicModel;
+  const playwrightIgnoreRoots = persisted.playwrightIgnoreRoots;
+  const playwrightNavigationTimeoutMs = persisted.playwrightNavigationTimeoutMs;
+  const playwrightActionTimeoutMs = persisted.playwrightActionTimeoutMs;
+  const playwrightSettleTimeoutMs = persisted.playwrightSettleTimeoutMs;
+  const playwrightCaps = persisted.playwrightCaps;
+  const playwrightViewportSize = persisted.playwrightViewportSize;
+  const playwrightConsoleLevel = persisted.playwrightConsoleLevel;
+  const playwrightRedactUrlParams = persisted.playwrightRedactUrlParams;
+  const playwrightBlockServiceWorkers = persisted.playwrightBlockServiceWorkers;
+  const playwrightOutputDir = persisted.playwrightOutputDir || path.join(resolvedDataDir, 'output');
 
   let daemon = false;
   let daemonChild = false;
@@ -684,6 +704,16 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     agentVertexLocation,
     agentVertexModel,
     agentAnthropicModel,
+    playwrightIgnoreRoots,
+    playwrightNavigationTimeoutMs,
+    playwrightActionTimeoutMs,
+    playwrightSettleTimeoutMs,
+    playwrightCaps,
+    playwrightViewportSize,
+    playwrightConsoleLevel,
+    playwrightRedactUrlParams,
+    playwrightBlockServiceWorkers,
+    playwrightOutputDir,
     daemon,
     daemonChild,
     rateLimitMaxFailures,

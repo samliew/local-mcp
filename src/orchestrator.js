@@ -92,6 +92,16 @@ export class LocalBrowserMcpOrchestrator {
       agentVertexLocation: this.config.agentVertexLocation,
       agentVertexModel: this.config.agentVertexModel,
       agentAnthropicModel: this.config.agentAnthropicModel,
+      playwrightIgnoreRoots: this.config.playwrightIgnoreRoots,
+      playwrightNavigationTimeoutMs: this.config.playwrightNavigationTimeoutMs,
+      playwrightActionTimeoutMs: this.config.playwrightActionTimeoutMs,
+      playwrightSettleTimeoutMs: this.config.playwrightSettleTimeoutMs,
+      playwrightCaps: this.config.playwrightCaps,
+      playwrightViewportSize: this.config.playwrightViewportSize,
+      playwrightConsoleLevel: this.config.playwrightConsoleLevel,
+      playwrightRedactUrlParams: this.config.playwrightRedactUrlParams,
+      playwrightBlockServiceWorkers: this.config.playwrightBlockServiceWorkers,
+      playwrightOutputDir: this.config.playwrightOutputDir,
     });
 
     this.llmSecretsStore = new LlmSecretsStore(this.config.llmSecretsFile);
@@ -165,6 +175,16 @@ export class LocalBrowserMcpOrchestrator {
         startupTimeoutMs: this.config.playwrightStartupTimeoutMs,
         playwrightCmd: this.config.playwrightCmd,
         playwrightExtraArgs: this.config.playwrightExtraArgs,
+        playwrightIgnoreRoots: this.config.playwrightIgnoreRoots,
+        playwrightNavigationTimeoutMs: this.config.playwrightNavigationTimeoutMs,
+        playwrightActionTimeoutMs: this.config.playwrightActionTimeoutMs,
+        playwrightSettleTimeoutMs: this.config.playwrightSettleTimeoutMs,
+        playwrightCaps: this.config.playwrightCaps,
+        playwrightViewportSize: this.config.playwrightViewportSize,
+        playwrightConsoleLevel: this.config.playwrightConsoleLevel,
+        playwrightRedactUrlParams: this.config.playwrightRedactUrlParams,
+        playwrightBlockServiceWorkers: this.config.playwrightBlockServiceWorkers,
+        playwrightOutputDir: this.config.playwrightOutputDir,
         autoRestart: this.config.autoRestartPlaywright,
         getActiveToken: () => this.tokenStore.getCurrent(),
       });
@@ -288,6 +308,33 @@ export class LocalBrowserMcpOrchestrator {
             await this._writeStateFile();
           }
           this.playwright.setAutoRestart(updated.autoRestartPlaywright);
+          const pwOptsChanged =
+            this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
+            this.playwright.options.playwrightNavigationTimeoutMs !== updated.playwrightNavigationTimeoutMs ||
+            this.playwright.options.playwrightActionTimeoutMs !== updated.playwrightActionTimeoutMs ||
+            this.playwright.options.playwrightSettleTimeoutMs !== updated.playwrightSettleTimeoutMs ||
+            this.playwright.options.playwrightCaps !== updated.playwrightCaps ||
+            this.playwright.options.playwrightViewportSize !== updated.playwrightViewportSize ||
+            this.playwright.options.playwrightConsoleLevel !== updated.playwrightConsoleLevel ||
+            this.playwright.options.playwrightRedactUrlParams !== updated.playwrightRedactUrlParams ||
+            this.playwright.options.playwrightBlockServiceWorkers !== updated.playwrightBlockServiceWorkers ||
+            (updated.playwrightOutputDir || this.config.playwrightOutputDir) !==
+              this.playwright.options.playwrightOutputDir;
+          if (pwOptsChanged) {
+            this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;
+            this.playwright.options.playwrightNavigationTimeoutMs = updated.playwrightNavigationTimeoutMs;
+            this.playwright.options.playwrightActionTimeoutMs = updated.playwrightActionTimeoutMs;
+            this.playwright.options.playwrightSettleTimeoutMs = updated.playwrightSettleTimeoutMs;
+            this.playwright.options.playwrightCaps = updated.playwrightCaps;
+            this.playwright.options.playwrightViewportSize = updated.playwrightViewportSize;
+            this.playwright.options.playwrightConsoleLevel = updated.playwrightConsoleLevel;
+            this.playwright.options.playwrightRedactUrlParams = updated.playwrightRedactUrlParams;
+            this.playwright.options.playwrightBlockServiceWorkers = updated.playwrightBlockServiceWorkers;
+            this.playwright.options.playwrightOutputDir =
+              updated.playwrightOutputDir || this.config.playwrightOutputDir;
+            this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
+            await this.playwright.restart();
+          }
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
           this.llmRouter.invalidateCache();
