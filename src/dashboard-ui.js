@@ -266,8 +266,11 @@ export function renderDashboardHtml() {
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;');
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
       }
+
+      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'rate_limited', 'paused', 'error']);
 
       function renderState() {
         if (!state) return;
@@ -340,9 +343,10 @@ export function renderDashboardHtml() {
             ? '<strong>' + escapeHtml(e.toolName) + '</strong> <span style="color:var(--muted)">(' + escapeHtml(e.rpcMethod) + ')</span>'
             : escapeHtml(e.rpcMethod || (e.httpMethod + ' ' + e.path));
           const detail = e.argsSummary || e.note || '—';
+          const outcomeClass = ALLOWED_OUTCOMES.has(e.outcome) ? e.outcome : 'error';
           return '<tr>'
             + '<td class="mono">' + escapeHtml(String(e.timestamp || '').slice(11, 19)) + '</td>'
-            + '<td><span class="pill ' + escapeHtml(e.outcome) + '">' + escapeHtml(e.outcome) + '</span></td>'
+            + '<td><span class="pill ' + outcomeClass + '">' + escapeHtml(e.outcome) + '</span></td>'
             + '<td class="mono">' + escapeHtml(e.statusCode) + '</td>'
             + '<td class="mono">' + escapeHtml(e.clientIp) + '</td>'
             + '<td class="mono">' + escapeHtml(e.transport) + '</td>'
@@ -479,8 +483,12 @@ export function renderDashboardHtml() {
       // Refresh idle countdown every second locally
       setInterval(() => {
         if (state?.idle?.armed && typeof state.idle.remainingMs === 'number') {
+          const prev = state.idle.remainingMs;
           state.idle.remainingMs = Math.max(0, state.idle.remainingMs - 1000);
           $('idle-status').textContent = 'Auto-Off in ' + fmtDuration(state.idle.remainingMs);
+          if (prev > 0 && state.idle.remainingMs === 0) {
+            setTimeout(() => { loadInitial().catch(() => {}); }, 1500);
+          }
         }
       }, 1000);
 

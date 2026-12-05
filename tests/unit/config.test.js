@@ -1,9 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { formatHelpText, normalizeFunnelPath, parseConfig, parseDurationMs, parsePort } from '../../src/config.js';
-import { buildPlaywrightArgs } from '../../src/playwright-manager.js';
+import { buildPlaywrightArgs, PlaywrightManager, quoteWindowsCmdArg } from '../../src/playwright-manager.js';
 
 describe('config parsing', () => {
   it('uses safe defaults matching Easy MCP coexistence and extension mode', () => {
@@ -121,5 +122,40 @@ describe('config parsing', () => {
     );
 
     assert.match(formatHelpText(), /local-browser-mcp/);
+
+    // Validate LBM_BROWSER_MODE and minimum rate-limit windows
+    assert.equal(parseConfig([], { LBM_BROWSER_MODE: 'isolated' }).browserMode, 'isolated');
+    assert.throws(() => parseConfig([], { LBM_BROWSER_MODE: 'invalid' }), /LBM_BROWSER_MODE/);
+    assert.throws(() => parseConfig(['--rate-limit-window', '0'], {}), /at least 1000ms/);
+    assert.throws(() => parseConfig(['--rate-limit-lockout', '500ms'], {}), /at least 1000ms/);
+
+    // Windows cmd quoting hardens against % expansion and newlines
+    assert.equal(quoteWindowsCmdArg('C:\\Users\\Sam Liew\\dir'), '"C:\\Users\\Sam Liew\\dir"');
+    assert.equal(quoteWindowsCmdArg('%USERPROFILE%\\a'), '"%%USERPROFILE%%\\a"');
+    assert.throws(() => quoteWindowsCmdArg('foo\nbar'), /newline/);
+  });
+
+  it('PlaywrightManager fails fast when target loopback port is already occupied', async () => {
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const addr = blocker.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    try {
+      const mgr = new PlaywrightManager({
+        port: addr.port,
+        browserMode: 'isolated',
+        profileDir: '/tmp/unused',
+        headless: true,
+        sharedBrowserContext: false,
+        startupTimeoutMs: 2000,
+        playwrightCmd: 'nonexistent.js',
+        playwrightExtraArgs: [],
+      });
+      await assert.rejects(() => mgr.start(), /already in use/);
+      assert.equal(mgr.getSnapshot().status, 'crashed');
+    } finally {
+      await new Promise((resolve) => blocker.close(() => resolve(undefined)));
+    }
   });
 });

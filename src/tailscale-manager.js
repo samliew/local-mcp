@@ -75,6 +75,20 @@ export function buildFunnelDisableArgs(httpsPort, funnelPath) {
 }
 
 /**
+ * Normalizes a local proxy target URL so `http://127.0.0.1:8932`, `http://127.0.0.1:8932/`,
+ * and `http://localhost:8932` match cleanly.
+ *
+ * @param {string} target
+ * @returns {string}
+ */
+function normalizeLoopbackTarget(target) {
+  return target
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/^http:\/\/localhost:/i, 'http://127.0.0.1:');
+}
+
+/**
  * Parses `tailscale funnel status --json` output and checks whether our mount is active
  * or conflicts with another local service (such as Easy MCP on `/`).
  *
@@ -134,7 +148,7 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
     if (!sameHostPort || mount.mountPath !== expectedMountKey) {
       continue;
     }
-    if (mount.proxyTarget === expectedTarget) {
+    if (normalizeLoopbackTarget(mount.proxyTarget) === normalizeLoopbackTarget(expectedTarget)) {
       active = mount.allowFunnel;
     } else {
       conflict = `Tailscale port ${httpsPort} path "${expectedMountKey}" is already mapped to ${mount.proxyTarget}. Refusing to overwrite.`;
@@ -253,17 +267,32 @@ export class TailscaleManager {
     }
 
     const args = buildFunnelEnableArgs(this.httpsPort, this.funnelPath, this.expectedTarget);
-    await this._execFile(this.tailscaleBin, args);
-    return this.getStatus();
+    const { stdout, stderr } = await this._execFile(this.tailscaleBin, args);
+    const after = await this.getStatus();
+    if (!after.active) {
+      const detail = [stderr, stdout].map((s) => s.trim()).filter(Boolean).join(' | ');
+      throw new Error(
+        `Tailscale Funnel did not activate on :${this.httpsPort}${this.funnelPath || '/'}.${detail ? ` (${detail})` : ''}`
+      );
+    }
+    return after;
   }
 
   /**
    * Disables ONLY our configured `(httpsPort, funnelPath)` Funnel mount.
-   * Never executes `tailscale funnel reset`.
+   * Refuses to remove a mount owned by a different target (e.g. Easy MCP), and never executes `reset`.
    *
    * @returns {Promise<TailscaleFunnelSnapshot>}
    */
   async disable() {
+    const before = await this.getStatus();
+    if (before.conflict) {
+      throw new Error(`Refusing to disable foreign mount: ${before.conflict}`);
+    }
+    if (before.available && !before.active) {
+      return before;
+    }
+
     const args = buildFunnelDisableArgs(this.httpsPort, this.funnelPath);
     try {
       await this._execFile(this.tailscaleBin, args);

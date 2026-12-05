@@ -53,8 +53,12 @@ export function redactToken(text, activeToken) {
   let out = String(text ?? '');
   if (activeToken && activeToken.length > 0) {
     out = out.split(activeToken).join('[REDACTED]');
+    const encoded = encodeURIComponent(activeToken);
+    if (encoded !== activeToken) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
   }
-  out = out.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9_-]{12,})/g, '$1[REDACTED]');
+  out = out.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9_%-]{12,})/g, '$1[REDACTED]');
   return out;
 }
 

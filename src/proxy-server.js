@@ -136,7 +136,8 @@ export function createSseEndpointRewriter(publicPrefix, token) {
     }
     if (inEndpointEvent && trimmed.startsWith('data:')) {
       const payload = trimmed.slice(5).trim();
-      const match = /^(\/(?:messages|sse|mcp))(\?.*)?$/.exec(payload);
+      // Supports relative paths (/messages?sessionId=...) and absolute loopback URLs (http://127.0.0.1:8931/messages?...)
+      const match = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?(\/(?:messages|sse|mcp))(\?.*)?$/.exec(payload);
       if (match) {
         const endpointPath = match[1];
         const query = match[2] ?? '';
@@ -238,6 +239,7 @@ function buildUpstreamHeaders(incoming, upstreamPort, contentLength) {
       HOP_BY_HOP_HEADERS.has(lower) ||
       lower === 'host' ||
       lower === 'content-length' ||
+      lower === 'cookie' ||
       lower === 'x-forwarded-host' ||
       lower === 'x-forwarded-proto' ||
       lower === 'x-forwarded-for'
@@ -298,6 +300,8 @@ export class AuthProxyServer {
     this._totalForwarded = 0;
     /** @type {Set<import('node:net').Socket>} */
     this._sockets = new Set();
+    /** @type {Set<{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null }>} */
+    this._inFlight = new Set();
   }
 
   /**
@@ -312,6 +316,9 @@ export class AuthProxyServer {
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
     });
+    // Allow long-lived MCP Streamable HTTP / legacy SSE connections while protecting against Slowloris headers.
+    server.requestTimeout = 0;
+    server.headersTimeout = 30_000;
     server.on('connection', (socket) => {
       this._sockets.add(socket);
       socket.on('close', () => {
@@ -341,6 +348,8 @@ export class AuthProxyServer {
     this._server = null;
     if (!server) return;
 
+    this._abortInFlight('Proxy stopping');
+
     for (const socket of this._sockets) {
       socket.destroy();
     }
@@ -349,6 +358,32 @@ export class AuthProxyServer {
     await new Promise((resolve) => {
       server.close(() => resolve(undefined));
     });
+  }
+
+  /**
+   * Aborts all in-flight upstream proxy requests immediately (used on Pause Kill-Switch and stop).
+   *
+   * @param {string} reason
+   */
+  _abortInFlight(reason) {
+    for (const entry of this._inFlight) {
+      entry.abortedByControl = reason;
+      try {
+        if (!entry.res.headersSent && this._paused) {
+          sendJson(entry.res, 503, { error: 'Local Browser MCP proxy is paused by operator.' });
+        } else if (!entry.res.writableEnded) {
+          entry.res.end();
+        }
+      } catch {
+        // Ignore already closed responses.
+      }
+      try {
+        entry.upstreamReq.destroy();
+      } catch {
+        // Ignore already destroyed requests.
+      }
+    }
+    this._inFlight.clear();
   }
 
   /**
@@ -382,6 +417,9 @@ export class AuthProxyServer {
     const next = Boolean(paused);
     if (this._paused !== next) {
       this._paused = next;
+      if (next) {
+        this._abortInFlight('Paused by operator Kill-Switch');
+      }
       this._onPauseChange(next);
     }
   }
@@ -563,7 +601,13 @@ export class AuthProxyServer {
     );
 
     let finished = false;
+    /** @type {{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null } | null} */
+    let inFlightEntry = null;
     const markDone = () => {
+      if (inFlightEntry) {
+        this._inFlight.delete(inFlightEntry);
+        inFlightEntry = null;
+      }
       if (!finished) {
         finished = true;
         this._activeConnections = Math.max(0, this._activeConnections - 1);
@@ -600,21 +644,6 @@ export class AuthProxyServer {
         res.writeHead(statusCode, outHeaders);
         res.flushHeaders();
 
-        if (isSse && parsed.endpoint === 'sse') {
-          const rewriter = createSseEndpointRewriter(publicPrefix, activeToken);
-          upstreamRes.on('data', () => {
-            this._onActivity();
-          });
-          upstreamRes.pipe(rewriter).pipe(res);
-        } else {
-          if (isSse) {
-            upstreamRes.on('data', () => {
-              this._onActivity();
-            });
-          }
-          upstreamRes.pipe(res);
-        }
-
         let logged = false;
         const recordAudit = (/** @type {string | null} */ note) => {
           if (logged) return;
@@ -637,6 +666,33 @@ export class AuthProxyServer {
           );
         };
 
+        const handleStreamError = (/** @type {Error} */ streamErr) => {
+          markDone();
+          const msg = redactToken(streamErr.message, activeToken);
+          recordAudit(`Upstream stream error: ${msg}`);
+          if (!res.writableEnded) {
+            res.end();
+          }
+        };
+
+        upstreamRes.on('error', handleStreamError);
+
+        if (isSse && parsed.endpoint === 'sse') {
+          const rewriter = createSseEndpointRewriter(publicPrefix, activeToken);
+          rewriter.on('error', handleStreamError);
+          upstreamRes.on('data', () => {
+            this._onActivity();
+          });
+          upstreamRes.pipe(rewriter).pipe(res);
+        } else {
+          if (isSse) {
+            upstreamRes.on('data', () => {
+              this._onActivity();
+            });
+          }
+          upstreamRes.pipe(res);
+        }
+
         if (isSse) {
           recordAudit('SSE stream connected');
         }
@@ -653,12 +709,27 @@ export class AuthProxyServer {
       }
     );
 
+    inFlightEntry = { upstreamReq, res, abortedByControl: null };
+    this._inFlight.add(inFlightEntry);
+    const currentEntry = inFlightEntry;
+
+    // Abort upstream request if client disconnects before upstream headers arrive.
+    res.once('close', () => {
+      if (!res.writableEnded) {
+        upstreamReq.destroy();
+        markDone();
+      }
+    });
+
     upstreamReq.on('error', (err) => {
       markDone();
+      if (currentEntry.abortedByControl) {
+        return;
+      }
       const message = redactToken(err.message, activeToken);
       if (!res.headersSent) {
         sendJson(res, 502, { error: 'Upstream Playwright MCP unavailable', detail: message });
-      } else {
+      } else if (!res.writableEnded) {
         res.end();
       }
       this._auditLog.record(
@@ -679,13 +750,10 @@ export class AuthProxyServer {
       );
     });
 
-    req.on('aborted', () => {
-      upstreamReq.destroy();
-      markDone();
-    });
-
     if (bodyBuf !== null) {
       upstreamReq.end(bodyBuf);
+    } else if (req.readableEnded) {
+      upstreamReq.end();
     } else {
       req.pipe(upstreamReq);
     }

@@ -102,12 +102,33 @@ describe('DashboardServer', () => {
     assert.equal(isAllowedDashboardHost(`127.0.0.1:${port}`, port), true);
     assert.equal(isAllowedDashboardHost(`localhost:${port}`, port), true);
     assert.equal(isAllowedDashboardHost('evil.example:8933', port), false);
-    assert.equal(isAllowedMutationOrigin({ origin: 'https://evil.example' }, port), false);
-    assert.equal(isAllowedMutationOrigin({ 'sec-fetch-site': 'cross-site' }, port), false);
+    assert.equal(isAllowedMutationOrigin({ origin: 'https://evil.example', 'content-type': 'application/json' }, port), false);
+    assert.equal(isAllowedMutationOrigin({ 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' }, port), false);
+    assert.equal(isAllowedMutationOrigin({ 'content-type': 'text/plain' }, port, true), false);
 
     // DNS rebinding attempt blocked
     const rebind = await rawReq(port, 'GET', '/api/status', { host: 'attacker.com' });
     assert.equal(rebind.statusCode, 403);
+
+    // Cross-site GET /api/status blocked
+    const crossGet = await rawReq(port, 'GET', '/api/status', {
+      host: `127.0.0.1:${port}`,
+      'sec-fetch-site': 'cross-site',
+    });
+    assert.equal(crossGet.statusCode, 403);
+
+    // Simple form POST (non-JSON Content-Type) blocked against CSRF
+    const formCsrf = await rawReq(
+      port,
+      'POST',
+      '/api/pause',
+      {
+        host: `127.0.0.1:${port}`,
+        'content-type': 'text/plain',
+      },
+      '{"paused":true}'
+    );
+    assert.equal(formCsrf.statusCode, 403);
 
     // Cross-origin POST blocked
     const csrf = await rawReq(
@@ -158,7 +179,13 @@ describe('DashboardServer', () => {
     assert.equal(funnelRes.statusCode, 200);
     assert.equal(JSON.parse(funnelRes.body).status.tailscale.active, true);
 
-    const rotRes = await rawReq(port, 'POST', '/api/token/rotate', { host: `127.0.0.1:${port}` }, '{}');
+    const rotRes = await rawReq(
+      port,
+      'POST',
+      '/api/token/rotate',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      '{}'
+    );
     assert.equal(rotRes.statusCode, 200);
     assert.equal(JSON.parse(rotRes.body).status.tokenVersion, 2);
   });

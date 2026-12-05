@@ -16,6 +16,7 @@ import { TokenStore } from './token-store.js';
  * @property {(line: string) => void} [log]
  * @property {TailscaleManager} [tailscaleManager]
  * @property {PlaywrightManager} [playwrightManager]
+ * @property {() => void} [onShutdown]
  */
 
 /**
@@ -29,6 +30,7 @@ export class LocalBrowserMcpOrchestrator {
   constructor(options) {
     this.config = options.config;
     this._log = options.log ?? ((line) => console.log(line));
+    this._onShutdown = options.onShutdown ?? (() => process.exit(0));
     this.tokenStore = new TokenStore(this.config.tokenFile);
     this.rateLimiter = new RateLimiter({
       maxFailures: this.config.rateLimitMaxFailures,
@@ -86,7 +88,7 @@ export class LocalBrowserMcpOrchestrator {
         this.idleMonitor.touch();
       },
       onPauseChange: () => {
-        void this.getStatusSnapshot(false).then((snap) => this.dashboard.broadcastState(snap));
+        this._scheduleStateBroadcast();
       },
     });
 
@@ -136,8 +138,11 @@ export class LocalBrowserMcpOrchestrator {
           return this.getStatusSnapshot(false);
         },
         requestShutdown: async () => {
-          await this.stop();
-          process.exit(0);
+          try {
+            await this.stop();
+          } finally {
+            this._onShutdown();
+          }
         },
       },
     });
@@ -145,9 +150,13 @@ export class LocalBrowserMcpOrchestrator {
     this._funnelOwned = false;
     this._startedAt = '';
     this._stopping = false;
+    /** @type {Promise<void> | null} */
+    this._stopPromise = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._stateBroadcastTimer = null;
 
     this.playwright.on('state', () => {
-      void this.getStatusSnapshot(false).then((snap) => this.dashboard.broadcastState(snap));
+      this._scheduleStateBroadcast();
     });
 
     this.auditLog.on('entry', (/** @type {import('./audit-log.js').AuditEntry} */ entry) => {
@@ -157,7 +166,29 @@ export class LocalBrowserMcpOrchestrator {
       this._log(
         `[audit] ${entry.outcome.toUpperCase()} ${entry.statusCode} ${entry.clientIp} ${entry.transport} ${label} (${entry.durationMs}ms)`
       );
+      this._scheduleStateBroadcast();
     });
+  }
+
+  /**
+   * Coalesces frequent live telemetry updates into throttled dashboard SSE `state` broadcasts.
+   */
+  _scheduleStateBroadcast() {
+    if (this._stopping || this._stateBroadcastTimer) return;
+    this._stateBroadcastTimer = setTimeout(() => {
+      this._stateBroadcastTimer = null;
+      if (this._stopping) return;
+      void this.getStatusSnapshot(false)
+        .then((snap) => {
+          if (!this._stopping) {
+            this.dashboard.broadcastState(snap);
+          }
+        })
+        .catch(() => {});
+    }, 250);
+    if (typeof this._stateBroadcastTimer.unref === 'function') {
+      this._stateBroadcastTimer.unref();
+    }
   }
 
   /**
@@ -207,6 +238,7 @@ export class LocalBrowserMcpOrchestrator {
    */
   async start() {
     this._stopping = false;
+    this._stopPromise = null;
     this._startedAt = new Date().toISOString();
 
     const { created } = await this.tokenStore.ensure();
@@ -216,22 +248,34 @@ export class LocalBrowserMcpOrchestrator {
         : `[auth] Loaded persistent secret token from ${this.config.tokenFile}`
     );
 
+    const assertNotStopping = () => {
+      if (this._stopping) {
+        throw new Error('Startup aborted due to shutdown request.');
+      }
+    };
+
     try {
       await this.playwright.start();
+      assertNotStopping();
+
       const proxyPort = await this.proxy.start();
       this._log(`[proxy] Authenticating reverse proxy listening on http://127.0.0.1:${proxyPort}`);
+      assertNotStopping();
 
       const dashPort = await this.dashboard.start();
       this._log(`[dashboard] Local-only audit dashboard listening on http://127.0.0.1:${dashPort}`);
+      assertNotStopping();
 
       if (this.config.funnelEnabled) {
         const tsSnap = await this.tailscale.enable();
         this._funnelOwned = true;
+        assertNotStopping();
         this.idleMonitor.arm();
         const mountDesc = `${tsSnap.dnsName ?? '<tailnet-host>'}:${this.config.funnelHttpsPort}${this.config.funnelPath || '/'}`;
         this._log(`[tailscale] Funnel active at https://${mountDesc} -> http://127.0.0.1:${proxyPort}`);
       } else {
         await this.tailscale.getStatus();
+        assertNotStopping();
         this._log('[tailscale] Funnel skipped (--no-funnel). Running in local-only mode.');
       }
 
@@ -263,15 +307,31 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
-   * Idempotent graceful shutdown: turns off our Funnel mount (if enabled), stops servers,
-   * kills Playwright MCP process tree, and cleans up `state.json`.
+   * Idempotent graceful shutdown: deduplicates concurrent callers via `_stopPromise` so
+   * signal handlers always wait until Funnel teardown and Playwright cleanup complete.
    *
    * @returns {Promise<void>}
    */
-  async stop() {
-    if (this._stopping) return;
+  stop() {
+    if (this._stopPromise) {
+      return this._stopPromise;
+    }
     this._stopping = true;
+    this._stopPromise = this._performStop();
+    return this._stopPromise;
+  }
+
+  /**
+   * Internal teardown routine.
+   *
+   * @returns {Promise<void>}
+   */
+  async _performStop() {
     this.idleMonitor.disarm();
+    if (this._stateBroadcastTimer) {
+      clearTimeout(this._stateBroadcastTimer);
+      this._stateBroadcastTimer = null;
+    }
 
     if (this._funnelOwned) {
       this._funnelOwned = false;

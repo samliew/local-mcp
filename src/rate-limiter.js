@@ -45,6 +45,8 @@ export function isLoopbackAddress(addr) {
 /**
  * Extracts the best-effort client IP from an incoming HTTP request.
  * Only trusts `X-Forwarded-For` when the direct socket peer is loopback (Tailscale Funnel daemon).
+ * Uses the rightmost non-empty IP (the entry appended directly by Tailscale Funnel's single-hop proxy)
+ * so remote attackers cannot spoof the leftmost XFF entry to bypass rate limiting.
  *
  * @param {{ headers: import('node:http').IncomingHttpHeaders, socket?: { remoteAddress?: string } }} req
  * @returns {string}
@@ -53,11 +55,15 @@ export function extractClientIp(req) {
   const peer = req.socket?.remoteAddress || 'unknown';
   if (isLoopbackAddress(peer)) {
     const xff = req.headers['x-forwarded-for'];
-    const raw = Array.isArray(xff) ? xff[0] : xff;
+    const raw = Array.isArray(xff) ? xff[xff.length - 1] : xff;
     if (typeof raw === 'string' && raw.trim().length > 0) {
-      const first = raw.split(',')[0]?.trim();
-      if (first && first.length <= 64) {
-        return first;
+      const parts = raw
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0 && p.length <= 64);
+      const rightmost = parts[parts.length - 1];
+      if (rightmost) {
+        return rightmost.startsWith('::ffff:') ? rightmost.slice(7) : rightmost;
       }
     }
   }
@@ -97,12 +103,21 @@ export class RateLimiter {
       }
     }
     if (this._buckets.size > this.maxTrackedIps) {
-      const excess = this._buckets.size - this.maxTrackedIps;
-      let removed = 0;
-      for (const key of this._buckets.keys()) {
-        this._buckets.delete(key);
-        removed++;
-        if (removed >= excess) break;
+      let excess = this._buckets.size - this.maxTrackedIps;
+      // Evict unlocked buckets first so active lockouts cannot be flushed by IP-spray attacks.
+      for (const [key, bucket] of this._buckets) {
+        if (excess <= 0) break;
+        if (bucket.lockedUntil <= now) {
+          this._buckets.delete(key);
+          excess--;
+        }
+      }
+      if (excess > 0) {
+        for (const key of this._buckets.keys()) {
+          if (excess <= 0) break;
+          this._buckets.delete(key);
+          excess--;
+        }
       }
     }
   }

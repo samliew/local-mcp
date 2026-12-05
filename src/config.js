@@ -39,6 +39,7 @@ import path from 'node:path';
 
 const VALID_COMMANDS = new Set(['start', 'status', 'token', 'rotate-token', 'stop', 'help']);
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
+const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 
 /**
  * Parses a human-readable duration string (e.g. "30m", "90s", "2h", "0") into milliseconds.
@@ -144,6 +145,13 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let funnelPath = normalizeFunnelPath(env.LBM_FUNNEL_PATH ?? '/browser');
   /** @type {BrowserMode} */
   let browserMode = 'extension';
+  if (env.LBM_BROWSER_MODE) {
+    const rawMode = env.LBM_BROWSER_MODE.trim().toLowerCase();
+    if (!VALID_BROWSER_MODES.has(rawMode)) {
+      throw new Error(`Invalid LBM_BROWSER_MODE "${env.LBM_BROWSER_MODE}". Must be extension, isolated, or profile.`);
+    }
+    browserMode = /** @type {BrowserMode} */ (rawMode);
+  }
   let profileDir = env.LBM_PROFILE_DIR || path.join(dataDir, 'chrome-profile');
   let headless = env.LBM_HEADLESS === '1' || env.LBM_HEADLESS === 'true';
   let sharedBrowserContext = env.LBM_SHARED_BROWSER_CONTEXT === '1' || env.LBM_SHARED_BROWSER_CONTEXT === 'true';
@@ -287,6 +295,15 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
 
   if (!Number.isInteger(rateLimitMaxFailures) || rateLimitMaxFailures < 1) {
     throw new Error('rateLimitMaxFailures must be a positive integer.');
+  }
+  if (rateLimitWindowMs < 1000) {
+    throw new Error('rateLimitWindowMs must be at least 1000ms (1s).');
+  }
+  if (rateLimitLockoutMs < 1000) {
+    throw new Error('rateLimitLockoutMs must be at least 1000ms (1s).');
+  }
+  if (playwrightStartupTimeoutMs < 1000) {
+    throw new Error('playwrightStartupTimeoutMs must be at least 1000ms (1s).');
   }
 
   const resolvedDataDir = path.resolve(dataDir);

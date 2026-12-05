@@ -98,7 +98,7 @@ describe('TailscaleManager', () => {
       return { stdout: '', stderr: '' };
     };
 
-    // Conflict guard when trying to mount / over Easy MCP
+    // Conflict guard when trying to mount / over Easy MCP (both enable AND disable must refuse!)
     const conflictingMgr = new TailscaleManager({
       httpsPort: 443,
       funnelPath: '',
@@ -106,6 +106,34 @@ describe('TailscaleManager', () => {
       execFileFn: fakeExec,
     });
     await assert.rejects(() => conflictingMgr.enable(), /Refusing to overwrite/);
+    await assert.rejects(() => conflictingMgr.disable(), /Refusing to disable foreign mount/);
+
+    // Verify enable() fails if Funnel does not become active after CLI call
+    const silentFailMgr = new TailscaleManager({
+      httpsPort: 443,
+      funnelPath: '/browser',
+      proxyPort: 8932,
+      execFileFn: async (_file, args) => {
+        if (args[0] === 'funnel' && args[1] === 'status') {
+          return { stdout: EASY_MCP_FUNNEL_JSON, stderr: '' };
+        }
+        return { stdout: 'Funnel not enabled on tailnet', stderr: '' };
+      },
+    });
+    await assert.rejects(() => silentFailMgr.enable(), /did not activate/);
+
+    // Normalize localhost target with trailing slash
+    const localhostJson = JSON.stringify({
+      Web: {
+        'sam-pc.pigeon-adelie.ts.net:443': {
+          Handlers: { '/browser': { Proxy: 'http://localhost:8932/' } },
+        },
+      },
+      AllowFunnel: { 'sam-pc.pigeon-adelie.ts.net:443': true },
+    });
+    const normSnap = parseTailscaleFunnelJson(localhostJson, null, 443, '/browser', 'http://127.0.0.1:8932');
+    assert.equal(normSnap.active, true);
+    assert.equal(normSnap.conflict, null);
 
     // Safe /browser mount enable + URL generation + surgical disable
     const mgr = new TailscaleManager({

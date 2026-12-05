@@ -22,13 +22,13 @@ async function readStateFile(stateFile) {
 }
 
 /**
- * Calls the running local loopback dashboard API.
+ * Calls the running local loopback dashboard API, distinguishing unreachable vs HTTP errors.
  *
  * @param {number} port
  * @param {string} apiPath
  * @param {'GET' | 'POST'} method
  * @param {Record<string, unknown>} [body]
- * @returns {Promise<Record<string, unknown> | null>}
+ * @returns {Promise<{ reachable: boolean, ok: boolean, status: number, data: Record<string, unknown> | null }>}
  */
 async function callDashboardApi(port, apiPath, method, body) {
   try {
@@ -37,10 +37,10 @@ async function callDashboardApi(port, apiPath, method, body) {
       headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
       body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
     });
-    if (!res.ok) return null;
-    return /** @type {Record<string, unknown>} */ (await res.json());
+    const data = /** @type {Record<string, unknown> | null} */ (await res.json().catch(() => null));
+    return { reachable: true, ok: res.ok, status: res.status, data };
   } catch {
-    return null;
+    return { reachable: false, ok: false, status: 0, data: null };
   }
 }
 
@@ -68,11 +68,17 @@ async function main() {
     const state = await readStateFile(config.stateFile);
     const dashPort = state?.dashboardPort ?? config.dashboardPort;
     const live = await callDashboardApi(dashPort, '/api/token/rotate', 'POST');
-    if (live) {
-      const store = new TokenStore(config.tokenFile);
-      const { token } = await store.ensure();
+    if (live.reachable) {
+      if (!live.ok) {
+        const errMsg = typeof live.data?.error === 'string' ? live.data.error : `HTTP ${live.status}`;
+        throw new Error(`Running instance rejected token rotation: ${errMsg}`);
+      }
+      const statusObj = /** @type {Record<string, unknown> | undefined} */ (live.data?.status);
+      const urlsObj = /** @type {Record<string, string | null> | undefined} */ (statusObj?.urls);
+      const match = typeof urlsObj?.localMcp === 'string' ? /\/mcp\/([A-Za-z0-9_-]+)$/.exec(urlsObj.localMcp) : null;
+      const rotatedToken = match?.[1] ?? (await new TokenStore(config.tokenFile).ensure()).token;
       console.log('Secret token rotated live on running instance:');
-      console.log(token);
+      console.log(rotatedToken);
       return;
     }
     const store = new TokenStore(config.tokenFile);
@@ -86,11 +92,11 @@ async function main() {
     const state = await readStateFile(config.stateFile);
     const dashPort = state?.dashboardPort ?? config.dashboardPort;
     const live = await callDashboardApi(dashPort, '/api/status', 'GET');
-    if (live) {
-      const urls = /** @type {Record<string, string | null>} */ (live.urls ?? {});
-      const ts = /** @type {Record<string, unknown>} */ (live.tailscale ?? {});
-      const proxy = /** @type {Record<string, unknown>} */ (live.proxy ?? {});
-      const pw = /** @type {Record<string, unknown>} */ (live.playwright ?? {});
+    if (live.reachable && live.ok && live.data) {
+      const urls = /** @type {Record<string, string | null>} */ (live.data.urls ?? {});
+      const ts = /** @type {Record<string, unknown>} */ (live.data.tailscale ?? {});
+      const proxy = /** @type {Record<string, unknown>} */ (live.data.proxy ?? {});
+      const pw = /** @type {Record<string, unknown>} */ (live.data.playwright ?? {});
       console.log('Local Browser MCP: RUNNING');
       console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
       console.log(`  Auth Proxy     : ${proxy.paused ? 'PAUSED' : 'LISTENING'} (127.0.0.1:${proxy.port}, forwarded=${proxy.totalForwarded})`);
@@ -126,7 +132,11 @@ async function main() {
     const state = await readStateFile(config.stateFile);
     const dashPort = state?.dashboardPort ?? config.dashboardPort;
     const stopped = await callDashboardApi(dashPort, '/api/shutdown', 'POST');
-    if (stopped) {
+    if (stopped.reachable) {
+      if (!stopped.ok) {
+        const errMsg = typeof stopped.data?.error === 'string' ? stopped.data.error : `HTTP ${stopped.status}`;
+        throw new Error(`Failed to shut down running instance: ${errMsg}`);
+      }
       console.log('Shutdown signal delivered to running Local Browser MCP instance.');
       return;
     }
@@ -147,17 +157,30 @@ async function main() {
 
   let exiting = false;
   /**
-   * @param {string} signal
+   * @param {string} reason
+   * @param {number} [exitCode]
    */
-  const handleSignal = (signal) => {
+  const handleShutdown = (reason, exitCode = 0) => {
     if (exiting) return;
     exiting = true;
-    console.log(`\nReceived ${signal} — shutting down cleanly...`);
-    void orchestrator.stop().finally(() => process.exit(0));
+    console.log(`\nReceived ${reason} — shutting down cleanly...`);
+    void orchestrator.stop().finally(() => process.exit(exitCode));
   };
 
-  process.on('SIGINT', () => handleSignal('SIGINT'));
-  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+  process.on('SIGINT', () => handleShutdown('SIGINT', 0));
+  process.on('SIGTERM', () => handleShutdown('SIGTERM', 0));
+  process.on('SIGHUP', () => handleShutdown('SIGHUP', 0));
+  if (process.platform === 'win32') {
+    process.on('SIGBREAK', () => handleShutdown('SIGBREAK', 0));
+  }
+  process.on('uncaughtException', (err) => {
+    console.error(`Uncaught exception: ${err.stack || err.message}`);
+    handleShutdown('uncaughtException', 1);
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error(`Unhandled rejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`);
+    handleShutdown('unhandledRejection', 1);
+  });
 
   const snap = await orchestrator.start();
   const urls = /** @type {Record<string, string | null>} */ (snap.urls ?? {});

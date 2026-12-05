@@ -60,7 +60,7 @@ describe('AuthProxyServer', () => {
   let activeToken = generateToken();
   let activityCount = 0;
 
-  /** @type {{ method: string, url: string, host: string | undefined, sessionId: string | undefined, body: string }[]} */
+  /** @type {{ method: string, url: string, host: string | undefined, cookie: string | undefined, sessionId: string | undefined, body: string }[]} */
   const upstreamHits = [];
 
   before(async () => {
@@ -75,9 +75,21 @@ describe('AuthProxyServer', () => {
         method: req.method || 'GET',
         url: req.url || '/',
         host: req.headers.host,
+        cookie: req.headers.cookie,
         sessionId: typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : undefined,
         body,
       });
+
+      if (req.url === '/mcp?slow=1') {
+        const t = setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{"slow":true}');
+          }
+        }, 5000);
+        res.on('close', () => clearTimeout(t));
+        return;
+      }
 
       if (req.url === '/sse' && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
@@ -183,6 +195,7 @@ describe('AuthProxyServer', () => {
       `/browser/mcp/${activeToken}`,
       {
         host: 'sam-pc.pigeon-adelie.ts.net',
+        cookie: 'easy_mcp_cookie=should_be_stripped',
         'content-type': 'application/json',
         'mcp-session-id': 'client-sess-7',
         'x-forwarded-for': '198.51.100.25',
@@ -198,6 +211,7 @@ describe('AuthProxyServer', () => {
     assert.equal(upstreamHits.length, 1);
     assert.equal(upstreamHits[0].url, '/mcp');
     assert.equal(upstreamHits[0].host, `127.0.0.1:${upstreamPort}`);
+    assert.equal(upstreamHits[0].cookie, undefined);
     assert.equal(upstreamHits[0].sessionId, 'client-sess-7');
     assert.ok(activityCount > prevActivity);
 
@@ -241,11 +255,26 @@ describe('AuthProxyServer', () => {
 
     rewriter.write('event: end');
     rewriter.write('point\nda');
-    rewriter.write('ta: /sse?sessionId=42\n\n');
+    rewriter.write('ta: http://127.0.0.1:8931/sse?sessionId=42\n\n');
     rewriter.end();
     await done;
 
     assert.equal(out.join(''), 'event: endpoint\ndata: /browser/sse/TOK_ABC?sessionId=42\n\n');
+  });
+
+  it('aborts in-flight requests immediately with 503 when Kill-Switch engages', async () => {
+    const slowReqPromise = rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?slow=1`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'tools/call', params: { name: 'browser_wait' } })
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    proxy.setPaused(true);
+    const slowRes = await slowReqPromise;
+    assert.equal(slowRes.statusCode, 503);
+    proxy.setPaused(false);
   });
 
   it('enforces Pause Kill-Switch with 503 JSON-RPC error without touching upstream', async () => {

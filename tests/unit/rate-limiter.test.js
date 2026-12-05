@@ -59,9 +59,9 @@ describe('RateLimiter', () => {
     assert.equal(limiter.check('10.0.0.1').allowed, true);
   });
 
-  it('extracts X-Forwarded-For only when socket peer is loopback', () => {
+  it('extracts rightmost X-Forwarded-For IP only when socket peer is loopback (blocks XFF spoofing)', () => {
     const viaFunnel = extractClientIp({
-      headers: { 'x-forwarded-for': '198.51.100.77, 100.64.0.1' },
+      headers: { 'x-forwarded-for': '1.2.3.4, 198.51.100.77' },
       socket: { remoteAddress: '127.0.0.1' },
     });
     assert.equal(viaFunnel, '198.51.100.77');
@@ -71,5 +71,29 @@ describe('RateLimiter', () => {
       socket: { remoteAddress: '203.0.113.9' },
     });
     assert.equal(directRemote, '203.0.113.9');
+  });
+
+  it('evicts unlocked buckets before locked buckets under IP-spray load', () => {
+    const limiter = new RateLimiter({
+      maxFailures: 2,
+      windowMs: 60_000,
+      lockoutMs: 60_000,
+      maxTrackedIps: 3,
+      now: () => 10_000,
+    });
+
+    // Lock out attacker
+    limiter.recordFailure('203.0.113.1');
+    limiter.recordFailure('203.0.113.1');
+    assert.equal(limiter.check('203.0.113.1').allowed, false);
+
+    // Spray single failures from other IPs
+    limiter.recordFailure('198.51.100.1');
+    limiter.recordFailure('198.51.100.2');
+    limiter.recordFailure('198.51.100.3');
+    limiter.recordFailure('198.51.100.4');
+
+    // Locked attacker MUST remain locked out
+    assert.equal(limiter.check('203.0.113.1').allowed, false);
   });
 });

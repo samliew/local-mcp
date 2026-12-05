@@ -37,13 +37,15 @@ export function isAllowedDashboardHost(hostHeader, boundPort) {
 }
 
 /**
- * Validates `Origin` and `Sec-Fetch-Site` headers on mutating POST endpoints to block CSRF.
+ * Validates `Origin`, `Sec-Fetch-Site`, and (for POST mutations) `Content-Type: application/json`
+ * headers to prevent cross-site data leaks and browser CSRF attacks.
  *
  * @param {http.IncomingHttpHeaders} headers
  * @param {number} boundPort
+ * @param {boolean} [isMutation]
  * @returns {boolean}
  */
-export function isAllowedMutationOrigin(headers, boundPort) {
+export function isAllowedMutationOrigin(headers, boundPort, isMutation = true) {
   const fetchSite = headers['sec-fetch-site'];
   if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     return false;
@@ -51,7 +53,15 @@ export function isAllowedMutationOrigin(headers, boundPort) {
   const origin = headers.origin;
   if (typeof origin === 'string' && origin.length > 0) {
     const normalized = origin.trim().toLowerCase();
-    return normalized === `http://127.0.0.1:${boundPort}` || normalized === `http://localhost:${boundPort}`;
+    if (normalized !== `http://127.0.0.1:${boundPort}` && normalized !== `http://localhost:${boundPort}`) {
+      return false;
+    }
+  }
+  if (isMutation) {
+    const ct = String(headers['content-type'] ?? '').toLowerCase();
+    if (!ct.startsWith('application/json')) {
+      return false;
+    }
   }
   return true;
 }
@@ -169,6 +179,9 @@ export class DashboardServer {
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
     });
+    // Prevent Node's default 5m requestTimeout from severing the dashboard SSE /api/events stream.
+    server.requestTimeout = 0;
+    server.headersTimeout = 30_000;
     server.on('connection', (socket) => {
       this._sockets.add(socket);
       socket.on('close', () => {
@@ -269,9 +282,12 @@ export class DashboardServer {
     const rawUrl = req.url || '/';
     const pathname = rawUrl.split('?')[0];
 
-    if (method === 'POST' && !isAllowedMutationOrigin(req.headers, boundPort)) {
-      sendJson(res, 403, { error: 'Forbidden: cross-origin mutation blocked.' });
-      return;
+    if (pathname.startsWith('/api/')) {
+      const isMutation = method !== 'GET' && method !== 'HEAD';
+      if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation)) {
+        sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
+        return;
+      }
     }
 
     try {
@@ -297,6 +313,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/events') {
+        res.setTimeout(0);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache, no-transform',
