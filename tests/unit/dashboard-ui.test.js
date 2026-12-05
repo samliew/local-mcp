@@ -34,6 +34,9 @@ describe('Dashboard UI markup and inline script contract', () => {
       'cloud-fallback-order',
       'agent-secrets-list',
       'agent-test-result',
+      'sec-setup',
+      'setup-steps-list',
+      'autosave-pill',
       'sec-security',
       'sec-agent',
       'sec-api-keys',
@@ -72,5 +75,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /data-toggle-provider/);
     assert.match(html, /class="field-desc"/);
     assert.match(html, /agent\.secrets/);
+    assert.match(html, /data-section-id="sec-security"/);
+    assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
   });
 });

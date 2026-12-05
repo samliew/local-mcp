@@ -78,6 +78,28 @@ describe('SettingsStore and config.json precedence', () => {
       assert.equal(agentCli.agentEnabled, false);
       assert.equal(agentCli.agentProvider, 'lmstudio');
       assert.equal(agentCli.agentMaxSteps, 7);
+
+      // Dashboard layout, collapsible sections & setup guide persistence
+      await store.update({
+        dashboardCollapsedSections: { 'sec-logs': false, 'sec-audit': true },
+        dashboardSetupDismissed: true,
+        dashboardSetupSteps: { install_extension: 'done', verify_funnel: 'skipped' },
+      });
+      const reloadedDash = await new SettingsStore(configFile).load();
+      assert.deepEqual(reloadedDash.dashboardCollapsedSections, { 'sec-logs': false, 'sec-audit': true });
+      assert.equal(reloadedDash.dashboardSetupDismissed, true);
+      assert.deepEqual(reloadedDash.dashboardSetupSteps, {
+        install_extension: 'done',
+        verify_funnel: 'skipped',
+      });
+
+      const dashConfig = parseConfig(['--data-dir', tmpDir], {});
+      assert.deepEqual(dashConfig.dashboardCollapsedSections, { 'sec-logs': false, 'sec-audit': true });
+      assert.equal(dashConfig.dashboardSetupDismissed, true);
+      assert.deepEqual(dashConfig.dashboardSetupSteps, {
+        install_extension: 'done',
+        verify_funnel: 'skipped',
+      });
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

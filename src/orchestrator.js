@@ -104,6 +104,9 @@ export class LocalBrowserMcpOrchestrator {
       playwrightBackground: this.config.playwrightBackground,
       playwrightNoTabGroup: this.config.playwrightNoTabGroup,
       playwrightOutputDir: this.config.playwrightOutputDir,
+      dashboardCollapsedSections: this.config.dashboardCollapsedSections,
+      dashboardSetupDismissed: this.config.dashboardSetupDismissed,
+      dashboardSetupSteps: this.config.dashboardSetupSteps,
     });
 
     this.llmSecretsStore = new LlmSecretsStore(this.config.llmSecretsFile);
@@ -345,10 +348,13 @@ export class LocalBrowserMcpOrchestrator {
           }
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
-          this.llmRouter.invalidateCache();
-          await this.llmRouter.probeAll({ force: false }).catch(() => {});
-          this._syncTray();
-          this._log('[settings] Updated guardrails/settings in config.json.');
+          const uiOnlyPatch = Object.keys(patch || {}).every((k) => k.startsWith('dashboard'));
+          if (!uiOnlyPatch) {
+            this.llmRouter.invalidateCache();
+            await this.llmRouter.probeAll({ force: false }).catch(() => {});
+            this._syncTray();
+            this._log('[settings] Updated guardrails/settings in config.json.');
+          }
           return this.getStatusSnapshot(false);
         },
         getAgentStatus: async (force = false) => {

@@ -81,6 +81,9 @@ import path from 'node:path';
  * @property {boolean} playwrightBackground
  * @property {boolean} playwrightNoTabGroup
  * @property {string} playwrightOutputDir
+ * @property {Record<string, boolean>} dashboardCollapsedSections
+ * @property {boolean} dashboardSetupDismissed
+ * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
  */
 
 /** @type {readonly LocalRunnerId[]} */
@@ -190,6 +193,9 @@ export const DEFAULT_USER_SETTINGS = {
   playwrightBackground: true,
   playwrightNoTabGroup: true,
   playwrightOutputDir: '',
+  dashboardCollapsedSections: { 'sec-logs': true },
+  dashboardSetupDismissed: false,
+  dashboardSetupSteps: {},
 };
 
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
@@ -294,6 +300,8 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     agentLocalModels: { ...base.agentLocalModels },
     agentLocalFallbackOrder: [...base.agentLocalFallbackOrder],
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
+    dashboardCollapsedSections: { ...base.dashboardCollapsedSections },
+    dashboardSetupSteps: { ...base.dashboardSetupSteps },
   };
 
   if (!patch || typeof patch !== 'object') {
@@ -540,6 +548,35 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     if (!/[\r\n\0]/.test(outDir)) {
       next.playwrightOutputDir = outDir;
     }
+  }
+  if (
+    patch.dashboardCollapsedSections &&
+    typeof patch.dashboardCollapsedSections === 'object' &&
+    !Array.isArray(patch.dashboardCollapsedSections)
+  ) {
+    const mergedCollapsed = { ...next.dashboardCollapsedSections };
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (patch.dashboardCollapsedSections))) {
+      if (/^sec-[a-z0-9-]+$/.test(k) && typeof v === 'boolean') {
+        mergedCollapsed[k] = v;
+      }
+    }
+    next.dashboardCollapsedSections = mergedCollapsed;
+  }
+  if (typeof patch.dashboardSetupDismissed === 'boolean') {
+    next.dashboardSetupDismissed = patch.dashboardSetupDismissed;
+  }
+  if (
+    patch.dashboardSetupSteps &&
+    typeof patch.dashboardSetupSteps === 'object' &&
+    !Array.isArray(patch.dashboardSetupSteps)
+  ) {
+    const mergedSteps = { ...next.dashboardSetupSteps };
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (patch.dashboardSetupSteps))) {
+      if (/^[a-z0-9_-]{1,40}$/.test(k) && (v === 'pending' || v === 'done' || v === 'skipped')) {
+        mergedSteps[k] = v;
+      }
+    }
+    next.dashboardSetupSteps = mergedSteps;
   }
 
   return next;

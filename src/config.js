@@ -84,6 +84,9 @@ import {
  * @property {boolean} playwrightBackground
  * @property {boolean} playwrightNoTabGroup
  * @property {string} playwrightOutputDir
+ * @property {Record<string, boolean>} dashboardCollapsedSections
+ * @property {boolean} dashboardSetupDismissed
+ * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
  * @property {boolean} daemon
  * @property {boolean} daemonChild
  * @property {number} rateLimitMaxFailures
@@ -386,6 +389,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const playwrightBackground = persisted.playwrightBackground;
   const playwrightNoTabGroup = persisted.playwrightNoTabGroup;
   const playwrightOutputDir = persisted.playwrightOutputDir || path.join(resolvedDataDir, 'output');
+  const dashboardCollapsedSections = { ...persisted.dashboardCollapsedSections };
+  const dashboardSetupDismissed = persisted.dashboardSetupDismissed;
+  const dashboardSetupSteps = { ...persisted.dashboardSetupSteps };
 
   let daemon = false;
   let daemonChild = false;
@@ -720,6 +726,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightBackground,
     playwrightNoTabGroup,
     playwrightOutputDir,
+    dashboardCollapsedSections,
+    dashboardSetupDismissed,
+    dashboardSetupSteps,
     daemon,
     daemonChild,
     rateLimitMaxFailures,

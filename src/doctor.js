@@ -233,6 +233,9 @@ export async function runDoctor(config, deps = {}) {
           playwrightBackground: config.playwrightBackground,
           playwrightNoTabGroup: config.playwrightNoTabGroup,
           playwrightOutputDir: config.playwrightOutputDir,
+          dashboardCollapsedSections: config.dashboardCollapsedSections,
+          dashboardSetupDismissed: config.dashboardSetupDismissed,
+          dashboardSetupSteps: config.dashboardSetupSteps,
         }),
         secretsStore,
       });

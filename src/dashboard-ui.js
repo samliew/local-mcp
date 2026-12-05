@@ -57,10 +57,13 @@ export function renderDashboardHtml() {
     }
     .nav-link:hover { color: #e0f2fe; border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
     .wrap { max-width: 1200px; margin: 0 auto; padding: 18px 20px 32px; }
-    .section[id], #sec-overview { scroll-margin-top: 118px; }
-    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
+    .section[id], #sec-overview, #sec-setup { scroll-margin-top: 122px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .sub { color: var(--muted); font-size: 12px; }
     .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); }
+    .autosave-pill { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.35); color: #86efac; }
+    .autosave-pill.saving { background: rgba(56,189,248,.14); border-color: rgba(56,189,248,.45); color: #bae6fd; }
+    .autosave-pill.err { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.5); color: #fecaca; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
     .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34,197,94,.6); }
     .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,.6); }
@@ -71,6 +74,15 @@ export function renderDashboardHtml() {
     .approval-box.show { display: block; }
     .approval-item { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid rgba(245,158,11,.25); }
     .approval-item:first-of-type { border-top: 0; }
+    .setup-card { background: linear-gradient(135deg, rgba(56,189,248,.10), rgba(18,26,47,.95)); border: 1px solid rgba(56,189,248,.45); border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; }
+    .setup-card.hidden { display: none; }
+    .setup-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 10px; }
+    .setup-step { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; justify-content: space-between; }
+    .setup-step.done { border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.06); }
+    .setup-step.skipped { opacity: .6; }
+    .setup-step-title { font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .setup-step-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; align-items: center; }
+    .setup-step-actions button, .setup-step-actions a.btn { padding: 4px 8px; font-size: 11px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-bottom: 18px; }
     .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
     .card h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
@@ -80,7 +92,7 @@ export function renderDashboardHtml() {
     button, a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
     button:hover, a.btn:hover { background: #1f2d52; border-color: #3a4f82; }
     button:disabled { opacity: .5; cursor: not-allowed; }
-    button.primary { background: rgba(56,189,248,.16); border-color: rgba(56,189,248,.5); color: #bae6fd; }
+    button.primary, a.btn.primary { background: rgba(56,189,248,.16); border-color: rgba(56,189,248,.5); color: #bae6fd; }
     button.warn { background: rgba(245,158,11,.18); border-color: rgba(245,158,11,.55); color: #fde68a; }
     button.danger { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.55); color: #fecaca; }
     button.success { background: rgba(34,197,94,.16); border-color: rgba(34,197,94,.5); color: #bbf7d0; }
@@ -88,7 +100,23 @@ export function renderDashboardHtml() {
     .url-label { font-size: 12px; color: var(--muted); font-weight: 600; }
     .url-val { font-family: var(--mono); font-size: 12px; background: #090e1c; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; color: #dbeafe; }
     .section { margin-bottom: 18px; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    details.sec-details > summary.section-summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    details.sec-details > summary.section-summary::-webkit-details-marker { display: none; }
+    .summary-left { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; color: var(--accent); text-transform: uppercase; font-size: 12px; letter-spacing: .06em; }
+    .chevron { display: inline-block; transition: transform .15s; font-size: 12px; color: var(--muted); }
+    details.sec-details:not([open]) > summary.section-summary .chevron { transform: rotate(-90deg); }
+    .sec-body { margin-top: 12px; }
+    .subpanel { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; }
+    .subpanel-title { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 8px; text-transform: uppercase; letter-spacing: .04em; }
     select, input[type="text"], input[type="number"], input[type="password"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
     .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 10px; margin: 10px 0 14px; }
     .provider-card { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -186,7 +214,11 @@ export function renderDashboardHtml() {
     <div class="sticky-inner">
       <div class="header-top">
         <div>
-          <h1>Local Browser MCP <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Connecting</span></span></h1>
+          <h1>
+            Local Browser MCP
+            <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Connecting</span></span>
+            <span id="autosave-pill" class="autosave-pill">Auto-save ON</span>
+          </h1>
           <div class="sub">Loopback-only operator console — never exposed via Tailscale Funnel</div>
         </div>
         <div class="controls" style="margin-top:0;">
@@ -197,6 +229,7 @@ export function renderDashboardHtml() {
         </div>
       </div>
       <nav class="section-nav" aria-label="Dashboard Sections">
+        <a class="nav-link" href="#sec-setup" id="nav-setup">Setup Guide</a>
         <a class="nav-link" href="#sec-overview">Overview</a>
         <a class="nav-link" href="#sec-telemetry">Telemetry</a>
         <a class="nav-link" href="#sec-screenshots">Screenshots</a>
@@ -221,12 +254,27 @@ export function renderDashboardHtml() {
       <div id="approval-list"></div>
     </div>
 
+    <section id="sec-setup" class="setup-card">
+      <div class="header-top">
+        <div>
+          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span id="setup-progress" class="badge" style="margin-left:8px;">0 / 5</span>
+          <div class="sub" style="margin-top:2px;">Complete or skip these steps to get the best experience from Local Browser MCP.</div>
+        </div>
+        <button id="btn-dismiss-setup">Close Setup Guide</button>
+      </div>
+      <div id="setup-steps-list" class="setup-steps"></div>
+    </section>
+
     <div id="sec-overview" class="grid">
       <div class="card">
         <h2>Playwright MCP</h2>
         <div class="metric" id="pw-status">—</div>
         <div class="meta" id="pw-meta">127.0.0.1:—</div>
         <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window (profile) if not installed.</div>
+        <div class="controls">
+          <a class="btn primary" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer">Install Bridge Extension ↗</a>
+        </div>
       </div>
       <div class="card">
         <h2>Auth Reverse Proxy</h2>
@@ -265,413 +313,466 @@ export function renderDashboardHtml() {
     </div>
 
     <div id="sec-telemetry" class="card section">
-      <div class="toolbar">
-        <h2 style="margin:0;">Performance Telemetry &amp; Bandwidth Savings</h2>
-        <div class="meta" id="tel-sessions">Auto-Recovered Sessions: 0</div>
-      </div>
-      <div class="grid" style="margin-bottom:0;">
-        <div>
-          <div class="meta">Latency (p50 / p95)</div>
-          <div class="metric" id="tel-latency">—</div>
+      <details class="sec-details" data-section-id="sec-telemetry" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Performance Telemetry &amp; Bandwidth Savings</span>
+          <span class="meta" id="tel-sessions">Auto-Recovered Sessions: 0</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" style="margin-bottom:0;">
+            <div>
+              <div class="meta">Latency (p50 / p95)</div>
+              <div class="metric" id="tel-latency">—</div>
+            </div>
+            <div>
+              <div class="meta">Total Bandwidth Saved</div>
+              <div class="metric" id="tel-saved">0 KB</div>
+              <div class="meta" id="tel-saved-detail">HTTP: 0 KB • Screenshots: 0 KB</div>
+            </div>
+            <div>
+              <div class="meta">Top MCP Tools</div>
+              <div id="tel-tools" class="tool-chips"><span class="meta">No tool calls yet</span></div>
+            </div>
+          </div>
         </div>
-        <div>
-          <div class="meta">Total Bandwidth Saved</div>
-          <div class="metric" id="tel-saved">0 KB</div>
-          <div class="meta" id="tel-saved-detail">HTTP: 0 KB • Screenshots: 0 KB</div>
-        </div>
-        <div>
-          <div class="meta">Top MCP Tools</div>
-          <div id="tel-tools" class="tool-chips"><span class="meta">No tool calls yet</span></div>
-        </div>
-      </div>
+      </details>
     </div>
 
     <div id="sec-screenshots" class="card section">
-      <div class="toolbar">
-        <h2 style="margin:0;">What the AI Sees — Live Screenshot Gallery</h2>
-        <div class="controls" style="margin:0;">
-          <button id="btn-clear-shots">Clear Gallery</button>
+      <details class="sec-details" data-section-id="sec-screenshots" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>What the AI Sees — Live Screenshot Gallery</span>
+          <div class="controls no-toggle" style="margin:0;">
+            <button id="btn-clear-shots">Clear Gallery</button>
+          </div>
+        </summary>
+        <div class="sec-body">
+          <div id="shots-strip" class="shots-strip">
+            <div class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>
+          </div>
         </div>
-      </div>
-      <div id="shots-strip" class="shots-strip">
-        <div class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>
-      </div>
+      </details>
     </div>
 
     <div id="sec-connector" class="card section">
-      <div class="toolbar">
-        <h2 style="margin:0;">Connector URLs, QR Code &amp; Client Snippets</h2>
-        <div class="controls" style="margin:0;">
-          <button id="btn-reveal">Reveal Token</button>
-          <button id="btn-rotate" class="danger">Rotate Token</button>
-        </div>
-      </div>
-      <div class="split">
-        <div>
-          <div class="url-row">
-            <div class="url-label">Public MCP (HTTP)</div>
-            <div class="url-val" id="url-public-mcp">—</div>
-            <button data-copy="publicMcp">Copy</button>
+      <details class="sec-details" data-section-id="sec-connector" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Connector URLs, QR Code &amp; Client Snippets</span>
+          <div class="controls no-toggle" style="margin:0;">
+            <button id="btn-reveal">Reveal Token</button>
+            <button id="btn-rotate" class="danger">Rotate Token</button>
           </div>
-          <div class="url-row">
-            <div class="url-label">Public SSE (Legacy)</div>
-            <div class="url-val" id="url-public-sse">—</div>
-            <button data-copy="publicSse">Copy</button>
-          </div>
-          <div class="url-row">
-            <div class="url-label">Local MCP (Loopback)</div>
-            <div class="url-val" id="url-local-mcp">—</div>
-            <button data-copy="localMcp">Copy</button>
-          </div>
-          <div class="meta" id="mounts-meta"></div>
+        </summary>
+        <div class="sec-body">
+          <div class="split">
+            <div>
+              <div class="url-row">
+                <div class="url-label">Public MCP (HTTP)</div>
+                <div class="url-val" id="url-public-mcp">—</div>
+                <button data-copy="publicMcp">Copy</button>
+              </div>
+              <div class="url-row">
+                <div class="url-label">Public SSE (Legacy)</div>
+                <div class="url-val" id="url-public-sse">—</div>
+                <button data-copy="publicSse">Copy</button>
+              </div>
+              <div class="url-row">
+                <div class="url-label">Local MCP (Loopback)</div>
+                <div class="url-val" id="url-local-mcp">—</div>
+                <button data-copy="localMcp">Copy</button>
+              </div>
+              <div class="meta" id="mounts-meta"></div>
 
-          <div class="tabs">
-            <button class="tab active" data-snippet="web">Claude Web / ChatGPT</button>
-            <button class="tab" data-snippet="desktop">Claude Desktop</button>
-            <button class="tab" data-snippet="cursor">Antigravity / Cursor / Windsurf</button>
-            <button class="tab" data-snippet="curl">cURL Test</button>
-            <button id="btn-copy-snippet" class="primary" style="margin-left:auto;">Copy Snippet</button>
+              <div class="tabs">
+                <button class="tab active" data-snippet="web">Claude Web / ChatGPT</button>
+                <button class="tab" data-snippet="desktop">Claude Desktop</button>
+                <button class="tab" data-snippet="cursor">Antigravity / Cursor / Windsurf</button>
+                <button class="tab" data-snippet="curl">cURL Test</button>
+                <button id="btn-copy-snippet" class="primary" style="margin-left:auto;">Copy Snippet</button>
+              </div>
+              <pre id="snippet-box" class="snippet"></pre>
+            </div>
+            <div class="qr-box">
+              <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
+              <div id="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:12px;font-weight:600;text-align:center;">
+                Hidden while token is masked.<br/>Click "Reveal Token" to display QR.
+              </div>
+              <div style="color:#0f172a;font-size:11px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
+            </div>
           </div>
-          <pre id="snippet-box" class="snippet"></pre>
         </div>
-        <div class="qr-box">
-          <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-          <div id="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:12px;font-weight:600;text-align:center;">
-            Hidden while token is masked.<br/>Click "Reveal Token" to display QR.
-          </div>
-          <div style="color:#0f172a;font-size:11px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
-        </div>
-      </div>
+      </details>
     </div>
 
     <div id="sec-security" class="card section">
-      <details open>
-        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Security Guardrails &amp; Persistent Settings (config.json)</summary>
-        <div class="settings-grid">
-          <div class="field">
-            <div class="toggle-list">
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-readonly">
-                  <span class="toggle-title">Read-Only Mode</span>
-                  <span class="switch"><input id="set-readonly" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Blocks mutating Playwright actions (clicks, typing, uploads, JS eval) and hides them from tools/list.</div>
+      <details class="sec-details" data-section-id="sec-security" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security Guardrails &amp; Persistent Settings (config.json)</span>
+          <span class="meta">Changes auto-save &amp; apply immediately</span>
+        </summary>
+        <div class="sec-body">
+          <div class="subpanel" style="border-top:0;margin-top:0;padding-top:0;">
+            <div class="subpanel-title">Access, Network &amp; Funnel Guardrails</div>
+            <div class="settings-grid">
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-readonly">
+                      <span class="toggle-title">Read-Only Mode</span>
+                      <span class="switch"><input id="set-readonly" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Blocks mutating Playwright actions (clicks, typing, uploads, JS eval) and hides them from tools/list.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-ssrf">
+                      <span class="toggle-title">Block Internal / SSRF URLs</span>
+                      <span class="switch"><input id="set-ssrf" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Prevents navigation to localhost, 127.0.0.1, private RFC1918 networks, *.ts.net, and file:// URLs.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-approval">
+                      <span class="toggle-title">Interactive Approval Queue</span>
+                      <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Pauses high-risk tool calls until you manually approve or deny them from this dashboard.</div>
+                  </div>
+                </div>
               </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-ssrf">
-                  <span class="toggle-title">Block Internal / SSRF URLs</span>
-                  <span class="switch"><input id="set-ssrf" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Prevents navigation to localhost, 127.0.0.1, private RFC1918 networks, *.ts.net, and file:// URLs.</div>
+              <div class="field">
+                <label for="set-blocked">Blocked Domains (comma-separated, supports *.example.com)</label>
+                <input id="set-blocked" type="text" placeholder="*.bank.com, 1password.com" />
+                <label for="set-allowed" style="margin-top:6px;">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
+                <input id="set-allowed" type="text" placeholder="example.com, *.github.com" />
+                <label for="set-approval-tools" style="margin-top:6px;">High-Risk Tools Requiring Approval (comma-separated)</label>
+                <input id="set-approval-tools" type="text" placeholder="browser_evaluate, browser_file_upload" />
               </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-approval">
-                  <span class="toggle-title">Interactive Approval Queue</span>
-                  <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Pauses high-risk tool calls until you manually approve or deny them from this dashboard.</div>
-              </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-autorestart">
-                  <span class="toggle-title">Auto-Restart Playwright MCP</span>
-                  <span class="switch"><input id="set-autorestart" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Automatically restarts @playwright/mcp with exponential backoff if the browser process crashes.</div>
-              </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-session-rec">
-                  <span class="toggle-title">Transparent Stale-Session Auto-Recovery</span>
-                  <span class="switch"><input id="set-session-rec" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Automatically re-initializes and replays requests if an MCP client session expires.</div>
-              </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-shot-opt">
-                  <span class="toggle-title">Optimize Screenshots with sharp</span>
-                  <span class="switch"><input id="set-shot-opt" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Resizes and compresses PNG screenshots to JPEG/WebP to reduce bandwidth and token usage.</div>
-              </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-notify">
-                  <span class="toggle-title">Desktop Toast Notifications</span>
-                  <span class="switch"><input id="set-notify" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Shows OS desktop alerts for pending approvals, rate-limit lockouts, and idle shutoffs.</div>
+              <div class="field">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                  <div>
+                    <label for="set-funnel-port">Funnel HTTPS Port</label>
+                    <select id="set-funnel-port" style="width:100%;">
+                      <option value="8443">8443 (Recommended)</option>
+                      <option value="10000">10000</option>
+                      <option value="443">443</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="set-funnel-path">Funnel Path</label>
+                    <input id="set-funnel-path" type="text" placeholder="/browser or /" style="width:100%;" />
+                  </div>
+                </div>
+                <div class="field-desc">Port 8443 avoids root (/) OAuth discovery conflicts with EasyMCP on port 443.</div>
+                <label for="set-idle-min" style="margin-top:6px;">Idle Funnel Auto-Off (minutes, 0 = disabled)</label>
+                <input id="set-idle-min" type="number" min="0" max="1440" />
               </div>
             </div>
           </div>
-          <div class="field">
-            <label for="set-blocked">Blocked Domains (comma-separated, supports *.example.com)</label>
-            <input id="set-blocked" type="text" placeholder="*.bank.com, 1password.com" />
-            <label for="set-allowed" style="margin-top:6px;">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
-            <input id="set-allowed" type="text" placeholder="example.com, *.github.com" />
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
-              <div>
-                <label for="set-shot-fmt">Img Format</label>
-                <select id="set-shot-fmt" style="width:100%;"><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="png">PNG</option></select>
+
+          <div class="subpanel">
+            <div class="subpanel-title">Screenshots, Sessions &amp; Desktop</div>
+            <div class="settings-grid">
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-shot-opt">
+                      <span class="toggle-title">Optimize Screenshots with sharp</span>
+                      <span class="switch"><input id="set-shot-opt" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Resizes and compresses PNG screenshots to JPEG/WebP to reduce bandwidth and token usage.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-session-rec">
+                      <span class="toggle-title">Transparent Stale-Session Auto-Recovery</span>
+                      <span class="switch"><input id="set-session-rec" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Automatically re-initializes and replays requests if an MCP client session expires.</div>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label for="set-shot-width">Max Width</label>
-                <input id="set-shot-width" type="number" min="320" max="4096" style="width:100%;" />
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-autorestart">
+                      <span class="toggle-title">Auto-Restart Playwright MCP</span>
+                      <span class="switch"><input id="set-autorestart" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Automatically restarts @playwright/mcp with exponential backoff if the browser process crashes.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-notify">
+                      <span class="toggle-title">Desktop Toast Notifications</span>
+                      <span class="switch"><input id="set-notify" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Shows OS desktop alerts for pending approvals, rate-limit lockouts, and idle shutoffs.</div>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label for="set-shot-qual">Quality</label>
-                <input id="set-shot-qual" type="number" min="20" max="100" style="width:100%;" />
+              <div class="field">
+                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                  <div>
+                    <label for="set-shot-fmt">Img Format</label>
+                    <select id="set-shot-fmt" style="width:100%;"><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="png">PNG</option></select>
+                  </div>
+                  <div>
+                    <label for="set-shot-width">Max Width</label>
+                    <input id="set-shot-width" type="number" min="320" max="4096" style="width:100%;" />
+                  </div>
+                  <div>
+                    <label for="set-shot-qual">Quality</label>
+                    <input id="set-shot-qual" type="number" min="20" max="100" style="width:100%;" />
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-          <div class="field">
-            <label for="set-approval-tools">High-Risk Tools Requiring Approval (comma-separated)</label>
-            <input id="set-approval-tools" type="text" placeholder="browser_evaluate, browser_file_upload" />
-            <label for="set-idle-min" style="margin-top:6px;">Idle Funnel Auto-Off (minutes, 0 = disabled)</label>
-            <input id="set-idle-min" type="number" min="0" max="1440" />
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
-              <div>
-                <label for="set-funnel-port">Funnel HTTPS Port</label>
-                <select id="set-funnel-port" style="width:100%;">
-                  <option value="8443">8443 (Recommended)</option>
-                  <option value="10000">10000</option>
-                  <option value="443">443</option>
-                </select>
-              </div>
-              <div>
-                <label for="set-funnel-path">Funnel Path</label>
-                <input id="set-funnel-path" type="text" placeholder="/browser or /" style="width:100%;" />
-              </div>
-            </div>
-            <div class="field-desc">Port 8443 avoids root (/) OAuth discovery conflicts with EasyMCP on port 443.</div>
-          </div>
-        </div>
-        <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
-          <div class="meta" style="margin-bottom:8px;font-weight:700;color:var(--text);">Playwright Browser Options (auto-restarts Playwright MCP when changed)</div>
-          <div class="settings-grid">
-            <div class="field">
-              <div class="toggle-list">
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-pw-ignore-roots">
-                    <span class="toggle-title">Ignore Client Roots (--ignore-roots)</span>
-                    <span class="switch"><input id="set-pw-ignore-roots" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">Prevents @playwright/mcp from stalling 60s waiting on unanswered roots/list requests from cloud clients.</div>
-                </div>
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-pw-block-sw">
-                    <span class="toggle-title">Block Service Workers (--block-service-workers)</span>
-                    <span class="switch"><input id="set-pw-block-sw" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">Blocks page service workers from caching or intercepting network requests across navigations.</div>
-                </div>
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-pw-background">
-                    <span class="toggle-title">Background Tabs (--background)</span>
-                    <span class="switch"><input id="set-pw-background" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">In extension mode, keeps controlled tabs from activating or stealing window focus.</div>
-                </div>
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-pw-no-tab-group">
-                    <span class="toggle-title">Disable Tab Grouping (--no-tab-group)</span>
-                    <span class="switch"><input id="set-pw-no-tab-group" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">In extension mode, prevents Chrome from grouping controlled tabs into a named tab group.</div>
+
+          <div class="subpanel">
+            <div class="subpanel-title">Playwright Browser Options (auto-restarts Playwright MCP when changed)</div>
+            <div class="settings-grid">
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-pw-ignore-roots">
+                      <span class="toggle-title">Ignore Client Roots (--ignore-roots)</span>
+                      <span class="switch"><input id="set-pw-ignore-roots" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Prevents @playwright/mcp from stalling 60s waiting on unanswered roots/list requests from cloud clients.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-pw-block-sw">
+                      <span class="toggle-title">Block Service Workers (--block-service-workers)</span>
+                      <span class="switch"><input id="set-pw-block-sw" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Blocks page service workers from caching or intercepting network requests across navigations.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-pw-background">
+                      <span class="toggle-title">Background Tabs (--background)</span>
+                      <span class="switch"><input id="set-pw-background" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">In extension mode, keeps controlled tabs from activating or stealing window focus.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-pw-no-tab-group">
+                      <span class="toggle-title">Disable Tab Grouping (--no-tab-group)</span>
+                      <span class="switch"><input id="set-pw-no-tab-group" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">In extension mode, prevents Chrome from grouping controlled tabs into a named tab group.</div>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div class="field">
-              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
-                <div>
-                  <label for="set-pw-nav-ms">Nav Timeout (ms)</label>
-                  <input id="set-pw-nav-ms" type="number" min="3000" max="180000" style="width:100%;" />
+              <div class="field">
+                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                  <div>
+                    <label for="set-pw-nav-ms">Nav Timeout (ms)</label>
+                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" style="width:100%;" />
+                  </div>
+                  <div>
+                    <label for="set-pw-act-ms">Action (ms)</label>
+                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" style="width:100%;" />
+                  </div>
+                  <div>
+                    <label for="set-pw-settle-ms">Settle (ms)</label>
+                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" style="width:100%;" />
+                  </div>
                 </div>
-                <div>
-                  <label for="set-pw-act-ms">Action (ms)</label>
-                  <input id="set-pw-act-ms" type="number" min="1000" max="60000" style="width:100%;" />
-                </div>
-                <div>
-                  <label for="set-pw-settle-ms">Settle (ms)</label>
-                  <input id="set-pw-settle-ms" type="number" min="0" max="10000" style="width:100%;" />
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+                  <div>
+                    <label for="set-pw-viewport">Viewport Size (WxH)</label>
+                    <input id="set-pw-viewport" type="text" placeholder="1280x800" style="width:100%;" />
+                  </div>
+                  <div>
+                    <label for="set-pw-console">Console Level</label>
+                    <select id="set-pw-console" style="width:100%;">
+                      <option value="error">error</option>
+                      <option value="warning">warning</option>
+                      <option value="info">info</option>
+                      <option value="debug">debug</option>
+                    </select>
+                  </div>
                 </div>
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
-                <div>
-                  <label for="set-pw-viewport">Viewport Size (WxH)</label>
-                  <input id="set-pw-viewport" type="text" placeholder="1280x800" style="width:100%;" />
-                </div>
-                <div>
-                  <label for="set-pw-console">Console Level</label>
-                  <select id="set-pw-console" style="width:100%;">
-                    <option value="error">error</option>
-                    <option value="warning">warning</option>
-                    <option value="info">info</option>
-                    <option value="debug">debug</option>
-                  </select>
-                </div>
+              <div class="field">
+                <label for="set-pw-caps">Capabilities (comma-separated: vision, pdf, devtools)</label>
+                <input id="set-pw-caps" type="text" placeholder="vision,pdf" />
+                <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
+                <input id="set-pw-redact" type="text" placeholder="access_token,code,token,key,secret" />
               </div>
-            </div>
-            <div class="field">
-              <label for="set-pw-caps">Capabilities (comma-separated: vision, pdf, devtools)</label>
-              <input id="set-pw-caps" type="text" placeholder="vision,pdf" />
-              <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
-              <input id="set-pw-redact" type="text" placeholder="access_token,code,token,key,secret" />
             </div>
           </div>
-        </div>
-        <div class="controls">
-          <button id="btn-save-settings" class="primary">Save &amp; Apply Settings</button>
+
+          <div class="controls">
+            <button id="btn-save-settings" class="primary">Apply Now</button>
+          </div>
         </div>
       </details>
     </div>
 
     <div id="sec-agent" class="card section">
-      <details open>
-        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Task Agent — Local Runners, Cloud Fallback &amp; Per-Provider Toggles</summary>
-        <div style="margin-top:12px;">
+      <details class="sec-details" data-section-id="sec-agent" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Task Agent — Local Runners, Cloud Fallback &amp; Per-Provider Toggles</span>
+          <span class="meta">Auto-saves on change</span>
+        </summary>
+        <div class="sec-body">
           <div class="meta" style="margin-bottom:6px;font-weight:600;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
           <div id="local-runners-grid" class="provider-grid"></div>
           <div class="meta" style="margin-bottom:6px;font-weight:600;">Cloud Fallback Providers (Configure Model per Card — Used When Local Runners Are Offline/Disabled)</div>
           <div id="cloud-providers-grid" class="provider-grid"></div>
-        </div>
 
-        <div class="fallback-lists">
-          <div class="fallback-box">
-            <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
-            <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
-            <div id="local-fallback-order" class="fallback-list"></div>
+          <div class="fallback-lists">
+            <div class="fallback-box">
+              <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
+              <div id="local-fallback-order" class="fallback-list"></div>
+            </div>
+            <div class="fallback-box">
+              <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
+              <div id="cloud-fallback-order" class="fallback-list"></div>
+            </div>
           </div>
-          <div class="fallback-box">
-            <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
-            <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
-            <div id="cloud-fallback-order" class="fallback-list"></div>
-          </div>
-        </div>
 
-        <div class="settings-grid" style="margin-top:14px;">
-          <div class="field">
-            <div class="toggle-list">
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-agent-enabled">
-                  <span class="toggle-title">Enable browser_run_task MCP Tool</span>
-                  <span class="switch"><input id="set-agent-enabled" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Exposes the autonomous browser task sub-agent tool to connected MCP clients.</div>
+          <div class="settings-grid" style="margin-top:14px;">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-agent-enabled">
+                    <span class="toggle-title">Enable browser_run_task MCP Tool</span>
+                    <span class="switch"><input id="set-agent-enabled" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Exposes the autonomous browser task sub-agent tool to connected MCP clients.</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-agent-fallback">
+                    <span class="toggle-title">Auto-Fallback to Cloud on Local Failure/Offline</span>
+                    <span class="switch"><input id="set-agent-fallback" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Automatically fails over to enabled cloud providers when local runners are offline or return an error.</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-agent-vision">
+                    <span class="toggle-title">Vision Screenshot Fallback for Sparse Pages</span>
+                    <span class="switch"><input id="set-agent-vision" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Captures a compressed screenshot for the LLM when a page's accessibility tree is sparse.</div>
+                </div>
               </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-agent-fallback">
-                  <span class="toggle-title">Auto-Fallback to Cloud on Local Failure/Offline</span>
-                  <span class="switch"><input id="set-agent-fallback" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Automatically fails over to enabled cloud providers when local runners are offline or return an error.</div>
-              </div>
-              <div class="toggle-field">
-                <label class="toggle-row" for="set-agent-vision">
-                  <span class="toggle-title">Vision Screenshot Fallback for Sparse Pages</span>
-                  <span class="switch"><input id="set-agent-vision" type="checkbox" /><span class="slider"></span></span>
-                </label>
-                <div class="field-desc">Captures a compressed screenshot for the LLM when a page's accessibility tree is sparse.</div>
+            </div>
+            <div class="field">
+              <label for="set-agent-provider">Primary Provider Selection</label>
+              <select id="set-agent-provider">
+                <option value="auto">Auto-Detect (Local First -&gt; Cloud Fallback)</option>
+                <option value="lmstudio">LM Studio</option>
+                <option value="ollama">Ollama</option>
+                <option value="llamacpp">llama.cpp</option>
+                <option value="vllm">vLLM</option>
+                <option value="jan">Jan</option>
+                <option value="localai">LocalAI</option>
+                <option value="koboldcpp">KoboldCpp</option>
+                <option value="tabbyapi">TabbyAPI</option>
+                <option value="oobabooga">Text Generation WebUI</option>
+                <option value="mlx">MLX LM Server</option>
+                <option value="docker">Docker Model Runner</option>
+                <option value="foundry">Foundry Local</option>
+                <option value="gpt4all">GPT4All</option>
+                <option value="custom_local">Custom Local</option>
+                <option value="google_ai_studio">Google AI Studio (Gemini)</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="openai">OpenAI</option>
+                <option value="google_vertex">Google Cloud Vertex AI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="custom_cloud">Custom Cloud</option>
+              </select>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
+                <div>
+                  <label for="set-agent-steps">Max Steps</label>
+                  <input id="set-agent-steps" type="number" min="1" max="30" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-agent-timeout">Task Timeout (s)</label>
+                  <input id="set-agent-timeout" type="number" min="10" max="600" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
+                  <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
+                </div>
               </div>
             </div>
           </div>
-          <div class="field">
-            <label for="set-agent-provider">Primary Provider Selection</label>
-            <select id="set-agent-provider">
-              <option value="auto">Auto-Detect (Local First -&gt; Cloud Fallback)</option>
-              <option value="lmstudio">LM Studio</option>
-              <option value="ollama">Ollama</option>
-              <option value="llamacpp">llama.cpp</option>
-              <option value="vllm">vLLM</option>
-              <option value="jan">Jan</option>
-              <option value="localai">LocalAI</option>
-              <option value="koboldcpp">KoboldCpp</option>
-              <option value="tabbyapi">TabbyAPI</option>
-              <option value="oobabooga">Text Generation WebUI</option>
-              <option value="mlx">MLX LM Server</option>
-              <option value="docker">Docker Model Runner</option>
-              <option value="foundry">Foundry Local</option>
-              <option value="gpt4all">GPT4All</option>
-              <option value="custom_local">Custom Local</option>
-              <option value="google_ai_studio">Google AI Studio (Gemini)</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="openai">OpenAI</option>
-              <option value="google_vertex">Google Cloud Vertex AI</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="custom_cloud">Custom Cloud</option>
-            </select>
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
-              <div>
-                <label for="set-agent-steps">Max Steps</label>
-                <input id="set-agent-steps" type="number" min="1" max="30" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-agent-timeout">Task Timeout (s)</label>
-                <input id="set-agent-timeout" type="number" min="10" max="600" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
-                <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
-              </div>
-            </div>
+          <div class="controls">
+            <button id="btn-save-agent-settings" class="primary">Apply Agent Settings</button>
           </div>
-        </div>
-        <div class="controls">
-          <button id="btn-save-agent-settings" class="primary">Save Agent Settings</button>
         </div>
       </details>
     </div>
 
     <div id="sec-api-keys" class="card section">
-      <details open>
-        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Write-Only Cloud &amp; Custom API Keys (~/.local-browser-mcp/llm-secrets.json)</summary>
-        <div class="meta" style="margin:8px 0 10px;">Stored owner-only (chmod 0600) and never returned in plaintext.</div>
-        <div id="agent-secrets-list"></div>
+      <details class="sec-details" data-section-id="sec-api-keys" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Write-Only Cloud &amp; Custom API Keys (~/.local-browser-mcp/llm-secrets.json)</span>
+        </summary>
+        <div class="sec-body">
+          <div class="meta" style="margin-bottom:10px;">Stored owner-only (chmod 0600) and never returned in plaintext.</div>
+          <div id="agent-secrets-list"></div>
+        </div>
       </details>
     </div>
 
     <div id="sec-audit" class="card section">
-      <div class="toolbar">
-        <h2 style="margin:0;">Live MCP JSON-RPC Audit Log</h2>
-        <div class="controls" style="margin:0;">
-          <input id="search-audit" type="text" placeholder="Search tool, args, IP..." />
-          <select id="filter-outcome" aria-label="Filter outcome">
-            <option value="all">All outcomes</option>
-            <option value="allowed">Allowed</option>
-            <option value="denied">Denied (403)</option>
-            <option value="policy_blocked">Policy Blocked</option>
-            <option value="approval_denied">Approval Denied</option>
-            <option value="rate_limited">Rate-limited (429)</option>
-            <option value="paused">Paused (503)</option>
-            <option value="error">Errors</option>
-          </select>
-          <a class="btn" href="/api/audit/export?format=jsonl">Export JSONL</a>
-          <a class="btn" href="/api/audit/export?format=csv">Export CSV</a>
-          <button id="btn-clear-audit">Clear View</button>
+      <details class="sec-details" data-section-id="sec-audit" open>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Live MCP JSON-RPC Audit Log</span>
+          <div class="controls no-toggle" style="margin:0;">
+            <input id="search-audit" type="text" placeholder="Search tool, args, IP..." />
+            <select id="filter-outcome" aria-label="Filter outcome">
+              <option value="all">All outcomes</option>
+              <option value="allowed">Allowed</option>
+              <option value="denied">Denied (403)</option>
+              <option value="policy_blocked">Policy Blocked</option>
+              <option value="approval_denied">Approval Denied</option>
+              <option value="rate_limited">Rate-limited (429)</option>
+              <option value="paused">Paused (503)</option>
+              <option value="error">Errors</option>
+            </select>
+            <a class="btn" href="/api/audit/export?format=jsonl">Export JSONL</a>
+            <a class="btn" href="/api/audit/export?format=csv">Export CSV</a>
+            <button id="btn-clear-audit">Clear View</button>
+          </div>
+        </summary>
+        <div class="sec-body">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Outcome</th>
+                  <th>Status</th>
+                  <th>Client IP</th>
+                  <th>Transport</th>
+                  <th>RPC Method / Tool</th>
+                  <th>Args / Note</th>
+                  <th>Latency</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Outcome</th>
-              <th>Status</th>
-              <th>Client IP</th>
-              <th>Transport</th>
-              <th>RPC Method / Tool</th>
-              <th>Args / Note</th>
-              <th>Latency</th>
-            </tr>
-          </thead>
-          <tbody id="audit-tbody">
-            <tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>
-          </tbody>
-        </table>
-      </div>
+      </details>
     </div>
 
     <div id="sec-logs" class="card section">
-      <details>
-        <summary style="cursor:pointer;font-weight:600;color:var(--muted);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Playwright MCP Process Logs</summary>
-        <pre id="pw-logs" class="logs" style="margin-top:10px;">(no logs yet)</pre>
+      <details class="sec-details" data-section-id="sec-logs">
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Playwright MCP Process Logs</span>
+        </summary>
+        <div class="sec-body">
+          <pre id="pw-logs" class="logs">(no logs yet)</pre>
+        </div>
       </details>
     </div>
   </div>
@@ -696,10 +797,46 @@ export function renderDashboardHtml() {
       let lastCloudGridKey = '';
       let lastLocalOrderKey = '';
       let lastCloudOrderKey = '';
+      let lastSetupKey = '';
       let pauseBusy = false;
+      let autoSaveTimer = null;
 
       const $ = (id) => document.getElementById(id);
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
+      const BRIDGE_EXT_URL = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
+
+      const SETUP_STEPS = [
+        {
+          id: 'install_extension',
+          title: '1. Install Bridge Extension',
+          desc: 'Attach to your active Chrome/Edge logins. Without it, a managed chrome-profile window launches automatically.',
+          actionHtml: '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>',
+        },
+        {
+          id: 'verify_funnel',
+          title: '2. Verify Funnel (:8443)',
+          desc: 'Confirm Tailscale Funnel is PUBLIC on port 8443 so OAuth discovery avoids EasyMCP on :443.',
+          actionHtml: '<a class="btn" href="#sec-overview">Check Status</a>',
+        },
+        {
+          id: 'copy_connector',
+          title: '3. Copy Public MCP URL',
+          desc: 'Reveal and copy the Public MCP URL or snippet into Claude Web, ChatGPT, Antigravity, or Cursor.',
+          actionHtml: '<a class="btn" href="#sec-connector">Connector URLs</a>',
+        },
+        {
+          id: 'configure_guardrails',
+          title: '4. Review Guardrails',
+          desc: 'Set Read-Only Mode, domain block/allowlists, and Playwright options (auto-saved immediately).',
+          actionHtml: '<a class="btn" href="#sec-security">Guardrails</a>',
+        },
+        {
+          id: 'configure_agent',
+          title: '5. Optional: Task Agent',
+          desc: 'Enable local LM Studio / Ollama or add a cloud API key for browser_run_task.',
+          actionHtml: '<a class="btn" href="#sec-agent">Task Agent</a>',
+        },
+      ];
 
       const CLOUD_MODEL_SETTING_KEY = {
         google_ai_studio: 'agentGoogleAiModel',
@@ -718,6 +855,13 @@ export function renderDashboardHtml() {
         anthropic: 'claude-3-5-haiku-latest',
         custom_cloud: 'fast-model',
       };
+
+      function setAutoSaveStatus(mode, text) {
+        const pill = $('autosave-pill');
+        if (!pill) return;
+        pill.textContent = text;
+        pill.className = 'autosave-pill' + (mode === 'saving' ? ' saving' : (mode === 'err' ? ' err' : ''));
+      }
 
       function showToast(msg, opts) {
         const type = opts?.type || 'info';
@@ -748,16 +892,105 @@ export function renderDashboardHtml() {
         $('agent-test-result').classList.remove('show');
       });
 
+      document.querySelectorAll('.no-toggle').forEach((el) => {
+        el.addEventListener('click', (ev) => ev.stopPropagation());
+      });
+
+      document.querySelectorAll('details.sec-details[data-section-id]').forEach((details) => {
+        details.addEventListener('toggle', () => {
+          const secId = details.getAttribute('data-section-id');
+          if (!secId) return;
+          const nextCollapsed = !details.open;
+          const current = { ...(state?.settings?.dashboardCollapsedSections || {}) };
+          if (Boolean(current[secId]) === nextCollapsed) return;
+          current[secId] = nextCollapsed;
+          if (!state) state = { settings: {} };
+          if (!state.settings) state.settings = {};
+          state.settings.dashboardCollapsedSections = current;
+          void saveSettingPatch({ dashboardCollapsedSections: current }, null);
+        });
+      });
+
       document.querySelectorAll('.section-nav a.nav-link').forEach((link) => {
         link.addEventListener('click', () => {
           const href = link.getAttribute('href') || '';
-          if (href.startsWith('#')) {
-            const target = document.getElementById(href.slice(1));
-            const details = target?.querySelector('details');
-            if (details) details.open = true;
+          if (!href.startsWith('#')) return;
+          const targetId = href.slice(1);
+          if (targetId === 'sec-setup') {
+            if (state?.settings?.dashboardSetupDismissed) {
+              void saveSettingPatch({ dashboardSetupDismissed: false }, null);
+            }
+            $('sec-setup').classList.remove('hidden');
+            return;
+          }
+          const target = document.getElementById(targetId);
+          const details = target?.querySelector('details.sec-details');
+          if (details && !details.open) {
+            details.open = true;
           }
         });
       });
+
+      function renderSetupGuide() {
+        const s = state?.settings || {};
+        const dismissed = Boolean(s.dashboardSetupDismissed);
+        const setupCard = $('sec-setup');
+        setupCard.classList.toggle('hidden', dismissed);
+        const stepStates = s.dashboardSetupSteps || {};
+        const doneCount = SETUP_STEPS.filter((st) => stepStates[st.id] === 'done').length;
+        $('setup-progress').textContent = doneCount + ' / ' + SETUP_STEPS.length + ' done';
+
+        const sig = JSON.stringify({ dismissed, stepStates });
+        if (sig === lastSetupKey) return;
+        lastSetupKey = sig;
+
+        const host = $('setup-steps-list');
+        host.innerHTML = SETUP_STEPS.map((st) => {
+          const status = stepStates[st.id] || 'pending';
+          const badge = status === 'done' ? '✓ Done' : (status === 'skipped' ? 'Skipped' : 'Pending');
+          return '<div class="setup-step ' + escapeHtml(status) + '">'
+            + '<div>'
+            + '<div class="setup-step-title"><span>' + escapeHtml(st.title) + '</span><span class="meta">' + badge + '</span></div>'
+            + '<div class="field-desc" style="margin-top:4px;">' + escapeHtml(st.desc) + '</div>'
+            + '</div>'
+            + '<div class="setup-step-actions">'
+            + st.actionHtml
+            + (status !== 'done'
+                ? '<button type="button" class="success" data-setup-step="' + escapeHtml(st.id) + '" data-setup-val="done">Done</button>'
+                : '<button type="button" data-setup-step="' + escapeHtml(st.id) + '" data-setup-val="pending">Undo</button>')
+            + (status === 'pending'
+                ? '<button type="button" data-setup-step="' + escapeHtml(st.id) + '" data-setup-val="skipped">Skip</button>'
+                : '')
+            + '</div>'
+            + '</div>';
+        }).join('');
+
+        host.querySelectorAll('button[data-setup-step]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-setup-step');
+            const val = btn.getAttribute('data-setup-val');
+            if (!id || !val) return;
+            const nextSteps = { ...(state?.settings?.dashboardSetupSteps || {}), [id]: val };
+            void saveSettingPatch({ dashboardSetupSteps: nextSteps }, null);
+          });
+        });
+      }
+
+      $('btn-dismiss-setup').addEventListener('click', () => {
+        void saveSettingPatch({ dashboardSetupDismissed: true }, 'Setup Guide hidden (re-open anytime from header nav)');
+      });
+
+      function syncCollapsedSections() {
+        const collapsedMap = state?.settings?.dashboardCollapsedSections || {};
+        document.querySelectorAll('details.sec-details[data-section-id]').forEach((details) => {
+          const secId = details.getAttribute('data-section-id');
+          if (!secId) return;
+          const shouldCollapse = Boolean(collapsedMap[secId]);
+          if (details.open === shouldCollapse) {
+            details.open = !shouldCollapse;
+          }
+        });
+      }
 
       function maskUrl(url) {
         if (!url) return '— (Funnel hostname unavailable)';
@@ -783,7 +1016,7 @@ export function renderDashboardHtml() {
       }
 
       function buildSnippetText(kind, mask) {
-        const rawUrl = state?.urls?.publicMcp || state?.urls?.localMcp || 'https://<host>.ts.net/browser/mcp/<TOKEN>';
+        const rawUrl = state?.urls?.publicMcp || state?.urls?.localMcp || 'https://<host>.ts.net:8443/browser/mcp/<TOKEN>';
         const url = mask ? maskUrl(rawUrl) : rawUrl;
         if (kind === 'web') {
           return 'Connector URL (Streamable HTTP):\\n' + url;
@@ -885,6 +1118,10 @@ export function renderDashboardHtml() {
       function populateSettingsForm() {
         const s = state?.settings;
         if (!s) return;
+        const setVal = (id, val) => {
+          const el = $(id);
+          if (el && document.activeElement !== el) el.value = val;
+        };
         $('set-readonly').checked = Boolean(s.readOnlyMode);
         $('set-ssrf').checked = Boolean(s.blockInternalUrls);
         $('set-approval').checked = Boolean(s.approvalEnabled);
@@ -892,34 +1129,80 @@ export function renderDashboardHtml() {
         $('set-session-rec').checked = Boolean(s.sessionRecovery);
         $('set-shot-opt').checked = Boolean(s.screenshotOptimize);
         $('set-notify').checked = Boolean(s.notifyEnabled);
-        $('set-blocked').value = (s.blockedDomains || []).join(', ');
-        $('set-allowed').value = (s.allowedDomains || []).join(', ');
-        $('set-shot-fmt').value = s.screenshotFormat || 'jpeg';
-        $('set-shot-width').value = String(s.screenshotMaxWidth || 1280);
-        $('set-shot-qual').value = String(s.screenshotQuality || 80);
-        $('set-approval-tools').value = (s.approvalTools || []).join(', ');
-        $('set-idle-min').value = String(Math.round((s.idleTimeoutMs || 0) / 60000));
-        $('set-funnel-port').value = String(s.funnelHttpsPort || 8443);
-        $('set-funnel-path').value = s.funnelPath || '/';
+        setVal('set-blocked', (s.blockedDomains || []).join(', '));
+        setVal('set-allowed', (s.allowedDomains || []).join(', '));
+        setVal('set-shot-fmt', s.screenshotFormat || 'jpeg');
+        setVal('set-shot-width', String(s.screenshotMaxWidth || 1280));
+        setVal('set-shot-qual', String(s.screenshotQuality || 80));
+        setVal('set-approval-tools', (s.approvalTools || []).join(', '));
+        setVal('set-idle-min', String(Math.round((s.idleTimeoutMs || 0) / 60000)));
+        setVal('set-funnel-port', String(s.funnelHttpsPort || 8443));
+        setVal('set-funnel-path', s.funnelPath || '/');
         $('set-pw-ignore-roots').checked = s.playwrightIgnoreRoots !== false;
         $('set-pw-block-sw').checked = Boolean(s.playwrightBlockServiceWorkers);
         $('set-pw-background').checked = s.playwrightBackground !== false;
         $('set-pw-no-tab-group').checked = s.playwrightNoTabGroup !== false;
-        $('set-pw-nav-ms').value = String(s.playwrightNavigationTimeoutMs || 30000);
-        $('set-pw-act-ms').value = String(s.playwrightActionTimeoutMs || 5000);
-        $('set-pw-settle-ms').value = String(s.playwrightSettleTimeoutMs ?? 250);
-        $('set-pw-viewport').value = s.playwrightViewportSize ?? '1280x800';
-        $('set-pw-console').value = s.playwrightConsoleLevel || 'warning';
-        $('set-pw-caps').value = s.playwrightCaps ?? 'vision,pdf';
-        $('set-pw-redact').value = s.playwrightRedactUrlParams ?? '';
+        setVal('set-pw-nav-ms', String(s.playwrightNavigationTimeoutMs || 30000));
+        setVal('set-pw-act-ms', String(s.playwrightActionTimeoutMs || 5000));
+        setVal('set-pw-settle-ms', String(s.playwrightSettleTimeoutMs ?? 250));
+        setVal('set-pw-viewport', s.playwrightViewportSize ?? '1280x800');
+        setVal('set-pw-console', s.playwrightConsoleLevel || 'warning');
+        setVal('set-pw-caps', s.playwrightCaps ?? 'vision,pdf');
+        setVal('set-pw-redact', s.playwrightRedactUrlParams ?? '');
 
         $('set-agent-enabled').checked = s.agentEnabled !== false;
         $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
         $('set-agent-vision').checked = s.agentVisionFallback !== false;
-        $('set-agent-provider').value = s.agentProvider || 'auto';
-        $('set-agent-steps').value = String(s.agentMaxSteps || 15);
-        $('set-agent-timeout').value = String(Math.round((s.agentTimeoutMs || 120000) / 1000));
-        $('set-agent-llm-timeout').value = String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000));
+        setVal('set-agent-provider', s.agentProvider || 'auto');
+        setVal('set-agent-steps', String(s.agentMaxSteps || 15));
+        setVal('set-agent-timeout', String(Math.round((s.agentTimeoutMs || 120000) / 1000)));
+        setVal('set-agent-llm-timeout', String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000)));
+      }
+
+      function collectSecuritySettingsPatch() {
+        const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+        const idleMin = Math.max(0, Number($('set-idle-min').value || 0));
+        return {
+          readOnlyMode: $('set-readonly').checked,
+          blockInternalUrls: $('set-ssrf').checked,
+          approvalEnabled: $('set-approval').checked,
+          autoRestartPlaywright: $('set-autorestart').checked,
+          sessionRecovery: $('set-session-rec').checked,
+          screenshotOptimize: $('set-shot-opt').checked,
+          screenshotFormat: $('set-shot-fmt').value,
+          screenshotMaxWidth: Number($('set-shot-width').value || 1280),
+          screenshotQuality: Number($('set-shot-qual').value || 80),
+          notifyEnabled: $('set-notify').checked,
+          blockedDomains: splitCsv($('set-blocked').value),
+          allowedDomains: splitCsv($('set-allowed').value),
+          approvalTools: splitCsv($('set-approval-tools').value),
+          idleTimeoutMs: idleMin * 60000,
+          funnelHttpsPort: Number($('set-funnel-port').value || 8443),
+          funnelPath: $('set-funnel-path').value.trim(),
+          playwrightIgnoreRoots: $('set-pw-ignore-roots').checked,
+          playwrightBlockServiceWorkers: $('set-pw-block-sw').checked,
+          playwrightBackground: $('set-pw-background').checked,
+          playwrightNoTabGroup: $('set-pw-no-tab-group').checked,
+          playwrightNavigationTimeoutMs: Number($('set-pw-nav-ms').value || 30000),
+          playwrightActionTimeoutMs: Number($('set-pw-act-ms').value || 5000),
+          playwrightSettleTimeoutMs: Number($('set-pw-settle-ms').value || 250),
+          playwrightViewportSize: $('set-pw-viewport').value.trim(),
+          playwrightConsoleLevel: $('set-pw-console').value,
+          playwrightCaps: $('set-pw-caps').value.trim(),
+          playwrightRedactUrlParams: $('set-pw-redact').value.trim(),
+        };
+      }
+
+      function collectAgentSettingsPatch() {
+        return {
+          agentEnabled: $('set-agent-enabled').checked,
+          agentFallbackEnabled: $('set-agent-fallback').checked,
+          agentVisionFallback: $('set-agent-vision').checked,
+          agentProvider: $('set-agent-provider').value,
+          agentMaxSteps: Number($('set-agent-steps').value || 15),
+          agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
+          agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
+        };
       }
 
       const SECRET_PROVIDERS_UI = [
@@ -933,13 +1216,42 @@ export function renderDashboardHtml() {
       ];
 
       async function saveSettingPatch(patch, successMsg) {
+        setAutoSaveStatus('saving', 'Saving…');
         try {
           await apiPost('/api/settings', patch);
+          setAutoSaveStatus('ok', 'Saved & Applied');
           if (successMsg) showToast(successMsg, { type: 'success' });
         } catch (err) {
+          setAutoSaveStatus('err', 'Save failed');
           showToast('Save failed: ' + err.message, { type: 'error' });
           renderState();
         }
+      }
+
+      function scheduleAutoSave(patchFn) {
+        setAutoSaveStatus('saving', 'Saving…');
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(() => {
+          void saveSettingPatch(patchFn(), null);
+        }, 700);
+      }
+
+      function wireAutoSave(containerId, patchFn) {
+        const root = $(containerId);
+        if (!root) return;
+        root.querySelectorAll('input[type="checkbox"], select').forEach((el) => {
+          el.addEventListener('change', () => {
+            clearTimeout(autoSaveTimer);
+            void saveSettingPatch(patchFn(), null);
+          });
+        });
+        root.querySelectorAll('input[type="text"], input[type="number"]').forEach((el) => {
+          el.addEventListener('input', () => scheduleAutoSave(patchFn));
+          el.addEventListener('change', () => {
+            clearTimeout(autoSaveTimer);
+            void saveSettingPatch(patchFn(), null);
+          });
+        });
       }
 
       async function toggleProviderEnabled(providerId, enabled) {
@@ -1218,7 +1530,7 @@ export function renderDashboardHtml() {
           el.querySelectorAll('input[data-setting-input]').forEach((inp) => {
             inp.addEventListener('change', () => {
               const key = inp.getAttribute('data-setting-input');
-              if (key) void saveSettingPatch({ [key]: inp.value.trim() }, 'Saved ' + key);
+              if (key) void saveSettingPatch({ [key]: inp.value.trim() }, null);
             });
           });
         };
@@ -1294,6 +1606,10 @@ export function renderDashboardHtml() {
       function renderState() {
         if (!state) return;
 
+        renderSetupGuide();
+        syncCollapsedSections();
+        populateSettingsForm();
+
         const paused = Boolean(state.proxy?.paused);
         $('paused-banner').classList.toggle('show', paused);
         const pauseBtn = $('btn-pause');
@@ -1316,7 +1632,7 @@ export function renderDashboardHtml() {
           if (pw.browserMode === 'extension') {
             pwNote.textContent = 'Bridge extension detected — attaching to your active Chrome/Edge session.';
           } else if (pw.browserMode === 'profile') {
-            pwNote.textContent = 'Managed Chrome window (~/.local-browser-mcp/chrome-profile). Used automatically if Bridge extension is not installed.';
+            pwNote.textContent = 'Managed Chrome window (~/.local-browser-mcp/chrome-profile). Install Bridge extension to reuse existing logins.';
           } else {
             pwNote.textContent = 'Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window if not installed.';
           }
@@ -1453,7 +1769,6 @@ export function renderDashboardHtml() {
         state = await res.json();
         auditEntries = state.audit || [];
         renderState();
-        populateSettingsForm();
         renderAudit();
       }
 
@@ -1521,9 +1836,7 @@ export function renderDashboardHtml() {
       $('btn-readonly').addEventListener('click', async () => {
         try {
           const next = !Boolean(state?.settings?.readOnlyMode);
-          await apiPost('/api/settings', { readOnlyMode: next });
-          populateSettingsForm();
-          showToast(next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
+          await saveSettingPatch({ readOnlyMode: next }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
         } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
       $('btn-funnel').addEventListener('click', async () => {
@@ -1575,58 +1888,18 @@ export function renderDashboardHtml() {
           btn.disabled = false;
         }
       });
-      $('btn-save-agent-settings').addEventListener('click', async () => {
-        try {
-          await apiPost('/api/settings', {
-            agentEnabled: $('set-agent-enabled').checked,
-            agentFallbackEnabled: $('set-agent-fallback').checked,
-            agentVisionFallback: $('set-agent-vision').checked,
-            agentProvider: $('set-agent-provider').value,
-            agentMaxSteps: Number($('set-agent-steps').value || 15),
-            agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
-            agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
-          });
-          populateSettingsForm();
-          showToast('Task Agent settings saved', { type: 'success' });
-        } catch (err) { showToast('Save failed: ' + err.message, { type: 'error' }); }
+
+      $('btn-save-agent-settings').addEventListener('click', () => {
+        clearTimeout(autoSaveTimer);
+        void saveSettingPatch(collectAgentSettingsPatch(), 'Task Agent settings applied');
       });
-      $('btn-save-settings').addEventListener('click', async () => {
-        try {
-          const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
-          const idleMin = Math.max(0, Number($('set-idle-min').value || 0));
-          await apiPost('/api/settings', {
-            readOnlyMode: $('set-readonly').checked,
-            blockInternalUrls: $('set-ssrf').checked,
-            approvalEnabled: $('set-approval').checked,
-            autoRestartPlaywright: $('set-autorestart').checked,
-            sessionRecovery: $('set-session-rec').checked,
-            screenshotOptimize: $('set-shot-opt').checked,
-            screenshotFormat: $('set-shot-fmt').value,
-            screenshotMaxWidth: Number($('set-shot-width').value || 1280),
-            screenshotQuality: Number($('set-shot-qual').value || 80),
-            notifyEnabled: $('set-notify').checked,
-            blockedDomains: splitCsv($('set-blocked').value),
-            allowedDomains: splitCsv($('set-allowed').value),
-            approvalTools: splitCsv($('set-approval-tools').value),
-            idleTimeoutMs: idleMin * 60000,
-            funnelHttpsPort: Number($('set-funnel-port').value || 8443),
-            funnelPath: $('set-funnel-path').value.trim(),
-            playwrightIgnoreRoots: $('set-pw-ignore-roots').checked,
-            playwrightBlockServiceWorkers: $('set-pw-block-sw').checked,
-            playwrightBackground: $('set-pw-background').checked,
-            playwrightNoTabGroup: $('set-pw-no-tab-group').checked,
-            playwrightNavigationTimeoutMs: Number($('set-pw-nav-ms').value || 30000),
-            playwrightActionTimeoutMs: Number($('set-pw-act-ms').value || 5000),
-            playwrightSettleTimeoutMs: Number($('set-pw-settle-ms').value || 250),
-            playwrightViewportSize: $('set-pw-viewport').value.trim(),
-            playwrightConsoleLevel: $('set-pw-console').value,
-            playwrightCaps: $('set-pw-caps').value.trim(),
-            playwrightRedactUrlParams: $('set-pw-redact').value.trim(),
-          });
-          populateSettingsForm();
-          showToast('Settings saved to config.json', { type: 'success' });
-        } catch (err) { showToast('Save failed: ' + err.message, { type: 'error' }); }
+      $('btn-save-settings').addEventListener('click', () => {
+        clearTimeout(autoSaveTimer);
+        void saveSettingPatch(collectSecuritySettingsPatch(), 'Settings applied to config.json');
       });
+
+      wireAutoSave('sec-security', collectSecuritySettingsPatch);
+      wireAutoSave('sec-agent', collectAgentSettingsPatch);
 
       document.querySelectorAll('button[data-extend]').forEach((btn) => {
         btn.addEventListener('click', async () => {

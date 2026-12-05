@@ -217,3 +217,13 @@
 - Added `includeFinalScreenshot` and `extractJs` options to `browser_batch_steps`.
 - Extended `inlineSavedSnapshotsInText()` in `src/mcp-transform.js` to also inline `- New console entries: ...log#L...` snippets (up to 25 lines / 6,000 chars within allowed roots).
 - Added unit tests in `tests/unit/browser-agent.test.js` and `tests/unit/mcp-transform.test.js`, and verified `npm run ci` (**82/82** passing) + `npm run test:integration` (**1/1** passing).
+
+## 2026-12-06 — Dashboard Setup Guide, Bridge Extension Link, Collapsible Sections & Auto-Save (`00026`)
+- Added persistent dashboard UI settings (`dashboardCollapsedSections` defaulting to `{ 'sec-logs': true }`, `dashboardSetupDismissed`, `dashboardSetupSteps`) across `src/settings-store.js`, `src/config.js`, `src/doctor.js`, and `src/orchestrator.js` (skipping redundant LLM router cache invalidation/probing for `dashboard*` setting patches).
+- Added the Chrome Web Store link for **Playwright MCP Bridge** (`https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm`) and a 5-step **Setup Guide (Recommended)** section to `README.md`.
+- Updated `src/dashboard-ui.js`:
+  - Added interactive `#sec-setup` **Setup Guide** card (5 steps including Bridge extension installation) with per-step `Done` / `Skip` / `Undo` actions, `Close` dismiss button, and `#nav-setup` header nav re-open link.
+  - Added `Install Bridge Extension ↗` link on the Playwright MCP status card.
+  - Wrapped all 8 main dashboard sections in uniform `<details class="sec-details" data-section-id="...">` collapsible sections that persist across restarts via `config.json` and auto-expand when targeted by header nav links.
+  - Grouped **Security Guardrails** (`#sec-security`) into 3 sub-panels (**Access, Network & Funnel Guardrails**, **Screenshots, Sessions & Desktop**, **Playwright Browser Options**) and wired `wireAutoSave()` for immediate save on checkbox/`<select>` changes and 700ms debounced save on text/number inputs with live `#autosave-pill` status (`Auto-save ON` / `Saving…` / `Saved & Applied`).
+- Updated `tests/unit/dashboard-ui.test.js` and `tests/unit/settings-store.test.js`, formatted with `npm run format`, and verified `npm run ci` (**82/82** passing), `npm run test:integration` (**1/1** passing), and live Chrome UI verification on `http://127.0.0.1:8933`.
