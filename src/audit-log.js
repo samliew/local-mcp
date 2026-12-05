@@ -140,9 +140,7 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
       if (argsSource && typeof argsSource === 'object' && Object.keys(argsSource).length > 0) {
         const serialized = JSON.stringify(sanitizeValue(argsSource, activeToken));
         argsSummary =
-          serialized.length > MAX_ARGS_SUMMARY_LEN
-            ? `${serialized.slice(0, MAX_ARGS_SUMMARY_LEN - 3)}...`
-            : serialized;
+          serialized.length > MAX_ARGS_SUMMARY_LEN ? `${serialized.slice(0, MAX_ARGS_SUMMARY_LEN - 3)}...` : serialized;
       }
     }
 
@@ -342,7 +340,8 @@ export class AuditLog extends EventEmitter {
    */
   exportEntries(format) {
     if (format === 'csv') {
-      const header = 'id,timestamp,outcome,statusCode,clientIp,httpMethod,transport,path,rpcMethod,toolName,argsSummary,durationMs,note';
+      const header =
+        'id,timestamp,outcome,statusCode,clientIp,httpMethod,transport,path,rpcMethod,toolName,argsSummary,durationMs,note';
       const rows = this._entries.map((e) =>
         [
           e.id,

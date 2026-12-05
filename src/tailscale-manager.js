@@ -181,10 +181,12 @@ export class TailscaleManager {
     this.funnelPath = options.funnelPath;
     this.proxyPort = options.proxyPort;
     this.expectedTarget = `http://127.0.0.1:${this.proxyPort}`;
-    this._execFile = options.execFileFn ?? (async (file, args) => {
-      const res = await defaultExecFile(file, args, { windowsHide: true, timeout: 15_000 });
-      return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
-    });
+    this._execFile =
+      options.execFileFn ??
+      (async (file, args) => {
+        const res = await defaultExecFile(file, args, { windowsHide: true, timeout: 15_000 });
+        return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
+      });
     /** @type {string | null} */
     this._cachedDnsName = null;
     /** @type {TailscaleFunnelSnapshot | null} */
@@ -289,7 +291,10 @@ export class TailscaleManager {
       const { stdout, stderr } = await this._execFile(this.tailscaleBin, args);
       const after = await this.getStatus();
       if (!after.active) {
-        const detail = [stderr, stdout].map((s) => s.trim()).filter(Boolean).join(' | ');
+        const detail = [stderr, stdout]
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(' | ');
         throw new Error(
           `Tailscale Funnel did not activate on :${this.httpsPort}${this.funnelPath || '/'}.${detail ? ` (${detail})` : ''}`
         );

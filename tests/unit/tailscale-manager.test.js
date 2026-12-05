@@ -24,41 +24,33 @@ const EASY_MCP_FUNNEL_JSON = JSON.stringify({
 
 describe('TailscaleManager', () => {
   it('builds targeted enable/disable args and never calls reset', () => {
-    assert.deepEqual(
-      buildFunnelEnableArgs(443, '/browser', 'http://127.0.0.1:8932'),
-      ['funnel', '--bg', '--yes', '--https=443', '--set-path=/browser', 'http://127.0.0.1:8932']
-    );
-    assert.deepEqual(
-      buildFunnelDisableArgs(443, '/browser'),
-      ['funnel', '--https=443', '--set-path=/browser', 'off']
-    );
-    assert.deepEqual(
-      buildFunnelEnableArgs(8443, '', 'http://127.0.0.1:8932'),
-      ['funnel', '--bg', '--yes', '--https=8443', 'http://127.0.0.1:8932']
-    );
+    assert.deepEqual(buildFunnelEnableArgs(443, '/browser', 'http://127.0.0.1:8932'), [
+      'funnel',
+      '--bg',
+      '--yes',
+      '--https=443',
+      '--set-path=/browser',
+      'http://127.0.0.1:8932',
+    ]);
+    assert.deepEqual(buildFunnelDisableArgs(443, '/browser'), ['funnel', '--https=443', '--set-path=/browser', 'off']);
+    assert.deepEqual(buildFunnelEnableArgs(8443, '', 'http://127.0.0.1:8932'), [
+      'funnel',
+      '--bg',
+      '--yes',
+      '--https=8443',
+      'http://127.0.0.1:8932',
+    ]);
     assert.deepEqual(buildFunnelDisableArgs(8443, ''), ['funnel', '--https=8443', 'off']);
   });
 
   it('coexists cleanly with Easy MCP on / while detecting conflicts if / is targeted', () => {
-    const safeMount = parseTailscaleFunnelJson(
-      EASY_MCP_FUNNEL_JSON,
-      null,
-      443,
-      '/browser',
-      'http://127.0.0.1:8932'
-    );
+    const safeMount = parseTailscaleFunnelJson(EASY_MCP_FUNNEL_JSON, null, 443, '/browser', 'http://127.0.0.1:8932');
     assert.equal(safeMount.dnsName, 'sam-pc.pigeon-adelie.ts.net');
     assert.equal(safeMount.active, false);
     assert.equal(safeMount.conflict, null);
     assert.equal(safeMount.existingMounts.length, 1);
 
-    const conflictingMount = parseTailscaleFunnelJson(
-      EASY_MCP_FUNNEL_JSON,
-      null,
-      443,
-      '',
-      'http://127.0.0.1:8932'
-    );
+    const conflictingMount = parseTailscaleFunnelJson(EASY_MCP_FUNNEL_JSON, null, 443, '', 'http://127.0.0.1:8932');
     assert.ok(conflictingMount.conflict);
     assert.match(conflictingMount.conflict, /127\.0\.0\.1:9494/);
   });
@@ -154,6 +146,9 @@ describe('TailscaleManager', () => {
     assert.equal(disabled.active, false);
     assert.equal(disabled.existingMounts.length, 1);
     assert.equal(disabled.existingMounts[0].proxyTarget, 'http://127.0.0.1:9494');
-    assert.equal(calls.some((c) => c.includes('reset')), false);
+    assert.equal(
+      calls.some((c) => c.includes('reset')),
+      false
+    );
   });
 });

@@ -63,7 +63,8 @@ export const BROWSER_RUN_TASK_TOOL = {
       },
       useVision: {
         type: 'boolean',
-        description: 'Optional override to attach compressed screenshots during steps when using a vision-capable model.',
+        description:
+          'Optional override to attach compressed screenshots during steps when using a vision-capable model.',
       },
       returnSnapshot: {
         type: 'boolean',
@@ -97,7 +98,10 @@ export const BROWSER_BATCH_STEPS_TOOL = {
         items: {
           type: 'object',
           properties: {
-            tool: { type: 'string', description: 'Playwright MCP tool name (e.g. browser_navigate, browser_click, browser_type).' },
+            tool: {
+              type: 'string',
+              description: 'Playwright MCP tool name (e.g. browser_navigate, browser_click, browser_type).',
+            },
             arguments: { type: 'object', description: 'Arguments object for the Playwright tool.' },
             parallel: {
               type: 'boolean',
@@ -115,7 +119,8 @@ export const BROWSER_BATCH_STEPS_TOOL = {
       secrets: {
         type: 'object',
         additionalProperties: { type: 'string' },
-        description: 'Optional map of sensitive values substituted for {{key}} placeholders only at Playwright execution time.',
+        description:
+          'Optional map of sensitive values substituted for {{key}} placeholders only at Playwright execution time.',
       },
       includeFinalSnapshot: {
         type: 'boolean',
@@ -273,7 +278,7 @@ export function extractEmbeddedSnapshot(toolOutputText) {
  * @returns {string}
  */
 export function compactAriaSnapshot(snapshotText, maxChars = MAX_SNAPSHOT_CHARS) {
-  let cleaned = String(snapshotText ?? '')
+  const cleaned = String(snapshotText ?? '')
     .replace(/###\s*Ran Playwright code[\s\S]*?```[\s\S]*?```/gi, '')
     .replace(/\r\n/g, '\n');
 
@@ -347,7 +352,8 @@ function extractMcpToolResult(rpcResp) {
       images: [],
     };
   }
-  const result = rpcResp.result && typeof rpcResp.result === 'object' ? /** @type {Record<string, unknown>} */ (rpcResp.result) : {};
+  const result =
+    rpcResp.result && typeof rpcResp.result === 'object' ? /** @type {Record<string, unknown>} */ (rpcResp.result) : {};
   const isError = Boolean(result.isError);
   const content = Array.isArray(result.content) ? result.content : [];
   /** @type {string[]} */
@@ -513,11 +519,7 @@ export class BrowserTaskAgent {
       params: { name: toolName, arguments: substitutedArgs },
     });
 
-    const redactedSummary = redactSecretsInText(
-      JSON.stringify(rawArgs).slice(0, 220),
-      secrets,
-      activeToken
-    );
+    const redactedSummary = redactSecretsInText(JSON.stringify(rawArgs).slice(0, 220), secrets, activeToken);
 
     const policy = this._getPolicy();
     const decision = await evaluateToolCallPolicyAsync(evalPayload, policy, this._dnsLookupFn);
@@ -657,7 +659,8 @@ export class BrowserTaskAgent {
         method: 'tools/list',
         params: {},
       });
-      const result = resp.result && typeof resp.result === 'object' ? /** @type {Record<string, unknown>} */ (resp.result) : {};
+      const result =
+        resp.result && typeof resp.result === 'object' ? /** @type {Record<string, unknown>} */ (resp.result) : {};
       const rawTools = Array.isArray(result.tools) ? result.tools : [];
       /** @type {import('./llm-providers.js').LlmToolSpec[]} */
       const out = [];
@@ -703,7 +706,11 @@ export class BrowserTaskAgent {
       {
         name: 'browser_click',
         description: 'Click an element using its ref from browser_snapshot.',
-        parameters: { type: 'object', properties: { element: { type: 'string' }, ref: { type: 'string' } }, required: ['element', 'ref'] },
+        parameters: {
+          type: 'object',
+          properties: { element: { type: 'string' }, ref: { type: 'string' } },
+          required: ['element', 'ref'],
+        },
       },
       {
         name: 'browser_type',
@@ -923,7 +930,8 @@ export class BrowserTaskAgent {
     // Never pass raw secret values into the LLM prompt even if caller duplicated them
     const safeTask = redactSecretsInText(rawTask, secrets, ctx.activeToken);
     const startUrl = typeof args.startUrl === 'string' && args.startUrl.trim() ? args.startUrl.trim() : null;
-    const requestedSteps = typeof args.maxSteps === 'number' && Number.isInteger(args.maxSteps) ? args.maxSteps : settings.agentMaxSteps;
+    const requestedSteps =
+      typeof args.maxSteps === 'number' && Number.isInteger(args.maxSteps) ? args.maxSteps : settings.agentMaxSteps;
     const maxSteps = Math.max(1, Math.min(30, requestedSteps));
     const explicitVision = typeof args.useVision === 'boolean' ? args.useVision : false;
     const returnSnapshot = Boolean(args.returnSnapshot);
@@ -931,10 +939,13 @@ export class BrowserTaskAgent {
 
     const taskAbortController = new AbortController();
     let timedOut = false;
-    const deadlineTimer = setTimeout(() => {
-      timedOut = true;
-      taskAbortController.abort(new Error('Task timeout reached'));
-    }, Math.max(50, settings.agentTimeoutMs));
+    const deadlineTimer = setTimeout(
+      () => {
+        timedOut = true;
+        taskAbortController.abort(new Error('Task timeout reached'));
+      },
+      Math.max(50, settings.agentTimeoutMs)
+    );
     const onCallerAbort = () => taskAbortController.abort(ctx.signal?.reason ?? new Error('Aborted'));
     if (ctx.signal) {
       if (ctx.signal.aborted) onCallerAbort();
@@ -1077,7 +1088,8 @@ export class BrowserTaskAgent {
       },
       {
         name: 'agent_handoff',
-        description: 'Call immediately when blocked by 2FA, CAPTCHA, missing credentials, payment confirmation, or unrecoverable errors.',
+        description:
+          'Call immediately when blocked by 2FA, CAPTCHA, missing credentials, payment confirmation, or unrecoverable errors.',
         parameters: {
           type: 'object',
           properties: {
@@ -1150,7 +1162,10 @@ export class BrowserTaskAgent {
 
     for (let step = 1; step <= maxSteps; step++) {
       if (ctx.signal?.aborted || this._isPaused()) {
-        return formatOutcome('aborted', this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.');
+        return formatOutcome(
+          'aborted',
+          this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.'
+        );
       }
       if (Date.now() >= deadlineMs) {
         return formatOutcome('timeout', `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`);
@@ -1164,7 +1179,10 @@ export class BrowserTaskAgent {
       if (reusableSnapshot) {
         lastSnapshot = reusableSnapshot;
         reusableSnapshot = null;
-        if (canUseVision && (explicitVision || (settings.agentVisionFallback && isSnapshotSparseForVision(lastSnapshot)))) {
+        if (
+          canUseVision &&
+          (explicitVision || (settings.agentVisionFallback && isSnapshotSparseForVision(lastSnapshot)))
+        ) {
           const img = await captureVisionImage();
           if (img) {
             imageBase64 = img.data;
@@ -1251,10 +1269,16 @@ export class BrowserTaskAgent {
         );
       } catch (err) {
         if (timedOut || Date.now() >= deadlineMs) {
-          return formatOutcome('timeout', `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`);
+          return formatOutcome(
+            'timeout',
+            `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`
+          );
         }
         if (ctx.signal?.aborted || this._isPaused()) {
-          return formatOutcome('aborted', this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.');
+          return formatOutcome(
+            'aborted',
+            this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.'
+          );
         }
         return formatOutcome('error', `LLM routing failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -1355,10 +1379,8 @@ export class BrowserTaskAgent {
       });
     }
 
-    return formatOutcome(
-      'max_steps_reached',
-      `Reached maximum step budget (${maxSteps} steps) before completion.`,
-      { snapshotExcerpt: truncateText(lastSnapshot, 4000) }
-    );
+    return formatOutcome('max_steps_reached', `Reached maximum step budget (${maxSteps} steps) before completion.`, {
+      snapshotExcerpt: truncateText(lastSnapshot, 4000),
+    });
   }
 }

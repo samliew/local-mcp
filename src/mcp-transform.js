@@ -80,7 +80,10 @@ export class ScreenshotGallery extends EventEmitter {
    * @returns {ScreenshotMetadata[]}
    */
   list() {
-    return this._items.slice().reverse().map((s) => this._toMeta(s));
+    return this._items
+      .slice()
+      .reverse()
+      .map((s) => this._toMeta(s));
   }
 
   /**

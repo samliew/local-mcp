@@ -123,7 +123,13 @@ export function isPrivateIpv4(ip) {
 export function isPrivateIpv6(rawIp) {
   const ip = rawIp.replace(/^\[|\]$/g, '').toLowerCase();
   if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === '0:0:0:0:0:0:0:0') return true;
-  if (ip.startsWith('fe80:') || ip.startsWith('fec0:') || ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('ff')) {
+  if (
+    ip.startsWith('fe80:') ||
+    ip.startsWith('fec0:') ||
+    ip.startsWith('fc') ||
+    ip.startsWith('fd') ||
+    ip.startsWith('ff')
+  ) {
     return true;
   }
   // IPv4-mapped IPv6 in dotted form (::ffff:127.0.0.1) or Node URL hex form (::ffff:7f00:1)
@@ -208,7 +214,10 @@ export function checkUrlPolicy(rawUrl, policy) {
     return `Blocked navigation to non-HTTP(S) scheme "${protocol}".`;
   }
 
-  const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const rawHost = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   if (policy.blockInternalUrls) {
     if (
       !rawHost ||
@@ -265,7 +274,10 @@ export async function checkUrlPolicyAsync(rawUrl, policy, lookupFn = cachedDnsLo
     return null;
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const host = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   if (!host || net.isIP(host) !== 0) {
     return null;
   }

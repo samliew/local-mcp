@@ -3,11 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
 import sharp from 'sharp';
-import {
-  optimizeScreenshotBuffer,
-  ScreenshotGallery,
-  transformMcpResponsePayload,
-} from '../../src/mcp-transform.js';
+import { optimizeScreenshotBuffer, ScreenshotGallery, transformMcpResponsePayload } from '../../src/mcp-transform.js';
 import { TelemetryTracker } from '../../src/telemetry.js';
 
 describe('MCP response transform, sharp screenshot optimizer, gallery & telemetry', () => {
@@ -71,7 +67,9 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
   it('optimizes large base64 PNG screenshots to resized JPEG via sharp and records them in ScreenshotGallery', async () => {
     // Generate a 1600x900 realistic high-entropy PNG so PNG deflate cannot trivially RLE-compress it
     const rawPixels = crypto.randomBytes(1600 * 900 * 3);
-    const largePng = await sharp(rawPixels, { raw: { width: 1600, height: 900, channels: 3 } }).png().toBuffer();
+    const largePng = await sharp(rawPixels, { raw: { width: 1600, height: 900, channels: 3 } })
+      .png()
+      .toBuffer();
 
     const opt = await optimizeScreenshotBuffer(largePng, 'image/png', {
       enabled: true,
@@ -80,7 +78,10 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
       quality: 80,
     });
     assert.equal(opt.mimeType, 'image/jpeg');
-    assert.ok(opt.optimizedBytes < opt.originalBytes, `Expected JPEG (${opt.optimizedBytes}) < PNG (${opt.originalBytes})`);
+    assert.ok(
+      opt.optimizedBytes < opt.originalBytes,
+      `Expected JPEG (${opt.optimizedBytes}) < PNG (${opt.originalBytes})`
+    );
 
     const meta = await sharp(opt.buffer).metadata();
     assert.equal(meta.width, 1280);

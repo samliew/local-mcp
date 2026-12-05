@@ -7,11 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/config.js';
 import { formatDoctorReport, runDoctor } from '../../src/doctor.js';
-import {
-  buildStartupVbsContent,
-  installWindowsStartup,
-  uninstallWindowsStartup,
-} from '../../src/startup-installer.js';
+import { buildStartupVbsContent, installWindowsStartup, uninstallWindowsStartup } from '../../src/startup-installer.js';
 import { TailscaleManager } from '../../src/tailscale-manager.js';
 
 describe('Doctor diagnostics and Windows startup installer', () => {

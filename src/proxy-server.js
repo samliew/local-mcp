@@ -193,7 +193,9 @@ export function createSseEndpointRewriter(publicPrefix, token) {
     }
     if (inEndpointEvent && trimmed.startsWith('data:')) {
       const payload = trimmed.slice(5).trim();
-      const match = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?(\/(?:messages|sse|mcp))(\?.*)?$/.exec(payload);
+      const match = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?(\/(?:messages|sse|mcp))(\?.*)?$/.exec(
+        payload
+      );
       if (match) {
         const endpointPath = match[1];
         const query = match[2] ?? '';
@@ -573,9 +575,7 @@ export class AuthProxyServer {
   _internalUpstreamPost(body, headers, options = {}) {
     const { signal, timeoutMs = 30_000 } = options;
     if (signal?.aborted) {
-      return Promise.reject(
-        signal.reason instanceof Error ? signal.reason : new Error('Upstream request aborted')
-      );
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('Upstream request aborted'));
     }
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -969,7 +969,8 @@ export class AuthProxyServer {
     if (parsed.endpoint === 'mcp' && httpMethod === 'POST' && rpcInfo.rpcMethod === 'initialize' && bodyBuf) {
       this._lastInitBody = Buffer.from(bodyBuf);
       const acceptHdr = req.headers.accept;
-      this._lastInitAccept = typeof acceptHdr === 'string' && acceptHdr ? acceptHdr : 'application/json, text/event-stream';
+      this._lastInitAccept =
+        typeof acceptHdr === 'string' && acceptHdr ? acceptHdr : 'application/json, text/event-stream';
     }
 
     // 6. Forward to Playwright MCP on 127.0.0.1
@@ -987,7 +988,7 @@ export class AuthProxyServer {
     const clientEncoding = selectResponseEncoding(req.headers['accept-encoding']);
 
     const rawClientSession = req.headers['mcp-session-id'];
-    const clientSessionId = Array.isArray(rawClientSession) ? rawClientSession[0] : rawClientSession ?? null;
+    const clientSessionId = Array.isArray(rawClientSession) ? rawClientSession[0] : (rawClientSession ?? null);
     const mappedSessionId = clientSessionId ? (this._sessionMap.get(clientSessionId) ?? clientSessionId) : null;
 
     const shouldInterceptPostResponse =
@@ -1113,7 +1114,9 @@ export class AuthProxyServer {
         const rawLen = Number(upstreamRes.headers['content-length']);
         const hasBody = httpMethod !== 'HEAD' && statusCode !== 204 && statusCode !== 304 && statusCode >= 200;
         const isCompressibleType =
-          contentType.includes('application/json') || contentType.includes('text/') || contentType.includes('javascript');
+          contentType.includes('application/json') ||
+          contentType.includes('text/') ||
+          contentType.includes('javascript');
         const shouldCompress =
           hasBody &&
           !isSse &&
@@ -1432,7 +1435,12 @@ export class AuthProxyServer {
 
     /** @type {Array<Record<string, unknown>> | undefined} */
     let extraTools;
-    if (upstream.statusCode >= 200 && upstream.statusCode < 300 && rpcInfo.rpcMethod === 'tools/list' && this._browserAgent) {
+    if (
+      upstream.statusCode >= 200 &&
+      upstream.statusCode < 300 &&
+      rpcInfo.rpcMethod === 'tools/list' &&
+      this._browserAgent
+    ) {
       /** @type {Array<Record<string, unknown>>} */
       const injected = [BROWSER_BATCH_STEPS_TOOL];
       if (this._llmRouter && this._isAgentEnabled()) {
@@ -1542,7 +1550,9 @@ export class AuthProxyServer {
         try {
           const parsed = JSON.parse(jsonStr);
           if (parsed && typeof parsed === 'object') {
-            return Array.isArray(parsed) ? /** @type {Record<string, unknown>} */ (parsed[0] ?? {}) : /** @type {Record<string, unknown>} */ (parsed);
+            return Array.isArray(parsed)
+              ? /** @type {Record<string, unknown>} */ (parsed[0] ?? {})
+              : /** @type {Record<string, unknown>} */ (parsed);
           }
         } catch {
           // Continue scanning SSE frames.
@@ -1606,9 +1616,14 @@ export class AuthProxyServer {
       return;
     }
 
-    const params = rpcReq.params && typeof rpcReq.params === 'object' ? /** @type {Record<string, unknown>} */ (rpcReq.params) : {};
-    const toolArgs = params.arguments && typeof params.arguments === 'object' ? /** @type {Record<string, unknown>} */ (params.arguments) : {};
-    const meta = params._meta && typeof params._meta === 'object' ? /** @type {Record<string, unknown>} */ (params._meta) : {};
+    const params =
+      rpcReq.params && typeof rpcReq.params === 'object' ? /** @type {Record<string, unknown>} */ (rpcReq.params) : {};
+    const toolArgs =
+      params.arguments && typeof params.arguments === 'object'
+        ? /** @type {Record<string, unknown>} */ (params.arguments)
+        : {};
+    const meta =
+      params._meta && typeof params._meta === 'object' ? /** @type {Record<string, unknown>} */ (params._meta) : {};
     const progressToken = meta.progressToken ?? null;
 
     const acceptHdr = String(req.headers.accept ?? '').toLowerCase();
@@ -1703,7 +1718,9 @@ export class AuthProxyServer {
         activeToken,
         upstreamCall,
         signal: abortController.signal,
-        onProgress: (/** @type {{ step: number, maxSteps: number, message: string }} */ { step, maxSteps, message }) => {
+        onProgress: (
+          /** @type {{ step: number, maxSteps: number, message: string }} */ { step, maxSteps, message }
+        ) => {
           this._onActivity();
           if (wantsSse && !res.writableEnded && !res.destroyed) {
             const notif = {

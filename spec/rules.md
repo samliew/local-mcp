@@ -5,10 +5,11 @@
 - Keep runtime dependencies strictly at zero unless approved with a full Dependency Analysis.
 - Avoid `var`, legacy callback pyramids, and shell string interpolation when spawning external commands.
 
-## 2. Type Safety & JSDoc
+## 2. Type Safety, Linting & JSDoc
 - Include `// @ts-check` on line 1 (or line 2 directly after `#!/usr/bin/env node`) of every `.js` and `.mjs` file.
 - Document every exported function, class, parameter, return type, and complex payload with strict JSDoc tags (`@param`, `@returns`, `@type`, `@typedef`).
-- All code must pass both `node scripts/typecheck.mjs` and `tsc --noEmit` with `strict: true` and `noImplicitAny: true`.
+- All code must pass `npm run ci`: ESLint (`npm run lint`), Prettier (`npm run format:check`), `node scripts/typecheck.mjs`, `tsc --noEmit` (`strict: true`, `noImplicitAny: true`), and `tests/unit/` + `tests/security/` suites.
+- Run `npm run test:integration` when modifying Playwright process launch, proxy transport, or orchestrator startup/teardown.
 
 ## 3. Security Guardrails (Non-Negotiable)
 - **Strict Loopback Binding**: Playwright MCP, the Auth Reverse Proxy, and the Local Dashboard MUST bind strictly to `127.0.0.1`. Never bind to `0.0.0.0` or pass `--allowed-hosts '*'` to Playwright MCP.

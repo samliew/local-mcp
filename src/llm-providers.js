@@ -149,7 +149,12 @@ export const LOCAL_RUNNERS = [
   { id: 'tabbyapi', name: 'TabbyAPI', defaultBaseUrl: 'http://127.0.0.1:5000/v1', modelsPath: '/models' },
   { id: 'oobabooga', name: 'Text Generation WebUI', defaultBaseUrl: 'http://127.0.0.1:5000/v1', modelsPath: '/models' },
   { id: 'mlx', name: 'MLX LM Server', defaultBaseUrl: 'http://127.0.0.1:8080/v1', modelsPath: '/models' },
-  { id: 'docker', name: 'Docker Model Runner', defaultBaseUrl: 'http://127.0.0.1:12434/engines/llama.cpp/v1', modelsPath: '/models' },
+  {
+    id: 'docker',
+    name: 'Docker Model Runner',
+    defaultBaseUrl: 'http://127.0.0.1:12434/engines/llama.cpp/v1',
+    modelsPath: '/models',
+  },
   { id: 'foundry', name: 'Foundry Local', defaultBaseUrl: 'http://127.0.0.1:5272/v1', modelsPath: '/models' },
   { id: 'gpt4all', name: 'GPT4All', defaultBaseUrl: 'http://127.0.0.1:4891/v1', modelsPath: '/models' },
   { id: 'custom_local', name: 'Custom Local', defaultBaseUrl: '', modelsPath: '/models' },
@@ -157,10 +162,20 @@ export const LOCAL_RUNNERS = [
 
 /** @type {readonly CloudProviderSpec[]} */
 export const CLOUD_PROVIDERS = [
-  { id: 'google_ai_studio', name: 'Google AI Studio (Gemini)', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+  {
+    id: 'google_ai_studio',
+    name: 'Google AI Studio (Gemini)',
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+  },
   { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1' },
   { id: 'openai', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'google_vertex', name: 'Google Cloud Vertex AI', protocol: 'vertex', baseUrl: 'https://aiplatform.googleapis.com/v1' },
+  {
+    id: 'google_vertex',
+    name: 'Google Cloud Vertex AI',
+    protocol: 'vertex',
+    baseUrl: 'https://aiplatform.googleapis.com/v1',
+  },
   { id: 'anthropic', name: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
   { id: 'custom_cloud', name: 'Custom Cloud', protocol: 'openai', baseUrl: '' },
 ];
@@ -174,12 +189,13 @@ export const CLOUD_PROVIDER_IDS = CLOUD_PROVIDERS.map((c) => c.id);
 /** @type {readonly ToggleableProviderId[]} */
 export const ALL_PROVIDER_IDS = [...LOCAL_RUNNER_IDS, ...CLOUD_PROVIDER_IDS];
 
-const LOCAL_RUNNER_MAP = new Map(LOCAL_RUNNERS.map((r) => [r.id, r]));
 const CLOUD_PROVIDER_MAP = new Map(CLOUD_PROVIDERS.map((c) => [c.id, c]));
 
-const NON_CHAT_MODEL_RE = /\b(?:embed|embedding|bge-|e5-|nomic-embed|minilm|rerank|qwen-image|flux|stable-diffusion|sdxl|whisper|kokoro|tts)\b/i;
+const NON_CHAT_MODEL_RE =
+  /\b(?:embed|embedding|bge-|e5-|nomic-embed|minilm|rerank|qwen-image|flux|stable-diffusion|sdxl|whisper|kokoro|tts)\b/i;
 const FAST_TOOL_MODEL_RE = /(?:qwen|llama|mistral|ministral|gemma|phi-4|deepseek|gpt-oss|hermes|command-r|devstral)/i;
-const VISION_MODEL_RE = /(?:vl\b|-vl-|vision|pixtral|llava|gemma-?3|gemma-?4|gemini|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|sonnet|haiku|opus|qwen2\.5-vl|qwen3-vl|llama-3\.2.*vision|llama-4)/i;
+const VISION_MODEL_RE =
+  /(?:vl\b|-vl-|vision|pixtral|llava|gemma-?3|gemma-?4|gemini|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|sonnet|haiku|opus|qwen2\.5-vl|qwen3-vl|llama-3\.2.*vision|llama-4)/i;
 
 /**
  * Ranks discovered local model IDs, filtering embedding/image/audio models and prioritizing fast tool-capable models.
@@ -260,9 +276,20 @@ export function parseFallbackToolCallsFromText(text) {
         const item = list[i];
         if (!item || typeof item !== 'object') continue;
         const rec = /** @type {Record<string, unknown>} */ (item);
-        const rawName = rec.name ?? rec.tool ?? (rec.function && typeof rec.function === 'object' ? /** @type {Record<string, unknown>} */ (rec.function).name : null);
+        const rawName =
+          rec.name ??
+          rec.tool ??
+          (rec.function && typeof rec.function === 'object'
+            ? /** @type {Record<string, unknown>} */ (rec.function).name
+            : null);
         if (typeof rawName !== 'string' || !rawName.trim()) continue;
-        let rawArgs = rec.arguments ?? rec.args ?? rec.input ?? (rec.function && typeof rec.function === 'object' ? /** @type {Record<string, unknown>} */ (rec.function).arguments : {});
+        let rawArgs =
+          rec.arguments ??
+          rec.args ??
+          rec.input ??
+          (rec.function && typeof rec.function === 'object'
+            ? /** @type {Record<string, unknown>} */ (rec.function).arguments
+            : {});
         if (typeof rawArgs === 'string') {
           try {
             rawArgs = JSON.parse(rawArgs);
@@ -273,7 +300,10 @@ export function parseFallbackToolCallsFromText(text) {
         calls.push({
           id: typeof rec.id === 'string' && rec.id ? rec.id : `fallback_${i + 1}`,
           name: rawName.trim(),
-          arguments: rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? /** @type {Record<string, unknown>} */ (rawArgs) : {},
+          arguments:
+            rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+              ? /** @type {Record<string, unknown>} */ (rawArgs)
+              : {},
         });
       }
       if (calls.length > 0) return calls;
@@ -526,7 +556,7 @@ export class LlmProviderRouter {
     }
 
     if (spec.id === 'lmstudio') {
-      let origin = '';
+      let origin;
       try {
         origin = new URL(baseUrl).origin;
       } catch {
@@ -542,7 +572,7 @@ export class LlmProviderRouter {
     }
 
     if (spec.id === 'ollama') {
-      let origin = '';
+      let origin;
       try {
         origin = new URL(baseUrl).origin;
       } catch {
@@ -570,7 +600,7 @@ export class LlmProviderRouter {
 
     // Some llama.cpp / koboldcpp builds expose /health or /props when no /v1/models list is returned
     if (spec.id === 'llamacpp' || spec.id === 'koboldcpp') {
-      let origin = '';
+      let origin;
       try {
         origin = new URL(baseUrl).origin;
       } catch {
@@ -823,7 +853,8 @@ export class LlmProviderRouter {
     const addLocal = (lr) => {
       if (added.has(lr.id) || disabled.has(lr.id) || !lr.online || !lr.baseUrl) return;
       const model =
-        (settings.agentLocalModels?.[lr.id] || '') ||
+        settings.agentLocalModels?.[lr.id] ||
+        '' ||
         (settings.agentProvider === lr.id && settings.agentModel ? settings.agentModel : '') ||
         (lr.id === 'custom_local' && settings.agentCustomLocalModel ? settings.agentCustomLocalModel : '') ||
         (settings.agentProvider === 'auto' && settings.agentModel ? settings.agentModel : '') ||
@@ -1004,7 +1035,8 @@ export class LlmProviderRouter {
     if (Array.isArray(message.tool_calls)) {
       for (let i = 0; i < message.tool_calls.length; i++) {
         const tc = /** @type {Record<string, unknown>} */ (message.tool_calls[i]);
-        const fn = tc?.function && typeof tc.function === 'object' ? /** @type {Record<string, unknown>} */ (tc.function) : null;
+        const fn =
+          tc?.function && typeof tc.function === 'object' ? /** @type {Record<string, unknown>} */ (tc.function) : null;
         if (!fn || typeof fn.name !== 'string') continue;
         /** @type {Record<string, unknown>} */
         let args = {};
@@ -1053,7 +1085,9 @@ export class LlmProviderRouter {
     for (const msg of request.messages) {
       const role = msg.role === 'assistant' ? 'model' : 'user';
       /** @type {Array<Record<string, unknown>>} */
-      const parts = [{ text: msg.role === 'tool' ? `Tool result (${msg.toolName || 'tool'}): ${msg.content}` : msg.content }];
+      const parts = [
+        { text: msg.role === 'tool' ? `Tool result (${msg.toolName || 'tool'}): ${msg.content}` : msg.content },
+      ];
       if (msg.imageBase64 && msg.role === 'user') {
         parts.push({
           inlineData: {
@@ -1090,7 +1124,8 @@ export class LlmProviderRouter {
 
     /** @type {Record<string, string>} */
     const headers = { 'content-type': 'application/json' };
-    let url = '';
+    /** @type {string} */
+    let url;
 
     if (candidate.protocol === 'gemini') {
       if (!candidate.apiKey) throw new Error('Missing Google AI Studio API key.');
@@ -1382,11 +1417,7 @@ export class LlmProviderRouter {
           agentFallbackEnabled: false,
           agentDisabledProviders: settings.agentDisabledProviders.filter((id) => id !== providerId),
         };
-        const candidates = this._buildCandidatesFromProbe(
-          dummySettings,
-          local ? [local] : [],
-          cloud ? [cloud] : []
-        );
+        const candidates = this._buildCandidatesFromProbe(dummySettings, local ? [local] : [], cloud ? [cloud] : []);
         if (candidates.length === 0) {
           return {
             ok: false,

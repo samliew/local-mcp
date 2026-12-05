@@ -8,14 +8,16 @@
 
 ## 2. Repository Map
 
-This repository is **`local-browser-mcp`**, a zero-runtime-dependency Node.js 22 orchestrator that exposes a local private Playwright MCP server over Tailscale Funnel with path-token authentication, security guardrails, and a loopback-only live audit dashboard:
+This repository is **`local-browser-mcp`**, a Node.js 22 ESM orchestrator that exposes a local private Playwright MCP server over Tailscale Funnel with path-token authentication, tool guardrails, a local/cloud LLM task agent (`browser_run_task`), and a loopback-only live audit dashboard:
 
 | Path | Role |
 |------|------|
+| `.github/workflows/` | GitHub Actions CI (`ci.yml`: `ubuntu-latest` + `windows-latest` Node 22 matrix) |
+| `.githooks/` | Opt-in local git hooks (`pre-commit`: `typecheck` + `lint`) |
 | `bin/` | CLI entrypoint (`bin/local-browser-mcp.js`) |
-| `src/` | Core ES modules (config, token store, rate limiter, audit log, auth reverse proxy, Playwright manager, Tailscale Funnel manager, idle monitor, loopback dashboard server/UI, orchestrator) |
+| `src/` | Core ES modules (config, settings/secrets/token stores, rate limiter, policy engine, approval queue, audit log, LLM router & browser task agent, MCP transform/telemetry, auth reverse proxy, Playwright manager, Tailscale Funnel manager, idle monitor, loopback dashboard server/UI, doctor, startup installer, orchestrator) |
 | `scripts/` | Repo tooling (`scripts/typecheck.mjs`) |
-| `tests/` | Native `node:test` unit & HTTP integration suites (`tests/unit/*.test.js`) |
+| `tests/` | Native `node:test` suites: `tests/unit/` (unit & HTTP tests), `tests/security/` (adversarial security checks), and `tests/integration/` (opt-in real `@playwright/mcp` headless smoke tests) |
 | `spec/` | Requirements, architecture, permanent guardrails, task tracking, and chronological session context |
 
 ## 3. Mandatory Session Initialisation & Context Loading
@@ -35,8 +37,8 @@ Before writing, modifying, or deleting ANY code, the agent MUST execute these st
 
 You may only declare a task complete when:
 
-- The code passes typechecking and automated tests with zero errors and satisfies all constraints in `spec/architecture.md` and `spec/rules.md`.
-- You run the verification command `npm run ci` (`npm run typecheck && npm test`) locally and it exits with code `0`.
+- The code passes linting (`npm run lint`), formatting (`npm run format:check`), typechecking (`npm run typecheck`), and automated unit + security tests (`npm test`) with zero errors and satisfies all constraints in `spec/architecture.md` and `spec/rules.md`.
+- You run the verification command `npm run ci` (`npm run lint && npm run format:check && npm run typecheck && npm test`) locally and it exits with code `0` (and run `npm run test:integration` when modifying Playwright launch, proxy transport, or orchestrator startup/teardown).
 - You append a brief summary of changes, decisions made, and test results to `spec/context.md`.
 
 ## 5. Automated Version Control

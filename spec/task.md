@@ -34,3 +34,11 @@
 - [x] Integrate dynamic `tools/list` injection, Streamable HTTP SSE progress streaming, and inline credential redaction across `mcp-transform.js`, `policy-engine.js`, `audit-log.js`, `proxy-server.js`, and `orchestrator.js`
 - [x] Upgrade `dashboard-server.js`, `dashboard-ui.js`, `doctor.js`, and CLI with Task Agent card, per-provider on/off toggle switches, probe/test buttons, and write-only API key inputs
 - [x] Add comprehensive tests (`llm-secrets-store.test.js`, `llm-providers.test.js`, `browser-agent.test.js`, and extended `proxy-server`, `dashboard-server`, `mcp-transform`, `settings-store`, `audit-log`) — 56/56 passing
+
+## Milestone: `v0.5.0` — Dev Workflow, CI/CD & Testing Strategy — COMPLETED
+
+- [x] Install ESLint + Prettier devDependencies and configure `eslint.config.mjs`, `.prettierrc`, and `.prettierignore`
+- [x] Add `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest` Node 22 matrix running lint, format check, `npm run ci`, and `npm audit --audit-level=high`)
+- [x] Add opt-in `.githooks/pre-commit` (`typecheck` + `lint`) and `npm run test:coverage` (`--experimental-test-coverage`)
+- [x] Add `tests/security/adversarial.test.js`, `tests/integration/playwright-mcp.test.js` (`npm run test:integration`), and `tests/unit/dashboard-ui.test.js`
+- [x] Update `spec/architecture.md`, `spec/rules.md`, `spec/task.md`, `spec/context.md`, and `AGENTS.md`

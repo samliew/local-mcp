@@ -50,10 +50,13 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       });
       await secrets.load();
 
-      let settings = mergeUserSettings({
-        agentCustomLocalUrl: 'http://127.0.0.1:9999/v1',
-        agentCustomLocalModel: 'my-custom-fast',
-      }, DEFAULT_USER_SETTINGS);
+      let settings = mergeUserSettings(
+        {
+          agentCustomLocalUrl: 'http://127.0.0.1:9999/v1',
+          agentCustomLocalModel: 'my-custom-fast',
+        },
+        DEFAULT_USER_SETTINGS
+      );
 
       /** @type {typeof fetch} */
       const fakeFetch = async (input) => {
@@ -138,11 +141,21 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       });
       await secrets.load();
 
-      let settings = mergeUserSettings({
-        agentVertexProject: 'demo-gcp-proj',
-        agentVertexLocation: 'us-central1',
-        agentCloudFallbackOrder: ['google_ai_studio', 'openrouter', 'openai', 'google_vertex', 'anthropic', 'custom_cloud'],
-      }, DEFAULT_USER_SETTINGS);
+      let settings = mergeUserSettings(
+        {
+          agentVertexProject: 'demo-gcp-proj',
+          agentVertexLocation: 'us-central1',
+          agentCloudFallbackOrder: [
+            'google_ai_studio',
+            'openrouter',
+            'openai',
+            'google_vertex',
+            'anthropic',
+            'custom_cloud',
+          ],
+        },
+        DEFAULT_USER_SETTINGS
+      );
 
       /** @type {string[]} */
       const calledUrls = [];
@@ -228,7 +241,13 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       const vertexRes = await router.completeWithFallback({
         systemPrompt: 'sys',
         messages: [{ role: 'user', content: 'Finish', imageBase64: 'AAAA', imageMimeType: 'image/jpeg' }],
-        tools: [{ name: 'agent_complete', description: 'Done', parameters: { type: 'object', properties: { summary: { type: 'string' } }, additionalProperties: false } }],
+        tools: [
+          {
+            name: 'agent_complete',
+            description: 'Done',
+            parameters: { type: 'object', properties: { summary: { type: 'string' } }, additionalProperties: false },
+          },
+        ],
       });
       assert.equal(vertexRes.providerId, 'google_vertex');
       assert.equal(vertexRes.toolCalls[0].name, 'agent_complete');
@@ -321,10 +340,7 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       settings = mergeUserSettings({ agentProvider: 'auto', agentModel: '', agentFallbackEnabled: false }, settings);
       router.invalidateCache();
       const candidates = await router.resolveCandidates({ forceProbe: true });
-      assert.equal(
-        candidates.filter((c) => c.baseUrl === 'http://127.0.0.1:8080/v1').length,
-        1
-      );
+      assert.equal(candidates.filter((c) => c.baseUrl === 'http://127.0.0.1:8080/v1').length, 1);
 
       // 3. Gemini uses x-goog-api-key header (never ?key= in URL) & error redacts secrets
       settings = mergeUserSettings({ agentProvider: 'google_ai_studio', agentFallbackEnabled: false }, settings);
@@ -343,7 +359,10 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
         }
       );
       assert.equal(seenGeminiHeader, 'AIzaSySecretHeaderOnly99');
-      assert.equal(seenGeminiUrls.some((u) => u.includes('key=')), false);
+      assert.equal(
+        seenGeminiUrls.some((u) => u.includes('key=')),
+        false
+      );
 
       // 4. Failing vision primary (lmstudio qwen2.5-vl-7b) -> non-vision local fallback (llamacpp my-llama-3b) strips imageBase64
       settings = mergeUserSettings({ agentProvider: 'auto', agentModel: '', agentFallbackEnabled: false }, settings);

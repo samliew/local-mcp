@@ -50,7 +50,10 @@ export function quoteWindowsCmdArg(arg) {
   if (/^[A-Za-z0-9_./:@=-]+$/.test(arg)) {
     return arg;
   }
-  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '%%');
+  const escaped = arg
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/, '$1$1')
+    .replace(/%/g, '%%');
   return `"${escaped}"`;
 }
 
@@ -63,8 +66,10 @@ export function resolveLocalPlaywrightMcpBin() {
   try {
     const pkgJsonPath = require.resolve('@playwright/mcp/package.json');
     const pkgDir = path.dirname(pkgJsonPath);
-    const pkg = /** @type {{ bin?: string | Record<string, string> }} */ (JSON.parse(readFileSync(pkgJsonPath, 'utf8')));
-    const binRel = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.['playwright-mcp'] ?? 'cli.js';
+    const pkg = /** @type {{ bin?: string | Record<string, string> }} */ (
+      JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
+    );
+    const binRel = typeof pkg.bin === 'string' ? pkg.bin : (pkg.bin?.['playwright-mcp'] ?? 'cli.js');
     const absBin = path.resolve(pkgDir, binRel);
     return existsSync(absBin) ? absBin : null;
   } catch {
@@ -118,10 +123,7 @@ export function buildPlaywrightArgs(options) {
     if (token === '--host' || token.startsWith('--host=')) {
       throw new Error('Overriding --host in extra Playwright args is forbidden; loopback 127.0.0.1 is mandatory.');
     }
-    if (
-      token === '--allowed-hosts=*' ||
-      (token === '--allowed-hosts' && options.playwrightExtraArgs[i + 1] === '*')
-    ) {
+    if (token === '--allowed-hosts=*' || (token === '--allowed-hosts' && options.playwrightExtraArgs[i + 1] === '*')) {
       throw new Error('Passing --allowed-hosts "*" is forbidden; the reverse proxy rewrites Host safely.');
     }
     args.push(token);
@@ -415,7 +417,10 @@ export class PlaywrightManager extends EventEmitter {
     } else {
       const localBin = resolveLocalPlaywrightMcpBin();
       if (localBin) {
-        this._appendLog('system', `Starting local @playwright/mcp: node ${path.basename(localBin)} ${pwArgs.join(' ')}`);
+        this._appendLog(
+          'system',
+          `Starting local @playwright/mcp: node ${path.basename(localBin)} ${pwArgs.join(' ')}`
+        );
         child = spawn(process.execPath, [localBin, ...pwArgs], {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
@@ -424,7 +429,10 @@ export class PlaywrightManager extends EventEmitter {
         const npxCli = resolveNpxCliScript();
         if (npxCli) {
           const fullArgs = [npxCli, '--yes', '@playwright/mcp@latest', ...pwArgs];
-          this._appendLog('system', `Starting Playwright MCP: node npx-cli.js --yes @playwright/mcp@latest ${pwArgs.join(' ')}`);
+          this._appendLog(
+            'system',
+            `Starting Playwright MCP: node npx-cli.js --yes @playwright/mcp@latest ${pwArgs.join(' ')}`
+          );
           child = spawn(process.execPath, fullArgs, {
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,

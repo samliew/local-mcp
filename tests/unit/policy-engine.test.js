@@ -21,13 +21,23 @@ describe('PolicyEngine', () => {
     };
 
     const allowed = evaluateToolCallPolicy(
-      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_snapshot', arguments: {} } }),
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      }),
       policy
     );
     assert.equal(allowed.action, 'allow');
 
     const blocked = evaluateToolCallPolicy(
-      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_click', arguments: { ref: 'e1' } } }),
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { ref: 'e1' } },
+      }),
       policy
     );
     assert.equal(blocked.action, 'block');
@@ -35,7 +45,12 @@ describe('PolicyEngine', () => {
     assert.match(String(blocked.reason), /Read-Only/);
 
     const unknownBlocked = evaluateToolCallPolicy(
-      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'custom_mutator', arguments: {} } }),
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'custom_mutator', arguments: {} },
+      }),
       policy
     );
     assert.equal(unknownBlocked.action, 'block');
@@ -84,7 +99,12 @@ describe('PolicyEngine', () => {
       approvalTools: ['browser_evaluate', 'browser_file_upload'],
     };
     const decision = evaluateToolCallPolicy(
-      JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'browser_evaluate', arguments: { fn: '1+1' } } }),
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { fn: '1+1' } },
+      }),
       policy
     );
     assert.equal(decision.action, 'require_approval');
@@ -108,17 +128,20 @@ describe('PolicyEngine', () => {
     assert.equal(evaluateToolCallPolicy(batchMutate, policy).action, 'block');
 
     // DNS-based SSRF (e.g. localtest.me resolving to 127.0.0.1)
-    const dnsBlock = await checkUrlPolicyAsync(
-      'https://localtest.me/admin',
-      policy,
-      async () => [{ address: '127.0.0.1', family: 4 }]
-    );
+    const dnsBlock = await checkUrlPolicyAsync('https://localtest.me/admin', policy, async () => [
+      { address: '127.0.0.1', family: 4 },
+    ]);
     assert.ok(dnsBlock);
     assert.match(dnsBlock, /DNS SSRF/);
 
     const batchDns = JSON.stringify([
       { jsonrpc: '2.0', id: 1, method: 'ping' },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: 'https://localtest.me/' } } },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { url: 'https://localtest.me/' } },
+      },
     ]);
     const batchDecision = await evaluateToolCallPolicyAsync(batchDns, policy, async () => [
       { address: '127.0.0.1', family: 4 },

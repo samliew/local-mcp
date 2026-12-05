@@ -29,7 +29,7 @@ describe('BrowserTaskAgent', () => {
       const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
       await secretsStore.load();
 
-      let settings = mergeUserSettings({ agentMaxSteps: 8 }, DEFAULT_USER_SETTINGS);
+      const settings = mergeUserSettings({ agentMaxSteps: 8 }, DEFAULT_USER_SETTINGS);
       /** @type {string[]} */
       const llmPromptsSeen = [];
       let llmTurn = 0;
@@ -49,19 +49,47 @@ describe('BrowserTaskAgent', () => {
           llmTurn += 1;
 
           /** @type {Array<{ id: string, type: 'function', function: { name: string, arguments: string } }>} */
-          let toolCalls = [];
+          let toolCalls;
           if (llmTurn === 1) {
             toolCalls = [
-              { id: 'c1', type: 'function', function: { name: 'browser_type', arguments: JSON.stringify({ element: 'Username', ref: 'e1', text: '{{username}}' }) } },
-              { id: 'c2', type: 'function', function: { name: 'browser_type', arguments: JSON.stringify({ element: 'Password', ref: 'e2', text: '{{password}}', submit: true }) } },
+              {
+                id: 'c1',
+                type: 'function',
+                function: {
+                  name: 'browser_type',
+                  arguments: JSON.stringify({ element: 'Username', ref: 'e1', text: '{{username}}' }),
+                },
+              },
+              {
+                id: 'c2',
+                type: 'function',
+                function: {
+                  name: 'browser_type',
+                  arguments: JSON.stringify({ element: 'Password', ref: 'e2', text: '{{password}}', submit: true }),
+                },
+              },
             ];
           } else if (llmTurn === 2) {
             toolCalls = [
-              { id: 'c3', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ element: 'Download latest invoice', ref: 'e9' }) } },
+              {
+                id: 'c3',
+                type: 'function',
+                function: {
+                  name: 'browser_click',
+                  arguments: JSON.stringify({ element: 'Download latest invoice', ref: 'e9' }),
+                },
+              },
             ];
           } else {
             toolCalls = [
-              { id: 'c4', type: 'function', function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Logged in and downloaded INV-2026-12.pdf' }) } },
+              {
+                id: 'c4',
+                type: 'function',
+                function: {
+                  name: 'agent_complete',
+                  arguments: JSON.stringify({ summary: 'Logged in and downloaded INV-2026-12.pdf' }),
+                },
+              },
             ];
           }
 
@@ -124,10 +152,25 @@ describe('BrowserTaskAgent', () => {
               id: rpcPayload.id,
               result: {
                 tools: [
-                  { name: 'browser_navigate', inputSchema: { type: 'object', properties: { url: { type: 'string' } } } },
+                  {
+                    name: 'browser_navigate',
+                    inputSchema: { type: 'object', properties: { url: { type: 'string' } } },
+                  },
                   { name: 'browser_snapshot', inputSchema: { type: 'object', properties: {} } },
-                  { name: 'browser_type', inputSchema: { type: 'object', properties: { element: { type: 'string' }, ref: { type: 'string' }, text: { type: 'string' } } } },
-                  { name: 'browser_click', inputSchema: { type: 'object', properties: { element: { type: 'string' }, ref: { type: 'string' } } } },
+                  {
+                    name: 'browser_type',
+                    inputSchema: {
+                      type: 'object',
+                      properties: { element: { type: 'string' }, ref: { type: 'string' }, text: { type: 'string' } },
+                    },
+                  },
+                  {
+                    name: 'browser_click',
+                    inputSchema: {
+                      type: 'object',
+                      properties: { element: { type: 'string' }, ref: { type: 'string' } },
+                    },
+                  },
                 ],
               },
             };
@@ -182,8 +225,13 @@ describe('BrowserTaskAgent', () => {
       assert.equal(allAuditText.includes('SuperSecretPassword123!'), false);
 
       // Verify helper utilities directly
-      assert.deepEqual(substituteSecrets({ url: 'https://x.test?u={{u}}' }, { u: 'bob' }), { url: 'https://x.test?u=bob' });
-      assert.equal(redactSecretsInText('token=SuperSecretPassword123!', { p: 'SuperSecretPassword123!' }), 'token=[REDACTED]');
+      assert.deepEqual(substituteSecrets({ url: 'https://x.test?u={{u}}' }, { u: 'bob' }), {
+        url: 'https://x.test?u=bob',
+      });
+      assert.equal(
+        redactSecretsInText('token=SuperSecretPassword123!', { p: 'SuperSecretPassword123!' }),
+        'token=[REDACTED]'
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
@@ -197,7 +245,9 @@ describe('BrowserTaskAgent', () => {
       const settings = mergeUserSettings({ agentVisionFallback: true }, DEFAULT_USER_SETTINGS);
 
       const rawPixels = crypto.randomBytes(800 * 600 * 3);
-      const samplePng = await sharp(rawPixels, { raw: { width: 800, height: 600, channels: 3 } }).png().toBuffer();
+      const samplePng = await sharp(rawPixels, { raw: { width: 800, height: 600, channels: 3 } })
+        .png()
+        .toBuffer();
 
       let sawImageAttached = false;
       let turn = 0;
@@ -214,13 +264,27 @@ describe('BrowserTaskAgent', () => {
         if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
           const body = JSON.parse(String(init?.body ?? '{}'));
           if (Array.isArray(body.messages?.[1]?.content)) {
-            sawImageAttached = body.messages[1].content.some((/** @type {Record<string, unknown>} */ c) => c.type === 'image_url');
+            sawImageAttached = body.messages[1].content.some(
+              (/** @type {Record<string, unknown>} */ c) => c.type === 'image_url'
+            );
           }
           turn += 1;
           const toolCalls =
             turn === 1
-              ? [{ id: 'c1', type: 'function', function: { name: 'browser_navigate', arguments: JSON.stringify({ url: '{{secretInternalUrl}}' }) } }]
-              : [{ id: 'c2', type: 'function', function: { name: 'browser_evaluate', arguments: JSON.stringify({ function: '() => 1' }) } }];
+              ? [
+                  {
+                    id: 'c1',
+                    type: 'function',
+                    function: { name: 'browser_navigate', arguments: JSON.stringify({ url: '{{secretInternalUrl}}' }) },
+                  },
+                ]
+              : [
+                  {
+                    id: 'c2',
+                    type: 'function',
+                    function: { name: 'browser_evaluate', arguments: JSON.stringify({ function: '() => 1' }) },
+                  },
+                ];
 
           return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
             status: 200,
@@ -326,7 +390,9 @@ describe('BrowserTaskAgent', () => {
             });
           }
           const body = JSON.parse(String(init?.body ?? '{}'));
-          toolNamesSentToLlm = (body.tools ?? []).map((/** @type {{ function?: { name?: string } }} */ t) => t.function?.name ?? '');
+          toolNamesSentToLlm = (body.tools ?? []).map(
+            (/** @type {{ function?: { name?: string } }} */ t) => t.function?.name ?? ''
+          );
           return new Response(
             JSON.stringify({
               choices: [
@@ -424,9 +490,13 @@ describe('BrowserTaskAgent', () => {
   it('reuses embedded snapshots to skip redundant browser_snapshot calls, caches tools/list, and preserves KV-cache prefix', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-fast-'));
     try {
-      const extracted = extractEmbeddedSnapshot('### Ran Playwright code\n```js\nawait page.goto();\n```\n### Page state\n- button "Pay" [ref=e4]');
+      const extracted = extractEmbeddedSnapshot(
+        '### Ran Playwright code\n```js\nawait page.goto();\n```\n### Page state\n- button "Pay" [ref=e4]'
+      );
       assert.ok(extracted && extracted.includes('[ref=e4]'));
-      const compacted = compactAriaSnapshot('### Ran Playwright code\n```js\ncode\n```\n\n- generic:\n- generic:\n- button "Pay" [ref=e4]\n');
+      const compacted = compactAriaSnapshot(
+        '### Ran Playwright code\n```js\ncode\n```\n\n- generic:\n- generic:\n- button "Pay" [ref=e4]\n'
+      );
       assert.equal(compacted.includes('Ran Playwright code'), false);
       assert.match(compacted, /button "Pay" \[ref=e4\]/);
 
@@ -438,7 +508,10 @@ describe('BrowserTaskAgent', () => {
         ],
         'Click the Pay button'
       );
-      assert.deepEqual(pruned.map((t) => t.name), ['browser_click']);
+      assert.deepEqual(
+        pruned.map((t) => t.name),
+        ['browser_click']
+      );
 
       const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
       await secretsStore.load();
@@ -465,8 +538,20 @@ describe('BrowserTaskAgent', () => {
             turn += 1;
             const toolCalls =
               turn === 1
-                ? [{ id: 'c1', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) } }]
-                : [{ id: 'c2', type: 'function', function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Paid' }) } }];
+                ? [
+                    {
+                      id: 'c1',
+                      type: 'function',
+                      function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) },
+                    },
+                  ]
+                : [
+                    {
+                      id: 'c2',
+                      type: 'function',
+                      function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Paid' }) },
+                    },
+                  ];
             return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
               status: 200,
               headers: { 'content-type': 'application/json' },
@@ -525,7 +610,11 @@ describe('BrowserTaskAgent', () => {
       });
 
       assert.equal(res.isError, false);
-      assert.equal(snapshotCalls, 0, 'Should reuse embedded snapshots from navigate/click without calling browser_snapshot');
+      assert.equal(
+        snapshotCalls,
+        0,
+        'Should reuse embedded snapshots from navigate/click without calling browser_snapshot'
+      );
       assert.equal(toolsListCalls, 1);
       // Verify append-only KV-cache prefix stability between turn 1 and turn 2
       assert.equal(seenMessageArrays.length, 2);

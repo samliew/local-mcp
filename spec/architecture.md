@@ -10,15 +10,23 @@
   - `systray2` (`^2.1.4`): Cross-platform desktop system tray icon & quick controls.
   - `node-notifier` (`^12.1.0`): Cross-platform desktop toast notifications.
 - **Native Node.js Core**: HTTP reverse proxy (`node:http` with `keepAlive` `http.Agent`), Brotli/Gzip response compression (`node:zlib`), constant-time SHA-256 token verification (`node:crypto`), daily-rotated JSONL audit logs & atomic JSON settings (`node:fs/promises`), and native `node:test`.
-- **Dev Dependencies**: `typescript` and `@types/node` for strict `tsc --noEmit` verification alongside `scripts/typecheck.mjs`.
+- **Dev Dependencies**: `typescript` and `@types/node` for strict `tsc --noEmit` verification alongside `scripts/typecheck.mjs`; `eslint`, `@eslint/js`, `globals`, and `prettier` for AST linting and formatting; Node 22 built-in `node:test` + `--experimental-test-coverage`.
 
 ## 2. Directory Architecture
 
 ```text
 /
+|-- .github/
+|   `-- workflows/
+|       `-- ci.yml               # Ubuntu + Windows Node 22 CI (lint, format:check, ci, npm audit)
+|-- .githooks/
+|   `-- pre-commit               # Opt-in local pre-commit hook (typecheck + lint)
 |-- .gitignore
+|-- .prettierrc                  # Prettier formatting rules
+|-- .prettierignore
 |-- AGENTS.md                    # Agentic protocol and repository map
 |-- README.md                    # Operator quickstart and CLI reference
+|-- eslint.config.mjs            # ESLint flat config (ESM + Node 22 globals)
 |-- jsconfig.json                # Editor // @ts-check configuration
 |-- tsconfig.json                # Strict tsc --noEmit verification config
 |-- package.json                 # ESM package scripts, runtime & dev dependencies
@@ -57,24 +65,29 @@
 |   |-- dashboard-server.js      # Hardened loopback-only HTTP + SSE control/audit/agent server
 |   `-- orchestrator.js          # Full runtime composition, state.json tracking, deduplicated shutdown
 `-- tests/
-    `-- unit/
-        |-- approval-queue.test.js
-        |-- audit-log.test.js
-        |-- browser-agent.test.js
-        |-- config.test.js
-        |-- dashboard-server.test.js
-        |-- doctor-startup.test.js
-        |-- idle-monitor.test.js
-        |-- llm-providers.test.js
-        |-- llm-secrets-store.test.js
-        |-- mcp-transform.test.js
-        |-- orchestrator.test.js
-        |-- policy-engine.test.js
-        |-- proxy-server.test.js
-        |-- rate-limiter.test.js
-        |-- settings-store.test.js
-        |-- tailscale-manager.test.js
-        `-- token-store.test.js
+    |-- unit/
+    |   |-- approval-queue.test.js
+    |   |-- audit-log.test.js
+    |   |-- browser-agent.test.js
+    |   |-- config.test.js
+    |   |-- dashboard-server.test.js
+    |   |-- dashboard-ui.test.js
+    |   |-- doctor-startup.test.js
+    |   |-- idle-monitor.test.js
+    |   |-- llm-providers.test.js
+    |   |-- llm-secrets-store.test.js
+    |   |-- mcp-transform.test.js
+    |   |-- orchestrator.test.js
+    |   |-- policy-engine.test.js
+    |   |-- proxy-server.test.js
+    |   |-- rate-limiter.test.js
+    |   |-- settings-store.test.js
+    |   |-- tailscale-manager.test.js
+    |   `-- token-store.test.js
+    |-- security/
+    |   `-- adversarial.test.js      # Dedicated SSRF, CSRF, DNS-rebinding, XFF, redaction & injection suite
+    `-- integration/
+        `-- playwright-mcp.test.js   # Opt-in live @playwright/mcp headless integration suite (`npm run test:integration`)
 ```
 
 ## 3. Port & Network Isolation Boundary

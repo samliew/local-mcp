@@ -12,7 +12,12 @@ import { BrowserTaskAgent } from '../../src/browser-agent.js';
 import { LlmProviderRouter } from '../../src/llm-providers.js';
 import { LlmSecretsStore } from '../../src/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/mcp-transform.js';
-import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath, selectResponseEncoding } from '../../src/proxy-server.js';
+import {
+  AuthProxyServer,
+  createSseEndpointRewriter,
+  parseProxyPath,
+  selectResponseEncoding,
+} from '../../src/proxy-server.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/settings-store.js';
 import { TelemetryTracker } from '../../src/telemetry.js';
@@ -79,7 +84,7 @@ describe('AuthProxyServer', () => {
   let currentValidSession = 'mock-session-1';
   let activityCount = 0;
   /** @type {import('../../src/policy-engine.js').ToolPolicyConfig} */
-  let activePolicy = {
+  const activePolicy = {
     readOnlyMode: false,
     blockInternalUrls: true,
     blockedDomains: ['*.blocked.test'],
@@ -200,7 +205,13 @@ describe('AuthProxyServer', () => {
           'content-type': 'application/json',
           'mcp-session-id': 'mock-session-1',
         });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: { hostSeen: req.headers.host, sessionUsed: req.headers['mcp-session-id'] } }));
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id ?? 1,
+            result: { hostSeen: req.headers.host, sessionUsed: req.headers['mcp-session-id'] },
+          })
+        );
         return;
       }
 
@@ -418,10 +429,22 @@ describe('AuthProxyServer', () => {
     const oldToken = activeToken;
     activeToken = generateToken();
 
-    const oldRes = await rawRequest(proxyPort, 'POST', `/mcp/${oldToken}`, { 'x-forwarded-for': '198.51.100.30' }, '{}');
+    const oldRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${oldToken}`,
+      { 'x-forwarded-for': '198.51.100.30' },
+      '{}'
+    );
     assert.equal(oldRes.statusCode, 403);
 
-    const newRes = await rawRequest(proxyPort, 'POST', `/mcp/${activeToken}`, { 'x-forwarded-for': '198.51.100.30' }, '{}');
+    const newRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'x-forwarded-for': '198.51.100.30' },
+      '{}'
+    );
     assert.equal(newRes.statusCode, 200);
   });
 
@@ -519,7 +542,12 @@ describe('AuthProxyServer', () => {
       { 'content-type': 'application/json' },
       JSON.stringify([
         { jsonrpc: '2.0', id: 1, method: 'tools/list' },
-        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: 'http://[::ffff:127.0.0.1]:8933/' } } },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_navigate', arguments: { url: 'http://[::ffff:127.0.0.1]:8933/' } },
+        },
       ])
     );
     assert.equal(batchSsrf.statusCode, 403);
@@ -554,7 +582,12 @@ describe('AuthProxyServer', () => {
       'POST',
       `/mcp/${activeToken}`,
       { 'content-type': 'application/json', 'mcp-session-id': 'stale-session-id' },
-      JSON.stringify({ jsonrpc: '2.0', id: 301, method: 'tools/call', params: { name: 'browser_snapshot', arguments: {} } })
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 301,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      })
     );
     assert.equal(recoveredRes.statusCode, 200);
     assert.equal(recoveredRes.headers['mcp-session-id'], 'stale-session-id');
@@ -586,8 +619,23 @@ describe('AuthProxyServer', () => {
           llmStep += 1;
           const toolCalls =
             llmStep === 1
-              ? [{ id: 'tc1', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) } }]
-              : [{ id: 'tc2', type: 'function', function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Clicked button via proxy' }) } }];
+              ? [
+                  {
+                    id: 'tc1',
+                    type: 'function',
+                    function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) },
+                  },
+                ]
+              : [
+                  {
+                    id: 'tc2',
+                    type: 'function',
+                    function: {
+                      name: 'agent_complete',
+                      arguments: JSON.stringify({ summary: 'Clicked button via proxy' }),
+                    },
+                  },
+                ];
           return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
@@ -598,6 +646,7 @@ describe('AuthProxyServer', () => {
     });
 
     /** @type {AuthProxyServer} */
+    // eslint-disable-next-line prefer-const
     let agentProxy;
 
     const browserAgent = new BrowserTaskAgent({
@@ -643,7 +692,9 @@ describe('AuthProxyServer', () => {
         JSON.stringify({ jsonrpc: '2.0', id: 500, method: 'tools/list' })
       );
       assert.equal(listOffline.statusCode, 200);
-      const offlineToolNames = JSON.parse(listOffline.body).result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+      const offlineToolNames = JSON.parse(listOffline.body).result.tools.map(
+        (/** @type {{ name: string }} */ t) => t.name
+      );
       assert.equal(offlineToolNames.includes('browser_run_task'), false);
       assert.equal(offlineToolNames.includes('browser_batch_steps'), true);
 
@@ -683,7 +734,9 @@ describe('AuthProxyServer', () => {
       );
       assert.equal(listOnline.statusCode, 200);
       assert.equal(
-        JSON.parse(listOnline.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
+        JSON.parse(listOnline.body).result.tools.some(
+          (/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'
+        ),
         true
       );
 
@@ -724,7 +777,9 @@ describe('AuthProxyServer', () => {
         JSON.stringify({ jsonrpc: '2.0', id: 503, method: 'tools/list' })
       );
       assert.equal(
-        JSON.parse(listDisabled.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
+        JSON.parse(listDisabled.body).result.tools.some(
+          (/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'
+        ),
         false
       );
 
@@ -747,8 +802,7 @@ describe('AuthProxyServer', () => {
       const slowAddr = slowServer.address();
       assert.ok(slowAddr && typeof slowAddr === 'object');
       /** @type {AuthProxyServer} */
-      let slowProxy;
-      slowProxy = new AuthProxyServer({
+      const slowProxy = new AuthProxyServer({
         host: '127.0.0.1',
         listenPort: 0,
         upstreamPort: slowAddr.port,

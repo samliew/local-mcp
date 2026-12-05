@@ -218,12 +218,13 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   if (env.LBM_FUNNEL_PORT) {
     const parsed = parsePort(env.LBM_FUNNEL_PORT, 'LBM_FUNNEL_PORT');
     if (!VALID_FUNNEL_PORTS.has(parsed)) {
-      throw new Error(`Invalid LBM_FUNNEL_PORT "${env.LBM_FUNNEL_PORT}". Tailscale Funnel supports 443, 8443, or 10000.`);
+      throw new Error(
+        `Invalid LBM_FUNNEL_PORT "${env.LBM_FUNNEL_PORT}". Tailscale Funnel supports 443, 8443, or 10000.`
+      );
     }
     funnelHttpsPort = /** @type {443 | 8443 | 10000} */ (parsed);
   }
-  let funnelPath =
-    env.LBM_FUNNEL_PATH !== undefined ? normalizeFunnelPath(env.LBM_FUNNEL_PATH) : persisted.funnelPath;
+  let funnelPath = env.LBM_FUNNEL_PATH !== undefined ? normalizeFunnelPath(env.LBM_FUNNEL_PATH) : persisted.funnelPath;
 
   /** @type {BrowserMode} */
   let browserMode = persisted.browserMode;
@@ -246,7 +247,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     env.LBM_IDLE_TIMEOUT !== undefined ? parseDurationMs(env.LBM_IDLE_TIMEOUT) : persisted.idleTimeoutMs;
 
   let readOnlyMode =
-    env.LBM_READ_ONLY !== undefined ? env.LBM_READ_ONLY === '1' || env.LBM_READ_ONLY === 'true' : persisted.readOnlyMode;
+    env.LBM_READ_ONLY !== undefined
+      ? env.LBM_READ_ONLY === '1' || env.LBM_READ_ONLY === 'true'
+      : persisted.readOnlyMode;
   let blockInternalUrls =
     env.LBM_BLOCK_INTERNAL_URLS !== undefined
       ? env.LBM_BLOCK_INTERNAL_URLS !== '0' && env.LBM_BLOCK_INTERNAL_URLS !== 'false'
@@ -363,7 +366,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let rateLimitMaxFailures = env.LBM_RATE_LIMIT_MAX ? Number(env.LBM_RATE_LIMIT_MAX) : 20;
   let rateLimitWindowMs = env.LBM_RATE_LIMIT_WINDOW ? parseDurationMs(env.LBM_RATE_LIMIT_WINDOW) : 60_000;
   let rateLimitLockoutMs = env.LBM_RATE_LIMIT_LOCKOUT ? parseDurationMs(env.LBM_RATE_LIMIT_LOCKOUT) : 5 * 60_000;
-  let playwrightStartupTimeoutMs = env.LBM_STARTUP_TIMEOUT ? parseDurationMs(env.LBM_STARTUP_TIMEOUT) : 30_000;
+  const playwrightStartupTimeoutMs = env.LBM_STARTUP_TIMEOUT ? parseDurationMs(env.LBM_STARTUP_TIMEOUT) : 30_000;
   let tailscaleBin = env.LBM_TAILSCALE_BIN || 'tailscale';
   /** @type {string | null} */
   let playwrightCmd = env.LBM_PLAYWRIGHT_CMD || null;

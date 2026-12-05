@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+
+echo "[pre-commit] Running typecheck and lint..."
+npm run typecheck
+npm run lint

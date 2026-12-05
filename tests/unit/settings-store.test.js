@@ -66,10 +66,13 @@ describe('SettingsStore and config.json precedence', () => {
       await store.update({ agentLocalModels: { lmstudio: '' } });
       assert.deepEqual((await new SettingsStore(configFile).load()).agentLocalModels, { ollama: 'qwen2.5:14b' });
 
-      const agentCli = parseConfig(['--data-dir', tmpDir, '--no-agent', '--agent-provider', 'lmstudio', '--agent-max-steps', '7'], {
-        LBM_AGENT_ENABLED: '1',
-        LBM_AGENT_PROVIDER: 'ollama',
-      });
+      const agentCli = parseConfig(
+        ['--data-dir', tmpDir, '--no-agent', '--agent-provider', 'lmstudio', '--agent-max-steps', '7'],
+        {
+          LBM_AGENT_ENABLED: '1',
+          LBM_AGENT_PROVIDER: 'ollama',
+        }
+      );
       assert.equal(agentCli.agentEnabled, false);
       assert.equal(agentCli.agentProvider, 'lmstudio');
       assert.equal(agentCli.agentMaxSteps, 7);

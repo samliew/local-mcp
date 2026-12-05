@@ -68,7 +68,9 @@ export async function runDoctor(config, deps = {}) {
   checks.push({
     name: 'Local @playwright/mcp',
     status: localPwBin ? 'pass' : 'warn',
-    detail: localPwBin ? `Resolved ${localPwBin}` : 'Not installed locally; will fall back to npx @playwright/mcp@latest',
+    detail: localPwBin
+      ? `Resolved ${localPwBin}`
+      : 'Not installed locally; will fall back to npx @playwright/mcp@latest',
   });
 
   // 3. sharp image optimizer
@@ -136,9 +138,7 @@ export async function runDoctor(config, deps = {}) {
       detail: tsSnap.conflict,
     });
   } else {
-    const mountsSummary = tsSnap.existingMounts
-      .map((m) => `${m.mountPath}->${m.proxyTarget}`)
-      .join(', ');
+    const mountsSummary = tsSnap.existingMounts.map((m) => `${m.mountPath}->${m.proxyTarget}`).join(', ');
     checks.push({
       name: 'Tailscale Funnel',
       status: 'pass',
@@ -225,7 +225,9 @@ export async function runDoctor(config, deps = {}) {
       });
     }
     const probe = await router.probeAll({ force: true });
-    const onlineLocal = probe.localRunners.filter((r) => r.online && r.enabled).map((r) => `${r.name}(${r.selectedModel || 'ready'})`);
+    const onlineLocal = probe.localRunners
+      .filter((r) => r.online && r.enabled)
+      .map((r) => `${r.name}(${r.selectedModel || 'ready'})`);
     const readyCloud = probe.cloudProviders.filter((c) => c.configured && c.enabled).map((c) => c.name);
     checks.push({
       name: 'Task Agent LLM Runners',

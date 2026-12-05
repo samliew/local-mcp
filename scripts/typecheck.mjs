@@ -89,7 +89,10 @@ export function extractDefinedTypesAndExports(source) {
   while ((match = namedExportRegex.exec(source)) !== null) {
     const list = match[1].split(',');
     for (const rawItem of list) {
-      const cleaned = rawItem.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').trim();
+      const cleaned = rawItem
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '')
+        .trim();
       if (!cleaned) continue;
       const parts = cleaned.split(/\s+as\s+/);
       const exportedName = (parts[1] || parts[0]).trim();
@@ -227,7 +230,8 @@ export async function typecheckRepository(repoRoot = path.resolve(path.dirname(f
     let commentMatch;
     while ((commentMatch = commentRegex.exec(source)) !== null) {
       const block = commentMatch[0];
-      const jsdocImportRegex = /@(?:param|returns|return|type|typedef|property)\b[\s\S]*?import\(\s*['"]([^'"]+)['"]\s*\)\.([A-Za-z_$][A-Za-z0-9_$]*)/g;
+      const jsdocImportRegex =
+        /@(?:param|returns|return|type|typedef|property)\b[\s\S]*?import\(\s*['"]([^'"]+)['"]\s*\)\.([A-Za-z_$][A-Za-z0-9_$]*)/g;
       /** @type {RegExpExecArray | null} */
       let impMatch;
       while ((impMatch = jsdocImportRegex.exec(block)) !== null) {

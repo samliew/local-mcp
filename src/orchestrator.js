@@ -216,7 +216,11 @@ export class LocalBrowserMcpOrchestrator {
         this._scheduleStateBroadcast();
       },
       onRateLimitLockout: (ip, retryAfterSec) => {
-        this.notifier.notify('rate_limit', 'IP Rate-Limited', `Locked out ${ip} for ${retryAfterSec}s after failed auths.`);
+        this.notifier.notify(
+          'rate_limit',
+          'IP Rate-Limited',
+          `Locked out ${ip} for ${retryAfterSec}s after failed auths.`
+        );
       },
     });
 
@@ -408,11 +412,7 @@ export class LocalBrowserMcpOrchestrator {
       this._scheduleStateBroadcast();
     });
     this.playwright.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
-      this.notifier.notify(
-        'pw_restart',
-        'Playwright MCP Crashed',
-        `Auto-restarting (attempt #${info.attempt})...`
-      );
+      this.notifier.notify('pw_restart', 'Playwright MCP Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
     this.approvalQueue.on('requested', (/** @type {import('./approval-queue.js').PendingApprovalSnapshot} */ item) => {
       this.notifier.notify(

@@ -40,7 +40,7 @@ describe('RateLimiter', () => {
   });
 
   it('clears failure history on success and supports clearAll()', () => {
-    let now = 5_000;
+    const now = 5_000;
     const limiter = new RateLimiter({
       maxFailures: 2,
       windowMs: 60_000,

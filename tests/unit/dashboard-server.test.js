@@ -77,10 +77,30 @@ describe('DashboardServer', () => {
       activeProvider: disabledProviders.includes('lmstudio') ? null : 'lmstudio',
       activeModel: disabledProviders.includes('lmstudio') ? null : 'qwen2.5-7b',
       localRunners: [
-        { id: 'lmstudio', name: 'LM Studio', kind: 'local', enabled: !disabledProviders.includes('lmstudio'), online: true, baseUrl: 'http://127.0.0.1:1234/v1', models: ['qwen2.5-7b'], selectedModel: 'qwen2.5-7b', error: null },
+        {
+          id: 'lmstudio',
+          name: 'LM Studio',
+          kind: 'local',
+          enabled: !disabledProviders.includes('lmstudio'),
+          online: true,
+          baseUrl: 'http://127.0.0.1:1234/v1',
+          models: ['qwen2.5-7b'],
+          selectedModel: 'qwen2.5-7b',
+          error: null,
+        },
       ],
       cloudProviders: [
-        { id: 'openrouter', name: 'OpenRouter', kind: 'cloud', enabled: !disabledProviders.includes('openrouter'), configured: Boolean(storedOpenRouterMasked), authSource: storedOpenRouterMasked ? 'file' : 'none', maskedSecret: storedOpenRouterMasked, selectedModel: 'google/gemini-2.5-flash', error: storedOpenRouterMasked ? null : 'API key not set' },
+        {
+          id: 'openrouter',
+          name: 'OpenRouter',
+          kind: 'cloud',
+          enabled: !disabledProviders.includes('openrouter'),
+          configured: Boolean(storedOpenRouterMasked),
+          authSource: storedOpenRouterMasked ? 'file' : 'none',
+          maskedSecret: storedOpenRouterMasked,
+          selectedModel: 'google/gemini-2.5-flash',
+          error: storedOpenRouterMasked ? null : 'API key not set',
+        },
       ],
     },
     tokenVersion,
@@ -122,7 +142,10 @@ describe('DashboardServer', () => {
           }
           return makeSnapshot();
         },
-        getAgentStatus: async () => /** @type {import('../../src/llm-providers.js').ProviderProbeSummary} */ (/** @type {unknown} */ (makeSnapshot().agent)),
+        getAgentStatus: async () =>
+          /** @type {import('../../src/llm-providers.js').ProviderProbeSummary} */ (
+            /** @type {unknown} */ (makeSnapshot().agent)
+          ),
         probeAgent: async () => makeSnapshot(),
         updateLlmSecrets: async (patch) => {
           if (typeof patch.openrouter === 'string' && patch.openrouter) {
@@ -166,8 +189,14 @@ describe('DashboardServer', () => {
     assert.equal(isAllowedDashboardHost(`127.0.0.1:${port}`, port), true);
     assert.equal(isAllowedDashboardHost(`localhost:${port}`, port), true);
     assert.equal(isAllowedDashboardHost('evil.example:8933', port), false);
-    assert.equal(isAllowedMutationOrigin({ origin: 'https://evil.example', 'content-type': 'application/json' }, port), false);
-    assert.equal(isAllowedMutationOrigin({ 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' }, port), false);
+    assert.equal(
+      isAllowedMutationOrigin({ origin: 'https://evil.example', 'content-type': 'application/json' }, port),
+      false
+    );
+    assert.equal(
+      isAllowedMutationOrigin({ 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' }, port),
+      false
+    );
     assert.equal(isAllowedMutationOrigin({ 'content-type': 'text/plain' }, port, true), false);
 
     // DNS rebinding attempt blocked

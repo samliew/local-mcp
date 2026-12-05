@@ -61,13 +61,48 @@ export class DesktopTray {
     /** @type {TrayState} */
     this._state = { paused: false, readOnlyMode: false, funnelActive: false };
 
-    this._statusItem = { title: 'Status: Starting...', tooltip: 'Current gateway state', enabled: false, checked: false };
-    this._openItem = { title: 'Open Dashboard', tooltip: 'Open local audit dashboard in browser', enabled: true, checked: false };
-    this._pauseItem = { title: 'Pause Proxy (Kill-Switch)', tooltip: 'Halt incoming MCP calls', enabled: true, checked: false };
-    this._readOnlyItem = { title: 'Read-Only Mode', tooltip: 'Block mutating browser tools', enabled: true, checked: false };
-    this._funnelItem = { title: 'Tailscale Funnel (Public)', tooltip: 'Toggle public Tailscale Funnel', enabled: true, checked: false };
-    this._extendItem = { title: 'Extend Funnel +30m', tooltip: 'Add 30 minutes to Funnel idle auto-off timer', enabled: true, checked: false };
-    this._quitItem = { title: 'Quit Local Browser MCP', tooltip: 'Stop proxy and disable Funnel', enabled: true, checked: false };
+    this._statusItem = {
+      title: 'Status: Starting...',
+      tooltip: 'Current gateway state',
+      enabled: false,
+      checked: false,
+    };
+    this._openItem = {
+      title: 'Open Dashboard',
+      tooltip: 'Open local audit dashboard in browser',
+      enabled: true,
+      checked: false,
+    };
+    this._pauseItem = {
+      title: 'Pause Proxy (Kill-Switch)',
+      tooltip: 'Halt incoming MCP calls',
+      enabled: true,
+      checked: false,
+    };
+    this._readOnlyItem = {
+      title: 'Read-Only Mode',
+      tooltip: 'Block mutating browser tools',
+      enabled: true,
+      checked: false,
+    };
+    this._funnelItem = {
+      title: 'Tailscale Funnel (Public)',
+      tooltip: 'Toggle public Tailscale Funnel',
+      enabled: true,
+      checked: false,
+    };
+    this._extendItem = {
+      title: 'Extend Funnel +30m',
+      tooltip: 'Add 30 minutes to Funnel idle auto-off timer',
+      enabled: true,
+      checked: false,
+    };
+    this._quitItem = {
+      title: 'Quit Local Browser MCP',
+      tooltip: 'Stop proxy and disable Funnel',
+      enabled: true,
+      checked: false,
+    };
   }
 
   /**
@@ -83,7 +118,9 @@ export class DesktopTray {
 
     try {
       const SysTrayCtor = /** @type {typeof import('systray2').default} */ (
-        /** @type {unknown} */ (/** @type {{ default?: unknown }} */ (/** @type {unknown} */ (SysTrayPkg)).default ?? SysTrayPkg)
+        /** @type {unknown} */ (
+          /** @type {{ default?: unknown }} */ (/** @type {unknown} */ (SysTrayPkg)).default ?? SysTrayPkg
+        )
       );
       const icon = process.platform === 'win32' ? buildIcoBase64() : TRAY_ICON_PNG_BASE64;
       const tray = new SysTrayCtor({
@@ -133,7 +170,9 @@ export class DesktopTray {
       await Promise.race([tray.ready(), new Promise((r) => setTimeout(r, 3000))]);
       this._tray = tray;
     } catch (err) {
-      this._log(`[tray] System tray unavailable (${err instanceof Error ? err.message : String(err)}); continuing without tray.`);
+      this._log(
+        `[tray] System tray unavailable (${err instanceof Error ? err.message : String(err)}); continuing without tray.`
+      );
       this._tray = null;
     }
   }

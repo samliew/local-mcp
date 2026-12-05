@@ -109,3 +109,18 @@
   5. **Deterministic Zero-LLM Batch Tool (`browser_batch_steps`)**: Always exposed in `tools/list` (even when all LLMs are offline), executes 1–30 Playwright steps in a single MCP round-trip with consecutive `parallel: true` groups running concurrently via `Promise.all`, `{{key}}` secret substitution, and full `PolicyEngine`/`ApprovalQueue`/`AuditLog` enforcement.
 - Verified:
   - `npm run ci` exited `0`: 42 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **61/61** tests passing across 17 suites.
+
+## 2026-12-05 — `v0.5.0` Dev Workflow, CI/CD & Testing Strategy (`00010`)
+- Added ESLint + Prettier devDependencies (`eslint`, `@eslint/js`, `globals`, `prettier`, 0 vulnerabilities) with `eslint.config.mjs`, `.prettierrc`, and `.prettierignore`, and cleaned up all 15 lint findings across `src/` and `tests/`.
+- Added `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest` Node 22 matrix running `npm run lint`, `npm run format:check`, `npm run ci`, and `npm audit --audit-level=high`) and opt-in `.githooks/pre-commit` (`typecheck` + `lint`).
+- Expanded the testing pyramid:
+  - `tests/security/adversarial.test.js`: Dedicated adversarial suite (SSRF bypasses, DNS rebinding, CSRF/Origin, XFF spoofing, CSV formula injection, secret redaction, VBS/cmd/Playwright injection).
+  - `tests/integration/playwright-mcp.test.js`: Opt-in real `@playwright/mcp` headless integration suite (`npm run test:integration`, `--isolated --headless --no-funnel`).
+  - `tests/unit/dashboard-ui.test.js`: Inline `<script>` syntax validation (`vm.Script`) and DOM contract checks for `renderDashboardHtml()`.
+  - Added `npm run test:coverage` (`node --test --experimental-test-coverage`) and updated `npm run ci` to run `lint && format:check && typecheck && test`.
+- Updated `AGENTS.md`, `spec/architecture.md`, `spec/rules.md`, `spec/task.md`, and `spec/context.md`.
+- Verified:
+  - `npm run ci` exited `0`: 0 lint errors, 100% Prettier-formatted, 45 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **67/67** unit + security tests passing across 19 suites.
+  - `npm run test:coverage`: **91.24%** line coverage, **76.27%** branch coverage, **85.36%** function coverage.
+  - `npm run test:integration`: **1/1** live `@playwright/mcp` headless integration test passing (~500ms).
+  - `npm audit --audit-level=high`: **0 vulnerabilities**.
