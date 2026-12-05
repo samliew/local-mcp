@@ -15,6 +15,7 @@ import { DesktopNotifier } from './notifier.js';
 import { PlaywrightManager } from './playwright-manager.js';
 import { AuthProxyServer } from './proxy-server.js';
 import { RateLimiter } from './rate-limiter.js';
+import { RecipeStore } from './recipe-store.js';
 import { SettingsStore } from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TelemetryTracker } from './telemetry.js';
@@ -93,6 +94,7 @@ export class LocalBrowserMcpOrchestrator {
     });
 
     this.llmSecretsStore = new LlmSecretsStore(this.config.llmSecretsFile);
+    this.recipeStore = new RecipeStore(this.config.recipesFile);
     this.tokenStore = new TokenStore(this.config.tokenFile);
     this.rateLimiter = new RateLimiter({
       maxFailures: this.config.rateLimitMaxFailures,
@@ -147,6 +149,7 @@ export class LocalBrowserMcpOrchestrator {
       auditLog: this.auditLog,
       screenshotGallery: this.screenshotGallery,
       telemetry: this.telemetry,
+      recipeStore: this.recipeStore,
       isPaused: () => this.proxy.isPaused(),
     });
 
@@ -522,6 +525,7 @@ export class LocalBrowserMcpOrchestrator {
 
     await this.auditLog.init();
     await this.llmSecretsStore.load();
+    await this.recipeStore.load();
     const { created } = await this.tokenStore.ensure();
     this._log(
       created

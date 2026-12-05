@@ -1,4 +1,5 @@
 // @ts-check
+import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
 import { isVisionCapableModel } from './llm-providers.js';
 import { optimizeScreenshotBuffer } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
@@ -84,9 +85,9 @@ export const BROWSER_BATCH_STEPS_TOOL = {
   name: 'browser_batch_steps',
   description:
     'Execute multiple Playwright MCP tool calls locally in a single round-trip with zero LLM latency. ' +
-    'Ideal when you already know the exact sequence (e.g. navigate -> fill form -> click -> snapshot). ' +
-    'Consecutive steps with `parallel: true` execute concurrently. Every step still enforces proxy PolicyEngine, ApprovalQueue, and AuditLog. ' +
-    'Supports optional `secrets` with {{key}} placeholder substitution.',
+    'Supports dynamic semantic `match: { role?, text?, index? }` selectors to resolve live element refs across page navigations without hardcoded refs, ' +
+    '`optional: true` steps (e.g. cookie banners), `waitMs` auto-retry polling, consecutive `parallel: true` concurrent groups, ' +
+    '`fallbackToAgent: true` automatic escalation to the local LLM if a step fails, and `secrets` with {{key}} substitution.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -103,6 +104,36 @@ export const BROWSER_BATCH_STEPS_TOOL = {
               description: 'Playwright MCP tool name (e.g. browser_navigate, browser_click, browser_type).',
             },
             arguments: { type: 'object', description: 'Arguments object for the Playwright tool.' },
+            match: {
+              type: 'object',
+              description:
+                'Optional semantic ARIA matcher to auto-resolve `ref` from the live snapshot instead of hardcoding `ref`.',
+              properties: {
+                role: { type: 'string', description: 'Pipe-separated ARIA roles, e.g. "button|link" or "textbox".' },
+                text: {
+                  type: 'string',
+                  description: 'Pipe-separated accessible name/label terms, e.g. "username|email".',
+                },
+                name: { type: 'string', description: 'Alias for text.' },
+                index: {
+                  type: 'integer',
+                  minimum: 0,
+                  description: 'Optional 0-based index when multiple elements match.',
+                },
+                exact: { type: 'boolean', description: 'Require exact case-insensitive label match.' },
+              },
+              additionalProperties: false,
+            },
+            optional: {
+              type: 'boolean',
+              description: 'When true, skip cleanly if the matched element is not found or the step fails.',
+            },
+            waitMs: {
+              type: 'integer',
+              minimum: 0,
+              maximum: 10000,
+              description: 'Optional max ms to poll browser_snapshot waiting for `match` to appear (default 0).',
+            },
             parallel: {
               type: 'boolean',
               description: 'When true, consecutive parallel steps run concurrently via Promise.all.',
@@ -115,6 +146,15 @@ export const BROWSER_BATCH_STEPS_TOOL = {
       stopOnError: {
         type: 'boolean',
         description: 'Stop executing remaining steps if a step fails or is blocked (default: true).',
+      },
+      fallbackToAgent: {
+        type: 'boolean',
+        description:
+          'When true, automatically escalate remaining steps to the local/cloud LLM agent if a deterministic step fails.',
+      },
+      taskDescription: {
+        type: 'string',
+        description: 'Optional plain-language goal description used if `fallbackToAgent` escalates to the LLM.',
       },
       secrets: {
         type: 'object',
@@ -431,6 +471,7 @@ export class BrowserTaskAgent {
    *   auditLog: import('./audit-log.js').AuditLog,
    *   screenshotGallery: import('./mcp-transform.js').ScreenshotGallery | null,
    *   telemetry: import('./telemetry.js').TelemetryTracker | null,
+   *   recipeStore?: import('./recipe-store.js').RecipeStore | null,
    *   dnsLookupFn?: import('./policy-engine.js').DnsLookupFn,
    *   isPaused: () => boolean,
    * }} options
@@ -445,6 +486,7 @@ export class BrowserTaskAgent {
     this._auditLog = options.auditLog;
     this._screenshotGallery = options.screenshotGallery;
     this._telemetry = options.telemetry;
+    this._recipeStore = options.recipeStore ?? null;
     this._dnsLookupFn = options.dnsLookupFn;
     this._isPaused = options.isPaused;
     this._nextRpcId = 9000;
@@ -735,8 +777,260 @@ export class BrowserTaskAgent {
   }
 
   /**
+   * Internal deterministic sequence executor shared by `browser_batch_steps`, the zero-LLM fast-path
+   * inside `browser_run_task`, and self-healing semantic recipe replay.
+   *
+   * @param {{
+   *   steps: Array<{
+   *     tool: string,
+   *     arguments: Record<string, unknown>,
+   *     match?: import('./aria-resolver.js').AriaMatchSpec,
+   *     optional?: boolean,
+   *     waitMs?: number,
+   *     parallel?: boolean,
+   *   }>,
+   *   stopOnError: boolean,
+   *   requireUnambiguous: boolean,
+   *   secrets: Record<string, string>,
+   *   clientIp: string,
+   *   activeToken: string,
+   *   upstreamCall: (rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>,
+   *   signal?: AbortSignal,
+   *   onProgress?: (info: { step: number, maxSteps: number, message: string }) => void,
+   *   transportLabel: string,
+   *   sourceLabel: string,
+   * }} opts
+   * @returns {Promise<{
+   *   allOk: boolean,
+   *   halted: boolean,
+   *   failedAtIndex: number | null,
+   *   failureReason: string | null,
+   *   lastSnapshot: string,
+   *   results: Array<{ index: number, tool: string, parallel: boolean, ok: boolean, outcome: string, output: string, matchedRef?: string, latencyMs: number }>
+   * }>}
+   */
+  async _executeDeterministicPlan(opts) {
+    const {
+      steps,
+      stopOnError,
+      requireUnambiguous,
+      secrets,
+      clientIp,
+      activeToken,
+      upstreamCall,
+      signal,
+      onProgress,
+      transportLabel,
+      sourceLabel,
+    } = opts;
+
+    /** @type {Array<{ index: number, tool: string, parallel: boolean, ok: boolean, outcome: string, output: string, matchedRef?: string, latencyMs: number }>} */
+    const results = [];
+    let halted = false;
+    /** @type {number | null} */
+    let failedAtIndex = null;
+    /** @type {string | null} */
+    let failureReason = null;
+    let latestSnapshot = '';
+
+    /**
+     * Fetches a fresh `browser_snapshot` via guarded execution and updates `latestSnapshot`.
+     *
+     * @returns {Promise<string | null>}
+     */
+    const refreshSnapshot = async () => {
+      const snapRes = await this._executeGuardedTool({
+        toolName: 'browser_snapshot',
+        rawArgs: {},
+        secrets,
+        clientIp,
+        activeToken,
+        upstreamCall,
+        signal,
+        transportLabel,
+        auditNote: `Snapshot for semantic match via ${sourceLabel}`,
+      });
+      if (!snapRes.ok) return null;
+      latestSnapshot = compactAriaSnapshot(snapRes.text, MAX_SNAPSHOT_CHARS);
+      return latestSnapshot;
+    };
+
+    /**
+     * Resolves a step's semantic `match` against `latestSnapshot`, polling up to `waitMs` if configured.
+     *
+     * @param {import('./aria-resolver.js').AriaMatchSpec} match
+     * @param {number} waitMs
+     * @returns {Promise<{ ok: boolean, ref?: string, name?: string, reason?: string }>}
+     */
+    const resolveMatchWithWait = async (match, waitMs) => {
+      const deadline = Date.now() + Math.max(0, Math.min(10_000, waitMs));
+      if (!latestSnapshot) {
+        await refreshSnapshot();
+      }
+      while (true) {
+        if (signal?.aborted || this._isPaused()) {
+          return { ok: false, reason: 'Aborted while waiting for element match.' };
+        }
+        const hit = latestSnapshot ? resolveAriaMatch(latestSnapshot, match) : null;
+        if (hit) {
+          if (requireUnambiguous && hit.ambiguous) {
+            return {
+              ok: false,
+              reason: `Ambiguous semantic match for ${JSON.stringify(match)} (matched "${hit.name}").`,
+            };
+          }
+          return { ok: true, ref: hit.ref, name: hit.name };
+        }
+        if (Date.now() >= deadline) {
+          return { ok: false, reason: `No matching ARIA element found for ${JSON.stringify(match)}.` };
+        }
+        await new Promise((r) => setTimeout(r, Math.min(250, Math.max(20, deadline - Date.now()))));
+        await refreshSnapshot();
+      }
+    };
+
+    /**
+     * @param {number} index
+     * @param {{ tool: string, arguments: Record<string, unknown>, match?: import('./aria-resolver.js').AriaMatchSpec, optional?: boolean, waitMs?: number, parallel?: boolean }} step
+     */
+    const runSingle = async (index, step) => {
+      const t0 = Date.now();
+      /** @type {Record<string, unknown>} */
+      const stepArgs = { ...step.arguments };
+      /** @type {string | undefined} */
+      let matchedRef;
+
+      if (step.match && !stepArgs.ref) {
+        const resolved = await resolveMatchWithWait(step.match, step.waitMs ?? 0);
+        if (!resolved.ok || !resolved.ref) {
+          if (step.optional) {
+            return {
+              index,
+              tool: step.tool,
+              parallel: Boolean(step.parallel),
+              ok: true,
+              outcome: 'skipped',
+              output: `Optional step skipped: ${resolved.reason ?? 'target not found'}`,
+              latencyMs: Date.now() - t0,
+            };
+          }
+          return {
+            index,
+            tool: step.tool,
+            parallel: Boolean(step.parallel),
+            ok: false,
+            outcome: 'match_failed',
+            output: resolved.reason ?? 'Semantic element match failed.',
+            latencyMs: Date.now() - t0,
+          };
+        }
+        matchedRef = resolved.ref;
+        stepArgs.ref = resolved.ref;
+        if (!stepArgs.element && resolved.name) {
+          stepArgs.element = resolved.name;
+        }
+      }
+
+      const res = await this._executeGuardedTool({
+        toolName: step.tool,
+        rawArgs: stepArgs,
+        secrets,
+        clientIp,
+        activeToken,
+        upstreamCall,
+        signal,
+        transportLabel,
+        auditNote: `Step ${index + 1}/${steps.length} via ${sourceLabel}`,
+      });
+      const embedded = res.ok ? extractEmbeddedSnapshot(res.text) : null;
+      if (embedded) {
+        latestSnapshot = compactAriaSnapshot(embedded, MAX_SNAPSHOT_CHARS);
+      } else if (res.ok && step.tool === 'browser_snapshot') {
+        latestSnapshot = compactAriaSnapshot(res.text, MAX_SNAPSHOT_CHARS);
+      } else if (res.ok && step.tool === 'browser_navigate') {
+        latestSnapshot = '';
+      }
+
+      if (!res.ok && step.optional) {
+        return {
+          index,
+          tool: step.tool,
+          parallel: Boolean(step.parallel),
+          ok: true,
+          outcome: 'skipped',
+          output: `Optional step failed and skipped: ${truncateText(res.text, 240)}`,
+          ...(matchedRef ? { matchedRef } : {}),
+          latencyMs: Date.now() - t0,
+        };
+      }
+
+      return {
+        index,
+        tool: step.tool,
+        parallel: Boolean(step.parallel),
+        ok: res.ok,
+        outcome: res.outcome,
+        output: truncateText(res.text, MAX_OBSERVATION_CHARS),
+        ...(matchedRef ? { matchedRef } : {}),
+        latencyMs: Date.now() - t0,
+      };
+    };
+
+    let idx = 0;
+    while (idx < steps.length) {
+      if (signal?.aborted || this._isPaused()) {
+        halted = true;
+        failureReason = this._isPaused() ? 'Proxy paused by operator.' : 'Aborted by client.';
+        break;
+      }
+
+      if (steps[idx].parallel && !steps[idx].match) {
+        const startIdx = idx;
+        while (idx < steps.length && steps[idx].parallel && !steps[idx].match) {
+          idx += 1;
+        }
+        const group = steps.slice(startIdx, idx);
+        onProgress?.({
+          step: idx,
+          maxSteps: steps.length,
+          message: `Running ${group.length} parallel step(s): ${group.map((g) => g.tool).join(', ')}`,
+        });
+        const batchOut = await Promise.all(group.map((s, offset) => runSingle(startIdx + offset, s)));
+        results.push(...batchOut);
+        const firstFail = batchOut.find((r) => !r.ok);
+        if (stopOnError && firstFail) {
+          halted = true;
+          failedAtIndex = firstFail.index;
+          failureReason = firstFail.output;
+          break;
+        }
+      } else {
+        const currentStep = steps[idx];
+        onProgress?.({
+          step: idx + 1,
+          maxSteps: steps.length,
+          message: `Step ${idx + 1}/${steps.length}: ${currentStep.tool}${currentStep.match ? ' (semantic match)' : ''}`,
+        });
+        const out = await runSingle(idx, currentStep);
+        results.push(out);
+        idx += 1;
+        if (stopOnError && !out.ok) {
+          halted = true;
+          failedAtIndex = out.index;
+          failureReason = out.output;
+          break;
+        }
+      }
+    }
+
+    const allOk = !halted && results.length === steps.length && results.every((r) => r.ok);
+    return { allOk, halted, failedAtIndex, failureReason, lastSnapshot: latestSnapshot, results };
+  }
+
+  /**
    * Executes a deterministic zero-LLM batch of Playwright steps locally (`browser_batch_steps`).
-   * Consecutive steps with `parallel: true` run concurrently via `Promise.all`.
+   * Supports semantic `match` ref resolution, `optional` steps, `waitMs` polling, `parallel: true`
+   * concurrent groups, and optional `fallbackToAgent: true` automatic escalation to `browser_run_task`.
    *
    * @param {AgentRunContext} ctx
    * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }> }>}
@@ -753,6 +1047,8 @@ export class BrowserTaskAgent {
 
     const stopOnError = args.stopOnError !== false;
     const includeFinalSnapshot = Boolean(args.includeFinalSnapshot);
+    const fallbackToAgent = Boolean(args.fallbackToAgent);
+    const taskDescription = typeof args.taskDescription === 'string' ? args.taskDescription.trim() : '';
 
     /** @type {Record<string, string>} */
     const secrets = {};
@@ -762,7 +1058,7 @@ export class BrowserTaskAgent {
       }
     }
 
-    /** @type {Array<{ tool: string, arguments: Record<string, unknown>, parallel: boolean }>} */
+    /** @type {Array<{ tool: string, arguments: Record<string, unknown>, match?: import('./aria-resolver.js').AriaMatchSpec, optional?: boolean, waitMs?: number, parallel?: boolean }>} */
     const steps = [];
     for (const item of rawSteps) {
       if (!item || typeof item !== 'object') {
@@ -783,87 +1079,76 @@ export class BrowserTaskAgent {
         rec.arguments && typeof rec.arguments === 'object' && !Array.isArray(rec.arguments)
           ? /** @type {Record<string, unknown>} */ (rec.arguments)
           : {};
-      steps.push({ tool, arguments: stepArgs, parallel: Boolean(rec.parallel) });
-    }
-
-    /** @type {Array<{ index: number, tool: string, parallel: boolean, ok: boolean, outcome: string, output: string, latencyMs: number }>} */
-    const results = [];
-    let halted = false;
-    let lastEmbeddedSnapshot = '';
-
-    /**
-     * @param {number} index
-     * @param {{ tool: string, arguments: Record<string, unknown>, parallel: boolean }} step
-     */
-    const runSingle = async (index, step) => {
-      const t0 = Date.now();
-      const res = await this._executeGuardedTool({
-        toolName: step.tool,
-        rawArgs: step.arguments,
-        secrets,
-        clientIp: ctx.clientIp,
-        activeToken: ctx.activeToken,
-        upstreamCall: ctx.upstreamCall,
-        signal: ctx.signal,
-        transportLabel: 'batch',
-        auditNote: `Step ${index + 1}/${steps.length} via browser_batch_steps`,
+      const match =
+        rec.match && typeof rec.match === 'object' && !Array.isArray(rec.match)
+          ? /** @type {import('./aria-resolver.js').AriaMatchSpec} */ (rec.match)
+          : undefined;
+      const waitMs =
+        typeof rec.waitMs === 'number' && Number.isFinite(rec.waitMs)
+          ? Math.max(0, Math.min(10_000, Math.round(rec.waitMs)))
+          : 0;
+      steps.push({
+        tool,
+        arguments: stepArgs,
+        match,
+        optional: Boolean(rec.optional),
+        waitMs,
+        parallel: Boolean(rec.parallel),
       });
-      const embedded = extractEmbeddedSnapshot(res.text);
-      if (embedded) lastEmbeddedSnapshot = compactAriaSnapshot(embedded, 8000);
-      return {
-        index,
-        tool: step.tool,
-        parallel: step.parallel,
-        ok: res.ok,
-        outcome: res.outcome,
-        output: truncateText(res.text, MAX_OBSERVATION_CHARS),
-        latencyMs: Date.now() - t0,
-      };
-    };
-
-    let idx = 0;
-    while (idx < steps.length) {
-      if (ctx.signal?.aborted || this._isPaused()) {
-        halted = true;
-        break;
-      }
-
-      if (steps[idx].parallel) {
-        // Group consecutive parallel steps to execute concurrently via Promise.all
-        const startIdx = idx;
-        while (idx < steps.length && steps[idx].parallel) {
-          idx += 1;
-        }
-        const group = steps.slice(startIdx, idx);
-        ctx.onProgress?.({
-          step: idx,
-          maxSteps: steps.length,
-          message: `Running ${group.length} parallel step(s): ${group.map((g) => g.tool).join(', ')}`,
-        });
-        const batchOut = await Promise.all(group.map((s, offset) => runSingle(startIdx + offset, s)));
-        results.push(...batchOut);
-        if (stopOnError && batchOut.some((r) => !r.ok)) {
-          halted = true;
-          break;
-        }
-      } else {
-        const currentStep = steps[idx];
-        ctx.onProgress?.({
-          step: idx + 1,
-          maxSteps: steps.length,
-          message: `Step ${idx + 1}/${steps.length}: ${currentStep.tool}`,
-        });
-        const out = await runSingle(idx, currentStep);
-        results.push(out);
-        idx += 1;
-        if (stopOnError && !out.ok) {
-          halted = true;
-          break;
-        }
-      }
     }
 
-    if (includeFinalSnapshot && !lastEmbeddedSnapshot && !ctx.signal?.aborted && !this._isPaused()) {
+    const planOut = await this._executeDeterministicPlan({
+      steps,
+      stopOnError,
+      requireUnambiguous: false,
+      secrets,
+      clientIp: ctx.clientIp,
+      activeToken: ctx.activeToken,
+      upstreamCall: ctx.upstreamCall,
+      signal: ctx.signal,
+      onProgress: ctx.onProgress,
+      transportLabel: 'batch',
+      sourceLabel: 'browser_batch_steps',
+    });
+
+    if (
+      !planOut.allOk &&
+      fallbackToAgent &&
+      planOut.failedAtIndex !== null &&
+      !ctx.signal?.aborted &&
+      !this._isPaused() &&
+      (await this._llmRouter.hasAvailableProvider().catch(() => false))
+    ) {
+      const remaining = steps.slice(planOut.failedAtIndex).map((s) => ({
+        tool: s.tool,
+        ...(s.match ? { match: s.match } : {}),
+        arguments: redactSecretsInValue(s.arguments, secrets, ctx.activeToken),
+      }));
+      const recoveryGoal = [
+        taskDescription ? `Original goal: ${taskDescription}` : 'Recover and complete the remaining browser steps.',
+        `Step ${planOut.failedAtIndex + 1} failed (${planOut.failureReason ?? 'error'}).`,
+        `Remaining steps to accomplish: ${JSON.stringify(remaining)}`,
+      ].join(' ');
+
+      ctx.onProgress?.({
+        step: planOut.failedAtIndex + 1,
+        maxSteps: steps.length,
+        message: 'Deterministic step failed; escalating remaining steps to local LLM agent...',
+      });
+
+      return this.runTask({
+        ...ctx,
+        args: {
+          task: recoveryGoal,
+          secrets,
+          returnSnapshot: includeFinalSnapshot,
+          _skipFastPath: true,
+        },
+      });
+    }
+
+    let finalSnapshot = planOut.lastSnapshot;
+    if (includeFinalSnapshot && !finalSnapshot && !ctx.signal?.aborted && !this._isPaused()) {
       const snapRes = await this._executeGuardedTool({
         toolName: 'browser_snapshot',
         rawArgs: {},
@@ -876,21 +1161,26 @@ export class BrowserTaskAgent {
         auditNote: 'Final snapshot via browser_batch_steps',
       });
       if (snapRes.ok) {
-        lastEmbeddedSnapshot = compactAriaSnapshot(snapRes.text, 8000);
+        finalSnapshot = compactAriaSnapshot(snapRes.text, 8000);
       }
     }
 
-    const allOk = !halted && results.length === steps.length && results.every((r) => r.ok);
-    const payload = {
-      status: ctx.signal?.aborted || this._isPaused() ? 'aborted' : allOk ? 'completed' : 'partial_error',
-      stepsRequested: steps.length,
-      stepsExecuted: results.length,
-      results,
-      ...(includeFinalSnapshot && lastEmbeddedSnapshot ? { finalSnapshot: lastEmbeddedSnapshot } : {}),
-    };
+    const payload = redactSecretsInValue(
+      {
+        status: ctx.signal?.aborted || this._isPaused() ? 'aborted' : planOut.allOk ? 'completed' : 'partial_error',
+        executionMode: 'deterministic_batch',
+        llmCalls: 0,
+        stepsRequested: steps.length,
+        stepsExecuted: planOut.results.length,
+        results: planOut.results,
+        ...(includeFinalSnapshot && finalSnapshot ? { finalSnapshot } : {}),
+      },
+      secrets,
+      ctx.activeToken
+    );
 
     return {
-      isError: !allOk,
+      isError: !planOut.allOk,
       content: [{ type: /** @type {'text'} */ ('text'), text: JSON.stringify(payload, null, 2) }],
     };
   }
@@ -1022,14 +1312,118 @@ export class BrowserTaskAgent {
       };
     };
 
+    const skipFastPath = Boolean(args._skipFastPath);
+    let escalatedFromMode = /** @type {string | null} */ (null);
+    /** @type {string[]} */
+    const priorDeterministicNotes = [];
+    let navigatedStartUrlAlready = false;
+
+    // Stage A: Zero-LLM Self-Healing Recipe Replay (repeat workflows on same domain)
+    if (!skipFastPath && this._recipeStore) {
+      const cachedRecipe = this._recipeStore.find(startUrl, safeTask);
+      if (cachedRecipe) {
+        emitProgress(0, `Replaying cached semantic recipe (${cachedRecipe.steps.length} steps, 0 LLM calls)...`);
+        const replay = await this._executeDeterministicPlan({
+          steps: cachedRecipe.steps,
+          stopOnError: true,
+          requireUnambiguous: true,
+          secrets,
+          clientIp: ctx.clientIp,
+          activeToken: ctx.activeToken,
+          upstreamCall: ctx.upstreamCall,
+          signal: taskSignal,
+          onProgress: ctx.onProgress,
+          transportLabel: 'recipe',
+          sourceLabel: 'recipe_cache',
+        });
+        for (const r of replay.results) {
+          trace.push({
+            step: 0,
+            tool: r.tool,
+            outcome: r.outcome,
+            summary: truncateText(r.output, 240),
+            latencyMs: r.latencyMs,
+          });
+          if (r.ok) priorDeterministicNotes.push(`${r.tool} (${r.outcome})`);
+          if (r.tool === 'browser_navigate' && r.ok) navigatedStartUrlAlready = true;
+        }
+        if (replay.lastSnapshot) {
+          reusableSnapshot = replay.lastSnapshot;
+          lastSnapshot = replay.lastSnapshot;
+        }
+        if (replay.allOk) {
+          await this._recipeStore.recordHit(cachedRecipe.key).catch(() => {});
+          return formatOutcome(
+            'completed',
+            `Completed via cached semantic recipe (${replay.results.length} steps, 0 LLM calls).`,
+            {
+              executionMode: 'recipe_cache',
+              llmCalls: 0,
+            }
+          );
+        }
+        escalatedFromMode = 'recipe_cache';
+        priorDeterministicNotes.push(`Recipe step failed (${replay.failureReason ?? 'error'}); escalating to LLM.`);
+      }
+    }
+
+    // Stage B: Zero-LLM Deterministic Fast-Path Compiler for simple unambiguous tasks
+    if (!skipFastPath && !escalatedFromMode) {
+      const fastPlan = compileFastPathPlan(safeTask, startUrl);
+      if (fastPlan && fastPlan.steps.length > 0) {
+        emitProgress(0, `Running deterministic fast-path (${fastPlan.steps.length} steps, 0 LLM calls)...`);
+        const fastOut = await this._executeDeterministicPlan({
+          steps: fastPlan.steps,
+          stopOnError: true,
+          requireUnambiguous: true,
+          secrets,
+          clientIp: ctx.clientIp,
+          activeToken: ctx.activeToken,
+          upstreamCall: ctx.upstreamCall,
+          signal: taskSignal,
+          onProgress: ctx.onProgress,
+          transportLabel: 'fast_path',
+          sourceLabel: 'deterministic_fast_path',
+        });
+        for (const r of fastOut.results) {
+          trace.push({
+            step: 0,
+            tool: r.tool,
+            outcome: r.outcome,
+            summary: truncateText(r.output, 240),
+            latencyMs: r.latencyMs,
+          });
+          if (r.ok) priorDeterministicNotes.push(`${r.tool} (${r.outcome})`);
+          if (r.tool === 'browser_navigate' && r.ok) navigatedStartUrlAlready = true;
+        }
+        if (fastOut.lastSnapshot) {
+          reusableSnapshot = fastOut.lastSnapshot;
+          lastSnapshot = fastOut.lastSnapshot;
+        }
+        if (fastOut.allOk) {
+          return formatOutcome(
+            'completed',
+            `Completed via deterministic fast-path (${fastOut.results.length} steps, 0 LLM calls).`,
+            {
+              executionMode: 'deterministic_fast_path',
+              llmCalls: 0,
+            }
+          );
+        }
+        escalatedFromMode = 'deterministic_fast_path';
+        priorDeterministicNotes.push(`Fast-path stopped (${fastOut.failureReason ?? 'error'}); escalating to LLM.`);
+      }
+    }
+
     // Parallel startup: run initial startUrl navigation + tool catalog fetch + candidate resolution concurrently
     const navStart = Date.now();
-    if (startUrl) {
+    const shouldNavigateNow = Boolean(startUrl) && !navigatedStartUrlAlready;
+    if (shouldNavigateNow && startUrl) {
       emitProgress(0, `Navigating to startUrl: ${redactSecretsInText(startUrl, secrets, ctx.activeToken)}`);
     }
 
     const [navRes, rawUpstreamTools, initialCandidates] = await Promise.all([
-      startUrl
+      shouldNavigateNow && startUrl
         ? this._executeGuardedTool({
             toolName: 'browser_navigate',
             rawArgs: { url: startUrl },
@@ -1037,12 +1431,18 @@ export class BrowserTaskAgent {
             clientIp: ctx.clientIp,
             activeToken: ctx.activeToken,
             upstreamCall: ctx.upstreamCall,
-            signal: ctx.signal,
+            signal: taskSignal,
           })
         : Promise.resolve(null),
       this._fetchPlaywrightTools(ctx.upstreamCall),
       this._llmRouter.resolveCandidates(),
     ]);
+
+    /** @type {import('./recipe-store.js').RecordedRecipeStep[]} */
+    const recordedRecipeSteps = [];
+    if (startUrl) {
+      recordedRecipeSteps.push({ tool: 'browser_navigate', arguments: { url: startUrl } });
+    }
 
     if (navRes) {
       trace.push({
@@ -1237,9 +1637,13 @@ export class BrowserTaskAgent {
         }
       }
 
+      const priorContext =
+        step === 1 && priorDeterministicNotes.length > 0
+          ? `\nALREADY COMPLETED BEFORE ESCALATION: ${priorDeterministicNotes.join(' -> ')}`
+          : '';
       const stepMessageText =
         step === 1
-          ? `TASK: ${safeTask}\n\nSTEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nEmit one or more ordered tool calls to advance the task (or agent_complete / agent_handoff).`
+          ? `TASK: ${safeTask}${priorContext}\n\nSTEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nEmit one or more ordered tool calls to advance the task (or agent_complete / agent_handoff).`
           : `STEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nContinue with the next tool call(s) (or agent_complete / agent_handoff).`;
 
       conversation.push({
@@ -1313,7 +1717,13 @@ export class BrowserTaskAgent {
             call.arguments.extractedData && typeof call.arguments.extractedData === 'object'
               ? call.arguments.extractedData
               : undefined;
-          return formatOutcome('completed', summary, extractedData ? { extractedData } : {});
+          if (!skipFastPath && this._recipeStore && recordedRecipeSteps.length > 0) {
+            await this._recipeStore.saveRecipe(startUrl, safeTask, recordedRecipeSteps, secrets).catch(() => {});
+          }
+          return formatOutcome('completed', summary, {
+            executionMode: escalatedFromMode ? `llm_after_${escalatedFromMode}` : 'llm',
+            ...(extractedData ? { extractedData } : {}),
+          });
         }
 
         if (call.name === 'agent_handoff') {
@@ -1330,6 +1740,7 @@ export class BrowserTaskAgent {
         }
 
         emitProgress(step, `Step ${step}/${maxSteps}: Executing ${call.name} (${llmResp.providerId}/${llmResp.model})`);
+        const snapshotBeforeAction = lastSnapshot;
         const execStart = Date.now();
         const execRes = await this._executeGuardedTool({
           toolName: call.name,
@@ -1338,10 +1749,25 @@ export class BrowserTaskAgent {
           clientIp: ctx.clientIp,
           activeToken: ctx.activeToken,
           upstreamCall: ctx.upstreamCall,
-          signal: ctx.signal,
+          signal: taskSignal,
         });
         const latencyMs = Date.now() - execStart;
         const obsSummary = truncateText(execRes.text, MAX_OBSERVATION_CHARS);
+
+        if (execRes.ok && call.name !== 'browser_snapshot' && call.name !== 'browser_take_screenshot') {
+          const rawRef = typeof call.arguments.ref === 'string' ? call.arguments.ref : '';
+          const matchedNode = rawRef ? findNodeByRef(snapshotBeforeAction, rawRef) : null;
+          if (!rawRef || (matchedNode && matchedNode.name)) {
+            /** @type {Record<string, unknown>} */
+            const cleanArgs = { ...call.arguments };
+            delete cleanArgs.ref;
+            recordedRecipeSteps.push({
+              tool: call.name,
+              arguments: cleanArgs,
+              ...(matchedNode ? { match: { role: matchedNode.role, text: matchedNode.name }, waitMs: 1500 } : {}),
+            });
+          }
+        }
 
         // Reuse embedded ARIA snapshot from action response to skip redundant browser_snapshot next turn!
         const embedded = execRes.ok ? extractEmbeddedSnapshot(execRes.text) : null;

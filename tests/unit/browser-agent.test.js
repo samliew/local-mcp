@@ -19,6 +19,7 @@ import {
 import { LlmProviderRouter } from '../../src/llm-providers.js';
 import { LlmSecretsStore } from '../../src/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/mcp-transform.js';
+import { RecipeStore } from '../../src/recipe-store.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/settings-store.js';
 import { TelemetryTracker } from '../../src/telemetry.js';
 
@@ -585,7 +586,10 @@ describe('BrowserTaskAgent', () => {
       let toolsListCalls = 0;
 
       const res = await agent.runTask({
-        args: { startUrl: 'https://shop.example.com/pay', task: 'Click Pay' },
+        args: {
+          startUrl: 'https://shop.example.com/pay',
+          task: 'Verify if the payment total is correct and complete checkout',
+        },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: async (rpc) => {
@@ -710,6 +714,335 @@ describe('BrowserTaskAgent', () => {
       });
       assert.equal(blockedRes.isError, true);
       assert.equal(JSON.parse(blockedRes.content[0].text).stepsExecuted, 1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves dynamic semantic matches, skips optional steps, polls waitMs, and escalates via fallbackToAgent', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-batch-sem-'));
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      let llmCalled = 0;
+
+      const router = new LlmProviderRouter({
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        secretsStore,
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:1234/api/v0/models') {
+            return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+            llmCalled += 1;
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: '',
+                      tool_calls: [
+                        {
+                          id: 'c1',
+                          type: 'function',
+                          function: {
+                            name: 'agent_complete',
+                            arguments: JSON.stringify({ summary: 'Recovered via LLM' }),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: null,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      let pollCount = 0;
+      /** @type {Array<{ name: string, ref?: unknown, text?: unknown }>} */
+      const dispatched = [];
+
+      const res = await agent.runBatchSteps({
+        args: {
+          secrets: { user: 'ABC' },
+          steps: [
+            { tool: 'browser_navigate', arguments: { url: 'https://portal.example.com/login' } },
+            { tool: 'browser_click', match: { role: 'button', text: 'Accept cookies' }, optional: true },
+            {
+              tool: 'browser_type',
+              match: { role: 'textbox', text: 'username|email' },
+              arguments: { text: '{{user}}' },
+              waitMs: 800,
+            },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          const p = /** @type {Record<string, unknown>} */ (rpc.params);
+          const name = String(p.name);
+          const a = /** @type {Record<string, unknown>} */ (p.arguments ?? {});
+          dispatched.push({ name, ref: a.ref, text: a.text });
+          if (name === 'browser_navigate') {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { content: [{ type: 'text', text: '### Page state\n- heading "Loading..."' }] },
+            };
+          }
+          if (name === 'browser_snapshot') {
+            pollCount += 1;
+            const snap = pollCount >= 2 ? '- textbox "Username" [ref=e42]' : '- heading "Still loading..."';
+            return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: snap }] } };
+          }
+          return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'OK' }] } };
+        },
+      });
+
+      assert.equal(res.isError, false);
+      const out = JSON.parse(res.content[0].text);
+      assert.equal(out.status, 'completed');
+      assert.equal(out.llmCalls, 0);
+      assert.equal(out.results[1].outcome, 'skipped');
+      assert.equal(out.results[2].matchedRef, 'e42');
+      assert.equal(dispatched.find((d) => d.name === 'browser_type')?.text, 'ABC');
+      assert.equal(llmCalled, 0);
+
+      // fallbackToAgent escalates cleanly when a required match is missing
+      const escalated = await agent.runBatchSteps({
+        args: {
+          fallbackToAgent: true,
+          taskDescription: 'Click renamed submit button',
+          steps: [{ tool: 'browser_click', match: { role: 'button', text: 'Nonexistent Button' } }],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          if (rpc.method === 'tools/list') return { jsonrpc: '2.0', id: rpc.id, result: { tools: [] } };
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { content: [{ type: 'text', text: '- button "Continue" [ref=e1]' }] },
+          };
+        },
+      });
+      assert.equal(escalated.isError, false);
+      assert.equal(llmCalled, 1);
+      assert.match(escalated.content[0].text, /Recovered via LLM/);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs browser_run_task via zero-LLM fast-path and self-healing semantic recipe cache', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-fast-recipe-'));
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const recipeStore = new RecipeStore(path.join(tmpDir, 'recipes.json'));
+      await recipeStore.load();
+
+      let llmCalls = 0;
+      const router = new LlmProviderRouter({
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        secretsStore,
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:1234/api/v0/models') {
+            return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+            llmCalls += 1;
+            const toolCalls =
+              llmCalls % 2 === 1
+                ? [
+                    {
+                      id: 'c1',
+                      type: 'function',
+                      function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e88' }) },
+                    },
+                  ]
+                : [
+                    {
+                      id: 'c2',
+                      type: 'function',
+                      function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Exported report' }) },
+                    },
+                  ];
+            return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: null,
+        telemetry: null,
+        recipeStore,
+        isPaused: () => false,
+      });
+
+      // 1. Plain-language login + invoice download completes via deterministic fast-path with 0 LLM calls!
+      const fastRes = await agent.runTask({
+        args: {
+          startUrl: 'https://billing.example.com/login',
+          task: 'Login with username {{username}} and password {{password}}, then download the latest invoice from the payments page',
+          secrets: { username: 'ABC', password: '123' },
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          const name = String(/** @type {Record<string, unknown>} */ (rpc.params).name);
+          if (name === 'browser_navigate') {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: '### Page state\n- textbox "Username" [ref=e1]\n- textbox "Password" [ref=e2]\n- button "Sign in" [ref=e3]',
+                  },
+                ],
+              },
+            };
+          }
+          if (name === 'browser_click') {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: '### Page state\n- link "Payments" [ref=e4]\n- link "Download Latest Invoice" [ref=e5]',
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: '### Page state\n- textbox "Username" [ref=e1]\n- textbox "Password" [ref=e2]\n- button "Sign in" [ref=e3]\n- link "Payments" [ref=e4]',
+                },
+              ],
+            },
+          };
+        },
+      });
+      const fastOut = JSON.parse(fastRes.content[0].text);
+      assert.equal(fastOut.status, 'completed');
+      assert.equal(fastOut.executionMode, 'deterministic_fast_path');
+      assert.equal(fastOut.llmCalls, 0);
+      assert.equal(llmCalls, 0);
+
+      // 2. Complex task uses LLM on run 1 and records a semantic recipe; run 2 replays with 0 LLM calls!
+      let buttonLabel = 'Export CSV';
+      const upstreamComplex = async (/** @type {Record<string, unknown>} */ rpc) => {
+        if (rpc.method === 'tools/list') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { tools: [{ name: 'browser_click', inputSchema: { type: 'object', properties: {} } }] },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { content: [{ type: 'text', text: `### Page state\n- button "${buttonLabel}" [ref=e88]` }] },
+        };
+      };
+
+      const run1 = await agent.runTask({
+        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: upstreamComplex,
+      });
+      assert.equal(JSON.parse(run1.content[0].text).status, 'completed');
+      assert.equal(llmCalls, 2);
+
+      // Run 2 hits recipe cache -> 0 additional LLM calls!
+      const run2 = await agent.runTask({
+        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: upstreamComplex,
+      });
+      const run2Out = JSON.parse(run2.content[0].text);
+      assert.equal(run2Out.status, 'completed');
+      assert.equal(run2Out.executionMode, 'recipe_cache');
+      assert.equal(run2Out.llmCalls, 0);
+      assert.equal(llmCalls, 2);
+
+      // Run 3: UI button renamed -> recipe fails match and self-heals via LLM!
+      buttonLabel = 'Download CSV Report';
+      const run3 = await agent.runTask({
+        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: upstreamComplex,
+      });
+      const run3Out = JSON.parse(run3.content[0].text);
+      assert.equal(run3Out.status, 'completed');
+      assert.equal(run3Out.executionMode, 'llm_after_recipe_cache');
+      assert.equal(llmCalls, 4);
+      // Verify healed recipe now stores the new label
+      assert.equal(
+        recipeStore.find('https://reports.example.com', 'Analyze Q4 metrics and export csv')?.steps[1]?.match?.text,
+        'Download CSV Report'
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

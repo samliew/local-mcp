@@ -124,3 +124,12 @@
   - `npm run test:coverage`: **91.24%** line coverage, **76.27%** branch coverage, **85.36%** function coverage.
   - `npm run test:integration`: **1/1** live `@playwright/mcp` headless integration test passing (~500ms).
   - `npm audit --audit-level=high`: **0 vulnerabilities**.
+
+## 2026-12-05 — Deterministic-First Fast-Path, Semantic `match` & Self-Healing Recipes (`00011`)
+- Added two zero-dependency modules and integrated all 4 zero-LLM fast-path upgrades into `src/browser-agent.js`, `src/config.js`, and `src/orchestrator.js`:
+  - `src/aria-resolver.js`: `<1ms` ARIA tree parser (`parseAriaNodes`, `findNodeByRef`), semantic role+text matcher (`resolveAriaMatch` with pipe alternatives, `index`, and ambiguity detection), and plain-language deterministic fast-path compiler (`compileFastPathPlan`) that escalates complex/reasoning tasks straight to the LLM.
+  - `src/recipe-store.js`: Owner-only (`0o600`) atomic LRU store (`~/.local-browser-mcp/recipes.json`) for self-healing semantic browser recipes with strict raw-secret rejection.
+  - Upgraded `browser_batch_steps`: supports dynamic `match: { role?, text?, index?, exact? }` ref resolution across page navigations, `optional: true` skipping, `waitMs` snapshot polling, consecutive `parallel: true` groups, and `fallbackToAgent: true` automatic escalation to the local/cloud LLM.
+  - Upgraded `browser_run_task`: runs cached semantic recipe replay (Stage A) and deterministic fast-path compilation (Stage B) with **0 LLM calls**, seamlessly preserving progress and escalating to the LLM (Stage C) on ambiguity, complex instructions, or UI changes (self-healing the recipe on completion).
+- Verified:
+  - `npm run ci` exited `0`: 0 lint errors, 100% Prettier-formatted, 49 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **72/72** unit + security tests passing across 21 suites.
