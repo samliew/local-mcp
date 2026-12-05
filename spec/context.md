@@ -149,3 +149,6 @@
   - Added `npm run format` before CI verification in `AGENTS.md` and `spec/rules.md`.
   - Documented `127.0.0.1` IPv4 loopback probing, `NON_CHAT_MODEL_RE` non-chat model filtering, and deterministic-first / secret-free `recipes.json` invariants in `spec/rules.md`.
   - Added Windows PowerShell 5.1, `127.0.0.1` IPv4 probing, shebang + `// @ts-check` line 2 placement, and format-before-CI hygiene to global `GEMINI.md`.
+
+## 2026-12-05 — Persist MCP App Guardrails (`00013`)
+- Updated `spec/rules.md` with permanent guardrails for MCP App bundle synchronization (`npm run build:app`, `() => safeJs` replacer, `.prettierignore`/ESLint ignores, `devDependencies`-only bundling) and the Read-Only `visibility: ['app']` security boundary.

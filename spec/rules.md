@@ -10,6 +10,7 @@
 - Document every exported function, class, parameter, return type, and complex payload with strict JSDoc tags (`@param`, `@returns`, `@type`, `@typedef`).
 - Run `npm run format` before verification; all code must pass `npm run ci`: ESLint (`npm run lint`), Prettier (`npm run format:check`), `node scripts/typecheck.mjs`, `tsc --noEmit` (`strict: true`, `noImplicitAny: true`), and `tests/unit/` + `tests/security/` suites.
 - Run `npm run test:integration` when modifying Playwright process launch, proxy transport, or orchestrator startup/teardown.
+- **MCP App Bundle Sync**: Rebuild `src/mcp-app/inspector.html` via `npm run build:app` after any edit to `src/mcp-app/app.js` or `src/mcp-app/template.html` (and after `npm run format` if Prettier reformats `template.html`). Keep `src/mcp-app/inspector.html` in `.prettierignore` and `eslint.config.mjs` `ignores`, keep `@modelcontextprotocol/ext-apps` and `esbuild` strictly in `devDependencies`, and always use a function replacer (`() => safeJs`) in `String.prototype.replace` when injecting bundled JS into HTML so minified `$&`/`$'`/`$$` sequences are not interpreted.
 
 ## 3. Security Guardrails (Non-Negotiable)
 - **Strict Loopback Binding**: Playwright MCP, the Auth Reverse Proxy, and the Local Dashboard MUST bind strictly to `127.0.0.1`. Never bind to `0.0.0.0` or pass `--allowed-hosts '*'` to Playwright MCP.
@@ -21,6 +22,7 @@
 - **No Shell Injection**: Invoke `tailscale` via `child_process.execFile` with explicit argument arrays.
 - **Local LLM Probing & Model Filtering**: Probe local runners strictly via `127.0.0.1` IPv4 loopback (never `localhost`) and filter out non-chat models (image, embedding, audio, TTS, whisper) via `NON_CHAT_MODEL_RE` when auto-selecting models.
 - **Deterministic-First & Secret-Free Recipes**: Keep `browser_run_task` deterministic-first (recipe replay -> fast-path -> LLM) and never persist raw secrets or resolved `{{secretKey}}` values in `recipes.json`.
+- **MCP App Read-Only Boundary**: Keep all `visibility: ['app']` MCP App tools strictly read-only (mutating operator controls like approvals and policy toggles remain exclusively on the loopback dashboard), register read-only inspector/app tools in `READ_ONLY_ALLOWED_TOOLS`, and keep `structuredContent` compact (well under 1 MiB, secret-redacted) with screenshots fetched lazily via app-only tools.
 
 ## 4. Automated Version Control
 - All commits must use the 5-digit padded sequence format:
