@@ -704,6 +704,75 @@ describe('AuthProxyServer', () => {
         JSON.parse(listDisabled.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
         false
       );
+
+      // 5. Kill-Switch aborts in-flight browser_run_task upstream Playwright call
+      agentSettings = mergeUserSettings({ agentDisabledProviders: [] }, agentSettings);
+      router.invalidateCache();
+      llmStep = 0;
+
+      // Custom slow upstream just for this check
+      const slowServer = http.createServer((req, res) => {
+        req.resume();
+        if (req.url === '/mcp') {
+          const t = setTimeout(() => {
+            if (!res.writableEnded) res.end('{}');
+          }, 5000);
+          res.on('close', () => clearTimeout(t));
+        }
+      });
+      await new Promise((r) => slowServer.listen(0, '127.0.0.1', () => r(undefined)));
+      const slowAddr = slowServer.address();
+      assert.ok(slowAddr && typeof slowAddr === 'object');
+      /** @type {AuthProxyServer} */
+      let slowProxy;
+      slowProxy = new AuthProxyServer({
+        host: '127.0.0.1',
+        listenPort: 0,
+        upstreamPort: slowAddr.port,
+        funnelPath: '/browser',
+        getActiveToken: () => activeToken,
+        rateLimiter,
+        auditLog,
+        llmRouter: router,
+        browserAgent: new BrowserTaskAgent({
+          llmRouter: router,
+          getSettings: () => agentSettings,
+          getPolicy: () => activePolicy,
+          getApprovalTimeoutMs: () => 5000,
+          getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+          approvalQueue: null,
+          auditLog,
+          screenshotGallery: null,
+          telemetry: null,
+          isPaused: () => slowProxy.isPaused(),
+        }),
+        isAgentEnabled: () => true,
+        getPolicy: () => activePolicy,
+      });
+      try {
+        const spPort = await slowProxy.start();
+        const callPromise = rawRequest(
+          spPort,
+          'POST',
+          `/mcp/${activeToken}`,
+          { 'content-type': 'application/json' },
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 504,
+            method: 'tools/call',
+            params: { name: 'browser_run_task', arguments: { task: 'Check slow page' } },
+          })
+        );
+        await new Promise((r) => setTimeout(r, 40));
+        slowProxy.setPaused(true);
+        const abortedRes = await callPromise;
+        assert.equal(abortedRes.statusCode, 200);
+        const abortedRpc = JSON.parse(abortedRes.body);
+        assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
+      } finally {
+        await slowProxy.stop();
+        await new Promise((r) => slowServer.close(() => r(undefined)));
+      }
     } finally {
       await agentProxy.stop();
       await rm(tmpDir, { recursive: true, force: true });

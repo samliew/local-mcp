@@ -291,4 +291,126 @@ describe('BrowserTaskAgent', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('redacts secrets in extractedData, filters mutating tools in Read-Only mode, and enforces agentTimeoutMs budget', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-ro-'));
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      await secretsStore.load();
+
+      let hangLlm = false;
+      /** @type {string[]} */
+      let toolNamesSentToLlm = [];
+      let settings = mergeUserSettings({ agentTimeoutMs: 10_000 }, DEFAULT_USER_SETTINGS);
+
+      /** @type {typeof fetch} */
+      const fakeFetch = async (input, init) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:1234/api/v0/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+          if (hangLlm) {
+            return new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+            });
+          }
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          toolNamesSentToLlm = (body.tools ?? []).map((/** @type {{ function?: { name?: string } }} */ t) => t.function?.name ?? '');
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: '',
+                    tool_calls: [
+                      {
+                        id: 'c1',
+                        type: 'function',
+                        function: {
+                          name: 'agent_complete',
+                          arguments: JSON.stringify({
+                            summary: 'Done',
+                            extractedData: { leaked: 'pass=UltraSecret99', nested: ['ok', 'UltraSecret99'] },
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        throw new Error(`ECONNREFUSED ${url}`);
+      };
+
+      const router = new LlmProviderRouter({ getSettings: () => settings, secretsStore, fetchFn: fakeFetch });
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => settings,
+        getPolicy: () => ({
+          readOnlyMode: true,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: null,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      const upstreamCall = async (/** @type {Record<string, unknown>} */ rpcPayload) => {
+        if (rpcPayload.method === 'tools/list') {
+          return {
+            jsonrpc: '2.0',
+            id: rpcPayload.id,
+            result: {
+              tools: [{ name: 'browser_snapshot' }, { name: 'browser_click' }, { name: 'browser_evaluate' }],
+            },
+          };
+        }
+        return { jsonrpc: '2.0', id: rpcPayload.id, result: { content: [{ type: 'text', text: '- heading "Home"' }] } };
+      };
+
+      // 1. Read-Only filtering & extractedData secret redaction
+      const res = await agent.runTask({
+        args: { task: 'Read page', secrets: { pw: 'UltraSecret99' } },
+        clientIp: '198.51.100.12',
+        activeToken: 'TOK_1234',
+        upstreamCall,
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.status, 'completed');
+      assert.equal(toolNamesSentToLlm.includes('browser_snapshot'), true);
+      assert.equal(toolNamesSentToLlm.includes('browser_click'), false);
+      assert.equal(toolNamesSentToLlm.includes('browser_evaluate'), false);
+      assert.equal(JSON.stringify(parsed.extractedData).includes('UltraSecret99'), false);
+      assert.equal(parsed.extractedData.leaked, 'pass=[REDACTED]');
+
+      // 2. Task-level deadline aborts hanging LLM call
+      hangLlm = true;
+      settings = { ...settings, agentTimeoutMs: 120 };
+      const timeoutRes = await agent.runTask({
+        args: { task: 'Hang forever' },
+        clientIp: '198.51.100.12',
+        activeToken: 'TOK_1234',
+        upstreamCall,
+      });
+      const timeoutOut = JSON.parse(timeoutRes.content[0].text);
+      assert.equal(timeoutOut.status, 'timeout');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

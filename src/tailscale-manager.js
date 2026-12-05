@@ -182,13 +182,31 @@ export class TailscaleManager {
     this.proxyPort = options.proxyPort;
     this.expectedTarget = `http://127.0.0.1:${this.proxyPort}`;
     this._execFile = options.execFileFn ?? (async (file, args) => {
-      const res = await defaultExecFile(file, args, { windowsHide: true });
+      const res = await defaultExecFile(file, args, { windowsHide: true, timeout: 15_000 });
       return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
     });
     /** @type {string | null} */
     this._cachedDnsName = null;
     /** @type {TailscaleFunnelSnapshot | null} */
     this._lastSnapshot = null;
+    /** @type {Promise<void>} */
+    this._opLock = Promise.resolve();
+  }
+
+  /**
+   * Serializes Funnel mutations (`enable` / `disable`) to prevent concurrent CLI races.
+   *
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  _withLock(fn) {
+    const next = this._opLock.then(fn, fn);
+    this._opLock = next.then(
+      () => {},
+      () => {}
+    );
+    return next;
   }
 
   /**
@@ -257,25 +275,27 @@ export class TailscaleManager {
    *
    * @returns {Promise<TailscaleFunnelSnapshot>}
    */
-  async enable() {
-    const before = await this.getStatus();
-    if (!before.available) {
-      throw new Error(`Tailscale CLI is unavailable: ${before.error ?? 'unknown error'}`);
-    }
-    if (before.conflict) {
-      throw new Error(before.conflict);
-    }
+  enable() {
+    return this._withLock(async () => {
+      const before = await this.getStatus();
+      if (!before.available) {
+        throw new Error(`Tailscale CLI is unavailable: ${before.error ?? 'unknown error'}`);
+      }
+      if (before.conflict) {
+        throw new Error(before.conflict);
+      }
 
-    const args = buildFunnelEnableArgs(this.httpsPort, this.funnelPath, this.expectedTarget);
-    const { stdout, stderr } = await this._execFile(this.tailscaleBin, args);
-    const after = await this.getStatus();
-    if (!after.active) {
-      const detail = [stderr, stdout].map((s) => s.trim()).filter(Boolean).join(' | ');
-      throw new Error(
-        `Tailscale Funnel did not activate on :${this.httpsPort}${this.funnelPath || '/'}.${detail ? ` (${detail})` : ''}`
-      );
-    }
-    return after;
+      const args = buildFunnelEnableArgs(this.httpsPort, this.funnelPath, this.expectedTarget);
+      const { stdout, stderr } = await this._execFile(this.tailscaleBin, args);
+      const after = await this.getStatus();
+      if (!after.active) {
+        const detail = [stderr, stdout].map((s) => s.trim()).filter(Boolean).join(' | ');
+        throw new Error(
+          `Tailscale Funnel did not activate on :${this.httpsPort}${this.funnelPath || '/'}.${detail ? ` (${detail})` : ''}`
+        );
+      }
+      return after;
+    });
   }
 
   /**
@@ -284,26 +304,28 @@ export class TailscaleManager {
    *
    * @returns {Promise<TailscaleFunnelSnapshot>}
    */
-  async disable() {
-    const before = await this.getStatus();
-    if (before.conflict) {
-      throw new Error(`Refusing to disable foreign mount: ${before.conflict}`);
-    }
-    if (before.available && !before.active) {
-      return before;
-    }
-
-    const args = buildFunnelDisableArgs(this.httpsPort, this.funnelPath);
-    try {
-      await this._execFile(this.tailscaleBin, args);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Treat already-disabled handler gracefully.
-      if (!/not found|no serve config|not configured/i.test(msg)) {
-        throw err;
+  disable() {
+    return this._withLock(async () => {
+      const before = await this.getStatus();
+      if (before.conflict) {
+        throw new Error(`Refusing to disable foreign mount: ${before.conflict}`);
       }
-    }
-    return this.getStatus();
+      if (before.available && !before.active) {
+        return before;
+      }
+
+      const args = buildFunnelDisableArgs(this.httpsPort, this.funnelPath);
+      try {
+        await this._execFile(this.tailscaleBin, args);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Treat already-disabled handler gracefully.
+        if (!/not found|no serve config|not configured/i.test(msg)) {
+          throw err;
+        }
+      }
+      return this.getStatus();
+    });
   }
 
   /**

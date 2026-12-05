@@ -474,6 +474,10 @@ export function renderDashboardHtml() {
       let revealToken = false;
       let activeSnippet = 'web';
       let lastQrUrl = '';
+      let lastShotsKey = '';
+      let lastApprovalsKey = '';
+      let lastLocalGridKey = '';
+      let lastCloudGridKey = '';
 
       const $ = (id) => document.getElementById(id);
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
@@ -539,11 +543,21 @@ export function renderDashboardHtml() {
         const box = $('approval-box');
         const list = $('approval-list');
         if (!pendingApprovals.length) {
+          lastApprovalsKey = '';
           box.classList.remove('show');
           list.innerHTML = '';
           return;
         }
         box.classList.add('show');
+        const nextKey = pendingApprovals.map((a) => a.id).join(',');
+        if (nextKey === lastApprovalsKey) {
+          pendingApprovals.forEach((a) => {
+            const el = document.querySelector('.approval-ttl[data-id="' + a.id + '"]');
+            if (el) el.textContent = fmtDuration(a.remainingMs);
+          });
+          return;
+        }
+        lastApprovalsKey = nextKey;
         list.innerHTML = pendingApprovals.map((a) =>
           '<div class="approval-item">'
           + '<div><strong>' + escapeHtml(a.toolName) + '</strong> <span class="meta">from ' + escapeHtml(a.clientIp) + ' • expires in <span class="approval-ttl" data-id="' + escapeHtml(a.id) + '">' + fmtDuration(a.remainingMs) + '</span></span>'
@@ -574,9 +588,14 @@ export function renderDashboardHtml() {
       function renderScreenshots() {
         const strip = $('shots-strip');
         if (!screenshots.length) {
+          if (lastShotsKey === '__empty__' && strip.children.length > 0) return;
+          lastShotsKey = '__empty__';
           strip.innerHTML = '<div class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>';
           return;
         }
+        const nextKey = screenshots.map((s) => s.id).join(',');
+        if (nextKey === lastShotsKey) return;
+        lastShotsKey = nextKey;
         strip.innerHTML = screenshots.map((s) => {
           const pct = s.originalBytes > 0 ? Math.round((s.savedBytes / s.originalBytes) * 100) : 0;
           const badge = pct > 0 ? ' (-' + pct + '%)' : '';
@@ -695,6 +714,30 @@ export function renderDashboardHtml() {
         const renderProviderCards = (items, containerId, isLocal) => {
           const el = $(containerId);
           if (!el) return;
+          if (isLocal && document.activeElement && el.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') {
+            return;
+          }
+          const sig = JSON.stringify({
+            items: (items || []).map((p) => ({
+              id: p.id,
+              enabled: p.enabled,
+              online: p.online,
+              configured: p.configured,
+              authSource: p.authSource,
+              models: p.models,
+              selectedModel: p.selectedModel,
+              error: p.error,
+              maskedSecret: p.maskedSecret,
+            })),
+            saved: isLocal ? savedLocalModels : undefined,
+          });
+          if (isLocal) {
+            if (sig === lastLocalGridKey) return;
+            lastLocalGridKey = sig;
+          } else {
+            if (sig === lastCloudGridKey) return;
+            lastCloudGridKey = sig;
+          }
           el.innerHTML = (items || []).map((p) => {
             const ready = isLocal ? p.online : p.configured;
             const dotClass = !p.enabled ? 'dot' : (ready ? 'dot ok' : (isLocal ? 'dot' : 'dot warn'));
@@ -779,11 +822,16 @@ export function renderDashboardHtml() {
         }
 
         const cloudMap = new Map((agent.cloudProviders || []).map((c) => [c.id, c]));
+        const secretMap = agent.secrets || {};
         for (const sp of SECRET_PROVIDERS_UI) {
           const badge = $('sec-badge-' + sp.id);
           if (!badge) continue;
+          const sec = secretMap[sp.id];
           const c = cloudMap.get(sp.id);
-          if (c && c.configured) {
+          if (sec && sec.configured) {
+            badge.textContent = String(sec.source || 'file').toUpperCase() + (sec.masked ? ' ' + sec.masked : '');
+            badge.style.color = '#86efac';
+          } else if (c && c.configured) {
             badge.textContent = String(c.authSource || 'file').toUpperCase() + (c.maskedSecret ? ' ' + c.maskedSecret : '');
             badge.style.color = '#86efac';
           } else {

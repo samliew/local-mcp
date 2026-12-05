@@ -325,6 +325,7 @@ function buildUpstreamHeaders(incoming, upstreamPort, contentLength, overrideSes
  * @param {Record<string, string>} [extraHeaders]
  */
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
@@ -392,6 +393,8 @@ export class AuthProxyServer {
     this._lastInitAccept = 'application/json, text/event-stream';
     /** @type {Map<string, string>} */
     this._sessionMap = new Map();
+    /** @type {Map<string, Promise<string | null>>} */
+    this._sessionRecoveryInFlight = new Map();
   }
 
   /**
@@ -543,14 +546,68 @@ export class AuthProxyServer {
   }
 
   /**
-   * Performs a single internal loopback `POST /mcp` request (used for transparent session re-initialization).
+   * Stores a client-to-upstream session mapping with a bounded 100-entry FIFO cap.
+   *
+   * @param {string} clientSessionId
+   * @param {string} upstreamSessionId
+   */
+  _setSessionMapping(clientSessionId, upstreamSessionId) {
+    if (this._sessionMap.has(clientSessionId)) {
+      this._sessionMap.delete(clientSessionId);
+    } else if (this._sessionMap.size >= 100) {
+      const oldest = this._sessionMap.keys().next().value;
+      if (oldest !== undefined) this._sessionMap.delete(oldest);
+    }
+    this._sessionMap.set(clientSessionId, upstreamSessionId);
+  }
+
+  /**
+   * Performs a single internal loopback `POST /mcp` request (used for transparent session re-initialization
+   * and `browser_run_task` sub-steps), honoring AbortSignal and request timeout.
    *
    * @param {Buffer} body
    * @param {http.OutgoingHttpHeaders} headers
+   * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
    * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer }>}
    */
-  _internalUpstreamPost(body, headers) {
+  _internalUpstreamPost(body, headers, options = {}) {
+    const { signal, timeoutMs = 30_000 } = options;
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason instanceof Error ? signal.reason : new Error('Upstream request aborted')
+      );
+    }
     return new Promise((resolve, reject) => {
+      let settled = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null;
+
+      /** @param {Error} err */
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const onAbort = () => {
+        const reason = signal?.reason instanceof Error ? signal.reason : new Error('Upstream request aborted');
+        try {
+          req.destroy(reason);
+        } catch {
+          // Ignore already destroyed request.
+        }
+        fail(reason);
+      };
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
+
       const req = http.request(
         {
           hostname: '127.0.0.1',
@@ -567,13 +624,33 @@ export class AuthProxyServer {
         async (res) => {
           try {
             const buf = await readStreamBuffer(res, MAX_TRANSFORM_RESPONSE_BYTES);
+            if (settled) return;
+            settled = true;
+            cleanup();
             resolve({ statusCode: res.statusCode ?? 502, headers: res.headers, body: buf });
           } catch (err) {
-            reject(err);
+            fail(err instanceof Error ? err : new Error(String(err)));
           }
         }
       );
-      req.on('error', reject);
+
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(`Upstream Playwright request timed out after ${timeoutMs}ms`);
+          try {
+            req.destroy(timeoutErr);
+          } catch {
+            // Ignore.
+          }
+          fail(timeoutErr);
+        }, timeoutMs);
+        if (typeof timer.unref === 'function') {
+          timer.unref();
+        }
+      }
+
+      signal?.addEventListener('abort', onAbort, { once: true });
+      req.on('error', (err) => fail(err));
       req.end(body);
     });
   }
@@ -582,15 +659,20 @@ export class AuthProxyServer {
    * Re-initializes a fresh upstream MCP session using the cached `initialize` payload
    * and returns the new upstream `Mcp-Session-Id`.
    *
+   * @param {AbortSignal} [signal]
    * @returns {Promise<string | null>}
    */
-  async _reinitializeUpstreamSession() {
+  async _reinitializeUpstreamSession(signal) {
     if (!this._lastInitBody) return null;
     try {
-      const initRes = await this._internalUpstreamPost(this._lastInitBody, {
-        'content-type': 'application/json',
-        accept: this._lastInitAccept,
-      });
+      const initRes = await this._internalUpstreamPost(
+        this._lastInitBody,
+        {
+          'content-type': 'application/json',
+          accept: this._lastInitAccept,
+        },
+        { signal, timeoutMs: 15_000 }
+      );
       if (initRes.statusCode < 200 || initRes.statusCode >= 300) {
         return null;
       }
@@ -600,16 +682,46 @@ export class AuthProxyServer {
 
       // Send MCP notifications/initialized handshake
       const notifBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }), 'utf8');
-      await this._internalUpstreamPost(notifBody, {
-        'content-type': 'application/json',
-        accept: this._lastInitAccept,
-        'mcp-session-id': newSessionId,
-      }).catch(() => {});
+      await this._internalUpstreamPost(
+        notifBody,
+        {
+          'content-type': 'application/json',
+          accept: this._lastInitAccept,
+          'mcp-session-id': newSessionId,
+        },
+        { signal, timeoutMs: 10_000 }
+      ).catch(() => {});
 
       return newSessionId;
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Deduplicates concurrent stale-session recovery handshakes per `clientSessionId`.
+   *
+   * @param {string} clientSessionId
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<string | null>}
+   */
+  async _recoverUpstreamSession(clientSessionId, signal) {
+    const existing = this._sessionRecoveryInFlight.get(clientSessionId);
+    if (existing) {
+      return existing;
+    }
+    const promise = (async () => {
+      const newId = await this._reinitializeUpstreamSession(signal);
+      if (newId) {
+        this._setSessionMapping(clientSessionId, newId);
+        this._telemetry?.recordSessionRecovered();
+      }
+      return newId;
+    })().finally(() => {
+      this._sessionRecoveryInFlight.delete(clientSessionId);
+    });
+    this._sessionRecoveryInFlight.set(clientSessionId, promise);
+    return promise;
   }
 
   /**
@@ -1273,14 +1385,8 @@ export class AuthProxyServer {
         (upstream.statusCode === 400 || upstream.statusCode === 404) &&
         /session not found/i.test(upstream.body.toString('utf8'))
       ) {
-        const newUpstreamSessionId = await this._reinitializeUpstreamSession();
+        const newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId);
         if (newUpstreamSessionId) {
-          if (this._sessionMap.size >= 100) {
-            const oldest = this._sessionMap.keys().next().value;
-            if (oldest !== undefined) this._sessionMap.delete(oldest);
-          }
-          this._sessionMap.set(clientSessionId, newUpstreamSessionId);
-          this._telemetry?.recordSessionRecovered();
           recoveredSession = true;
           upstream = await executeAttempt(newUpstreamSessionId);
         }
@@ -1392,6 +1498,9 @@ export class AuthProxyServer {
       outHeaders['content-length'] = String(finalBuf.length);
     }
 
+    if (res.writableEnded || res.destroyed) {
+      return;
+    }
     res.writeHead(upstream.statusCode, outHeaders);
     res.end(hasBody ? finalBuf : undefined);
 
@@ -1531,7 +1640,10 @@ export class AuthProxyServer {
       if (activeUpstreamSession) {
         hdrs['mcp-session-id'] = activeUpstreamSession;
       }
-      let resp = await this._internalUpstreamPost(payloadBuf, hdrs);
+      let resp = await this._internalUpstreamPost(payloadBuf, hdrs, {
+        signal: abortController.signal,
+        timeoutMs: 60_000,
+      });
 
       if (
         this._isSessionRecoveryEnabled() &&
@@ -1540,14 +1652,15 @@ export class AuthProxyServer {
         (resp.statusCode === 400 || resp.statusCode === 404) &&
         /session not found/i.test(resp.body.toString('utf8'))
       ) {
-        const newUpstreamSessionId = await this._reinitializeUpstreamSession();
+        const newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, abortController.signal);
         if (newUpstreamSessionId) {
-          this._sessionMap.set(clientSessionId, newUpstreamSessionId);
           activeUpstreamSession = newUpstreamSessionId;
           recoveredSession = true;
-          this._telemetry?.recordSessionRecovered();
           hdrs['mcp-session-id'] = newUpstreamSessionId;
-          resp = await this._internalUpstreamPost(payloadBuf, hdrs);
+          resp = await this._internalUpstreamPost(payloadBuf, hdrs, {
+            signal: abortController.signal,
+            timeoutMs: 60_000,
+          });
         }
       }
 
@@ -1556,7 +1669,7 @@ export class AuthProxyServer {
         const sidStr = Array.isArray(newSid) ? newSid[0] : newSid;
         if (sidStr) {
           activeUpstreamSession = sidStr;
-          if (clientSessionId) this._sessionMap.set(clientSessionId, sidStr);
+          if (clientSessionId) this._setSessionMapping(clientSessionId, sidStr);
         }
       }
 
@@ -1643,6 +1756,7 @@ export class AuthProxyServer {
           this._telemetry?.recordHttpCompression(beforeBytes, outBuf.length);
         }
         outHeaders['content-length'] = String(outBuf.length);
+        if (res.writableEnded || res.destroyed) return;
         res.writeHead(200, outHeaders);
         res.end(outBuf);
       }

@@ -248,4 +248,115 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('sends Gemini keys via x-goog-api-key header, redacts errors, strips images for text-only fallback, deduplicates shared ports, and scopes agentModel', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-hardening-'));
+    try {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {
+        GEMINI_API_KEY: 'AIzaSySecretHeaderOnly99',
+        OPENAI_API_KEY: 'sk-openai-secret-9999',
+        LBM_CUSTOM_LOCAL_API_KEY: 'local-secret-xyz',
+      });
+      await secrets.load();
+
+      let settings = mergeUserSettings(
+        {
+          agentProvider: 'openai',
+          agentModel: 'gpt-4.1-mini',
+          agentFallbackEnabled: true,
+          agentCloudFallbackOrder: ['google_ai_studio', 'openai'],
+        },
+        DEFAULT_USER_SETTINGS
+      );
+
+      /** @type {string[]} */
+      const seenGeminiUrls = [];
+      /** @type {string | null} */
+      let seenGeminiHeader = null;
+      let fallbackSawImage = false;
+
+      /** @type {typeof fetch} */
+      const fakeFetch = async (input, init) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:1234/api/v0/models') {
+          return mockJsonResponse(200, { data: [{ id: 'qwen2.5-vl-7b', type: 'llm', state: 'loaded' }] });
+        }
+        if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+          return mockJsonResponse(500, { error: 'LM Studio vision crashed' });
+        }
+        // Port 8080 shared by llamacpp and mlx
+        if (url === 'http://127.0.0.1:8080/v1/models') {
+          return mockJsonResponse(200, { data: [{ id: 'my-llama-3b' }] });
+        }
+        if (url === 'http://127.0.0.1:8080/v1/chat/completions') {
+          const body = JSON.parse(String(init?.body ?? '{}'));
+          fallbackSawImage = JSON.stringify(body.messages).includes('image_url');
+          return mockJsonResponse(200, {
+            choices: [{ message: { content: 'text-only fallback ok' } }],
+          });
+        }
+        if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+          seenGeminiUrls.push(url);
+          seenGeminiHeader = new Headers(init?.headers).get('x-goog-api-key');
+          return mockJsonResponse(400, {
+            error: { message: 'Rejected AIzaSySecretHeaderOnly99 at ?key=AIzaSySecretHeaderOnly99' },
+          });
+        }
+        throw new Error(`ECONNREFUSED ${url}`);
+      };
+
+      const router = new LlmProviderRouter({
+        getSettings: () => settings,
+        secretsStore: secrets,
+        fetchFn: fakeFetch,
+      });
+
+      // 1. Global agentModel for openai must NOT overwrite local runner's selectedModel; secrets summary includes custom_local
+      const summary = await router.probeAll({ force: true });
+      const llama = summary.localRunners.find((r) => r.id === 'llamacpp');
+      assert.equal(llama?.selectedModel, 'my-llama-3b');
+      assert.equal(summary.secrets.custom_local.configured, true);
+
+      // 2. Shared port (:8080 llamacpp + mlx) deduplicates to a single local candidate
+      settings = mergeUserSettings({ agentProvider: 'auto', agentModel: '', agentFallbackEnabled: false }, settings);
+      router.invalidateCache();
+      const candidates = await router.resolveCandidates({ forceProbe: true });
+      assert.equal(
+        candidates.filter((c) => c.baseUrl === 'http://127.0.0.1:8080/v1').length,
+        1
+      );
+
+      // 3. Gemini uses x-goog-api-key header (never ?key= in URL) & error redacts secrets
+      settings = mergeUserSettings({ agentProvider: 'google_ai_studio', agentFallbackEnabled: false }, settings);
+      router.invalidateCache();
+      await assert.rejects(
+        () =>
+          router.completeWithFallback({
+            systemPrompt: 'sys',
+            messages: [{ role: 'user', content: 'hi' }],
+          }),
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          assert.equal(msg.includes('AIzaSySecretHeaderOnly99'), false);
+          assert.match(msg, /\[REDACTED\]/);
+          return true;
+        }
+      );
+      assert.equal(seenGeminiHeader, 'AIzaSySecretHeaderOnly99');
+      assert.equal(seenGeminiUrls.some((u) => u.includes('key=')), false);
+
+      // 4. Failing vision primary (lmstudio qwen2.5-vl-7b) -> non-vision local fallback (llamacpp my-llama-3b) strips imageBase64
+      settings = mergeUserSettings({ agentProvider: 'auto', agentModel: '', agentFallbackEnabled: false }, settings);
+      router.invalidateCache();
+      const textOnlyRes = await router.completeWithFallback({
+        systemPrompt: 'sys',
+        messages: [{ role: 'user', content: 'describe', imageBase64: 'AAAA', imageMimeType: 'image/jpeg' }],
+      });
+      assert.equal(textOnlyRes.providerId, 'llamacpp');
+      assert.equal(textOnlyRes.fellBack, true);
+      assert.equal(fallbackSawImage, false, 'Non-vision model must not receive image_url payload');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

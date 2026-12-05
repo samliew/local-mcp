@@ -126,4 +126,20 @@ describe('PolicyEngine', () => {
     assert.equal(batchDecision.action, 'block');
     assert.match(String(batchDecision.reason), /DNS SSRF/);
   });
+
+  it('blocks protocol-relative URLs, malformed URLs under SSRF/allowlist policy, and multicast/reserved IPv4', () => {
+    const policy = { blockInternalUrls: true, blockedDomains: [], allowedDomains: [] };
+    const extraBlocked = [
+      '//127.0.0.1:8933/',
+      '//localhost/admin',
+      'http://224.0.0.1/',
+      'http://255.255.255.255/',
+      'http://198.18.0.1/',
+      'http://192.0.0.1/',
+      'not a valid url',
+    ];
+    for (const u of extraBlocked) {
+      assert.ok(checkUrlPolicy(u, policy), `Expected "${u}" to be blocked`);
+    }
+  });
 });

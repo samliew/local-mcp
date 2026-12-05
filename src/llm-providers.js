@@ -64,6 +64,7 @@ const execFileAsync = promisify(execFile);
  * @property {'local' | 'cloud' | null} activeKind
  * @property {LocalRunnerStatus[]} localRunners
  * @property {CloudProviderStatus[]} cloudProviders
+ * @property {Record<import('./llm-secrets-store.js').SecretProviderId, import('./llm-secrets-store.js').MaskedSecretEntry>} secrets
  */
 
 /**
@@ -386,15 +387,36 @@ export class LlmProviderRouter {
     this._probeCache = null;
     /** @type {Promise<ProviderProbeSummary> | null} */
     this._probeInFlight = null;
-    /** @type {{ token: string, expiresAt: number } | null} */
+    /** @type {{ token: string | null, expiresAt: number } | null} */
     this._adcTokenCache = null;
   }
 
   /**
-   * Clears cached local runner probes (call whenever settings or LLM secrets change).
+   * Redacts all active provider secrets and `?key=...` query strings from error/log strings.
+   *
+   * @param {unknown} raw
+   * @returns {string}
+   */
+  _redactSecrets(raw) {
+    let out = String(raw instanceof Error ? raw.message : (raw ?? ''));
+    for (const secret of this._secretsStore.getAllActiveSecrets()) {
+      if (!secret) continue;
+      out = out.split(secret).join('[REDACTED]');
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret) {
+        out = out.split(encoded).join('[REDACTED]');
+      }
+    }
+    out = out.replace(/([?&]key=)[^&\s'"]+/gi, '$1[REDACTED]');
+    return out;
+  }
+
+  /**
+   * Clears cached local runner probes and ADC token cache (call whenever settings or LLM secrets change).
    */
   invalidateCache() {
     this._probeCache = null;
+    this._adcTokenCache = null;
   }
 
   /**
@@ -433,7 +455,7 @@ export class LlmProviderRouter {
         ok: false,
         status: 0,
         json: null,
-        error: err instanceof Error ? err.message : String(err),
+        error: this._redactSecrets(err),
       };
     } finally {
       cleanup();
@@ -567,7 +589,7 @@ export class LlmProviderRouter {
 
   /**
    * Checks whether `gcloud` Application Default Credentials (ADC) can mint an access token.
-   * Result is cached for 45 minutes.
+   * Positive results are cached for 45 minutes; negative lookups are cached for 60 seconds.
    *
    * @returns {Promise<string | null>}
    */
@@ -575,21 +597,26 @@ export class LlmProviderRouter {
     if (this._adcTokenCache && this._adcTokenCache.expiresAt > Date.now()) {
       return this._adcTokenCache.token;
     }
-    const candidates = process.platform === 'win32' ? ['gcloud.cmd', 'gcloud'] : ['gcloud'];
-    for (const bin of candidates) {
-      try {
-        const { stdout } = await this._execFile(bin, ['auth', 'application-default', 'print-access-token'], {
-          timeout: 3500,
-        });
-        const tok = String(stdout ?? '').trim();
-        if (tok && !tok.includes(' ')) {
-          this._adcTokenCache = { token: tok, expiresAt: Date.now() + 45 * 60_000 };
-          return tok;
-        }
-      } catch {
-        // Try next binary name or fail closed.
+    try {
+      const { stdout } =
+        process.platform === 'win32'
+          ? await this._execFile(
+              process.env.ComSpec || 'cmd.exe',
+              ['/d', '/s', '/c', 'gcloud auth application-default print-access-token'],
+              { timeout: 3500 }
+            )
+          : await this._execFile('gcloud', ['auth', 'application-default', 'print-access-token'], {
+              timeout: 3500,
+            });
+      const tok = String(stdout ?? '').trim();
+      if (tok && !tok.includes(' ')) {
+        this._adcTokenCache = { token: tok, expiresAt: Date.now() + 45 * 60_000 };
+        return tok;
       }
+    } catch {
+      // Fail closed and cache negative lookup briefly.
     }
+    this._adcTokenCache = { token: null, expiresAt: Date.now() + 60_000 };
     return null;
   }
 
@@ -638,7 +665,7 @@ export class LlmProviderRouter {
           perRunnerModel ||
           (settings.agentProvider === spec.id && settings.agentModel ? settings.agentModel : '') ||
           (spec.id === 'custom_local' && settings.agentCustomLocalModel ? settings.agentCustomLocalModel : '') ||
-          settings.agentModel ||
+          (settings.agentProvider === 'auto' && settings.agentModel ? settings.agentModel : '') ||
           probeResult.models[0] ||
           null;
 
@@ -722,6 +749,7 @@ export class LlmProviderRouter {
         activeKind: primary ? primary.kind : null,
         localRunners,
         cloudProviders,
+        secrets: secretSummary,
       };
 
       this._probeCache = {
@@ -789,17 +817,21 @@ export class LlmProviderRouter {
     /** @type {ResolvedCandidate[]} */
     const out = [];
     const added = new Set();
+    const seenLocalEndpoints = new Set();
 
     /** @param {LocalRunnerStatus} lr */
     const addLocal = (lr) => {
       if (added.has(lr.id) || disabled.has(lr.id) || !lr.online || !lr.baseUrl) return;
       const model =
         (settings.agentLocalModels?.[lr.id] || '') ||
-        (settings.agentProvider === lr.id && settings.agentModel) ||
-        (lr.id === 'custom_local' && settings.agentCustomLocalModel) ||
-        settings.agentModel ||
+        (settings.agentProvider === lr.id && settings.agentModel ? settings.agentModel : '') ||
+        (lr.id === 'custom_local' && settings.agentCustomLocalModel ? settings.agentCustomLocalModel : '') ||
+        (settings.agentProvider === 'auto' && settings.agentModel ? settings.agentModel : '') ||
         lr.models[0] ||
         'default';
+      const dedupKey = `${lr.baseUrl.replace(/\/+$/, '').toLowerCase()}|${model}`;
+      if (seenLocalEndpoints.has(dedupKey)) return;
+      seenLocalEndpoints.add(dedupKey);
       const apiKey = lr.id === 'custom_local' ? this._secretsStore.getSecret('custom_local').value : null;
       added.add(lr.id);
       out.push({
@@ -854,7 +886,7 @@ export class LlmProviderRouter {
     }
 
     // 3. Automatic cloud fallback chain
-    if (settings.agentFallbackEnabled || (settings.agentProvider !== 'auto' && out.length === 0 && settings.agentFallbackEnabled)) {
+    if (settings.agentFallbackEnabled) {
       for (const cloudId of settings.agentCloudFallbackOrder) {
         const cp = cloudProviders.find((c) => c.id === cloudId);
         if (cp) addCloud(cp);
@@ -958,7 +990,7 @@ export class LlmProviderRouter {
 
     const rawText = await res.text();
     if (!res.ok) {
-      throw new Error(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+      throw new Error(this._redactSecrets(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`));
     }
 
     const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
@@ -1063,7 +1095,8 @@ export class LlmProviderRouter {
     if (candidate.protocol === 'gemini') {
       if (!candidate.apiKey) throw new Error('Missing Google AI Studio API key.');
       const modelId = encodeURIComponent(candidate.model);
-      url = `${candidate.baseUrl}/models/${modelId}:generateContent?key=${encodeURIComponent(candidate.apiKey)}`;
+      headers['x-goog-api-key'] = candidate.apiKey;
+      url = `${candidate.baseUrl}/models/${modelId}:generateContent`;
     } else {
       const project = candidate.vertexProject;
       const loc = candidate.vertexLocation || 'us-central1';
@@ -1083,7 +1116,8 @@ export class LlmProviderRouter {
           headers.authorization = `Bearer ${candidate.apiKey}`;
           url = basePath;
         } else {
-          url = `${basePath}?key=${encodeURIComponent(candidate.apiKey)}`;
+          headers['x-goog-api-key'] = candidate.apiKey;
+          url = basePath;
         }
       } else {
         throw new Error('Missing Vertex AI credentials.');
@@ -1098,7 +1132,7 @@ export class LlmProviderRouter {
     });
     const rawText = await res.text();
     if (!res.ok) {
-      throw new Error(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+      throw new Error(this._redactSecrets(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`));
     }
 
     const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
@@ -1204,7 +1238,7 @@ export class LlmProviderRouter {
 
     const rawText = await res.text();
     if (!res.ok) {
-      throw new Error(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+      throw new Error(this._redactSecrets(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`));
     }
 
     const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
@@ -1245,14 +1279,25 @@ export class LlmProviderRouter {
   async _executeCandidate(candidate, request, callerSignal) {
     const settings = this._getSettings();
     const { signal, cleanup } = createTimeoutAbortSignal(settings.agentLlmTimeoutMs, callerSignal);
+    const effectiveRequest =
+      !isVisionCapableModel(candidate.id, candidate.model) && request.messages.some((m) => Boolean(m.imageBase64))
+        ? {
+            ...request,
+            messages: request.messages.map((m) =>
+              m.imageBase64 ? { ...m, imageBase64: undefined, imageMimeType: undefined } : m
+            ),
+          }
+        : request;
     try {
       if (candidate.protocol === 'gemini' || candidate.protocol === 'vertex') {
-        return await this._callGeminiProtocol(candidate, request, signal);
+        return await this._callGeminiProtocol(candidate, effectiveRequest, signal);
       }
       if (candidate.protocol === 'anthropic') {
-        return await this._callAnthropicProtocol(candidate, request, signal);
+        return await this._callAnthropicProtocol(candidate, effectiveRequest, signal);
       }
-      return await this._callOpenAiCompatible(candidate, request, signal);
+      return await this._callOpenAiCompatible(candidate, effectiveRequest, signal);
+    } catch (err) {
+      throw new Error(this._redactSecrets(err));
     } finally {
       cleanup();
     }
@@ -1303,13 +1348,17 @@ export class LlmProviderRouter {
         if (callerSignal?.aborted) {
           throw new Error('Task aborted by caller or operator.');
         }
-        const message = err instanceof Error ? err.message : String(err);
+        const message = this._redactSecrets(err);
         lastError = message;
         attempts.push({ providerId: candidate.id, model: candidate.model, ok: false, latencyMs, error: message });
       }
     }
 
-    throw new Error(`All configured LLM providers failed (${attempts.map((a) => `${a.providerId}: ${a.error}`).join('; ') || lastError})`);
+    throw new Error(
+      this._redactSecrets(
+        `All configured LLM providers failed (${attempts.map((a) => `${a.providerId}: ${a.error}`).join('; ') || lastError})`
+      )
+    );
   }
 
   /**
@@ -1386,7 +1435,7 @@ export class LlmProviderRouter {
         model: null,
         latencyMs: Date.now() - t0,
         reply: null,
-        error: err instanceof Error ? err.message : String(err),
+        error: this._redactSecrets(err),
       };
     }
   }

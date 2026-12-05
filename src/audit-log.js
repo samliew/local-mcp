@@ -189,6 +189,7 @@ export class AuditLog extends EventEmitter {
     this._nextId = 1;
     /** @type {Promise<void>} */
     this._writeQueue = Promise.resolve();
+    this._dirEnsured = false;
   }
 
   /**
@@ -200,6 +201,7 @@ export class AuditLog extends EventEmitter {
   async init() {
     if (!this.logDir) return;
     await mkdir(this.logDir, { recursive: true, mode: 0o700 });
+    this._dirEnsured = true;
 
     const files = (await readdir(this.logDir)).filter((f) => DAILY_LOG_PATTERN.test(f)).sort();
     const cutoffMs = Date.now() - this.retentionDays * 86_400_000;
@@ -290,8 +292,21 @@ export class AuditLog extends EventEmitter {
       const line = `${JSON.stringify(entry)}\n`;
       this._writeQueue = this._writeQueue
         .then(async () => {
-          await mkdir(logDir, { recursive: true, mode: 0o700 });
-          await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
+          if (!this._dirEnsured) {
+            await mkdir(logDir, { recursive: true, mode: 0o700 });
+            this._dirEnsured = true;
+          }
+          try {
+            await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+              await mkdir(logDir, { recursive: true, mode: 0o700 });
+              this._dirEnsured = true;
+              await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
+            } else {
+              throw err;
+            }
+          }
         })
         .catch(() => {});
     }

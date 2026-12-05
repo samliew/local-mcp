@@ -277,7 +277,7 @@ export class LocalBrowserMcpOrchestrator {
           await this.llmSecretsStore.update(patch);
           this.llmRouter.invalidateCache();
           await this.llmRouter.probeAll({ force: true }).catch(() => {});
-          this._log('[agent] Updated encrypted-perm LLM provider API keys in llm-secrets.json.');
+          this._log('[agent] Updated 0600 owner-only LLM provider API keys in llm-secrets.json.');
           return this.getStatusSnapshot(false);
         },
         testAgent: async (providerId) => {

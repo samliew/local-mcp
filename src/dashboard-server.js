@@ -94,14 +94,22 @@ async function readJsonBody(req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > 64 * 1024) {
-      throw new Error('Request body too large');
+      const err = new Error('Request body too large');
+      /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
+      throw err;
     }
     chunks.push(buf);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};
-  const parsed = JSON.parse(text);
-  return parsed && typeof parsed === 'object' ? /** @type {Record<string, unknown>} */ (parsed) : {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? /** @type {Record<string, unknown>} */ (parsed) : {};
+  } catch {
+    const err = new Error('Invalid JSON body');
+    /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+    throw err;
+  }
 }
 
 /**
@@ -595,7 +603,10 @@ export class DashboardServer {
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      sendJson(res, 500, { error: message });
+      const status = /** @type {Error & { statusCode?: number }} */ (err).statusCode ?? 500;
+      if (!res.writableEnded && !res.destroyed) {
+        sendJson(res, status, { error: message });
+      }
     }
   }
 }

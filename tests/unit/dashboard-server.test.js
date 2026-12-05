@@ -342,6 +342,25 @@ describe('DashboardServer', () => {
     );
     assert.equal(testRes.statusCode, 200);
     assert.equal(JSON.parse(testRes.body).reply, 'OK');
+
+    // Malformed JSON -> 400; Oversized body -> 413
+    const badJson = await rawReq(
+      port,
+      'POST',
+      '/api/pause',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      '{not-json'
+    );
+    assert.equal(badJson.statusCode, 400);
+
+    const tooBig = await rawReq(
+      port,
+      'POST',
+      '/api/settings',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ pad: 'x'.repeat(70 * 1024) })
+    );
+    assert.equal(tooBig.statusCode, 413);
   });
 
   it('streams live audit entries over /api/events SSE', async () => {

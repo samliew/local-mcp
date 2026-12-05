@@ -308,12 +308,44 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentDisabledProviders = [...persisted.agentDisabledProviders];
   const agentLocalModels = { ...persisted.agentLocalModels };
   const agentCloudFallbackOrder = [...persisted.agentCloudFallbackOrder];
-  let agentCustomLocalUrl =
-    env.LBM_CUSTOM_LOCAL_URL !== undefined ? env.LBM_CUSTOM_LOCAL_URL.trim().replace(/\/+$/, '') : persisted.agentCustomLocalUrl;
+  let agentCustomLocalUrl = persisted.agentCustomLocalUrl;
+  if (env.LBM_CUSTOM_LOCAL_URL !== undefined) {
+    const rawLocal = env.LBM_CUSTOM_LOCAL_URL.trim();
+    if (!rawLocal) {
+      agentCustomLocalUrl = '';
+    } else {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(rawLocal);
+      } catch {
+        throw new Error(`Invalid LBM_CUSTOM_LOCAL_URL "${rawLocal}".`);
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new Error(`Invalid LBM_CUSTOM_LOCAL_URL "${rawLocal}". Must be http:// or https://.`);
+      }
+      agentCustomLocalUrl = rawLocal.replace(/\/+$/, '');
+    }
+  }
   const agentCustomLocalModel =
     env.LBM_CUSTOM_LOCAL_MODEL !== undefined ? env.LBM_CUSTOM_LOCAL_MODEL.trim() : persisted.agentCustomLocalModel;
-  const agentCustomCloudUrl =
-    env.LBM_CUSTOM_CLOUD_URL !== undefined ? env.LBM_CUSTOM_CLOUD_URL.trim().replace(/\/+$/, '') : persisted.agentCustomCloudUrl;
+  let agentCustomCloudUrl = persisted.agentCustomCloudUrl;
+  if (env.LBM_CUSTOM_CLOUD_URL !== undefined) {
+    const rawCloud = env.LBM_CUSTOM_CLOUD_URL.trim();
+    if (!rawCloud) {
+      agentCustomCloudUrl = '';
+    } else {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(rawCloud);
+      } catch {
+        throw new Error(`Invalid LBM_CUSTOM_CLOUD_URL "${rawCloud}".`);
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new Error(`Invalid LBM_CUSTOM_CLOUD_URL "${rawCloud}". Must be http:// or https://.`);
+      }
+      agentCustomCloudUrl = rawCloud.replace(/\/+$/, '');
+    }
+  }
   const agentCustomCloudModel =
     env.LBM_CUSTOM_CLOUD_MODEL !== undefined ? env.LBM_CUSTOM_CLOUD_MODEL.trim() : persisted.agentCustomCloudModel;
   const agentOpenRouterModel = persisted.agentOpenRouterModel;
@@ -670,7 +702,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
  */
 export function formatHelpText() {
   return [
-    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel (v0.3.0)',
+    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel (v0.4.0)',
     '',
     'Usage:',
     '  local-browser-mcp [command] [options] [-- <extra @playwright/mcp args>]',

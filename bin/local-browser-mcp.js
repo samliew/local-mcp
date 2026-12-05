@@ -282,6 +282,12 @@ async function main() {
         const errMsg = typeof stopped.data?.error === 'string' ? stopped.data.error : `HTTP ${stopped.status}`;
         throw new Error(`Failed to shut down running instance: ${errMsg}`);
       }
+      const stopDeadline = Date.now() + 5_000;
+      while (Date.now() < stopDeadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        const probe = await callDashboardApi(dashPort, '/api/status', 'GET');
+        if (!probe.reachable) break;
+      }
       console.log('Shutdown signal delivered to running Local Browser MCP instance.');
       return;
     }

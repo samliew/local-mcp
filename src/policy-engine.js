@@ -100,12 +100,15 @@ export function isPrivateIpv4(ip) {
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return false;
   }
-  const [a, b] = parts;
+  const [a, b, c] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true; // Cloud metadata / link-local
   if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && c === 0) return true; // IETF protocol assignments (192.0.0.0/24)
   if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking (198.18.0.0/15)
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale 100.64.0.0/10
+  if (a >= 224) return true; // Multicast (224.0.0.0/4) & reserved/broadcast (240.0.0.0/4)
   return false;
 }
 
@@ -181,15 +184,20 @@ export function matchesDomainPattern(hostname, pattern) {
  * @returns {string | null} Blocking reason if denied, or `null` if permitted.
  */
 export function checkUrlPolicy(rawUrl, policy) {
+  const trimmed = String(rawUrl ?? '').trim();
+  const normalizedInput = trimmed.startsWith('//') ? `http:${trimmed}` : trimmed;
   let parsed;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(normalizedInput);
   } catch {
-    const lower = rawUrl.trim().toLowerCase();
+    const lower = trimmed.toLowerCase();
     for (const scheme of BLOCKED_SCHEMES) {
       if (lower.startsWith(scheme)) {
         return `Blocked navigation to restricted scheme "${scheme}".`;
       }
+    }
+    if (policy.blockInternalUrls || policy.allowedDomains.length > 0) {
+      return `Blocked invalid or malformed URL "${trimmed.slice(0, 120)}".`;
     }
     return null;
   }
@@ -247,9 +255,11 @@ export async function checkUrlPolicyAsync(rawUrl, policy, lookupFn = cachedDnsLo
 
   if (!policy.blockInternalUrls) return null;
 
+  const trimmed = String(rawUrl ?? '').trim();
+  const normalizedInput = trimmed.startsWith('//') ? `http:${trimmed}` : trimmed;
   let parsed;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(normalizedInput);
   } catch {
     return null;
   }

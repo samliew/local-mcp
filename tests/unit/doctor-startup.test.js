@@ -82,6 +82,16 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       const removed = await uninstallWindowsStartup({ startupDir: tmpDir });
       assert.equal(removed.removed, true);
       assert.equal(existsSync(installed.scriptPath), false);
+
+      assert.throws(
+        () =>
+          buildStartupVbsContent({
+            nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+            cliScript: 'C:\\Projects\\local-browser-mcp\\bin\\local-browser-mcp.js',
+            extraArgs: ['--no-funnel\r\nMsgBox("pwn")'],
+          }),
+        /newline or NUL/i
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

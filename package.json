@@ -1,7 +1,7 @@
 {
   "name": "local-browser-mcp",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Expose a local private Playwright MCP server over Tailscale Funnel with path-token authentication, tool guardrails, screenshot optimization, session recovery, desktop tray/notifications, and a loopback-only audit dashboard.",
   "type": "module",
   "engines": {

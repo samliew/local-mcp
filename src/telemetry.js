@@ -60,7 +60,7 @@ export class TelemetryTracker {
     if (this._latencies.length > this.maxLatencySamples) {
       this._latencies.shift();
     }
-    if (toolName) {
+    if (toolName && (this._toolCounts.has(toolName) || this._toolCounts.size < 200)) {
       this._toolCounts.set(toolName, (this._toolCounts.get(toolName) ?? 0) + 1);
     }
   }

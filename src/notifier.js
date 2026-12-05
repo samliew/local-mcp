@@ -45,6 +45,13 @@ export class DesktopNotifier {
     if (now - last < this.cooldownMs) {
       return;
     }
+    if (this._lastSentByKey.size > 64) {
+      for (const [k, ts] of this._lastSentByKey) {
+        if (now - ts >= this.cooldownMs) {
+          this._lastSentByKey.delete(k);
+        }
+      }
+    }
     this._lastSentByKey.set(eventKey, now);
 
     try {
