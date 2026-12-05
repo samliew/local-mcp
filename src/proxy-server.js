@@ -4,7 +4,7 @@ import { Transform } from 'node:stream';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from './audit-log.js';
-import { BROWSER_RUN_TASK_TOOL } from './browser-agent.js';
+import { BROWSER_BATCH_STEPS_TOOL, BROWSER_RUN_TASK_TOOL } from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
@@ -1011,7 +1011,7 @@ export class AuthProxyServer {
         if (
           parsed.endpoint === 'mcp' &&
           rpcInfo.rpcMethod === 'tools/call' &&
-          rpcInfo.toolName === 'browser_run_task' &&
+          (rpcInfo.toolName === 'browser_run_task' || rpcInfo.toolName === 'browser_batch_steps') &&
           this._browserAgent
         ) {
           let singleRpc = null;
@@ -1024,10 +1024,11 @@ export class AuthProxyServer {
             singleRpc = null;
           }
           if (singleRpc) {
-            await this._handleBrowserRunTaskCall({
+            await this._handleSyntheticAgentToolCall({
               req,
               res,
               rpcReq: singleRpc,
+              syntheticToolName: rpcInfo.toolName,
               clientSessionId,
               mappedSessionId,
               clientEncoding,
@@ -1429,19 +1430,18 @@ export class AuthProxyServer {
     let finalBuf = upstream.body;
     let extraNote = recoveredSession ? 'Session auto-recovered' : null;
 
+    /** @type {Array<Record<string, unknown>> | undefined} */
     let extraTools;
-    if (
-      upstream.statusCode >= 200 &&
-      upstream.statusCode < 300 &&
-      rpcInfo.rpcMethod === 'tools/list' &&
-      this._browserAgent &&
-      this._llmRouter &&
-      this._isAgentEnabled()
-    ) {
-      const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
-      if (hasProvider) {
-        extraTools = [BROWSER_RUN_TASK_TOOL];
+    if (upstream.statusCode >= 200 && upstream.statusCode < 300 && rpcInfo.rpcMethod === 'tools/list' && this._browserAgent) {
+      /** @type {Array<Record<string, unknown>>} */
+      const injected = [BROWSER_BATCH_STEPS_TOOL];
+      if (this._llmRouter && this._isAgentEnabled()) {
+        const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
+        if (hasProvider) {
+          injected.push(BROWSER_RUN_TASK_TOOL);
+        }
       }
+      extraTools = injected;
     }
 
     if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
@@ -1559,7 +1559,7 @@ export class AuthProxyServer {
   }
 
   /**
-   * Intercepts `tools/call` for `browser_run_task` and executes it locally via {@link BrowserTaskAgent},
+   * Intercepts `tools/call` for synthetic local tools (`browser_run_task` and `browser_batch_steps`),
    * sharing the caller's Playwright MCP session (with stale-session recovery) and streaming SSE
    * `notifications/progress` heartbeats when the client accepts `text/event-stream`.
    *
@@ -1567,6 +1567,7 @@ export class AuthProxyServer {
    *   req: http.IncomingMessage,
    *   res: http.ServerResponse,
    *   rpcReq: Record<string, unknown>,
+   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps',
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
    *   clientEncoding: 'br' | 'gzip' | null,
@@ -1579,11 +1580,12 @@ export class AuthProxyServer {
    * }} ctx
    * @returns {Promise<void>}
    */
-  async _handleBrowserRunTaskCall(ctx) {
+  async _handleSyntheticAgentToolCall(ctx) {
     const {
       req,
       res,
       rpcReq,
+      syntheticToolName,
       clientSessionId,
       mappedSessionId,
       clientEncoding,
@@ -1595,11 +1597,11 @@ export class AuthProxyServer {
       startedAt,
     } = ctx;
 
-    if (!this._browserAgent || !this._isAgentEnabled()) {
+    if (!this._browserAgent || (syntheticToolName === 'browser_run_task' && !this._isAgentEnabled())) {
       sendJson(res, 200, {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,
-        error: { code: -32601, message: 'Task agent (browser_run_task) is disabled by operator.' },
+        error: { code: -32601, message: `Tool "${syntheticToolName}" is disabled by operator.` },
       });
       return;
     }
@@ -1695,13 +1697,13 @@ export class AuthProxyServer {
     }
 
     try {
-      const result = await this._browserAgent.runTask({
+      const runCtx = {
         args: toolArgs,
         clientIp,
         activeToken,
         upstreamCall,
         signal: abortController.signal,
-        onProgress: ({ step, maxSteps, message }) => {
+        onProgress: (/** @type {{ step: number, maxSteps: number, message: string }} */ { step, maxSteps, message }) => {
           this._onActivity();
           if (wantsSse && !res.writableEnded && !res.destroyed) {
             const notif = {
@@ -1717,7 +1719,11 @@ export class AuthProxyServer {
             res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
           }
         },
-      });
+      };
+      const result =
+        syntheticToolName === 'browser_batch_steps'
+          ? await this._browserAgent.runBatchSteps(runCtx)
+          : await this._browserAgent.runTask(runCtx);
 
       if (res.writableEnded || res.destroyed) return;
 
@@ -1762,7 +1768,7 @@ export class AuthProxyServer {
       }
 
       const durationMs = Date.now() - startedAt;
-      this._telemetry?.recordRequest(durationMs, 'browser_run_task');
+      this._telemetry?.recordRequest(durationMs, syntheticToolName);
       this._auditLog.record(
         {
           clientIp,
@@ -1770,12 +1776,15 @@ export class AuthProxyServer {
           transport: 'mcp',
           path: rawUrl,
           rpcMethod: rpcInfo.rpcMethod,
-          toolName: 'browser_run_task',
+          toolName: syntheticToolName,
           argsSummary: rpcInfo.argsSummary,
           statusCode: 200,
           durationMs,
           outcome: result.isError ? 'error' : 'allowed',
-          note: 'Executed via local/cloud browser_run_task agent',
+          note:
+            syntheticToolName === 'browser_batch_steps'
+              ? 'Executed via zero-LLM browser_batch_steps'
+              : 'Executed via local/cloud browser_run_task agent',
         },
         activeToken
       );
@@ -1801,12 +1810,12 @@ export class AuthProxyServer {
           transport: 'mcp',
           path: rawUrl,
           rpcMethod: rpcInfo.rpcMethod,
-          toolName: 'browser_run_task',
+          toolName: syntheticToolName,
           argsSummary: rpcInfo.argsSummary,
           statusCode: 500,
           durationMs: Date.now() - startedAt,
           outcome: 'error',
-          note: `Task agent error: ${msg}`,
+          note: `${syntheticToolName} error: ${msg}`,
         },
         activeToken
       );

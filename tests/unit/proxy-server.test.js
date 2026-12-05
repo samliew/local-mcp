@@ -634,7 +634,7 @@ describe('AuthProxyServer', () => {
     try {
       const agentProxyPort = await agentProxy.start();
 
-      // 1. Runner offline -> browser_run_task hidden
+      // 1. Runner offline -> browser_run_task hidden, while zero-LLM browser_batch_steps is available
       const listOffline = await rawRequest(
         agentProxyPort,
         'POST',
@@ -643,10 +643,33 @@ describe('AuthProxyServer', () => {
         JSON.stringify({ jsonrpc: '2.0', id: 500, method: 'tools/list' })
       );
       assert.equal(listOffline.statusCode, 200);
-      assert.equal(
-        JSON.parse(listOffline.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
-        false
+      const offlineToolNames = JSON.parse(listOffline.body).result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+      assert.equal(offlineToolNames.includes('browser_run_task'), false);
+      assert.equal(offlineToolNames.includes('browser_batch_steps'), true);
+
+      // Zero-LLM browser_batch_steps works even with all LLMs offline
+      const batchCall = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5001,
+          method: 'tools/call',
+          params: {
+            name: 'browser_batch_steps',
+            arguments: {
+              steps: [
+                { tool: 'browser_snapshot', arguments: {}, parallel: true },
+                { tool: 'browser_click', arguments: { ref: 'e4' }, parallel: true },
+              ],
+            },
+          },
+        })
       );
+      assert.equal(batchCall.statusCode, 200);
+      assert.equal(JSON.parse(JSON.parse(batchCall.body).result.content[0].text).status, 'completed');
 
       // 2. Runner online -> browser_run_task dynamically exposed
       runnerOnline = true;

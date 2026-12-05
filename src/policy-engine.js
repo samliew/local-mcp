@@ -49,6 +49,7 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_wait_for',
   'browser_pdf_save',
   'browser_run_task',
+  'browser_batch_steps',
 ]);
 
 const BLOCKED_SCHEMES = new Set([

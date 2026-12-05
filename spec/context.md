@@ -99,3 +99,13 @@
 - Verified:
   - `npm run ci` exited `0`: 42 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`) with 0 errors, and **59/59** tests passing across 17 suites.
   - `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed Easy MCP `/` -> `http://127.0.0.1:9494` remained untouched.
+
+## 2026-12-05 — Performance Optimizations & Zero-LLM `browser_batch_steps` (`00009`)
+- Implemented 5 high-impact local execution speedups across `src/browser-agent.js`, `src/policy-engine.js`, and `src/proxy-server.js`:
+  1. **Embedded ARIA Snapshot Reuse (`extractEmbeddedSnapshot`)**: Reuses the ARIA snapshot already returned inside `@playwright/mcp` action responses (`browser_navigate`, `browser_click`, `browser_type`, `browser_fill_form`) to skip redundant `browser_snapshot` round-trips.
+  2. **Multi-Action Batching per LLM Turn**: Updated agent prompting and batch loop execution so multiple ordered actions (e.g. form-fill + click) run in 1 LLM turn (halting the batch on failure/block/denial).
+  3. **KV-Cache Prefix Reuse + Tool/Snapshot Compaction (`compactAriaSnapshot`, `selectCompactToolSpecs`)**: Cached upstream `tools/list` (60s TTL), pruned schemas to core high-signal Playwright tools (~14 core + task-matched extras), compacted ARIA trees, and switched to append-only multi-turn conversation messages so local/cloud LLMs hit KV-cache prefix reuse.
+  4. **Parallel Sub-Steps (`Promise.all`) & Fast VLM Vision Encoding**: Parallelized initial `startUrl` navigation + tool schema fetch + provider resolution, parallelized `browser_snapshot` + `browser_take_screenshot` when `useVision: true`, and encoded VLM images at `768px` JPEG q65.
+  5. **Deterministic Zero-LLM Batch Tool (`browser_batch_steps`)**: Always exposed in `tools/list` (even when all LLMs are offline), executes 1–30 Playwright steps in a single MCP round-trip with consecutive `parallel: true` groups running concurrently via `Promise.all`, `{{key}}` secret substitution, and full `PolicyEngine`/`ApprovalQueue`/`AuditLog` enforcement.
+- Verified:
+  - `npm run ci` exited `0`: 42 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **61/61** tests passing across 17 suites.

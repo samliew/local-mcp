@@ -42,7 +42,7 @@
 |   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter, inline cred redaction
 |   |-- llm-secrets-store.js     # Dedicated 0o600 ~/.local-browser-mcp/llm-secrets.json store + env var precedence
 |   |-- llm-providers.js         # Auto-detect across 14 local runners + 6 cloud fallback providers + per-provider toggles
-|   |-- browser-agent.js         # Local/cloud LLM browser_run_task sub-agent with {{secret}} substitution & vision fallback
+|   |-- browser-agent.js         # Local/cloud LLM browser_run_task sub-agent + zero-LLM browser_batch_steps with {{secret}} substitution, snapshot reuse & vision fallback
 |   |-- mcp-transform.js         # Read-Only tools/list filtering, dynamic extraTools injection, sharp screenshot optimizer, live gallery
 |   |-- telemetry.js             # Latency p50/p95, HTTP/screenshot bandwidth savings, top tools, session recovery
 |   |-- doctor.js                # Environment, Playwright, sharp, Tailscale, token, port, and LLM runner diagnostics

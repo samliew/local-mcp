@@ -8,7 +8,14 @@ import { describe, it } from 'node:test';
 import sharp from 'sharp';
 import { ApprovalQueue } from '../../src/approval-queue.js';
 import { AuditLog } from '../../src/audit-log.js';
-import { BrowserTaskAgent, redactSecretsInText, substituteSecrets } from '../../src/browser-agent.js';
+import {
+  BrowserTaskAgent,
+  compactAriaSnapshot,
+  extractEmbeddedSnapshot,
+  redactSecretsInText,
+  selectCompactToolSpecs,
+  substituteSecrets,
+} from '../../src/browser-agent.js';
 import { LlmProviderRouter } from '../../src/llm-providers.js';
 import { LlmSecretsStore } from '../../src/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/mcp-transform.js';
@@ -409,6 +416,211 @@ describe('BrowserTaskAgent', () => {
       });
       const timeoutOut = JSON.parse(timeoutRes.content[0].text);
       assert.equal(timeoutOut.status, 'timeout');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses embedded snapshots to skip redundant browser_snapshot calls, caches tools/list, and preserves KV-cache prefix', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-fast-'));
+    try {
+      const extracted = extractEmbeddedSnapshot('### Ran Playwright code\n```js\nawait page.goto();\n```\n### Page state\n- button "Pay" [ref=e4]');
+      assert.ok(extracted && extracted.includes('[ref=e4]'));
+      const compacted = compactAriaSnapshot('### Ran Playwright code\n```js\ncode\n```\n\n- generic:\n- generic:\n- button "Pay" [ref=e4]\n');
+      assert.equal(compacted.includes('Ran Playwright code'), false);
+      assert.match(compacted, /button "Pay" \[ref=e4\]/);
+
+      const pruned = selectCompactToolSpecs(
+        [
+          { name: 'browser_click', description: 'Click', parameters: {} },
+          { name: 'browser_console_messages', description: 'Console', parameters: {} },
+          { name: 'browser_pdf_save', description: 'PDF', parameters: {} },
+        ],
+        'Click the Pay button'
+      );
+      assert.deepEqual(pruned.map((t) => t.name), ['browser_click']);
+
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      await secretsStore.load();
+      const settings = mergeUserSettings({ agentMaxSteps: 5, agentVisionFallback: false }, DEFAULT_USER_SETTINGS);
+
+      /** @type {Array<Array<{ role: string, content: string }>>} */
+      const seenMessageArrays = [];
+      let turn = 0;
+
+      const router = new LlmProviderRouter({
+        getSettings: () => settings,
+        secretsStore,
+        fetchFn: async (input, init) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:1234/api/v0/models') {
+            return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+            const body = JSON.parse(String(init?.body ?? '{}'));
+            seenMessageArrays.push(body.messages);
+            turn += 1;
+            const toolCalls =
+              turn === 1
+                ? [{ id: 'c1', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) } }]
+                : [{ id: 'c2', type: 'function', function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Paid' }) } }];
+            return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => settings,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: null,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      let snapshotCalls = 0;
+      let toolsListCalls = 0;
+
+      const res = await agent.runTask({
+        args: { startUrl: 'https://shop.example.com/pay', task: 'Click Pay' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          if (rpc.method === 'tools/list') {
+            toolsListCalls += 1;
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { tools: [{ name: 'browser_click', inputSchema: { type: 'object', properties: {} } }] },
+            };
+          }
+          const name = String(/** @type {Record<string, unknown>} */ (rpc.params).name);
+          if (name === 'browser_snapshot') snapshotCalls += 1;
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [{ type: 'text', text: '### Page state\n- button "Pay" [ref=e4]' }],
+            },
+          };
+        },
+      });
+
+      assert.equal(res.isError, false);
+      assert.equal(snapshotCalls, 0, 'Should reuse embedded snapshots from navigate/click without calling browser_snapshot');
+      assert.equal(toolsListCalls, 1);
+      // Verify append-only KV-cache prefix stability between turn 1 and turn 2
+      assert.equal(seenMessageArrays.length, 2);
+      assert.deepEqual(seenMessageArrays[1][0], seenMessageArrays[0][0]);
+      assert.deepEqual(seenMessageArrays[1][1], seenMessageArrays[0][1]);
+      assert.ok(seenMessageArrays[1].length > seenMessageArrays[0].length);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('executes browser_batch_steps with zero LLM calls, parallel groups, secret substitution, and policy enforcement', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-batch-'));
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const router = new LlmProviderRouter({
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        secretsStore,
+        fetchFn: async () => {
+          throw new Error('LLM should never be called by browser_batch_steps');
+        },
+      });
+      const auditLog = new AuditLog(50);
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog,
+        screenshotGallery: null,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      let activeConcurrent = 0;
+      let maxConcurrent = 0;
+      /** @type {Array<{ name: string, args: Record<string, unknown> }>} */
+      const calls = [];
+
+      const batchRes = await agent.runBatchSteps({
+        args: {
+          secrets: { pw: 'TopSecret999!' },
+          steps: [
+            { tool: 'browser_type', arguments: { ref: 'e2', text: '{{pw}}' } },
+            { tool: 'browser_snapshot', arguments: {}, parallel: true },
+            { tool: 'browser_console_messages', arguments: {}, parallel: true },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          const p = /** @type {Record<string, unknown>} */ (rpc.params);
+          const name = String(p.name);
+          calls.push({ name, args: /** @type {Record<string, unknown>} */ (p.arguments ?? {}) });
+          activeConcurrent += 1;
+          maxConcurrent = Math.max(maxConcurrent, activeConcurrent);
+          await new Promise((r) => setTimeout(r, 25));
+          activeConcurrent -= 1;
+          return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: `ok:${name}` }] } };
+        },
+      });
+
+      assert.equal(batchRes.isError, false);
+      const parsed = JSON.parse(batchRes.content[0].text);
+      assert.equal(parsed.status, 'completed');
+      assert.equal(parsed.stepsExecuted, 3);
+      assert.equal(maxConcurrent, 2, 'Consecutive parallel:true steps should run concurrently via Promise.all');
+      assert.equal(calls[0].args.text, 'TopSecret999!');
+      assert.equal(JSON.stringify(auditLog.getRecent(10)).includes('TopSecret999!'), false);
+
+      // SSRF block stops batch when stopOnError is true
+      const blockedRes = await agent.runBatchSteps({
+        args: {
+          steps: [
+            { tool: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8933/' } },
+            { tool: 'browser_snapshot', arguments: {} },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async () => {
+          throw new Error('Should not reach upstream');
+        },
+      });
+      assert.equal(blockedRes.isError, true);
+      assert.equal(JSON.parse(blockedRes.content[0].text).stepsExecuted, 1);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
