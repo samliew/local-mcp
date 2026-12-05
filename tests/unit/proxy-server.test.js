@@ -17,6 +17,7 @@ import {
   createSseEndpointRewriter,
   parseProxyPath,
   selectResponseEncoding,
+  stripUnsupportedClientCapabilities,
 } from '../../src/proxy-server.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/settings-store.js';
@@ -367,6 +368,27 @@ describe('AuthProxyServer', () => {
     await done;
 
     assert.equal(out.join(''), 'event: endpoint\ndata: /browser/sse/TOK_ABC?sessionId=42\n\n');
+  });
+
+  it('strips capabilities.roots from initialize payloads to prevent 60s roots/list stalls', () => {
+    const raw = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-11-25',
+        capabilities: { roots: { listChanged: true }, sampling: {} },
+        clientInfo: { name: 'Gemini', version: '1.0.0' },
+      },
+    });
+    const stripped = stripUnsupportedClientCapabilities(raw);
+    assert.ok(stripped);
+    const parsed = JSON.parse(stripped);
+    assert.equal('roots' in parsed.params.capabilities, false);
+    assert.deepEqual(parsed.params.capabilities.sampling, {});
+
+    // Unchanged when roots is absent
+    assert.equal(stripUnsupportedClientCapabilities(stripped), null);
   });
 
   it('aborts in-flight requests immediately with 503 when Kill-Switch engages', async () => {

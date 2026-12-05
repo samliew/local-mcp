@@ -161,6 +161,37 @@ function isLoopbackHostHeader(hostHeader) {
 }
 
 /**
+ * Strips `params.capabilities.roots` from incoming `initialize` payloads so `@playwright/mcp`
+ * does not block `tools/call` for 60s waiting on `roots/list` over stateless/unanswered HTTP streams.
+ *
+ * @param {string} bodyText
+ * @returns {string | null} Modified JSON string, or `null` if unchanged.
+ */
+export function stripUnsupportedClientCapabilities(bodyText) {
+  try {
+    const parsed = JSON.parse(bodyText);
+    const stripItem = (/** @type {unknown} */ item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      const rec = /** @type {Record<string, unknown>} */ (item);
+      if (rec.method !== 'initialize') return false;
+      const params = /** @type {Record<string, unknown> | undefined} */ (rec.params);
+      const caps = /** @type {Record<string, unknown> | undefined} */ (params?.capabilities);
+      if (caps && typeof caps === 'object' && 'roots' in caps) {
+        delete caps.roots;
+        return true;
+      }
+      return false;
+    };
+    const changed = Array.isArray(parsed)
+      ? parsed.reduce((acc, item) => stripItem(item) || acc, false)
+      : stripItem(parsed);
+    return changed ? JSON.stringify(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Picks the best supported HTTP response compression algorithm from `Accept-Encoding`,
  * properly honoring `;q=0` exclusions.
  *
@@ -990,7 +1021,15 @@ export class AuthProxyServer {
       }
     }
 
-    // Cache initialize payload for transparent stale-session auto-recovery
+    // Strip capabilities.roots on initialize so @playwright/mcp does not stall 60s on roots/list,
+    // and cache initialize payload for transparent stale-session auto-recovery.
+    if (httpMethod === 'POST' && rpcInfo.rpcMethod === 'initialize' && bodyBuf && bodyText) {
+      const stripped = stripUnsupportedClientCapabilities(bodyText);
+      if (stripped !== null) {
+        bodyText = stripped;
+        bodyBuf = Buffer.from(bodyText, 'utf8');
+      }
+    }
     if (parsed.endpoint === 'mcp' && httpMethod === 'POST' && rpcInfo.rpcMethod === 'initialize' && bodyBuf) {
       this._lastInitBody = Buffer.from(bodyBuf);
       const acceptHdr = req.headers.accept;

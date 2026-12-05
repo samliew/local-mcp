@@ -181,3 +181,8 @@
 ## 2026-12-06 — Background Managed Profile Warmup (`00018`)
 - Added `PlaywrightManager.warmupProfile()` (`src/playwright-manager.js`) and wired it in the background during `Orchestrator.start()` (`src/orchestrator.js`) when running in `profile` mode so `--user-data-dir` is initialized and warmed up immediately on startup without delaying `READY` or causing a 60s cold-start timeout on the first remote `browser_navigate`.
 - Added unit test in `tests/unit/config.test.js` and verified `npm run ci` (**78/78** passing) and `npm run test:integration` (**1/1** passing).
+
+## 2026-12-06 — Fix 60s `roots/list` Stall on `browser_navigate` (`00019`)
+- Diagnosed root cause of 65s `browser_navigate` timeouts from cloud MCP clients (`Gemini`): clients advertising `capabilities.roots` in `initialize` caused `@playwright/mcp` to issue a server-to-client `roots/list` request and block `tools/call` for 60s waiting for a response over stateless HTTP streams.
+- Added `stripUnsupportedClientCapabilities()` in `src/proxy-server.js` to strip `params.capabilities.roots` on `initialize` (including before caching `_lastInitBody` for session recovery) and added a unit test in `tests/unit/proxy-server.test.js`.
+- Verified with `npm run ci` (**79/79** tests passing across 21 suites), `npm run test:integration` (**1/1** passing), and live proxy test using `capabilities: { roots: { listChanged: true }, sampling: {} }`, which completed `browser_navigate` to `https://samliew.com` in **776 ms**.
