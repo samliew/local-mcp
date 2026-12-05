@@ -78,6 +78,8 @@ import path from 'node:path';
  * @property {'error' | 'warning' | 'info' | 'debug'} playwrightConsoleLevel
  * @property {string} playwrightRedactUrlParams
  * @property {boolean} playwrightBlockServiceWorkers
+ * @property {boolean} playwrightBackground
+ * @property {boolean} playwrightNoTabGroup
  * @property {string} playwrightOutputDir
  */
 
@@ -185,6 +187,8 @@ export const DEFAULT_USER_SETTINGS = {
   playwrightConsoleLevel: 'warning',
   playwrightRedactUrlParams: 'access_token,code,token,key,secret,api_key,apikey,password',
   playwrightBlockServiceWorkers: false,
+  playwrightBackground: true,
+  playwrightNoTabGroup: true,
   playwrightOutputDir: '',
 };
 
@@ -524,6 +528,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.playwrightBlockServiceWorkers === 'boolean') {
     next.playwrightBlockServiceWorkers = patch.playwrightBlockServiceWorkers;
+  }
+  if (typeof patch.playwrightBackground === 'boolean') {
+    next.playwrightBackground = patch.playwrightBackground;
+  }
+  if (typeof patch.playwrightNoTabGroup === 'boolean') {
+    next.playwrightNoTabGroup = patch.playwrightNoTabGroup;
   }
   if (typeof patch.playwrightOutputDir === 'string') {
     const outDir = patch.playwrightOutputDir.trim();

@@ -46,6 +46,8 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {'error' | 'warning' | 'info' | 'debug'} [playwrightConsoleLevel]
  * @property {string} [playwrightRedactUrlParams]
  * @property {boolean} [playwrightBlockServiceWorkers]
+ * @property {boolean} [playwrightBackground]
+ * @property {boolean} [playwrightNoTabGroup]
  * @property {string} [playwrightOutputDir]
  * @property {boolean} [autoRestart]
  * @property {() => string} [getActiveToken]
@@ -215,7 +217,7 @@ export function resolveNpxCliScript(execPath = process.execPath) {
  * Builds validated CLI arguments for `@playwright/mcp`.
  * Always binds strictly to `127.0.0.1` and blocks unsafe host/allowed-hosts overrides.
  *
- * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightOutputDir'>} options
+ * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
  * @returns {string[]}
  */
 export function buildPlaywrightArgs(options) {
@@ -266,6 +268,14 @@ export function buildPlaywrightArgs(options) {
   }
   if (options.playwrightBlockServiceWorkers && !extraSet.has('--block-service-workers')) {
     args.push('--block-service-workers');
+  }
+  if (options.browserMode === 'extension') {
+    if (options.playwrightBackground && !extraSet.has('--background')) {
+      args.push('--background');
+    }
+    if (options.playwrightNoTabGroup && !extraSet.has('--no-tab-group')) {
+      args.push('--no-tab-group');
+    }
   }
 
   for (let i = 0; i < options.playwrightExtraArgs.length; i++) {

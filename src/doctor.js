@@ -230,6 +230,8 @@ export async function runDoctor(config, deps = {}) {
           playwrightConsoleLevel: config.playwrightConsoleLevel,
           playwrightRedactUrlParams: config.playwrightRedactUrlParams,
           playwrightBlockServiceWorkers: config.playwrightBlockServiceWorkers,
+          playwrightBackground: config.playwrightBackground,
+          playwrightNoTabGroup: config.playwrightNoTabGroup,
           playwrightOutputDir: config.playwrightOutputDir,
         }),
         secretsStore,

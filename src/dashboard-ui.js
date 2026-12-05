@@ -462,6 +462,20 @@ export function renderDashboardHtml() {
                   </label>
                   <div class="field-desc">Blocks page service workers from caching or intercepting network requests across navigations.</div>
                 </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-pw-background">
+                    <span class="toggle-title">Background Tabs (--background)</span>
+                    <span class="switch"><input id="set-pw-background" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">In extension mode, keeps controlled tabs from activating or stealing window focus.</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-pw-no-tab-group">
+                    <span class="toggle-title">Disable Tab Grouping (--no-tab-group)</span>
+                    <span class="switch"><input id="set-pw-no-tab-group" type="checkbox" /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">In extension mode, prevents Chrome from grouping controlled tabs into a named tab group.</div>
+                </div>
               </div>
             </div>
             <div class="field">
@@ -889,6 +903,8 @@ export function renderDashboardHtml() {
         $('set-funnel-path').value = s.funnelPath || '/';
         $('set-pw-ignore-roots').checked = s.playwrightIgnoreRoots !== false;
         $('set-pw-block-sw').checked = Boolean(s.playwrightBlockServiceWorkers);
+        $('set-pw-background').checked = s.playwrightBackground !== false;
+        $('set-pw-no-tab-group').checked = s.playwrightNoTabGroup !== false;
         $('set-pw-nav-ms').value = String(s.playwrightNavigationTimeoutMs || 30000);
         $('set-pw-act-ms').value = String(s.playwrightActionTimeoutMs || 5000);
         $('set-pw-settle-ms').value = String(s.playwrightSettleTimeoutMs ?? 250);
@@ -1597,6 +1613,8 @@ export function renderDashboardHtml() {
             funnelPath: $('set-funnel-path').value.trim(),
             playwrightIgnoreRoots: $('set-pw-ignore-roots').checked,
             playwrightBlockServiceWorkers: $('set-pw-block-sw').checked,
+            playwrightBackground: $('set-pw-background').checked,
+            playwrightNoTabGroup: $('set-pw-no-tab-group').checked,
             playwrightNavigationTimeoutMs: Number($('set-pw-nav-ms').value || 30000),
             playwrightActionTimeoutMs: Number($('set-pw-act-ms').value || 5000),
             playwrightSettleTimeoutMs: Number($('set-pw-settle-ms').value || 250),

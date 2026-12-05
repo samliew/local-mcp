@@ -131,6 +131,19 @@ describe('config parsing', () => {
     assert.ok(fullArgs.includes('--redact-url-params'));
     assert.ok(fullArgs.includes('--block-service-workers'));
 
+    const extBgArgs = buildPlaywrightArgs({
+      port: 8931,
+      browserMode: 'extension',
+      profileDir: '/tmp/p',
+      headless: false,
+      sharedBrowserContext: false,
+      playwrightExtraArgs: [],
+      playwrightBackground: true,
+      playwrightNoTabGroup: true,
+    });
+    assert.ok(extBgArgs.includes('--background'));
+    assert.ok(extBgArgs.includes('--no-tab-group'));
+
     assert.throws(
       () =>
         buildPlaywrightArgs({

@@ -81,6 +81,8 @@ import {
  * @property {'error' | 'warning' | 'info' | 'debug'} playwrightConsoleLevel
  * @property {string} playwrightRedactUrlParams
  * @property {boolean} playwrightBlockServiceWorkers
+ * @property {boolean} playwrightBackground
+ * @property {boolean} playwrightNoTabGroup
  * @property {string} playwrightOutputDir
  * @property {boolean} daemon
  * @property {boolean} daemonChild
@@ -381,6 +383,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const playwrightConsoleLevel = persisted.playwrightConsoleLevel;
   const playwrightRedactUrlParams = persisted.playwrightRedactUrlParams;
   const playwrightBlockServiceWorkers = persisted.playwrightBlockServiceWorkers;
+  const playwrightBackground = persisted.playwrightBackground;
+  const playwrightNoTabGroup = persisted.playwrightNoTabGroup;
   const playwrightOutputDir = persisted.playwrightOutputDir || path.join(resolvedDataDir, 'output');
 
   let daemon = false;
@@ -713,6 +717,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightConsoleLevel,
     playwrightRedactUrlParams,
     playwrightBlockServiceWorkers,
+    playwrightBackground,
+    playwrightNoTabGroup,
     playwrightOutputDir,
     daemon,
     daemonChild,

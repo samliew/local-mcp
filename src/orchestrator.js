@@ -101,6 +101,8 @@ export class LocalBrowserMcpOrchestrator {
       playwrightConsoleLevel: this.config.playwrightConsoleLevel,
       playwrightRedactUrlParams: this.config.playwrightRedactUrlParams,
       playwrightBlockServiceWorkers: this.config.playwrightBlockServiceWorkers,
+      playwrightBackground: this.config.playwrightBackground,
+      playwrightNoTabGroup: this.config.playwrightNoTabGroup,
       playwrightOutputDir: this.config.playwrightOutputDir,
     });
 
@@ -184,6 +186,8 @@ export class LocalBrowserMcpOrchestrator {
         playwrightConsoleLevel: this.config.playwrightConsoleLevel,
         playwrightRedactUrlParams: this.config.playwrightRedactUrlParams,
         playwrightBlockServiceWorkers: this.config.playwrightBlockServiceWorkers,
+        playwrightBackground: this.config.playwrightBackground,
+        playwrightNoTabGroup: this.config.playwrightNoTabGroup,
         playwrightOutputDir: this.config.playwrightOutputDir,
         autoRestart: this.config.autoRestartPlaywright,
         getActiveToken: () => this.tokenStore.getCurrent(),
@@ -318,6 +322,8 @@ export class LocalBrowserMcpOrchestrator {
             this.playwright.options.playwrightConsoleLevel !== updated.playwrightConsoleLevel ||
             this.playwright.options.playwrightRedactUrlParams !== updated.playwrightRedactUrlParams ||
             this.playwright.options.playwrightBlockServiceWorkers !== updated.playwrightBlockServiceWorkers ||
+            this.playwright.options.playwrightBackground !== updated.playwrightBackground ||
+            this.playwright.options.playwrightNoTabGroup !== updated.playwrightNoTabGroup ||
             (updated.playwrightOutputDir || this.config.playwrightOutputDir) !==
               this.playwright.options.playwrightOutputDir;
           if (pwOptsChanged) {
@@ -330,6 +336,8 @@ export class LocalBrowserMcpOrchestrator {
             this.playwright.options.playwrightConsoleLevel = updated.playwrightConsoleLevel;
             this.playwright.options.playwrightRedactUrlParams = updated.playwrightRedactUrlParams;
             this.playwright.options.playwrightBlockServiceWorkers = updated.playwrightBlockServiceWorkers;
+            this.playwright.options.playwrightBackground = updated.playwrightBackground;
+            this.playwright.options.playwrightNoTabGroup = updated.playwrightNoTabGroup;
             this.playwright.options.playwrightOutputDir =
               updated.playwrightOutputDir || this.config.playwrightOutputDir;
             this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
