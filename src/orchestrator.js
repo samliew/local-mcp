@@ -568,6 +568,10 @@ export class LocalBrowserMcpOrchestrator {
     try {
       await this.playwright.start();
       assertNotStopping();
+      const pwSnap = this.playwright.getSnapshot();
+      if (pwSnap.browserMode !== this.config.browserMode) {
+        this._log(`[playwright] Bridge extension not detected; launched managed ${pwSnap.browserMode} browser window.`);
+      }
 
       const proxyPort = await this.proxy.start();
       this._log(`[proxy] Authenticating reverse proxy listening on http://127.0.0.1:${proxyPort}`);

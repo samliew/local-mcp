@@ -2,15 +2,19 @@
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { redactToken } from './token-store.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
+
+/** Official `@playwright/mcp` Chrome/Edge Bridge extension ID. */
+export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
 
 /**
  * @typedef {'stopped' | 'starting' | 'running' | 'restarting' | 'crashed'} PlaywrightStatus
@@ -35,6 +39,7 @@ const require = createRequire(import.meta.url);
  * @property {string[]} playwrightExtraArgs
  * @property {boolean} [autoRestart]
  * @property {() => string} [getActiveToken]
+ * @property {() => Promise<boolean>} [detectExtensionFn]
  */
 
 /**
@@ -55,6 +60,113 @@ export function quoteWindowsCmdArg(arg) {
     .replace(/(\\+)$/, '$1$1')
     .replace(/%/g, '%%');
   return `"${escaped}"`;
+}
+
+/**
+ * Returns standard Chrome and Edge `User Data` directories for the current OS.
+ *
+ * @param {NodeJS.Platform} [platform]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [homeDir]
+ * @returns {string[]}
+ */
+export function getDefaultBrowserUserDataDirs(platform = process.platform, env = process.env, homeDir = os.homedir()) {
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+    return [
+      path.join(localAppData, 'Google', 'Chrome', 'User Data'),
+      path.join(localAppData, 'Microsoft', 'Edge', 'User Data'),
+    ];
+  }
+  if (platform === 'darwin') {
+    return [
+      path.join(homeDir, 'Library', 'Application Support', 'Google', 'Chrome'),
+      path.join(homeDir, 'Library', 'Application Support', 'Microsoft Edge'),
+    ];
+  }
+  return [path.join(homeDir, '.config', 'google-chrome'), path.join(homeDir, '.config', 'microsoft-edge')];
+}
+
+/**
+ * Checks whether a filesystem path exists.
+ *
+ * @param {string} targetPath
+ * @returns {Promise<boolean>}
+ */
+async function pathExists(targetPath) {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether the Playwright MCP Bridge extension is installed in a specific browser profile directory.
+ *
+ * @param {string} profileDir
+ * @returns {Promise<boolean>}
+ */
+async function isExtensionInProfileDir(profileDir) {
+  if (await pathExists(path.join(profileDir, 'Extensions', PLAYWRIGHT_EXTENSION_ID))) {
+    return true;
+  }
+  for (const prefsFile of ['Preferences', 'Secure Preferences']) {
+    try {
+      const raw = await readFile(path.join(profileDir, prefsFile), 'utf8');
+      const parsed = JSON.parse(raw);
+      const record = parsed?.extensions?.settings?.[PLAYWRIGHT_EXTENSION_ID];
+      if (record && typeof record === 'object' && Object.keys(record).length > 0) {
+        return true;
+      }
+    } catch {
+      // Ignore missing or unreadable profile preferences.
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects whether the Playwright MCP Bridge Chrome/Edge extension is installed in any local browser profile.
+ *
+ * @param {string[]} [userDataDirs]
+ * @returns {Promise<boolean>}
+ */
+export async function isPlaywrightExtensionInstalled(userDataDirs = getDefaultBrowserUserDataDirs()) {
+  for (const userDataDir of userDataDirs) {
+    if (!(await pathExists(userDataDir))) continue;
+    /** @type {Set<string>} */
+    const profileNames = new Set(['Default']);
+    try {
+      const localStateRaw = await readFile(path.join(userDataDir, 'Local State'), 'utf8');
+      const localState = JSON.parse(localStateRaw);
+      const infoCache = localState?.profile?.info_cache;
+      if (infoCache && typeof infoCache === 'object') {
+        for (const name of Object.keys(infoCache)) {
+          if (name) profileNames.add(name);
+        }
+      }
+    } catch {
+      // Ignore missing Local State.
+    }
+    try {
+      const entries = await readdir(userDataDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory() && /^Profile \d+$/i.test(entry.name)) {
+          profileNames.add(entry.name);
+        }
+      }
+    } catch {
+      // Ignore directory read failure.
+    }
+    for (const profileName of profileNames) {
+      if (await isExtensionInProfileDir(path.join(userDataDir, profileName))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -215,6 +327,9 @@ export class PlaywrightManager extends EventEmitter {
     this.options = options;
     this.autoRestart = options.autoRestart ?? true;
     this._getActiveToken = options.getActiveToken ?? (() => '');
+    this._detectExtension = options.detectExtensionFn ?? (() => isPlaywrightExtensionInstalled());
+    /** @type {import('./config.js').BrowserMode} */
+    this._effectiveBrowserMode = options.browserMode;
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
     /** @type {PlaywrightStatus} */
@@ -366,7 +481,20 @@ export class PlaywrightManager extends EventEmitter {
       this._restartTimer = null;
     }
 
-    const pwArgs = buildPlaywrightArgs(this.options);
+    let effectiveBrowserMode = this.options.browserMode;
+    if (effectiveBrowserMode === 'extension') {
+      const hasExtension = await this._detectExtension().catch(() => false);
+      if (!hasExtension) {
+        effectiveBrowserMode = 'profile';
+        this._appendLog(
+          'system',
+          `Playwright Extension (${PLAYWRIGHT_EXTENSION_ID}) not detected in Chrome/Edge; launching managed browser window (--user-data-dir).`
+        );
+      }
+    }
+    this._effectiveBrowserMode = effectiveBrowserMode;
+
+    const pwArgs = buildPlaywrightArgs({ ...this.options, browserMode: effectiveBrowserMode });
 
     // Wait briefly if a just-stopped local process is releasing the loopback socket on Windows.
     let portBusy = await isLoopbackPortOpen(this.options.port);
@@ -380,7 +508,7 @@ export class PlaywrightManager extends EventEmitter {
       throw new Error(errMsg);
     }
 
-    if (this.options.browserMode === 'profile') {
+    if (effectiveBrowserMode === 'profile') {
       await mkdir(this.options.profileDir, { recursive: true, mode: 0o700 });
     }
 
@@ -594,7 +722,7 @@ export class PlaywrightManager extends EventEmitter {
       status: this._status,
       pid: this._child?.pid ?? null,
       port: this.options.port,
-      browserMode: this.options.browserMode,
+      browserMode: this._effectiveBrowserMode,
       autoRestart: this.autoRestart,
       restartCount: this._restartCount,
       lastError: this._lastError,

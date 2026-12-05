@@ -1,11 +1,18 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { formatHelpText, normalizeFunnelPath, parseConfig, parseDurationMs, parsePort } from '../../src/config.js';
-import { buildPlaywrightArgs, PlaywrightManager, quoteWindowsCmdArg } from '../../src/playwright-manager.js';
+import {
+  buildPlaywrightArgs,
+  isPlaywrightExtensionInstalled,
+  PLAYWRIGHT_EXTENSION_ID,
+  PlaywrightManager,
+  quoteWindowsCmdArg,
+} from '../../src/playwright-manager.js';
 
 describe('config parsing', () => {
   it('uses safe defaults matching Easy MCP coexistence and extension mode', () => {
@@ -157,6 +164,55 @@ describe('config parsing', () => {
       assert.equal(mgr.getSnapshot().status, 'crashed');
     } finally {
       await new Promise((resolve) => blocker.close(() => resolve(undefined)));
+    }
+  });
+
+  it('detects Playwright Extension presence and falls back to managed profile mode when absent', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-ext-detect-'));
+    try {
+      const userDataDir = path.join(tmpDir, 'ChromeUserData');
+      const defaultProfile = path.join(userDataDir, 'Default');
+      await mkdir(defaultProfile, { recursive: true });
+      assert.equal(await isPlaywrightExtensionInstalled([userDataDir]), false);
+
+      await writeFile(
+        path.join(defaultProfile, 'Preferences'),
+        JSON.stringify({ extensions: { settings: { [PLAYWRIGHT_EXTENSION_ID]: { state: 1 } } } }),
+        'utf8'
+      );
+      assert.equal(await isPlaywrightExtensionInstalled([userDataDir]), true);
+
+      const mockScript = path.join(tmpDir, 'mock-pw.mjs');
+      await writeFile(
+        mockScript,
+        `import http from 'node:http';
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+const s = http.createServer((_req, res) => { res.end('ok'); });
+s.listen(port, '127.0.0.1');
+`,
+        'utf8'
+      );
+
+      const mgr = new PlaywrightManager({
+        port: 18991,
+        browserMode: 'extension',
+        profileDir: path.join(tmpDir, 'managed-profile'),
+        headless: true,
+        sharedBrowserContext: false,
+        startupTimeoutMs: 5000,
+        playwrightCmd: mockScript,
+        playwrightExtraArgs: [],
+        detectExtensionFn: async () => false,
+      });
+      await mgr.start();
+      try {
+        assert.equal(mgr.getSnapshot().browserMode, 'profile');
+        assert.ok(mgr.getSnapshot().logs.some((l) => l.text.includes('launching managed browser window')));
+      } finally {
+        await mgr.stop();
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

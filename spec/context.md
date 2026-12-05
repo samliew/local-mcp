@@ -171,3 +171,9 @@
 - Added **Funnel HTTPS Port** (`#set-funnel-port`: `8443`, `10000`, `443`) and **Funnel Path** (`#set-funnel-path`) to Security Guardrails in `src/dashboard-ui.js`, with live Funnel mount migration in `src/orchestrator.js` `updateSettings` and `state.json` sync.
 - Made `tests/unit/config.test.js` hermetic against user `config.json` and updated `tests/unit/dashboard-ui.test.js`.
 - Verified with `npm run ci` (**77/77** tests passing across 21 suites) and live browser check at `http://127.0.0.1:8933` (`sam-pc.pigeon-adelie.ts.net:8443/browser`).
+
+## 2026-12-06 — Playwright Extension Auto-Detection & Managed Profile Fallback (`00016`)
+- Added `PLAYWRIGHT_EXTENSION_ID` (`mmlmfjhmonkocbjadbfplnigmagldckm`), `getDefaultBrowserUserDataDirs()`, and `isPlaywrightExtensionInstalled()` in `src/playwright-manager.js`.
+- Updated `PlaywrightManager._startUnlocked()` so when `browserMode === 'extension'` and the Playwright Extension is not detected in Chrome/Edge profiles, it automatically falls back to launching `@playwright/mcp` in managed `profile` mode (`--user-data-dir ~/.local-browser-mcp/chrome-profile`), preventing 60s `browser_navigate` timeouts.
+- Updated `src/orchestrator.js` to log the fallback and added unit tests in `tests/unit/config.test.js`.
+- Verified with `npm run ci` (**78/78** tests passing across 21 suites), `npm run test:integration` (**1/1** passing), and live `npm start` + `npm run status` (`mode=profile`).
