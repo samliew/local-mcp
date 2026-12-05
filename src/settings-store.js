@@ -109,7 +109,7 @@ export const DEFAULT_USER_SETTINGS = {
   funnelPath: '/browser',
   browserMode: 'extension',
   headless: false,
-  sharedBrowserContext: false,
+  sharedBrowserContext: true,
   idleTimeoutMs: 30 * 60_000,
   readOnlyMode: false,
   blockInternalUrls: true,

@@ -223,7 +223,7 @@ export function buildPlaywrightArgs(options) {
   if (options.headless) {
     args.push('--headless');
   }
-  if (options.sharedBrowserContext) {
+  if (options.sharedBrowserContext || options.browserMode === 'profile') {
     args.push('--shared-browser-context');
   }
 
