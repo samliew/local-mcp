@@ -330,6 +330,9 @@ export class PlaywrightManager extends EventEmitter {
       void this.start().catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
         this._appendLog('system', `Auto-restart #${attempt} failed: ${msg}`);
+        if (!this._stopping && this.autoRestart) {
+          this._scheduleCrashRecovery(msg);
+        }
       });
     }, delayMs);
     if (typeof this._restartTimer.unref === 'function') {
@@ -363,7 +366,13 @@ export class PlaywrightManager extends EventEmitter {
 
     const pwArgs = buildPlaywrightArgs(this.options);
 
-    if (await isLoopbackPortOpen(this.options.port)) {
+    // Wait briefly if a just-stopped local process is releasing the loopback socket on Windows.
+    let portBusy = await isLoopbackPortOpen(this.options.port);
+    if (portBusy) {
+      await new Promise((r) => setTimeout(r, 250));
+      portBusy = await isLoopbackPortOpen(this.options.port);
+    }
+    if (portBusy) {
       const errMsg = `Port 127.0.0.1:${this.options.port} is already in use by another process.`;
       this._setStatus('crashed', errMsg);
       throw new Error(errMsg);

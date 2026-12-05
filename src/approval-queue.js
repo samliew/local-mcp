@@ -28,11 +28,13 @@ import { EventEmitter } from 'node:events';
  * @property {string} requestedAt
  * @property {number} expiresAt
  * @property {ReturnType<typeof setTimeout>} timer
+ * @property {() => void} cleanupAbort
  * @property {(result: ApprovalResult) => void} resolve
  */
 
 /**
  * Holds high-risk MCP tool calls pending interactive Approve/Deny from the local dashboard.
+ * Supports `AbortSignal` cancellation when the remote HTTP client disconnects mid-wait.
  */
 export class ApprovalQueue extends EventEmitter {
   /**
@@ -46,12 +48,16 @@ export class ApprovalQueue extends EventEmitter {
   }
 
   /**
-   * Enqueues a tool call for operator decision and resolves once approved, denied, or timed out.
+   * Enqueues a tool call for operator decision and resolves once approved, denied, aborted, or timed out.
    *
-   * @param {{ toolName: string, argsSummary: string | null, clientIp: string, timeoutMs: number }} request
+   * @param {{ toolName: string, argsSummary: string | null, clientIp: string, timeoutMs: number, signal?: AbortSignal }} request
    * @returns {Promise<ApprovalResult>}
    */
   requestApproval(request) {
+    if (request.signal?.aborted) {
+      return Promise.resolve({ approved: false, reason: 'Client disconnected.' });
+    }
+
     const id = crypto.randomBytes(8).toString('hex');
     const now = this._now();
     const timeoutMs = Math.max(50, request.timeoutMs);
@@ -63,6 +69,11 @@ export class ApprovalQueue extends EventEmitter {
         this._settle(id, { approved: false, reason: 'Operator approval timed out.' });
       }, timeoutMs);
 
+      const onAbort = () => {
+        this._settle(id, { approved: false, reason: 'Client disconnected before approval.' });
+      };
+      request.signal?.addEventListener('abort', onAbort, { once: true });
+
       /** @type {InternalApprovalItem} */
       const item = {
         id,
@@ -72,6 +83,9 @@ export class ApprovalQueue extends EventEmitter {
         requestedAt,
         expiresAt,
         timer,
+        cleanupAbort: () => {
+          request.signal?.removeEventListener('abort', onAbort);
+        },
         resolve,
       };
       this._pending.set(id, item);
@@ -145,6 +159,7 @@ export class ApprovalQueue extends EventEmitter {
     if (!item) return false;
     this._pending.delete(id);
     clearTimeout(item.timer);
+    item.cleanupAbort();
     item.resolve(result);
     this.emit('resolved', { id, toolName: item.toolName, ...result });
     return true;

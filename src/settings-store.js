@@ -179,6 +179,8 @@ export class SettingsStore {
     this.configFile = configFile;
     /** @type {UserSettings} */
     this._current = mergeUserSettings(initial, DEFAULT_USER_SETTINGS);
+    /** @type {Promise<void>} */
+    this._saveQueue = Promise.resolve();
   }
 
   /**
@@ -222,15 +224,21 @@ export class SettingsStore {
   }
 
   /**
-   * Atomically writes current settings to `configFile`.
+   * Atomically writes current settings to `configFile`, serialized to prevent NTFS rename races.
    *
    * @returns {Promise<void>}
    */
-  async save() {
-    const dir = path.dirname(this.configFile);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const tmpFile = `${this.configFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    await writeFile(tmpFile, `${JSON.stringify(this._current, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await rename(tmpFile, this.configFile);
+  save() {
+    const snapshot = `${JSON.stringify(this._current, null, 2)}\n`;
+    const run = async () => {
+      const dir = path.dirname(this.configFile);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const tmpFile = `${this.configFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
+      await rename(tmpFile, this.configFile);
+    };
+    const next = this._saveQueue.then(run, run);
+    this._saveQueue = next.catch(() => {});
+    return next;
   }
 }

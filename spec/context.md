@@ -48,3 +48,14 @@
 - Verified:
   - `npm run ci` exited `0`: 30 files verified with `// @ts-check` + strict `tsc --noEmit`, and **41/41** tests passing across 12 suites.
   - Live `--daemon` smoke test confirmed 794ms cold startup via local `node cli.js`, valid SVG QR endpoint, clean `stop`, and Easy MCP `/` Funnel mount untouched.
+
+## 2026-12-05 — `v0.2.0` Security, Reliability, Performance & Connectivity Audit (`00004`)
+- Fixed all findings from adversarial `v0.2.0` code review:
+  - **JSON-RPC batching bypass (`src/policy-engine.js`, `src/proxy-server.js`)**: Evaluated every `tools/call` element inside JSON-RPC batch arrays (blocking the entire batch on any policy violation and prompting sequentially if any item requires approval).
+  - **IPv6-mapped IPv4, trailing-dot & DNS-based SSRF (`src/policy-engine.js`)**: Handled hex IPv4-mapped IPv6 (`[::ffff:7f00:1]` from Node's `URL` parser), stripped trailing dots (`localhost.`), and added 60s-cached async `dns.lookup()` SSRF checking (`checkUrlPolicyAsync` / `evaluateToolCallPolicyAsync`) to block domains like `localtest.me` / `127.0.0.1.nip.io` resolving to private/loopback IPs.
+  - **ApprovalQueue client disconnect leak (`src/approval-queue.js`, `src/proxy-server.js`)**: Added `AbortSignal` cancellation wired to `res.once('close')` so dropped HTTP clients immediately clear pending Dashboard approvals.
+  - **HTTP compression & destroyed-response guards (`src/proxy-server.js`)**: Honored `Accept-Encoding` `;q=0` exclusions, disabled compression on `HEAD`/`1xx`/`204`/`304`, and guarded `res.writeHead` if the client disconnected before upstream headers arrived.
+  - **CSV formula injection (`src/audit-log.js`)**: Neutralized leading `[=+\-@\t\r]` spreadsheet formulas with leading `'` in `csvCell()`.
+  - **Dashboard QR masking & non-clobbering approval countdown (`src/dashboard-ui.js`)**: Hid QR code (and deferred `/api/qr` fetch) until "Reveal Token" is active; updated only `.approval-ttl` text nodes on the 1s timer so Approve/Deny clicks are never swallowed by `innerHTML` rebuilds.
+  - **Playwright crash retry, Settings NTFS race & daemon fast-fail (`src/playwright-manager.js`, `src/settings-store.js`, `src/orchestrator.js`, `bin/local-browser-mcp.js`)**: Continued exponential backoff when an auto-restart attempt fails, added 250ms port-release grace on Windows restart, serialized `SettingsStore.save()` via `_saveQueue`, synced `auditRetentionDays` live, and made `--daemon` detect immediate child exit and print `daemon.log` tail instead of waiting 30s.
+- Verified with `npm run ci`: 30 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **42/42** tests passing across 12 suites.

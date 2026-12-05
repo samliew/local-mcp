@@ -125,13 +125,17 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
 }
 
 /**
- * Escapes a single CSV cell safely.
+ * Escapes a single CSV cell safely and neutralizes spreadsheet formula injection
+ * (leading `=`, `+`, `-`, `@`, `\t`, `\r`).
  *
  * @param {unknown} val
  * @returns {string}
  */
 function csvCell(val) {
-  const s = String(val ?? '');
+  let s = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

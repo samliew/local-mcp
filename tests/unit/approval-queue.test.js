@@ -56,5 +56,21 @@ describe('ApprovalQueue', () => {
     const r2 = await p2;
     assert.equal(r2.approved, false);
     assert.match(r2.reason, /timed out/i);
+
+    // AbortSignal cancels pending approval immediately on client disconnect
+    const ac = new AbortController();
+    const p3 = queue.requestApproval({
+      toolName: 'browser_evaluate',
+      argsSummary: null,
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      signal: ac.signal,
+    });
+    assert.equal(queue.getPending().length, 1);
+    ac.abort();
+    const r3 = await p3;
+    assert.equal(r3.approved, false);
+    assert.match(r3.reason, /disconnected/i);
+    assert.equal(queue.getPending().length, 0);
   });
 });

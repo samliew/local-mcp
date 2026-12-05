@@ -178,7 +178,10 @@ export function renderDashboardHtml() {
           <pre id="snippet-box" class="snippet"></pre>
         </div>
         <div class="qr-box">
-          <img id="qr-img" alt="Public MCP QR Code" />
+          <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
+          <div id="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:12px;font-weight:600;text-align:center;">
+            Hidden while token is masked.<br/>Click "Reveal Token" to display QR.
+          </div>
           <div style="color:#0f172a;font-size:11px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
         </div>
       </div>
@@ -344,7 +347,7 @@ export function renderDashboardHtml() {
         box.classList.add('show');
         list.innerHTML = pendingApprovals.map((a) =>
           '<div class="approval-item">'
-          + '<div><strong>' + escapeHtml(a.toolName) + '</strong> <span class="meta">from ' + escapeHtml(a.clientIp) + ' • expires in ' + fmtDuration(a.remainingMs) + '</span>'
+          + '<div><strong>' + escapeHtml(a.toolName) + '</strong> <span class="meta">from ' + escapeHtml(a.clientIp) + ' • expires in <span class="approval-ttl" data-id="' + escapeHtml(a.id) + '">' + fmtDuration(a.remainingMs) + '</span></span>'
           + '<div class="mono meta">' + escapeHtml(a.argsSummary || '{}') + '</div></div>'
           + '<div class="controls" style="margin:0;">'
           + '<button class="success" data-decide="approve" data-id="' + escapeHtml(a.id) + '">Approve</button>'
@@ -428,9 +431,20 @@ export function renderDashboardHtml() {
 
         const qrTarget = urls.publicMcp ? 'publicMcp' : 'localMcp';
         const qrKey = (urls.publicMcp || urls.localMcp || '');
-        if (qrKey && qrKey !== lastQrUrl) {
-          lastQrUrl = qrKey;
-          $('qr-img').src = '/api/qr?target=' + qrTarget + '&v=' + Date.now();
+        const qrImg = $('qr-img');
+        const qrPlaceholder = $('qr-placeholder');
+        if (revealToken && qrKey) {
+          qrPlaceholder.style.display = 'none';
+          qrImg.style.display = 'block';
+          if (qrKey !== lastQrUrl) {
+            lastQrUrl = qrKey;
+            qrImg.src = '/api/qr?target=' + qrTarget + '&v=' + Date.now();
+          }
+        } else {
+          qrImg.style.display = 'none';
+          qrImg.removeAttribute('src');
+          lastQrUrl = '';
+          qrPlaceholder.style.display = 'flex';
         }
 
         const otherMounts = (ts.existingMounts || []).map((m) => m.hostPort + m.mountPath + ' -> ' + m.proxyTarget);
@@ -625,7 +639,10 @@ export function renderDashboardHtml() {
         }
         if (pendingApprovals.length) {
           pendingApprovals = pendingApprovals.map((a) => ({ ...a, remainingMs: Math.max(0, (a.remainingMs || 0) - 1000) }));
-          renderApprovals();
+          pendingApprovals.forEach((a) => {
+            const el = document.querySelector('.approval-ttl[data-id="' + a.id + '"]');
+            if (el) el.textContent = fmtDuration(a.remainingMs);
+          });
         }
       }, 1000);
 

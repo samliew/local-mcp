@@ -89,7 +89,7 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
         path: '/browser/mcp/secret',
         rpcMethod: 'tools/call',
         toolName: 'browser_snapshot',
-        argsSummary: '{}',
+        argsSummary: '=HYPERLINK("http://evil.example")',
         statusCode: 200,
         durationMs: 18,
         outcome: 'allowed',
@@ -106,6 +106,7 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
       const csv = log2.exportEntries('csv');
       assert.match(csv, /^id,timestamp,outcome,/);
       assert.match(csv, /browser_snapshot/);
+      assert.match(csv, /'=HYPERLINK/, 'CSV export should neutralize formula injection');
       const jsonl = log2.exportEntries('jsonl');
       assert.equal(JSON.parse(jsonl.trim()).toolName, 'browser_snapshot');
     } finally {

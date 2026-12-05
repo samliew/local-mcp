@@ -1,7 +1,13 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { checkUrlPolicy, evaluateToolCallPolicy, matchesDomainPattern } from '../../src/policy-engine.js';
+import {
+  checkUrlPolicy,
+  checkUrlPolicyAsync,
+  evaluateToolCallPolicy,
+  evaluateToolCallPolicyAsync,
+  matchesDomainPattern,
+} from '../../src/policy-engine.js';
 
 describe('PolicyEngine', () => {
   it('enforces Read-Only Mode by allowing inspection tools and blocking mutating or unknown tools', () => {
@@ -44,6 +50,9 @@ describe('PolicyEngine', () => {
       'http://10.0.0.1/admin',
       'http://192.168.1.1/',
       'http://[::1]:8933/',
+      'http://[::ffff:127.0.0.1]:8933/',
+      'http://[::ffff:7f00:1]:8933/',
+      'http://localhost.:8933/',
       'https://sam-pc.pigeon-adelie.ts.net/',
       'file:///C:/Users/samliew/.local-browser-mcp/token',
       'chrome://settings',
@@ -79,5 +88,42 @@ describe('PolicyEngine', () => {
       policy
     );
     assert.equal(decision.action, 'require_approval');
+  });
+
+  it('blocks JSON-RPC batch array bypasses and DNS-based SSRF', async () => {
+    const policy = {
+      readOnlyMode: true,
+      blockInternalUrls: true,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+
+    // Benign call at index 0 + mutating call at index 1 must still be blocked
+    const batchMutate = JSON.stringify([
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_click', arguments: { ref: 'e1' } } },
+    ]);
+    assert.equal(evaluateToolCallPolicy(batchMutate, policy).action, 'block');
+
+    // DNS-based SSRF (e.g. localtest.me resolving to 127.0.0.1)
+    const dnsBlock = await checkUrlPolicyAsync(
+      'https://localtest.me/admin',
+      policy,
+      async () => [{ address: '127.0.0.1', family: 4 }]
+    );
+    assert.ok(dnsBlock);
+    assert.match(dnsBlock, /DNS SSRF/);
+
+    const batchDns = JSON.stringify([
+      { jsonrpc: '2.0', id: 1, method: 'ping' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: 'https://localtest.me/' } } },
+    ]);
+    const batchDecision = await evaluateToolCallPolicyAsync(batchDns, policy, async () => [
+      { address: '127.0.0.1', family: 4 },
+    ]);
+    assert.equal(batchDecision.action, 'block');
+    assert.match(String(batchDecision.reason), /DNS SSRF/);
   });
 });

@@ -183,6 +183,7 @@ export class LocalBrowserMcpOrchestrator {
           }
           this.playwright.setAutoRestart(updated.autoRestartPlaywright);
           this.notifier.setEnabled(updated.notifyEnabled);
+          this.auditLog.retentionDays = updated.auditRetentionDays;
           this._syncTray();
           this._log('[settings] Updated guardrails/settings in config.json.');
           return this.getStatusSnapshot(false);

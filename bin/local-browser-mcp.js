@@ -97,27 +97,49 @@ async function launchDaemon(config, rawArgv) {
   const childArgs = [scriptPath, ...rawArgv.filter((a) => a !== '--daemon'), '--daemon-child'];
 
   const outFd = openSync(logFile, 'a');
+  let childExited = false;
+  /** @type {number | null} */
+  let childExitCode = null;
+  /** @type {import('node:child_process').ChildProcess} */
+  let child;
   try {
-    const child = spawn(process.execPath, childArgs, {
+    child = spawn(process.execPath, childArgs, {
       detached: true,
       stdio: ['ignore', outFd, outFd],
       windowsHide: true,
     });
-    child.unref();
+    child.once('exit', (code) => {
+      childExited = true;
+      childExitCode = code;
+    });
   } finally {
     closeSync(outFd);
   }
 
   const deadline = Date.now() + Math.max(15_000, config.playwrightStartupTimeoutMs);
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 300));
+    if (childExited) {
+      let tail = '';
+      try {
+        const logText = await readFile(logFile, 'utf8');
+        tail = logText.trim().split(/\r?\n/).slice(-8).join('\n');
+      } catch {
+        // Ignore unreadable log.
+      }
+      throw new Error(
+        `Background daemon exited immediately (code=${childExitCode ?? 'null'}).${tail ? `\n--- daemon.log ---\n${tail}` : ''}`
+      );
+    }
+    await new Promise((r) => setTimeout(r, 250));
     const res = await callDashboardApi(config.dashboardPort, '/api/status', 'GET');
     if (res.reachable && res.ok && res.data) {
+      child.unref();
       printReadyBanner(res.data, logFile);
       return;
     }
   }
 
+  child.unref();
   throw new Error(`Timed out waiting for background daemon to become ready. Inspect ${logFile} for details.`);
 }
 

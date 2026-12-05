@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 import { after, before, describe, it } from 'node:test';
 import { ApprovalQueue } from '../../src/approval-queue.js';
 import { AuditLog } from '../../src/audit-log.js';
-import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath } from '../../src/proxy-server.js';
+import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath, selectResponseEncoding } from '../../src/proxy-server.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
 import { generateToken } from '../../src/token-store.js';
 
@@ -118,6 +118,12 @@ describe('AuthProxyServer', () => {
       if (req.url?.startsWith('/messages')) {
         res.writeHead(202, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ accepted: true, url: req.url, host: req.headers.host }));
+        return;
+      }
+
+      if (req.url === '/mcp?nocontent=1') {
+        res.writeHead(204, { 'content-type': 'application/json' });
+        res.end();
         return;
       }
 
@@ -428,5 +434,32 @@ describe('AuthProxyServer', () => {
     assert.equal(compRes.headers['content-encoding'], 'br');
     const inflated = zlib.brotliDecompressSync(compRes.rawBody).toString('utf8');
     assert.equal(JSON.parse(inflated).result.tree.length, 4000);
+
+    // 5. Accept-Encoding q=0 respected and 204 No Content never compressed
+    assert.equal(selectResponseEncoding('br;q=0, gzip;q=1'), 'gzip');
+    assert.equal(selectResponseEncoding('br;q=0, gzip;q=0'), null);
+    const noContentRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?nocontent=1`,
+      { 'content-type': 'application/json', 'accept-encoding': 'br, gzip' },
+      '{}'
+    );
+    assert.equal(noContentRes.statusCode, 204);
+    assert.equal(noContentRes.headers['content-encoding'], undefined);
+    assert.equal(noContentRes.rawBody.length, 0);
+
+    // 6. Batched JSON-RPC SSRF at index 1 blocked with 403
+    const batchSsrf = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify([
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: 'http://[::ffff:127.0.0.1]:8933/' } } },
+      ])
+    );
+    assert.equal(batchSsrf.statusCode, 403);
   });
 });

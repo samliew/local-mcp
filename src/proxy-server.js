@@ -3,7 +3,7 @@ import http from 'node:http';
 import { Transform } from 'node:stream';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from './audit-log.js';
-import { evaluateToolCallPolicy } from './policy-engine.js';
+import { evaluateToolCallPolicyAsync } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
 import { redactToken, verifyToken } from './token-store.js';
 
@@ -43,6 +43,7 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB
  * @property {import('./audit-log.js').AuditLog} auditLog
  * @property {() => import('./policy-engine.js').ToolPolicyConfig} [getPolicy]
  * @property {() => number} [getApprovalTimeoutMs]
+ * @property {import('./policy-engine.js').DnsLookupFn} [dnsLookupFn]
  * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {() => void} [onActivity] - Callback invoked on authenticated activity (resets idle timer).
  * @property {(paused: boolean) => void} [onPauseChange] - Callback invoked when pause state changes.
@@ -105,17 +106,32 @@ function isLoopbackHostHeader(hostHeader) {
 }
 
 /**
- * Picks the best supported HTTP response compression algorithm from `Accept-Encoding`.
+ * Picks the best supported HTTP response compression algorithm from `Accept-Encoding`,
+ * properly honoring `;q=0` exclusions.
  *
  * @param {string | string[] | undefined} acceptEncoding
  * @returns {'br' | 'gzip' | null}
  */
-function selectResponseEncoding(acceptEncoding) {
+export function selectResponseEncoding(acceptEncoding) {
   const raw = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
-  const lower = raw.toLowerCase();
-  if (/\bbr\b/.test(lower)) return 'br';
-  if (/\bgzip\b/.test(lower)) return 'gzip';
-  return null;
+  let brQ = 0;
+  let gzipQ = 0;
+  for (const part of raw.split(',')) {
+    const [encRaw, ...params] = part.split(';').map((s) => s.trim().toLowerCase());
+    if (!encRaw) continue;
+    let q = 1;
+    for (const p of params) {
+      if (p.startsWith('q=')) {
+        const parsed = Number(p.slice(2));
+        q = Number.isFinite(parsed) ? parsed : 0;
+      }
+    }
+    if (q <= 0) continue;
+    if (encRaw === 'br') brQ = Math.max(brQ, q);
+    if (encRaw === 'gzip') gzipQ = Math.max(gzipQ, q);
+  }
+  if (brQ === 0 && gzipQ === 0) return null;
+  return brQ >= gzipQ ? 'br' : 'gzip';
 }
 
 /**
@@ -314,6 +330,7 @@ export class AuthProxyServer {
     this._auditLog = options.auditLog;
     this._getPolicy = options.getPolicy ?? (() => PERMISSIVE_POLICY);
     this._getApprovalTimeoutMs = options.getApprovalTimeoutMs ?? (() => 60_000);
+    this._dnsLookupFn = options.dnsLookupFn;
     this._approvalQueue = options.approvalQueue ?? null;
     this._onActivity = options.onActivity ?? (() => {});
     this._onPauseChange = options.onPauseChange ?? (() => {});
@@ -620,10 +637,10 @@ export class AuthProxyServer {
       return;
     }
 
-    // 5. Proxy-Level Tool Policy Guardrails (Read-Only, SSRF/Domain blocklist, Interactive Approval)
+    // 5. Proxy-Level Tool Policy Guardrails (Read-Only, SSRF/DNS/Domain blocklist, Batch-safe Interactive Approval)
     if (shouldReadBody && bodyText) {
       const policy = this._getPolicy();
-      const decision = evaluateToolCallPolicy(bodyText, policy);
+      const decision = await evaluateToolCallPolicyAsync(bodyText, policy, this._dnsLookupFn);
       if (decision.action === 'block') {
         sendJson(res, 403, {
           jsonrpc: '2.0',
@@ -652,42 +669,65 @@ export class AuthProxyServer {
         return;
       }
 
-      if (decision.action === 'require_approval' && this._approvalQueue && rpcInfo.toolName) {
-        const approval = await this._approvalQueue.requestApproval({
-          toolName: rpcInfo.toolName,
-          argsSummary: rpcInfo.argsSummary,
-          clientIp,
-          timeoutMs: this._getApprovalTimeoutMs(),
-        });
-        if (!approval.approved) {
+      if (decision.action === 'require_approval' && this._approvalQueue) {
+        const toolsToApprove =
+          decision.approvalTools && decision.approvalTools.length > 0
+            ? decision.approvalTools
+            : rpcInfo.toolName
+              ? [rpcInfo.toolName]
+              : [];
+
+        const abortController = new AbortController();
+        const onClientClose = () => {
           if (!res.writableEnded) {
-            sendJson(res, 403, {
-              jsonrpc: '2.0',
-              id: rpcInfo.rpcId,
-              error: {
-                code: -32002,
-                message: `Tool "${rpcInfo.toolName}" denied: ${approval.reason}`,
-              },
-            });
+            abortController.abort();
           }
-          this._auditLog.record(
-            {
-              clientIp,
-              httpMethod,
-              transport: parsed.endpoint,
-              path: rawUrl,
-              rpcMethod: rpcInfo.rpcMethod,
-              toolName: rpcInfo.toolName,
+        };
+        res.once('close', onClientClose);
+
+        try {
+          for (const toolName of toolsToApprove) {
+            const approval = await this._approvalQueue.requestApproval({
+              toolName,
               argsSummary: rpcInfo.argsSummary,
-              statusCode: 403,
-              durationMs: Date.now() - startedAt,
-              outcome: 'approval_denied',
-              note: approval.reason,
-            },
-            activeToken
-          );
-          return;
+              clientIp,
+              timeoutMs: this._getApprovalTimeoutMs(),
+              signal: abortController.signal,
+            });
+            if (!approval.approved) {
+              if (!res.writableEnded && !res.destroyed) {
+                sendJson(res, 403, {
+                  jsonrpc: '2.0',
+                  id: rpcInfo.rpcId,
+                  error: {
+                    code: -32002,
+                    message: `Tool "${toolName}" denied: ${approval.reason}`,
+                  },
+                });
+              }
+              this._auditLog.record(
+                {
+                  clientIp,
+                  httpMethod,
+                  transport: parsed.endpoint,
+                  path: rawUrl,
+                  rpcMethod: rpcInfo.rpcMethod,
+                  toolName,
+                  argsSummary: rpcInfo.argsSummary,
+                  statusCode: 403,
+                  durationMs: Date.now() - startedAt,
+                  outcome: 'approval_denied',
+                  note: approval.reason,
+                },
+                activeToken
+              );
+              return;
+            }
+          }
+        } finally {
+          res.off('close', onClientClose);
         }
+
         if (res.writableEnded || res.destroyed) {
           return;
         }
@@ -738,6 +778,12 @@ export class AuthProxyServer {
         headers: upstreamHeaders,
       },
       (upstreamRes) => {
+        if (res.writableEnded || res.destroyed) {
+          upstreamRes.destroy();
+          markDone();
+          return;
+        }
+
         const statusCode = upstreamRes.statusCode ?? 502;
         /** @type {http.OutgoingHttpHeaders} */
         const outHeaders = {};
@@ -751,9 +797,11 @@ export class AuthProxyServer {
         const isSse = contentType.includes('text/event-stream');
         const alreadyEncoded = Boolean(upstreamRes.headers['content-encoding']);
         const rawLen = Number(upstreamRes.headers['content-length']);
+        const hasBody = httpMethod !== 'HEAD' && statusCode !== 204 && statusCode !== 304 && statusCode >= 200;
         const isCompressibleType =
           contentType.includes('application/json') || contentType.includes('text/') || contentType.includes('javascript');
         const shouldCompress =
+          hasBody &&
           !isSse &&
           !alreadyEncoded &&
           clientEncoding !== null &&
