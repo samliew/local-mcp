@@ -1,8 +1,68 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { readFile, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import sharp from 'sharp';
 import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
+
+const SCREENSHOT_MIME_BY_EXT = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+]);
+
+/**
+ * Checks whether `targetPath` resolves strictly inside one of `allowedRoots`.
+ *
+ * @param {string} targetPath
+ * @param {string[]} allowedRoots
+ * @returns {boolean}
+ */
+function isWithinAllowedRoots(targetPath, allowedRoots) {
+  const resolvedTarget = path.resolve(targetPath);
+  for (const root of allowedRoots) {
+    const resolvedRoot = path.resolve(root);
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * When `browser_take_screenshot` is called with a `filename` argument, `@playwright/mcp` saves the
+ * file to disk and returns only a markdown link in a `text` block without an inline `image` block.
+ * This helper safely reads that saved image (strictly within allowed output/workspace/temp roots)
+ * so remote MCP clients receive the optimized base64 image directly.
+ *
+ * @param {Array<Record<string, unknown>>} content
+ * @returns {Promise<{ buffer: Buffer, mimeType: string } | null>}
+ */
+async function readSavedScreenshotFromText(content) {
+  const allowedRoots = [process.cwd(), path.join(os.homedir(), '.local-browser-mcp'), os.tmpdir()];
+  for (const block of content) {
+    if (!block || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') continue;
+    const match = /- \[Screenshot[^\]]*\]\(([^)\r\n]+)\)/i.exec(block.text);
+    if (!match?.[1]) continue;
+    const candidatePath = path.resolve(process.cwd(), match[1].trim());
+    const ext = path.extname(candidatePath).toLowerCase();
+    const mimeType = SCREENSHOT_MIME_BY_EXT.get(ext);
+    if (!mimeType || !isWithinAllowedRoots(candidatePath, allowedRoots)) continue;
+    try {
+      const info = await stat(candidatePath);
+      if (!info.isFile() || info.size === 0 || info.size > 20 * 1024 * 1024) continue;
+      const buffer = await readFile(candidatePath);
+      return { buffer, mimeType };
+    } catch {
+      // Ignore missing or unreadable files.
+    }
+  }
+  return null;
+}
 
 /**
  * @typedef {'jpeg' | 'webp' | 'png'} ScreenshotFormat
@@ -239,7 +299,41 @@ async function transformRpcObject(obj, ctx) {
 
   // 2. Screenshot optimization + live gallery capture on MCP content blocks
   if (Array.isArray(resObj.content)) {
+    const hasImageBlock = resObj.content.some(
+      (b) => b && typeof b === 'object' && /** @type {Record<string, unknown>} */ (b).type === 'image'
+    );
+    let hydratedFromFile = false;
+    if (!hasImageBlock && ctx.toolName === 'browser_take_screenshot') {
+      const saved = await readSavedScreenshotFromText(/** @type {Array<Record<string, unknown>>} */ (resObj.content));
+      if (saved) {
+        const opt = await optimizeScreenshotBuffer(saved.buffer, saved.mimeType, ctx.screenshotOptions);
+        resObj.content.push({
+          type: 'image',
+          data: opt.buffer.toString('base64'),
+          mimeType: opt.mimeType,
+        });
+        if (opt.optimizedBytes < opt.originalBytes) {
+          bytesSaved += opt.originalBytes - opt.optimizedBytes;
+        }
+        if (ctx.gallery) {
+          ctx.gallery.add({
+            toolName: ctx.toolName || ctx.rpcMethod || 'browser_take_screenshot',
+            mimeType: opt.mimeType,
+            buffer: opt.buffer,
+            originalBytes: opt.originalBytes,
+            optimizedBytes: opt.optimizedBytes,
+          });
+        }
+        modified = true;
+        hydratedFromFile = true;
+      }
+    }
+
     for (const block of resObj.content) {
+      if (hydratedFromFile && block === resObj.content[resObj.content.length - 1]) {
+        // Newly hydrated image block was already optimized and added to gallery above.
+        continue;
+      }
       if (!block || typeof block !== 'object') continue;
       const item = /** @type {Record<string, unknown>} */ (block);
       if (item.type !== 'image' || typeof item.data !== 'string' || !item.data) continue;

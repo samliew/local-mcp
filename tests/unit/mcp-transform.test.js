@@ -1,6 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import sharp from 'sharp';
 import { optimizeScreenshotBuffer, ScreenshotGallery, transformMcpResponsePayload } from '../../src/mcp-transform.js';
@@ -126,5 +129,42 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.equal(snap.totalBytesSaved, 585_000);
     assert.equal(snap.sessionsRecovered, 1);
     assert.equal(snap.topTools.length, 2);
+  });
+
+  it('hydrates saved screenshot file links into inline optimized image blocks for remote callers', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-shot-file-'));
+    try {
+      const rawPixels = crypto.randomBytes(800 * 600 * 3);
+      const pngBuf = await sharp(rawPixels, { raw: { width: 800, height: 600, channels: 3 } })
+        .png()
+        .toBuffer();
+      const shotPath = path.join(tmpDir, 'saved-shot.png');
+      await writeFile(shotPath, pngBuf);
+
+      const gallery = new ScreenshotGallery(2);
+      const rpc = {
+        jsonrpc: '2.0',
+        id: 9,
+        result: {
+          content: [{ type: 'text', text: `### Result\n- [Screenshot of viewport](${shotPath})` }],
+        },
+      };
+      const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+        readOnlyMode: false,
+        rpcMethod: 'tools/call',
+        toolName: 'browser_take_screenshot',
+        screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
+        gallery,
+      });
+      assert.equal(res.modified, true);
+      const parsed = JSON.parse(res.text);
+      const imgBlock = parsed.result.content.find((/** @type {{ type: string }} */ b) => b.type === 'image');
+      assert.ok(
+        imgBlock && imgBlock.mimeType === 'image/jpeg' && typeof imgBlock.data === 'string' && imgBlock.data.length > 0
+      );
+      assert.equal(gallery.list().length, 1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

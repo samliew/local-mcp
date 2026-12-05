@@ -200,3 +200,7 @@
 ## 2026-12-06 — Extension `--background` & `--no-tab-group` Options (`00022`)
 - Added `playwrightBackground` (`--background`, default `true`) and `playwrightNoTabGroup` (`--no-tab-group`, default `true`) to `src/settings-store.js`, `src/config.js`, `src/playwright-manager.js` (emitted when `browserMode === 'extension'`), `src/doctor.js`, `src/orchestrator.js`, and `src/dashboard-ui.js`.
 - Verified with `npm run ci` (**79/79** passing) and `npm run test:integration` (**1/1** passing).
+
+## 2026-12-06 — Hydrate Saved Screenshot Files for Remote Callers (`00023`)
+- Updated `transformRpcObject()` in `src/mcp-transform.js` so when `browser_take_screenshot` is called with a `filename` (causing `@playwright/mcp` to return only a markdown file link without an inline `image` block), `readSavedScreenshotFromText()` safely reads the file (strictly within `process.cwd()`, `~/.local-browser-mcp`, or `os.tmpdir()`), optimizes it with `sharp`, records it in `ScreenshotGallery`, and appends the inline base64 `{ type: 'image', data, mimeType }` block for remote callers.
+- Added unit test in `tests/unit/mcp-transform.test.js` and verified `npm run ci` (**80/80** passing) plus live `browser_take_screenshot` with `filename: 'test-shot.png'` returning `image/jpeg` (`106,296` bytes).
