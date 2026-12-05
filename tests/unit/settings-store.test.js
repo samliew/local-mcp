@@ -53,6 +53,7 @@ describe('SettingsStore and config.json precedence', () => {
         agentMaxSteps: 10,
         agentDisabledProviders: ['lmstudio', 'openai', 'invalid_ignored'],
         agentLocalModels: { lmstudio: 'gemma-4-31b', ollama: 'qwen2.5:14b', unknown_runner: 'nope' },
+        agentLocalFallbackOrder: ['ollama', 'lmstudio', 'invalid_runner'],
         agentCustomLocalUrl: 'http://127.0.0.1:9000/v1/',
       });
       const reloadedAgent = await new SettingsStore(configFile).load();
@@ -60,6 +61,7 @@ describe('SettingsStore and config.json precedence', () => {
       assert.equal(reloadedAgent.agentMaxSteps, 10);
       assert.deepEqual(reloadedAgent.agentDisabledProviders, ['lmstudio', 'openai']);
       assert.deepEqual(reloadedAgent.agentLocalModels, { lmstudio: 'gemma-4-31b', ollama: 'qwen2.5:14b' });
+      assert.deepEqual(reloadedAgent.agentLocalFallbackOrder, ['ollama', 'lmstudio']);
       assert.equal(reloadedAgent.agentCustomLocalUrl, 'http://127.0.0.1:9000/v1');
 
       // Clearing a per-runner model reverts it to Auto

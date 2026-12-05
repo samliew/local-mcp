@@ -152,3 +152,16 @@
 
 ## 2026-12-05 — Persist MCP App Guardrails (`00013`)
 - Updated `spec/rules.md` with permanent guardrails for MCP App bundle synchronization (`npm run build:app`, `() => safeJs` replacer, `.prettierignore`/ESLint ignores, `devDependencies`-only bundling) and the Read-Only `visibility: ['app']` security boundary.
+
+## 2026-12-05 — Dashboard UX Overhaul, Drag-and-Drop Fallback & Kill-Switch Responsiveness (`00014`)
+- Implemented all 9 operator dashboard improvements across `src/dashboard-ui.js`, `src/settings-store.js`, `src/config.js`, `src/llm-providers.js`, `src/orchestrator.js`, `src/doctor.js`, and unit tests:
+  - Added sticky floating `.sticky-header` with title, live SSE badge, quick action controls, and `.section-nav` jump links (auto-opening target `<details>`).
+  - Reordered sections into 3 top-level cards: `#sec-security` (Security Guardrails) → `#sec-agent` (Task Agent) → `#sec-api-keys` (Write-Only API Keys), with `Save`/`Clear` buttons grouped directly to the right of each password input.
+  - Replaced raw checkboxes with `.switch` on/off toggles and added `.field-desc` descriptions below every toggle.
+  - Moved per-provider model/endpoint configuration directly onto each local/cloud service card with auto-save on change, removing duplicate model inputs from the bottom settings grid.
+  - Added `agentLocalFallbackOrder` (`src/settings-store.js`, `src/config.js`, `src/llm-providers.js`) and replaced the comma-separated fallback text field with two HTML5 drag-and-drop sortable lists (`#local-fallback-order`, `#cloud-fallback-order`) showing only enabled services.
+  - Upgraded `showToast()` with `10000ms` error duration, error styling, and dismiss button (`×`), plus an inline `#agent-test-result` banner on the Task Agent card.
+  - Fixed Pause Proxy (Kill-Switch) lag by adding `LlmProviderRouter.getLastProbeSummary()` and `getStatusSnapshot(refreshTailscale, refreshAgent)` so fast control mutations no longer block on 14-runner LLM probes, plus client-side `pauseBusy` in-flight guards.
+- Verified:
+  - `npm run ci` exited `0`: `build:app:check` passed, 0 lint errors, 100% Prettier-formatted, 52 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **77/77** unit + security tests passing across 21 suites.
+  - Live browser verification on `http://127.0.0.1:8933` confirmed all layout, toggle, drag-and-drop, Test LLM, and single-click Kill-Switch behaviors.

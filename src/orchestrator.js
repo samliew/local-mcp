@@ -79,6 +79,7 @@ export class LocalBrowserMcpOrchestrator {
       agentFallbackEnabled: this.config.agentFallbackEnabled,
       agentDisabledProviders: this.config.agentDisabledProviders,
       agentLocalModels: this.config.agentLocalModels,
+      agentLocalFallbackOrder: this.config.agentLocalFallbackOrder,
       agentCloudFallbackOrder: this.config.agentCloudFallbackOrder,
       agentCustomLocalUrl: this.config.agentCustomLocalUrl,
       agentCustomLocalModel: this.config.agentCustomLocalModel,
@@ -234,12 +235,13 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       screenshotGallery: this.screenshotGallery,
       controller: {
-        getStatusSnapshot: () => this.getStatusSnapshot(true),
+        getStatusSnapshot: () => this.getStatusSnapshot(true, true),
         setPaused: async (paused) => {
           const next = paused === undefined ? !this.proxy.isPaused() : paused;
           this.proxy.setPaused(next);
+          this._syncTray();
           this._log(`[proxy] Kill-Switch ${next ? 'ENGAGED (paused)' : 'RELEASED (resumed)'}.`);
-          return this.getStatusSnapshot(false);
+          return this.getStatusSnapshot(false, false);
         },
         setFunnelEnabled: async (enabled) => {
           if (enabled) {
@@ -476,9 +478,10 @@ export class LocalBrowserMcpOrchestrator {
    * Builds the full dashboard & CLI status snapshot.
    *
    * @param {boolean} [refreshTailscale]
+   * @param {boolean} [refreshAgent]
    * @returns {Promise<Record<string, unknown>>}
    */
-  async getStatusSnapshot(refreshTailscale = false) {
+  async getStatusSnapshot(refreshTailscale = false, refreshAgent = false) {
     const tsSnapshot = refreshTailscale
       ? await this.tailscale.getStatus()
       : (this.tailscale.getLastSnapshot() ?? (await this.tailscale.getStatus()));
@@ -486,7 +489,8 @@ export class LocalBrowserMcpOrchestrator {
     const publicUrls = this.tailscale.buildPublicUrls(token);
     const proxyPort = this.proxy.getPort();
     const localBase = `http://127.0.0.1:${proxyPort}`;
-    const agentSummary = await this.llmRouter.probeAll({ force: false });
+    const cachedAgent = !refreshAgent ? this.llmRouter.getLastProbeSummary() : null;
+    const agentSummary = cachedAgent ?? (await this.llmRouter.probeAll({ force: false }));
 
     return {
       startedAt: this._startedAt,

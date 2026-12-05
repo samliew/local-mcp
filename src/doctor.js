@@ -208,6 +208,7 @@ export async function runDoctor(config, deps = {}) {
           agentFallbackEnabled: config.agentFallbackEnabled,
           agentDisabledProviders: config.agentDisabledProviders,
           agentLocalModels: config.agentLocalModels,
+          agentLocalFallbackOrder: config.agentLocalFallbackOrder,
           agentCloudFallbackOrder: config.agentCloudFallbackOrder,
           agentCustomLocalUrl: config.agentCustomLocalUrl,
           agentCustomLocalModel: config.agentCustomLocalModel,

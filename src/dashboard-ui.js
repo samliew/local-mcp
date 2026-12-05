@@ -29,13 +29,39 @@ export function renderDashboardHtml() {
       --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
-    .wrap { max-width: 1200px; margin: 0 auto; padding: 20px; }
-    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 18px; }
+    .sticky-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 16, 32, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .sticky-inner { max-width: 1200px; margin: 0 auto; padding: 12px 20px 10px; }
+    .header-top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+    .section-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(38, 52, 86, 0.65); }
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      background: rgba(23, 33, 59, 0.65);
+      border: 1px solid var(--border);
+      text-decoration: none;
+      transition: color .12s, border-color .12s, background .12s;
+    }
+    .nav-link:hover { color: #e0f2fe; border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 18px 20px 32px; }
+    .section[id], #sec-overview { scroll-margin-top: 118px; }
     h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
     .sub { color: var(--muted); font-size: 12px; }
     .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
     .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34,197,94,.6); }
     .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,.6); }
     .dot.err { background: var(--red); box-shadow: 0 0 8px rgba(239,68,68,.6); }
@@ -64,19 +90,29 @@ export function renderDashboardHtml() {
     .section { margin-bottom: 18px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
     select, input[type="text"], input[type="number"], input[type="password"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
-    .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+    .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 10px; margin: 10px 0 14px; }
     .provider-card { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     .provider-card.disabled { opacity: .55; }
     .provider-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .provider-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; min-width: 0; }
+    .card-field { display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
+    .card-field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .card-field input, .card-field select { width: 100%; font-size: 12px; padding: 4px 8px; }
     .switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; cursor: pointer; }
-    .switch input { opacity: 0; width: 0; height: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
     .slider { position: absolute; inset: 0; background: #263456; border-radius: 999px; transition: background .15s; }
     .slider::before { content: ""; position: absolute; height: 14px; width: 14px; left: 3px; top: 3px; background: #e6edf9; border-radius: 50%; transition: transform .15s; }
     .switch input:checked + .slider { background: var(--green); }
     .switch input:checked + .slider::before { transform: translateX(16px); }
-    .secret-row { display: grid; grid-template-columns: 165px 110px 1fr auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
-    @media (max-width: 820px) { .secret-row { grid-template-columns: 1fr; } }
+    .toggle-list { display: flex; flex-direction: column; gap: 10px; }
+    .toggle-field { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; }
+    .toggle-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .field-desc { font-size: 11px; color: var(--muted); line-height: 1.35; }
+    .secret-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 8px 10px; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; }
+    .secret-meta { display: flex; align-items: center; gap: 10px; min-width: 240px; flex: 0 1 280px; }
+    .secret-input-group { display: flex; flex: 1 1 340px; gap: 6px; align-items: center; }
+    .secret-input-group input { flex: 1; min-width: 160px; }
     .split { display: grid; grid-template-columns: 1fr 220px; gap: 16px; align-items: start; }
     @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
     .qr-box { background: #ffffff; border-radius: 10px; padding: 10px; text-align: center; }
@@ -86,10 +122,39 @@ export function renderDashboardHtml() {
     .tab.active { background: rgba(56,189,248,.22); border-color: var(--accent); color: #e0f2fe; }
     pre.snippet, pre.logs { margin: 0; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; overflow: auto; }
     pre.logs { max-height: 220px; }
-    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 10px; }
-    .field { display: flex; flex-direction: column; gap: 4px; }
-    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
-    .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 10px; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field > label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .fallback-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+    .fallback-box { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .fallback-box-title { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+    .fallback-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; min-height: 36px; }
+    .fallback-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: grab;
+      user-select: none;
+      transition: border-color .12s, background .12s, opacity .12s;
+    }
+    .fallback-item:active { cursor: grabbing; }
+    .fallback-item.dragging { opacity: .45; }
+    .fallback-item.drag-over { border-color: var(--accent); background: rgba(56,189,248,.12); }
+    .fallback-item-left { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; font-weight: 600; }
+    .drag-handle { color: var(--muted); font-family: var(--mono); font-size: 13px; }
+    .rank-pill { font-family: var(--mono); font-size: 11px; color: var(--accent); background: rgba(56,189,248,.12); border-radius: 4px; padding: 1px 5px; }
+    .fallback-arrows { display: flex; gap: 4px; }
+    .fallback-arrows button { padding: 2px 6px; font-size: 11px; border-radius: 5px; }
+    .inline-test-result { display: none; margin-top: 8px; padding: 7px 9px; border-radius: 8px; font-size: 12px; line-height: 1.35; align-items: flex-start; justify-content: space-between; gap: 8px; word-break: break-word; }
+    .inline-test-result.show { display: flex; }
+    .inline-test-result.ok { background: rgba(34,197,94,.14); border: 1px solid rgba(34,197,94,.45); color: #bbf7d0; }
+    .inline-test-result.err { background: rgba(239,68,68,.16); border: 1px solid rgba(239,68,68,.55); color: #fecaca; }
+    .inline-test-close { padding: 0 5px; font-size: 13px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
@@ -109,25 +174,43 @@ export function renderDashboardHtml() {
     .lightbox { position: fixed; inset: 0; background: rgba(2,6,23,.88); display: none; align-items: center; justify-content: center; padding: 24px; z-index: 40; cursor: zoom-out; }
     .lightbox.show { display: flex; }
     .lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 10px; border: 1px solid var(--border); }
-    .toast { position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--accent); color: var(--text); padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; }
-    .toast.show { display: block; }
+    .toast { position: fixed; bottom: 18px; right: 18px; max-width: min(480px, calc(100vw - 36px)); background: #1e293b; border: 1px solid var(--accent); color: var(--text); padding: 9px 12px; border-radius: 8px; font-size: 13px; display: none; align-items: center; gap: 10px; z-index: 50; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+    .toast.show { display: flex; }
+    .toast.error { background: #3f151d; border-color: var(--red); color: #fecaca; }
+    .toast.success { background: #122b22; border-color: var(--green); color: #bbf7d0; }
+    .toast-close { padding: 1px 6px; font-size: 14px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; margin-left: auto; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <div>
-        <h1>Local Browser MCP <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Connecting</span></span></h1>
-        <div class="sub">Loopback-only operator console — never exposed via Tailscale Funnel</div>
+  <header class="sticky-header">
+    <div class="sticky-inner">
+      <div class="header-top">
+        <div>
+          <h1>Local Browser MCP <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Connecting</span></span></h1>
+          <div class="sub">Loopback-only operator console — never exposed via Tailscale Funnel</div>
+        </div>
+        <div class="controls" style="margin-top:0;">
+          <button id="btn-pause" class="danger">Pause Proxy (Kill-Switch)</button>
+          <button id="btn-readonly">Read-Only: OFF</button>
+          <button id="btn-funnel" class="primary">Toggle Funnel</button>
+          <button id="btn-restart-pw">Restart Playwright</button>
+        </div>
       </div>
-      <div class="controls">
-        <button id="btn-pause" class="danger">Pause Proxy (Kill-Switch)</button>
-        <button id="btn-readonly">Read-Only: OFF</button>
-        <button id="btn-funnel" class="primary">Toggle Funnel</button>
-        <button id="btn-restart-pw">Restart Playwright</button>
-      </div>
-    </header>
+      <nav class="section-nav" aria-label="Dashboard Sections">
+        <a class="nav-link" href="#sec-overview">Overview</a>
+        <a class="nav-link" href="#sec-telemetry">Telemetry</a>
+        <a class="nav-link" href="#sec-screenshots">Screenshots</a>
+        <a class="nav-link" href="#sec-connector">Connector</a>
+        <a class="nav-link" href="#sec-security">Security Guardrails</a>
+        <a class="nav-link" href="#sec-agent">Task Agent</a>
+        <a class="nav-link" href="#sec-api-keys">API Keys</a>
+        <a class="nav-link" href="#sec-audit">Audit Log</a>
+        <a class="nav-link" href="#sec-logs">Process Logs</a>
+      </nav>
+    </div>
+  </header>
 
+  <div class="wrap">
     <div id="paused-banner" class="banner">
       <span>KILL-SWITCH ENGAGED: All incoming authenticated MCP requests are blocked (HTTP 503). Chrome remains open.</span>
       <button id="btn-resume-banner" class="success">Resume Proxy</button>
@@ -138,7 +221,7 @@ export function renderDashboardHtml() {
       <div id="approval-list"></div>
     </div>
 
-    <div class="grid">
+    <div id="sec-overview" class="grid">
       <div class="card">
         <h2>Playwright MCP</h2>
         <div class="metric" id="pw-status">—</div>
@@ -173,10 +256,14 @@ export function renderDashboardHtml() {
           <button id="btn-agent-probe" class="primary">Re-scan Runners</button>
           <button id="btn-agent-test">Test LLM</button>
         </div>
+        <div id="agent-test-result" class="inline-test-result" role="status">
+          <span id="agent-test-result-text"></span>
+          <button id="btn-close-test-result" class="inline-test-close" aria-label="Dismiss test result">×</button>
+        </div>
       </div>
     </div>
 
-    <div class="card section">
+    <div id="sec-telemetry" class="card section">
       <div class="toolbar">
         <h2 style="margin:0;">Performance Telemetry &amp; Bandwidth Savings</h2>
         <div class="meta" id="tel-sessions">Auto-Recovered Sessions: 0</div>
@@ -198,7 +285,7 @@ export function renderDashboardHtml() {
       </div>
     </div>
 
-    <div class="card section">
+    <div id="sec-screenshots" class="card section">
       <div class="toolbar">
         <h2 style="margin:0;">What the AI Sees — Live Screenshot Gallery</h2>
         <div class="controls" style="margin:0;">
@@ -210,7 +297,7 @@ export function renderDashboardHtml() {
       </div>
     </div>
 
-    <div class="card section">
+    <div id="sec-connector" class="card section">
       <div class="toolbar">
         <h2 style="margin:0;">Connector URLs, QR Code &amp; Client Snippets</h2>
         <div class="controls" style="margin:0;">
@@ -256,130 +343,62 @@ export function renderDashboardHtml() {
       </div>
     </div>
 
-    <div class="card section">
-      <details>
-        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Task Agent — Local Runners, Cloud Fallback &amp; Per-Provider Toggles</summary>
-        <div style="margin-top:12px;">
-          <div class="meta" style="margin-bottom:6px;font-weight:600;">Local LLM Runners (Auto-Detected — Toggle Any Runner On/Off)</div>
-          <div id="local-runners-grid" class="provider-grid"></div>
-          <div class="meta" style="margin-bottom:6px;font-weight:600;">Cloud Fallback Providers (Used When Local Runners Are Offline/Disabled or Error)</div>
-          <div id="cloud-providers-grid" class="provider-grid"></div>
-        </div>
-        <div class="settings-grid">
-          <div class="field">
-            <label class="check-row"><input id="set-agent-enabled" type="checkbox" /> Enable browser_run_task MCP Tool</label>
-            <label class="check-row"><input id="set-agent-fallback" type="checkbox" /> Auto-Fallback to Cloud on Local Failure/Offline</label>
-            <label class="check-row"><input id="set-agent-vision" type="checkbox" /> Vision Screenshot Fallback for Sparse Pages</label>
-            <label for="set-agent-provider" style="margin-top:6px;">Primary Provider Selection</label>
-            <select id="set-agent-provider">
-              <option value="auto">Auto-Detect (Local First -&gt; Cloud Fallback)</option>
-              <option value="lmstudio">LM Studio</option>
-              <option value="ollama">Ollama</option>
-              <option value="llamacpp">llama.cpp</option>
-              <option value="vllm">vLLM</option>
-              <option value="jan">Jan</option>
-              <option value="localai">LocalAI</option>
-              <option value="koboldcpp">KoboldCpp</option>
-              <option value="tabbyapi">TabbyAPI</option>
-              <option value="oobabooga">Text Generation WebUI</option>
-              <option value="mlx">MLX LM Server</option>
-              <option value="docker">Docker Model Runner</option>
-              <option value="foundry">Foundry Local</option>
-              <option value="gpt4all">GPT4All</option>
-              <option value="custom_local">Custom Local</option>
-              <option value="google_ai_studio">Google AI Studio (Gemini)</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="openai">OpenAI</option>
-              <option value="google_vertex">Google Cloud Vertex AI</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="custom_cloud">Custom Cloud</option>
-            </select>
-            <label for="set-agent-model" style="margin-top:6px;">Model Override (blank = auto-pick)</label>
-            <input id="set-agent-model" type="text" placeholder="e.g. qwen2.5-14b-instruct" />
-          </div>
-          <div class="field">
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
-              <div>
-                <label for="set-agent-steps">Max Steps</label>
-                <input id="set-agent-steps" type="number" min="1" max="30" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-agent-timeout">Task Timeout (s)</label>
-                <input id="set-agent-timeout" type="number" min="10" max="600" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
-                <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
-              </div>
-            </div>
-            <label for="set-agent-fallback-order" style="margin-top:6px;">Cloud Fallback Order (comma-separated)</label>
-            <input id="set-agent-fallback-order" type="text" placeholder="google_ai_studio, openrouter, openai, google_vertex, anthropic, custom_cloud" />
-            <label for="set-custom-local-url" style="margin-top:6px;">Custom Local Base URL (OpenAI-compatible)</label>
-            <input id="set-custom-local-url" type="text" placeholder="http://127.0.0.1:8080/v1" />
-            <label for="set-custom-local-model" style="margin-top:6px;">Custom Local Model</label>
-            <input id="set-custom-local-model" type="text" placeholder="my-local-model" />
-          </div>
-          <div class="field">
-            <label for="set-custom-cloud-url">Custom Cloud Base URL (OpenAI-compatible)</label>
-            <input id="set-custom-cloud-url" type="text" placeholder="https://api.example.com/v1" />
-            <label for="set-custom-cloud-model" style="margin-top:6px;">Custom Cloud Model</label>
-            <input id="set-custom-cloud-model" type="text" placeholder="fast-model" />
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
-              <div>
-                <label for="set-google-ai-model">Google AI Studio Model</label>
-                <input id="set-google-ai-model" type="text" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-openrouter-model">OpenRouter Model</label>
-                <input id="set-openrouter-model" type="text" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-openai-model">OpenAI Model</label>
-                <input id="set-openai-model" type="text" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-anthropic-model">Anthropic Model</label>
-                <input id="set-anthropic-model" type="text" style="width:100%;" />
-              </div>
-            </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
-              <div>
-                <label for="set-vertex-project">Vertex Project ID</label>
-                <input id="set-vertex-project" type="text" placeholder="my-gcp-project" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-vertex-loc">Vertex Region</label>
-                <input id="set-vertex-loc" type="text" placeholder="us-central1" style="width:100%;" />
-              </div>
-              <div>
-                <label for="set-vertex-model">Vertex Model</label>
-                <input id="set-vertex-model" type="text" style="width:100%;" />
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="controls" style="margin-bottom:14px;">
-          <button id="btn-save-agent-settings" class="primary">Save Agent Settings</button>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:12px;">
-          <div class="meta" style="margin-bottom:8px;font-weight:600;">Write-Only Cloud &amp; Custom API Keys (~/.local-browser-mcp/llm-secrets.json, chmod 0600 — never returned in plaintext)</div>
-          <div id="agent-secrets-list"></div>
-        </div>
-      </details>
-    </div>
-
-    <div class="card section">
-      <details>
+    <div id="sec-security" class="card section">
+      <details open>
         <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Security Guardrails &amp; Persistent Settings (config.json)</summary>
         <div class="settings-grid">
           <div class="field">
-            <label class="check-row"><input id="set-readonly" type="checkbox" /> Read-Only Mode (block mutating tools)</label>
-            <label class="check-row"><input id="set-ssrf" type="checkbox" /> Block Internal / SSRF URLs (localhost, RFC1918, file://)</label>
-            <label class="check-row"><input id="set-approval" type="checkbox" /> Interactive Approval Queue for high-risk tools</label>
-            <label class="check-row"><input id="set-autorestart" type="checkbox" /> Auto-Restart Playwright MCP on crash</label>
-            <label class="check-row"><input id="set-session-rec" type="checkbox" /> Transparent Stale-Session Auto-Recovery</label>
-            <label class="check-row"><input id="set-shot-opt" type="checkbox" /> Optimize Screenshots with sharp</label>
-            <label class="check-row"><input id="set-notify" type="checkbox" /> Desktop Toast Notifications</label>
+            <div class="toggle-list">
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-readonly">
+                  <span class="toggle-title">Read-Only Mode</span>
+                  <span class="switch"><input id="set-readonly" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Blocks mutating Playwright actions (clicks, typing, uploads, JS eval) and hides them from tools/list.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-ssrf">
+                  <span class="toggle-title">Block Internal / SSRF URLs</span>
+                  <span class="switch"><input id="set-ssrf" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Prevents navigation to localhost, 127.0.0.1, private RFC1918 networks, *.ts.net, and file:// URLs.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-approval">
+                  <span class="toggle-title">Interactive Approval Queue</span>
+                  <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Pauses high-risk tool calls until you manually approve or deny them from this dashboard.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-autorestart">
+                  <span class="toggle-title">Auto-Restart Playwright MCP</span>
+                  <span class="switch"><input id="set-autorestart" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Automatically restarts @playwright/mcp with exponential backoff if the browser process crashes.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-session-rec">
+                  <span class="toggle-title">Transparent Stale-Session Auto-Recovery</span>
+                  <span class="switch"><input id="set-session-rec" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Automatically re-initializes and replays requests if an MCP client session expires.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-shot-opt">
+                  <span class="toggle-title">Optimize Screenshots with sharp</span>
+                  <span class="switch"><input id="set-shot-opt" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Resizes and compresses PNG screenshots to JPEG/WebP to reduce bandwidth and token usage.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-notify">
+                  <span class="toggle-title">Desktop Toast Notifications</span>
+                  <span class="switch"><input id="set-notify" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Shows OS desktop alerts for pending approvals, rate-limit lockouts, and idle shutoffs.</div>
+              </div>
+            </div>
           </div>
           <div class="field">
             <label for="set-blocked">Blocked Domains (comma-separated, supports *.example.com)</label>
@@ -414,7 +433,111 @@ export function renderDashboardHtml() {
       </details>
     </div>
 
-    <div class="card section">
+    <div id="sec-agent" class="card section">
+      <details open>
+        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Task Agent — Local Runners, Cloud Fallback &amp; Per-Provider Toggles</summary>
+        <div style="margin-top:12px;">
+          <div class="meta" style="margin-bottom:6px;font-weight:600;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
+          <div id="local-runners-grid" class="provider-grid"></div>
+          <div class="meta" style="margin-bottom:6px;font-weight:600;">Cloud Fallback Providers (Configure Model per Card — Used When Local Runners Are Offline/Disabled)</div>
+          <div id="cloud-providers-grid" class="provider-grid"></div>
+        </div>
+
+        <div class="fallback-lists">
+          <div class="fallback-box">
+            <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
+            <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
+            <div id="local-fallback-order" class="fallback-list"></div>
+          </div>
+          <div class="fallback-box">
+            <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
+            <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
+            <div id="cloud-fallback-order" class="fallback-list"></div>
+          </div>
+        </div>
+
+        <div class="settings-grid" style="margin-top:14px;">
+          <div class="field">
+            <div class="toggle-list">
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-agent-enabled">
+                  <span class="toggle-title">Enable browser_run_task MCP Tool</span>
+                  <span class="switch"><input id="set-agent-enabled" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Exposes the autonomous browser task sub-agent tool to connected MCP clients.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-agent-fallback">
+                  <span class="toggle-title">Auto-Fallback to Cloud on Local Failure/Offline</span>
+                  <span class="switch"><input id="set-agent-fallback" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Automatically fails over to enabled cloud providers when local runners are offline or return an error.</div>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-agent-vision">
+                  <span class="toggle-title">Vision Screenshot Fallback for Sparse Pages</span>
+                  <span class="switch"><input id="set-agent-vision" type="checkbox" /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Captures a compressed screenshot for the LLM when a page's accessibility tree is sparse.</div>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="set-agent-provider">Primary Provider Selection</label>
+            <select id="set-agent-provider">
+              <option value="auto">Auto-Detect (Local First -&gt; Cloud Fallback)</option>
+              <option value="lmstudio">LM Studio</option>
+              <option value="ollama">Ollama</option>
+              <option value="llamacpp">llama.cpp</option>
+              <option value="vllm">vLLM</option>
+              <option value="jan">Jan</option>
+              <option value="localai">LocalAI</option>
+              <option value="koboldcpp">KoboldCpp</option>
+              <option value="tabbyapi">TabbyAPI</option>
+              <option value="oobabooga">Text Generation WebUI</option>
+              <option value="mlx">MLX LM Server</option>
+              <option value="docker">Docker Model Runner</option>
+              <option value="foundry">Foundry Local</option>
+              <option value="gpt4all">GPT4All</option>
+              <option value="custom_local">Custom Local</option>
+              <option value="google_ai_studio">Google AI Studio (Gemini)</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="openai">OpenAI</option>
+              <option value="google_vertex">Google Cloud Vertex AI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="custom_cloud">Custom Cloud</option>
+            </select>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
+              <div>
+                <label for="set-agent-steps">Max Steps</label>
+                <input id="set-agent-steps" type="number" min="1" max="30" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-agent-timeout">Task Timeout (s)</label>
+                <input id="set-agent-timeout" type="number" min="10" max="600" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
+                <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="controls">
+          <button id="btn-save-agent-settings" class="primary">Save Agent Settings</button>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-api-keys" class="card section">
+      <details open>
+        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Write-Only Cloud &amp; Custom API Keys (~/.local-browser-mcp/llm-secrets.json)</summary>
+        <div class="meta" style="margin:8px 0 10px;">Stored owner-only (chmod 0600) and never returned in plaintext.</div>
+        <div id="agent-secrets-list"></div>
+      </details>
+    </div>
+
+    <div id="sec-audit" class="card section">
       <div class="toolbar">
         <h2 style="margin:0;">Live MCP JSON-RPC Audit Log</h2>
         <div class="controls" style="margin:0;">
@@ -455,7 +578,7 @@ export function renderDashboardHtml() {
       </div>
     </div>
 
-    <div class="card section">
+    <div id="sec-logs" class="card section">
       <details>
         <summary style="cursor:pointer;font-weight:600;color:var(--muted);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Playwright MCP Process Logs</summary>
         <pre id="pw-logs" class="logs" style="margin-top:10px;">(no logs yet)</pre>
@@ -463,7 +586,10 @@ export function renderDashboardHtml() {
     </div>
   </div>
   <div id="lightbox" class="lightbox"><img id="lightbox-img" alt="Zoomed screenshot" /></div>
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <span id="toast-text"></span>
+    <button id="toast-close" class="toast-close" aria-label="Dismiss notification">×</button>
+  </div>
 
   <script>
     (() => {
@@ -478,17 +604,70 @@ export function renderDashboardHtml() {
       let lastApprovalsKey = '';
       let lastLocalGridKey = '';
       let lastCloudGridKey = '';
+      let lastLocalOrderKey = '';
+      let lastCloudOrderKey = '';
+      let pauseBusy = false;
 
       const $ = (id) => document.getElementById(id);
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
 
-      function showToast(msg) {
+      const CLOUD_MODEL_SETTING_KEY = {
+        google_ai_studio: 'agentGoogleAiModel',
+        openrouter: 'agentOpenRouterModel',
+        openai: 'agentOpenAiModel',
+        google_vertex: 'agentVertexModel',
+        anthropic: 'agentAnthropicModel',
+        custom_cloud: 'agentCustomCloudModel',
+      };
+
+      const CLOUD_MODEL_PLACEHOLDER = {
+        google_ai_studio: 'gemini-2.5-flash',
+        openrouter: 'google/gemini-2.5-flash',
+        openai: 'gpt-4.1-mini',
+        google_vertex: 'gemini-2.5-flash',
+        anthropic: 'claude-3-5-haiku-latest',
+        custom_cloud: 'fast-model',
+      };
+
+      function showToast(msg, opts) {
+        const type = opts?.type || 'info';
+        const durationMs = typeof opts?.durationMs === 'number'
+          ? opts.durationMs
+          : (type === 'error' ? 10000 : 2800);
         const el = $('toast');
-        el.textContent = msg;
-        el.classList.add('show');
+        $('toast-text').textContent = msg;
+        el.className = 'toast show' + (type === 'error' ? ' error' : (type === 'success' ? ' success' : ''));
         clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
+        if (durationMs > 0) {
+          showToast._t = setTimeout(() => el.classList.remove('show'), durationMs);
+        }
       }
+
+      $('toast-close').addEventListener('click', () => {
+        clearTimeout(showToast._t);
+        $('toast').classList.remove('show');
+      });
+
+      function showTestResult(ok, text) {
+        const box = $('agent-test-result');
+        $('agent-test-result-text').textContent = text;
+        box.className = 'inline-test-result show ' + (ok ? 'ok' : 'err');
+      }
+
+      $('btn-close-test-result').addEventListener('click', () => {
+        $('agent-test-result').classList.remove('show');
+      });
+
+      document.querySelectorAll('.section-nav a.nav-link').forEach((link) => {
+        link.addEventListener('click', () => {
+          const href = link.getAttribute('href') || '';
+          if (href.startsWith('#')) {
+            const target = document.getElementById(href.slice(1));
+            const details = target?.querySelector('details');
+            if (details) details.open = true;
+          }
+        });
+      });
 
       function maskUrl(url) {
         if (!url) return '— (Funnel hostname unavailable)';
@@ -573,8 +752,8 @@ export function renderDashboardHtml() {
             const approved = btn.getAttribute('data-decide') === 'approve';
             try {
               await apiPost('/api/approvals/' + encodeURIComponent(id) + '/decide', { approved });
-              showToast(approved ? 'Tool call approved' : 'Tool call denied');
-            } catch (err) { showToast('Error: ' + err.message); }
+              showToast(approved ? 'Tool call approved' : 'Tool call denied', { type: approved ? 'success' : 'info' });
+            } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
           });
         });
       }
@@ -635,22 +814,9 @@ export function renderDashboardHtml() {
         $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
         $('set-agent-vision').checked = s.agentVisionFallback !== false;
         $('set-agent-provider').value = s.agentProvider || 'auto';
-        $('set-agent-model').value = s.agentModel || '';
         $('set-agent-steps').value = String(s.agentMaxSteps || 15);
         $('set-agent-timeout').value = String(Math.round((s.agentTimeoutMs || 120000) / 1000));
         $('set-agent-llm-timeout').value = String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000));
-        $('set-agent-fallback-order').value = (s.agentCloudFallbackOrder || []).join(', ');
-        $('set-custom-local-url').value = s.agentCustomLocalUrl || '';
-        $('set-custom-local-model').value = s.agentCustomLocalModel || '';
-        $('set-custom-cloud-url').value = s.agentCustomCloudUrl || '';
-        $('set-custom-cloud-model').value = s.agentCustomCloudModel || '';
-        $('set-google-ai-model').value = s.agentGoogleAiModel || 'gemini-2.5-flash';
-        $('set-openrouter-model').value = s.agentOpenRouterModel || 'google/gemini-2.5-flash';
-        $('set-openai-model').value = s.agentOpenAiModel || 'gpt-4.1-mini';
-        $('set-anthropic-model').value = s.agentAnthropicModel || 'claude-3-5-haiku-latest';
-        $('set-vertex-project').value = s.agentVertexProject || '';
-        $('set-vertex-loc').value = s.agentVertexLocation || 'us-central1';
-        $('set-vertex-model').value = s.agentVertexModel || 'gemini-2.5-flash';
       }
 
       const SECRET_PROVIDERS_UI = [
@@ -663,6 +829,16 @@ export function renderDashboardHtml() {
         { id: 'custom_cloud', label: 'Custom Cloud Key', placeholder: 'Optional Bearer key' },
       ];
 
+      async function saveSettingPatch(patch, successMsg) {
+        try {
+          await apiPost('/api/settings', patch);
+          if (successMsg) showToast(successMsg, { type: 'success' });
+        } catch (err) {
+          showToast('Save failed: ' + err.message, { type: 'error' });
+          renderState();
+        }
+      }
+
       async function toggleProviderEnabled(providerId, enabled) {
         const current = Array.isArray(state?.settings?.agentDisabledProviders)
           ? [...state.settings.agentDisabledProviders]
@@ -670,13 +846,7 @@ export function renderDashboardHtml() {
         const nextDisabled = enabled
           ? current.filter((id) => id !== providerId)
           : (current.includes(providerId) ? current : [...current, providerId]);
-        try {
-          await apiPost('/api/settings', { agentDisabledProviders: nextDisabled });
-          showToast(providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
-        } catch (err) {
-          showToast('Toggle failed: ' + err.message);
-          renderState();
-        }
+        await saveSettingPatch({ agentDisabledProviders: nextDisabled }, providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
       }
 
       async function selectLocalRunnerModel(runnerId, model) {
@@ -685,13 +855,119 @@ export function renderDashboardHtml() {
             ? { ...state.settings.agentLocalModels }
             : {};
         currentMap[runnerId] = model;
-        try {
-          await apiPost('/api/settings', { agentLocalModels: currentMap });
-          showToast(model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto');
-        } catch (err) {
-          showToast('Model switch failed: ' + err.message);
-          renderState();
+        await saveSettingPatch(
+          { agentLocalModels: currentMap },
+          model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto'
+        );
+      }
+
+      function renderFallbackOrderList(containerId, settingKey, items, configuredOrder) {
+        const el = $(containerId);
+        if (!el) return;
+        const itemMap = new Map((items || []).map((p) => [p.id, p]));
+        const enabledOrdered = [];
+        const seen = new Set();
+        for (const id of configuredOrder || []) {
+          const item = itemMap.get(id);
+          if (item && item.enabled && !seen.has(id)) {
+            seen.add(id);
+            enabledOrdered.push(item);
+          }
         }
+        for (const item of items || []) {
+          if (item.enabled && !seen.has(item.id)) {
+            seen.add(item.id);
+            enabledOrdered.push(item);
+          }
+        }
+        const disabledIds = (items || []).filter((p) => !p.enabled).map((p) => p.id);
+        const sig = JSON.stringify(enabledOrdered.map((p) => [p.id, p.online, p.configured]));
+        if (settingKey === 'agentLocalFallbackOrder') {
+          if (sig === lastLocalOrderKey) return;
+          lastLocalOrderKey = sig;
+        } else {
+          if (sig === lastCloudOrderKey) return;
+          lastCloudOrderKey = sig;
+        }
+
+        if (!enabledOrdered.length) {
+          el.innerHTML = '<div class="meta">No enabled providers. Toggle a provider ON above to include it here.</div>';
+          return;
+        }
+
+        el.innerHTML = enabledOrdered.map((p, idx) => {
+          const ready = p.kind === 'local' ? p.online : p.configured;
+          const dotClass = ready ? 'dot ok' : (p.kind === 'local' ? 'dot' : 'dot warn');
+          return '<div class="fallback-item" draggable="true" data-fallback-id="' + escapeHtml(p.id) + '">'
+            + '<div class="fallback-item-left">'
+            + '<span class="drag-handle" aria-hidden="true">⠿</span>'
+            + '<span class="rank-pill">#' + (idx + 1) + '</span>'
+            + '<span class="' + dotClass + '"></span>'
+            + '<span>' + escapeHtml(p.name) + '</span>'
+            + '</div>'
+            + '<div class="fallback-arrows">'
+            + '<button type="button" data-move="up" data-id="' + escapeHtml(p.id) + '" aria-label="Move ' + escapeHtml(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>↑</button>'
+            + '<button type="button" data-move="down" data-id="' + escapeHtml(p.id) + '" aria-label="Move ' + escapeHtml(p.name) + ' down"' + (idx === enabledOrdered.length - 1 ? ' disabled' : '') + '>↓</button>'
+            + '</div>'
+            + '</div>';
+        }).join('');
+
+        const persistOrder = async (nextEnabledIds) => {
+          const merged = [...nextEnabledIds, ...disabledIds.filter((id) => !nextEnabledIds.includes(id))];
+          await saveSettingPatch({ [settingKey]: merged }, 'Updated fallback order');
+        };
+
+        let dragSrcId = null;
+        el.querySelectorAll('.fallback-item').forEach((row) => {
+          row.addEventListener('dragstart', (ev) => {
+            dragSrcId = row.getAttribute('data-fallback-id');
+            row.classList.add('dragging');
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = 'move';
+              ev.dataTransfer.setData('text/plain', dragSrcId || '');
+            }
+          });
+          row.addEventListener('dragend', () => {
+            row.classList.remove('dragging');
+            el.querySelectorAll('.fallback-item').forEach((r) => r.classList.remove('drag-over'));
+          });
+          row.addEventListener('dragover', (ev) => {
+            ev.preventDefault();
+            if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+            row.classList.add('drag-over');
+          });
+          row.addEventListener('dragleave', () => {
+            row.classList.remove('drag-over');
+          });
+          row.addEventListener('drop', (ev) => {
+            ev.preventDefault();
+            row.classList.remove('drag-over');
+            const targetId = row.getAttribute('data-fallback-id');
+            const srcId = dragSrcId || ev.dataTransfer?.getData('text/plain');
+            if (!srcId || !targetId || srcId === targetId) return;
+            const ids = enabledOrdered.map((p) => p.id);
+            const fromIdx = ids.indexOf(srcId);
+            const toIdx = ids.indexOf(targetId);
+            if (fromIdx === -1 || toIdx === -1) return;
+            ids.splice(fromIdx, 1);
+            ids.splice(toIdx, 0, srcId);
+            void persistOrder(ids);
+          });
+        });
+
+        el.querySelectorAll('button[data-move]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-id');
+            const dir = btn.getAttribute('data-move');
+            const ids = enabledOrdered.map((p) => p.id);
+            const idx = ids.indexOf(id);
+            if (idx === -1) return;
+            const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
+            if (swapIdx < 0 || swapIdx >= ids.length) return;
+            [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
+            void persistOrder(ids);
+          });
+        });
       }
 
       function renderAgentSection() {
@@ -709,12 +985,17 @@ export function renderDashboardHtml() {
           $('agent-meta').textContent = 'No enabled runner or cloud key detected (tool hidden)';
         }
 
-        const savedLocalModels = state?.settings?.agentLocalModels || {};
+        const settings = state?.settings || {};
+        const savedLocalModels = settings.agentLocalModels || {};
 
         const renderProviderCards = (items, containerId, isLocal) => {
           const el = $(containerId);
           if (!el) return;
-          if (isLocal && document.activeElement && el.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') {
+          if (
+            document.activeElement &&
+            el.contains(document.activeElement) &&
+            (document.activeElement.tagName === 'SELECT' || document.activeElement.tagName === 'INPUT')
+          ) {
             return;
           }
           const sig = JSON.stringify({
@@ -729,7 +1010,23 @@ export function renderDashboardHtml() {
               error: p.error,
               maskedSecret: p.maskedSecret,
             })),
-            saved: isLocal ? savedLocalModels : undefined,
+            saved: isLocal
+              ? {
+                  localModels: savedLocalModels,
+                  customLocalUrl: settings.agentCustomLocalUrl || '',
+                  customLocalModel: settings.agentCustomLocalModel || '',
+                }
+              : {
+                  google: settings.agentGoogleAiModel || '',
+                  openrouter: settings.agentOpenRouterModel || '',
+                  openai: settings.agentOpenAiModel || '',
+                  anthropic: settings.agentAnthropicModel || '',
+                  vertexProject: settings.agentVertexProject || '',
+                  vertexLoc: settings.agentVertexLocation || '',
+                  vertexModel: settings.agentVertexModel || '',
+                  customCloudUrl: settings.agentCustomCloudUrl || '',
+                  customCloudModel: settings.agentCustomCloudModel || '',
+                },
           });
           if (isLocal) {
             if (sig === lastLocalGridKey) return;
@@ -738,23 +1035,59 @@ export function renderDashboardHtml() {
             if (sig === lastCloudGridKey) return;
             lastCloudGridKey = sig;
           }
+
           el.innerHTML = (items || []).map((p) => {
             const ready = isLocal ? p.online : p.configured;
             const dotClass = !p.enabled ? 'dot' : (ready ? 'dot ok' : (isLocal ? 'dot' : 'dot warn'));
             const stateText = !p.enabled ? 'Disabled' : (ready ? (isLocal ? 'Online (' + (p.models?.length || 0) + ' models)' : 'Ready (' + p.authSource + ')') : (p.error || 'Offline'));
-            const detailText = p.selectedModel ? 'Model: ' + p.selectedModel : (p.baseUrl || p.maskedSecret || '');
-            let modelPickerHtml = '';
-            if (isLocal && p.online && Array.isArray(p.models) && p.models.length > 0) {
-              const savedChoice = savedLocalModels[p.id] || '';
-              const modelOptions = savedChoice && !p.models.includes(savedChoice) ? [savedChoice, ...p.models] : p.models;
-              modelPickerHtml =
-                '<select data-select-model="' + escapeHtml(p.id) + '" aria-label="Select model for ' + escapeHtml(p.name) + '" style="width:100%;margin-top:2px;font-size:12px;padding:4px 8px;">'
-                + '<option value=""' + (!savedChoice ? ' selected' : '') + '>Auto (' + escapeHtml(p.models[0]) + ')</option>'
-                + modelOptions.map((m) =>
-                    '<option value="' + escapeHtml(m) + '"' + (savedChoice === m ? ' selected' : '') + '>' + escapeHtml(m) + '</option>'
-                  ).join('')
-                + '</select>';
+            let cardControlsHtml = '';
+
+            if (isLocal) {
+              if (p.online && Array.isArray(p.models) && p.models.length > 0) {
+                const savedChoice = savedLocalModels[p.id] || '';
+                const modelOptions = savedChoice && !p.models.includes(savedChoice) ? [savedChoice, ...p.models] : p.models;
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Model</label>'
+                  + '<select data-select-model="' + escapeHtml(p.id) + '" aria-label="Select model for ' + escapeHtml(p.name) + '">'
+                  + '<option value=""' + (!savedChoice ? ' selected' : '') + '>Auto (' + escapeHtml(p.models[0]) + ')</option>'
+                  + modelOptions.map((m) =>
+                      '<option value="' + escapeHtml(m) + '"' + (savedChoice === m ? ' selected' : '') + '>' + escapeHtml(m) + '</option>'
+                    ).join('')
+                  + '</select></div>';
+              } else if (p.id !== 'custom_local' && p.baseUrl) {
+                cardControlsHtml += '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(p.baseUrl) + '</div>';
+              }
+              if (p.id === 'custom_local') {
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Base URL</label>'
+                  + '<input type="text" data-setting-input="agentCustomLocalUrl" value="' + escapeHtml(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
+                  + '<div class="card-field"><label>Model</label>'
+                  + '<input type="text" data-setting-input="agentCustomLocalModel" value="' + escapeHtml(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
+              }
+            } else {
+              const settingKey = CLOUD_MODEL_SETTING_KEY[p.id];
+              const currentModel = (settingKey && settings[settingKey]) || p.selectedModel || '';
+              if (p.id === 'custom_cloud') {
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Base URL</label>'
+                  + '<input type="text" data-setting-input="agentCustomCloudUrl" value="' + escapeHtml(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
+              }
+              if (p.id === 'google_vertex') {
+                cardControlsHtml +=
+                  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">'
+                  + '<div class="card-field"><label>Project ID</label>'
+                  + '<input type="text" data-setting-input="agentVertexProject" value="' + escapeHtml(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
+                  + '<div class="card-field"><label>Region</label>'
+                  + '<input type="text" data-setting-input="agentVertexLocation" value="' + escapeHtml(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
+                  + '</div>';
+              }
+              if (settingKey) {
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Model</label>'
+                  + '<input type="text" data-cloud-model="' + escapeHtml(p.id) + '" data-setting-input="' + escapeHtml(settingKey) + '" value="' + escapeHtml(currentModel) + '" placeholder="' + escapeHtml(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
+              }
             }
+
             return '<div class="provider-card' + (p.enabled ? '' : ' disabled') + '">'
               + '<div class="provider-head">'
               + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escapeHtml(p.name) + '</span></div>'
@@ -763,9 +1096,10 @@ export function renderDashboardHtml() {
               + '<span class="slider"></span></label>'
               + '</div>'
               + '<div class="meta">' + escapeHtml(stateText) + '</div>'
-              + (modelPickerHtml || (detailText ? '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(detailText) + '</div>' : ''))
+              + cardControlsHtml
               + '</div>';
           }).join('');
+
           el.querySelectorAll('input[data-toggle-provider]').forEach((chk) => {
             chk.addEventListener('change', () => {
               const id = chk.getAttribute('data-toggle-provider');
@@ -778,21 +1112,34 @@ export function renderDashboardHtml() {
               if (id) void selectLocalRunnerModel(id, sel.value);
             });
           });
+          el.querySelectorAll('input[data-setting-input]').forEach((inp) => {
+            inp.addEventListener('change', () => {
+              const key = inp.getAttribute('data-setting-input');
+              if (key) void saveSettingPatch({ [key]: inp.value.trim() }, 'Saved ' + key);
+            });
+          });
         };
 
         renderProviderCards(agent.localRunners, 'local-runners-grid', true);
         renderProviderCards(agent.cloudProviders, 'cloud-providers-grid', false);
+
+        renderFallbackOrderList('local-fallback-order', 'agentLocalFallbackOrder', agent.localRunners, settings.agentLocalFallbackOrder);
+        renderFallbackOrderList('cloud-fallback-order', 'agentCloudFallbackOrder', agent.cloudProviders, settings.agentCloudFallbackOrder);
 
         const secretsHost = $('agent-secrets-list');
         if (secretsHost && !secretsHost.dataset.built) {
           secretsHost.dataset.built = '1';
           secretsHost.innerHTML = SECRET_PROVIDERS_UI.map((sp) =>
             '<div class="secret-row">'
-            + '<div style="font-weight:600;font-size:12px;">' + escapeHtml(sp.label) + '</div>'
+            + '<div class="secret-meta">'
+            + '<div style="font-weight:600;font-size:13px;min-width:125px;">' + escapeHtml(sp.label) + '</div>'
             + '<div id="sec-badge-' + escapeHtml(sp.id) + '" class="mono meta">NOT SET</div>'
+            + '</div>'
+            + '<div class="secret-input-group">'
             + '<input id="sec-input-' + escapeHtml(sp.id) + '" type="password" autocomplete="off" placeholder="' + escapeHtml(sp.placeholder) + '" />'
             + '<button data-save-secret="' + escapeHtml(sp.id) + '" class="primary">Save</button>'
             + '<button data-clear-secret="' + escapeHtml(sp.id) + '">Clear</button>'
+            + '</div>'
             + '</div>'
           ).join('');
           secretsHost.querySelectorAll('button[data-save-secret]').forEach((btn) => {
@@ -800,12 +1147,12 @@ export function renderDashboardHtml() {
               const id = btn.getAttribute('data-save-secret');
               const inp = $('sec-input-' + id);
               const val = String(inp?.value || '').trim();
-              if (!val) { showToast('Enter an API key first'); return; }
+              if (!val) { showToast('Enter an API key first', { type: 'error' }); return; }
               try {
                 await apiPost('/api/agent/secrets', { [id]: val });
                 inp.value = '';
-                showToast('Saved key for ' + id);
-              } catch (err) { showToast('Error: ' + err.message); }
+                showToast('Saved key for ' + id, { type: 'success' });
+              } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
             });
           });
           secretsHost.querySelectorAll('button[data-clear-secret]').forEach((btn) => {
@@ -816,7 +1163,7 @@ export function renderDashboardHtml() {
                 const inp = $('sec-input-' + id);
                 if (inp) inp.value = '';
                 showToast('Cleared stored key for ' + id);
-              } catch (err) { showToast('Error: ' + err.message); }
+              } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
             });
           });
         }
@@ -847,8 +1194,11 @@ export function renderDashboardHtml() {
         const paused = Boolean(state.proxy?.paused);
         $('paused-banner').classList.toggle('show', paused);
         const pauseBtn = $('btn-pause');
-        pauseBtn.textContent = paused ? 'Resume Proxy' : 'Pause Proxy (Kill-Switch)';
-        pauseBtn.className = paused ? 'success' : 'danger';
+        if (!pauseBusy) {
+          pauseBtn.disabled = false;
+          pauseBtn.textContent = paused ? 'Resume Proxy' : 'Pause Proxy (Kill-Switch)';
+          pauseBtn.className = paused ? 'success' : 'danger';
+        }
 
         const ro = Boolean(state.settings?.readOnlyMode);
         const roBtn = $('btn-readonly');
@@ -1027,13 +1377,33 @@ export function renderDashboardHtml() {
         es.addEventListener('cleared', () => { auditEntries = []; renderAudit(); });
       }
 
-      $('btn-pause').addEventListener('click', async () => {
-        try { const next = !Boolean(state?.proxy?.paused); await apiPost('/api/pause', { paused: next }); showToast(next ? 'Proxy paused (Kill-Switch ON)' : 'Proxy resumed'); }
-        catch (err) { showToast('Error: ' + err.message); }
+      async function setProxyPaused(nextPaused) {
+        if (pauseBusy) return;
+        pauseBusy = true;
+        const pauseBtn = $('btn-pause');
+        const resumeBannerBtn = $('btn-resume-banner');
+        pauseBtn.disabled = true;
+        resumeBannerBtn.disabled = true;
+        pauseBtn.textContent = nextPaused ? 'Pausing…' : 'Resuming…';
+        try {
+          await apiPost('/api/pause', { paused: nextPaused });
+          showToast(nextPaused ? 'Proxy paused (Kill-Switch ON)' : 'Proxy resumed', { type: nextPaused ? 'info' : 'success' });
+        } catch (err) {
+          showToast('Error: ' + err.message, { type: 'error' });
+        } finally {
+          pauseBusy = false;
+          pauseBtn.disabled = false;
+          resumeBannerBtn.disabled = false;
+          renderState();
+        }
+      }
+
+      $('btn-pause').addEventListener('click', () => {
+        const next = !Boolean(state?.proxy?.paused);
+        void setProxyPaused(next);
       });
-      $('btn-resume-banner').addEventListener('click', async () => {
-        try { await apiPost('/api/pause', { paused: false }); showToast('Proxy resumed'); }
-        catch (err) { showToast('Error: ' + err.message); }
+      $('btn-resume-banner').addEventListener('click', () => {
+        void setProxyPaused(false);
       });
       $('btn-readonly').addEventListener('click', async () => {
         try {
@@ -1041,73 +1411,71 @@ export function renderDashboardHtml() {
           await apiPost('/api/settings', { readOnlyMode: next });
           populateSettingsForm();
           showToast(next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
-        } catch (err) { showToast('Error: ' + err.message); }
+        } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
       $('btn-funnel').addEventListener('click', async () => {
         try { const next = !Boolean(state?.tailscale?.active); await apiPost('/api/funnel', { enabled: next }); showToast(next ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled'); }
-        catch (err) { showToast('Funnel error: ' + err.message); }
+        catch (err) { showToast('Funnel error: ' + err.message, { type: 'error' }); }
       });
       $('btn-restart-pw').addEventListener('click', async () => {
-        try { showToast('Restarting Playwright MCP...'); await apiPost('/api/playwright/restart'); showToast('Playwright MCP restarted'); }
-        catch (err) { showToast('Restart failed: ' + err.message); }
+        try { showToast('Restarting Playwright MCP...'); await apiPost('/api/playwright/restart'); showToast('Playwright MCP restarted', { type: 'success' }); }
+        catch (err) { showToast('Restart failed: ' + err.message, { type: 'error' }); }
       });
       $('btn-reveal').addEventListener('click', () => { revealToken = !revealToken; renderState(); });
       $('btn-rotate').addEventListener('click', async () => {
         if (!confirm('Rotate secret token? Existing MCP clients will immediately get 403 until updated with the new URL.')) return;
-        try { await apiPost('/api/token/rotate'); showToast('Secret token rotated live'); }
-        catch (err) { showToast('Rotate failed: ' + err.message); }
+        try { await apiPost('/api/token/rotate'); showToast('Secret token rotated live', { type: 'success' }); }
+        catch (err) { showToast('Rotate failed: ' + err.message, { type: 'error' }); }
       });
       $('btn-clear-rl').addEventListener('click', async () => {
         try { await apiPost('/api/rate-limit/clear'); showToast('Rate-limit lockouts cleared'); }
-        catch (err) { showToast('Error: ' + err.message); }
+        catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
       $('btn-clear-audit').addEventListener('click', async () => {
         try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }
-        catch (err) { showToast('Error: ' + err.message); }
+        catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
       $('btn-agent-probe').addEventListener('click', async () => {
-        try { showToast('Scanning local & cloud LLM runners...'); await apiPost('/api/agent/probe'); showToast('Runner scan complete'); }
-        catch (err) { showToast('Probe error: ' + err.message); }
+        try { showToast('Scanning local & cloud LLM runners...'); await apiPost('/api/agent/probe'); showToast('Runner scan complete', { type: 'success' }); }
+        catch (err) { showToast('Probe error: ' + err.message, { type: 'error' }); }
       });
       $('btn-agent-test').addEventListener('click', async () => {
+        const btn = $('btn-agent-test');
+        btn.disabled = true;
         try {
           showToast('Testing active LLM provider...');
           const res = await apiPost('/api/agent/test', {});
           if (res.ok) {
-            showToast('LLM OK (' + res.providerId + ' / ' + res.model + ' in ' + res.latencyMs + 'ms): ' + res.reply);
+            const msg = 'LLM OK (' + res.providerId + ' / ' + res.model + ' in ' + res.latencyMs + 'ms): ' + res.reply;
+            showToast(msg, { type: 'success', durationMs: 5000 });
+            showTestResult(true, msg);
           } else {
-            showToast('LLM Test Failed: ' + (res.error || 'Unknown error'));
+            const msg = 'LLM Test Failed: ' + (res.error || 'Unknown error');
+            showToast(msg, { type: 'error', durationMs: 10000 });
+            showTestResult(false, msg);
           }
-        } catch (err) { showToast('Test error: ' + err.message); }
+        } catch (err) {
+          const msg = 'Test error: ' + err.message;
+          showToast(msg, { type: 'error', durationMs: 10000 });
+          showTestResult(false, msg);
+        } finally {
+          btn.disabled = false;
+        }
       });
       $('btn-save-agent-settings').addEventListener('click', async () => {
         try {
-          const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
           await apiPost('/api/settings', {
             agentEnabled: $('set-agent-enabled').checked,
             agentFallbackEnabled: $('set-agent-fallback').checked,
             agentVisionFallback: $('set-agent-vision').checked,
             agentProvider: $('set-agent-provider').value,
-            agentModel: $('set-agent-model').value,
             agentMaxSteps: Number($('set-agent-steps').value || 15),
             agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
             agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
-            agentCloudFallbackOrder: splitCsv($('set-agent-fallback-order').value),
-            agentCustomLocalUrl: $('set-custom-local-url').value,
-            agentCustomLocalModel: $('set-custom-local-model').value,
-            agentCustomCloudUrl: $('set-custom-cloud-url').value,
-            agentCustomCloudModel: $('set-custom-cloud-model').value,
-            agentGoogleAiModel: $('set-google-ai-model').value,
-            agentOpenRouterModel: $('set-openrouter-model').value,
-            agentOpenAiModel: $('set-openai-model').value,
-            agentAnthropicModel: $('set-anthropic-model').value,
-            agentVertexProject: $('set-vertex-project').value,
-            agentVertexLocation: $('set-vertex-loc').value,
-            agentVertexModel: $('set-vertex-model').value,
           });
           populateSettingsForm();
-          showToast('Task Agent settings saved');
-        } catch (err) { showToast('Save failed: ' + err.message); }
+          showToast('Task Agent settings saved', { type: 'success' });
+        } catch (err) { showToast('Save failed: ' + err.message, { type: 'error' }); }
       });
       $('btn-save-settings').addEventListener('click', async () => {
         try {
@@ -1130,8 +1498,8 @@ export function renderDashboardHtml() {
             idleTimeoutMs: idleMin * 60000,
           });
           populateSettingsForm();
-          showToast('Settings saved to config.json');
-        } catch (err) { showToast('Save failed: ' + err.message); }
+          showToast('Settings saved to config.json', { type: 'success' });
+        } catch (err) { showToast('Save failed: ' + err.message, { type: 'error' }); }
       });
 
       document.querySelectorAll('button[data-extend]').forEach((btn) => {
@@ -1139,14 +1507,14 @@ export function renderDashboardHtml() {
           const minutes = Number(btn.getAttribute('data-extend'));
           try {
             await apiPost('/api/idle/extend', { minutes });
-            showToast('Extended Funnel timer by +' + minutes + 'm');
-          } catch (err) { showToast('Extend failed: ' + err.message); }
+            showToast('Extended Funnel timer by +' + minutes + 'm', { type: 'success' });
+          } catch (err) { showToast('Extend failed: ' + err.message, { type: 'error' }); }
         });
       });
 
       $('btn-clear-shots').addEventListener('click', async () => {
         try { await apiPost('/api/screenshots/clear'); screenshots = []; renderScreenshots(); showToast('Screenshot gallery cleared'); }
-        catch (err) { showToast('Error: ' + err.message); }
+        catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
 
       $('lightbox').addEventListener('click', () => { $('lightbox').classList.remove('show'); });
@@ -1163,17 +1531,17 @@ export function renderDashboardHtml() {
       });
 
       $('btn-copy-snippet').addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(buildSnippetText(activeSnippet, false)); showToast('Copied snippet (with live token)'); }
-        catch { showToast('Clipboard blocked; click Reveal Token to copy manually.'); }
+        try { await navigator.clipboard.writeText(buildSnippetText(activeSnippet, false)); showToast('Copied snippet (with live token)', { type: 'success' }); }
+        catch { showToast('Clipboard blocked; click Reveal Token to copy manually.', { type: 'error' }); }
       });
 
       document.querySelectorAll('button[data-copy]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const key = btn.getAttribute('data-copy');
           const value = state?.urls?.[key];
-          if (!value) { showToast('URL not available'); return; }
-          try { await navigator.clipboard.writeText(value); showToast('Copied URL to clipboard'); }
-          catch { showToast('Clipboard blocked; click Reveal Token to copy manually.'); }
+          if (!value) { showToast('URL not available', { type: 'error' }); return; }
+          try { await navigator.clipboard.writeText(value); showToast('Copied URL to clipboard', { type: 'success' }); }
+          catch { showToast('Clipboard blocked; click Reveal Token to copy manually.', { type: 'error' }); }
         });
       });
 
@@ -1195,7 +1563,7 @@ export function renderDashboardHtml() {
         }
       }, 1000);
 
-      loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message));
+      loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
     })();
   </script>
 </body>

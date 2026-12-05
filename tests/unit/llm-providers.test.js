@@ -111,6 +111,16 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       assert.equal(switched.activeProvider, 'lmstudio');
       assert.equal(switched.activeModel, 'other-not-loaded');
 
+      // Reordering agentLocalFallbackOrder prioritizes ollama over lmstudio
+      settings = mergeUserSettings({ agentLocalFallbackOrder: ['ollama', 'lmstudio'] }, settings);
+      router.invalidateCache();
+      const reordered = await router.probeAll({ force: true });
+      assert.equal(reordered.activeProvider, 'ollama');
+      assert.equal(reordered.activeModel, 'llama3.2:latest');
+
+      // Restore lmstudio-first order before disabling tests
+      settings = mergeUserSettings({ agentLocalFallbackOrder: ['lmstudio', 'ollama'] }, settings);
+
       // Dynamically disable custom_local and lmstudio -> automatically selects ollama
       settings = mergeUserSettings({ agentDisabledProviders: ['custom_local', 'lmstudio'] }, settings);
       router.invalidateCache();

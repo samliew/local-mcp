@@ -59,6 +59,7 @@ import {
  * @property {boolean} agentFallbackEnabled
  * @property {import('./settings-store.js').ToggleableProviderId[]} agentDisabledProviders
  * @property {Record<string, string>} agentLocalModels
+ * @property {import('./settings-store.js').LocalRunnerId[]} agentLocalFallbackOrder
  * @property {import('./settings-store.js').CloudProviderId[]} agentCloudFallbackOrder
  * @property {string} agentCustomLocalUrl
  * @property {string} agentCustomLocalModel
@@ -311,6 +312,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentFallbackEnabled = persisted.agentFallbackEnabled;
   const agentDisabledProviders = [...persisted.agentDisabledProviders];
   const agentLocalModels = { ...persisted.agentLocalModels };
+  const agentLocalFallbackOrder = [...persisted.agentLocalFallbackOrder];
   const agentCloudFallbackOrder = [...persisted.agentCloudFallbackOrder];
   let agentCustomLocalUrl = persisted.agentCustomLocalUrl;
   if (env.LBM_CUSTOM_LOCAL_URL !== undefined) {
@@ -669,6 +671,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     agentFallbackEnabled,
     agentDisabledProviders,
     agentLocalModels,
+    agentLocalFallbackOrder,
     agentCloudFallbackOrder,
     agentCustomLocalUrl,
     agentCustomLocalModel,

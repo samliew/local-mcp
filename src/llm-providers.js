@@ -442,6 +442,15 @@ export class LlmProviderRouter {
   }
 
   /**
+   * Returns the most recent cached probe summary without performing any network or subprocess I/O.
+   *
+   * @returns {ProviderProbeSummary | null}
+   */
+  getLastProbeSummary() {
+    return this._probeCache?.data ?? null;
+  }
+
+  /**
    * Clears cached local runner probes and ADC token cache (call whenever settings or LLM secrets change).
    */
   invalidateCache() {
@@ -907,12 +916,14 @@ export class LlmProviderRouter {
       if (pinnedCloud) addCloud(pinnedCloud);
     }
 
-    // 2. Auto-detect local runners (prefer custom_local first if configured & online, then preset order)
+    // 2. Auto-detect local runners in configured fallback order (then any remaining runners)
     if (settings.agentProvider === 'auto') {
-      const customLocal = localRunners.find((r) => r.id === 'custom_local');
-      if (customLocal) addLocal(customLocal);
+      for (const localId of settings.agentLocalFallbackOrder || []) {
+        const lr = localRunners.find((r) => r.id === localId);
+        if (lr) addLocal(lr);
+      }
       for (const lr of localRunners) {
-        if (lr.id !== 'custom_local') addLocal(lr);
+        addLocal(lr);
       }
     }
 

@@ -30,7 +30,13 @@ describe('Dashboard UI markup and inline script contract', () => {
       'btn-save-settings',
       'local-runners-grid',
       'cloud-providers-grid',
+      'local-fallback-order',
+      'cloud-fallback-order',
       'agent-secrets-list',
+      'agent-test-result',
+      'sec-security',
+      'sec-agent',
+      'sec-api-keys',
       'shots-strip',
       'approval-list',
       'audit-tbody',
@@ -39,8 +45,21 @@ describe('Dashboard UI markup and inline script contract', () => {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);
     }
 
+    // Verify section ordering: Security Guardrails -> Task Agent -> API Keys
+    const idxSecurity = html.indexOf('id="sec-security"');
+    const idxAgent = html.indexOf('id="sec-agent"');
+    const idxKeys = html.indexOf('id="sec-api-keys"');
+    assert.ok(
+      idxSecurity < idxAgent && idxAgent < idxKeys,
+      'Expected sec-security before sec-agent before sec-api-keys'
+    );
+
+    assert.match(html, /class="sticky-header"/);
+    assert.match(html, /class="section-nav"/);
     assert.match(html, /data-select-model/);
+    assert.match(html, /data-cloud-model/);
     assert.match(html, /data-toggle-provider/);
+    assert.match(html, /class="field-desc"/);
     assert.match(html, /agent\.secrets/);
   });
 });

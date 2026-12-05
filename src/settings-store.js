@@ -56,6 +56,7 @@ import path from 'node:path';
  * @property {boolean} agentFallbackEnabled
  * @property {ToggleableProviderId[]} agentDisabledProviders
  * @property {Record<string, string>} agentLocalModels
+ * @property {LocalRunnerId[]} agentLocalFallbackOrder
  * @property {CloudProviderId[]} agentCloudFallbackOrder
  * @property {string} agentCustomLocalUrl
  * @property {string} agentCustomLocalModel
@@ -137,6 +138,22 @@ export const DEFAULT_USER_SETTINGS = {
   agentFallbackEnabled: true,
   agentDisabledProviders: [],
   agentLocalModels: {},
+  agentLocalFallbackOrder: [
+    'custom_local',
+    'lmstudio',
+    'ollama',
+    'llamacpp',
+    'vllm',
+    'jan',
+    'localai',
+    'koboldcpp',
+    'tabbyapi',
+    'oobabooga',
+    'mlx',
+    'docker',
+    'foundry',
+    'gpt4all',
+  ],
   agentCloudFallbackOrder: ['google_ai_studio', 'openrouter', 'openai', 'google_vertex', 'anthropic', 'custom_cloud'],
   agentCustomLocalUrl: '',
   agentCustomLocalModel: '',
@@ -249,6 +266,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     approvalTools: [...base.approvalTools],
     agentDisabledProviders: [...base.agentDisabledProviders],
     agentLocalModels: { ...base.agentLocalModels },
+    agentLocalFallbackOrder: [...base.agentLocalFallbackOrder],
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
   };
 
@@ -386,6 +404,14 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
     }
     next.agentLocalModels = mergedModels;
+  }
+  if (patch.agentLocalFallbackOrder !== undefined) {
+    next.agentLocalFallbackOrder = normalizeProviderIdList(
+      patch.agentLocalFallbackOrder,
+      VALID_LOCAL_SET,
+      next.agentLocalFallbackOrder,
+      false
+    );
   }
   if (patch.agentCloudFallbackOrder !== undefined) {
     next.agentCloudFallbackOrder = normalizeProviderIdList(
