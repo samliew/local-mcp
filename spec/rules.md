@@ -8,7 +8,7 @@
 ## 2. Type Safety, Linting & JSDoc
 - Include `// @ts-check` on line 1 (or line 2 directly after `#!/usr/bin/env node`) of every `.js` and `.mjs` file.
 - Document every exported function, class, parameter, return type, and complex payload with strict JSDoc tags (`@param`, `@returns`, `@type`, `@typedef`).
-- All code must pass `npm run ci`: ESLint (`npm run lint`), Prettier (`npm run format:check`), `node scripts/typecheck.mjs`, `tsc --noEmit` (`strict: true`, `noImplicitAny: true`), and `tests/unit/` + `tests/security/` suites.
+- Run `npm run format` before verification; all code must pass `npm run ci`: ESLint (`npm run lint`), Prettier (`npm run format:check`), `node scripts/typecheck.mjs`, `tsc --noEmit` (`strict: true`, `noImplicitAny: true`), and `tests/unit/` + `tests/security/` suites.
 - Run `npm run test:integration` when modifying Playwright process launch, proxy transport, or orchestrator startup/teardown.
 
 ## 3. Security Guardrails (Non-Negotiable)
@@ -19,6 +19,8 @@
 - **Tailscale Coexistence Safety**: Never invoke `tailscale funnel reset`. Always inspect `tailscale funnel status --json` before enabling, refuse to clobber a different service on the same `(port, path)`, and tear down only our specific `(port, path)` with `off`.
 - **Dashboard Hardening**: Never expose the dashboard port via Funnel. Validate `Host` (`127.0.0.1:<port>` / `localhost:<port>`) on every request and validate `Origin` / `Sec-Fetch-Site` on every `POST` mutation to prevent DNS rebinding and CSRF.
 - **No Shell Injection**: Invoke `tailscale` via `child_process.execFile` with explicit argument arrays.
+- **Local LLM Probing & Model Filtering**: Probe local runners strictly via `127.0.0.1` IPv4 loopback (never `localhost`) and filter out non-chat models (image, embedding, audio, TTS, whisper) via `NON_CHAT_MODEL_RE` when auto-selecting models.
+- **Deterministic-First & Secret-Free Recipes**: Keep `browser_run_task` deterministic-first (recipe replay -> fast-path -> LLM) and never persist raw secrets or resolved `{{secretKey}}` values in `recipes.json`.
 
 ## 4. Automated Version Control
 - All commits must use the 5-digit padded sequence format:

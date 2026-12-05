@@ -37,7 +37,7 @@ Before writing, modifying, or deleting ANY code, the agent MUST execute these st
 
 You may only declare a task complete when:
 
-- The code passes linting (`npm run lint`), formatting (`npm run format:check`), typechecking (`npm run typecheck`), and automated unit + security tests (`npm test`) with zero errors and satisfies all constraints in `spec/architecture.md` and `spec/rules.md`.
+- The code is formatted (`npm run format`) and passes linting (`npm run lint`), formatting (`npm run format:check`), typechecking (`npm run typecheck`), and automated unit + security tests (`npm test`) with zero errors and satisfies all constraints in `spec/architecture.md` and `spec/rules.md`.
 - You run the verification command `npm run ci` (`npm run lint && npm run format:check && npm run typecheck && npm test`) locally and it exits with code `0` (and run `npm run test:integration` when modifying Playwright launch, proxy transport, or orchestrator startup/teardown).
 - You append a brief summary of changes, decisions made, and test results to `spec/context.md`.
 

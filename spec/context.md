@@ -143,3 +143,9 @@
   - `npm run ci` exited `0`: `build:app:check` passed, 0 lint errors, 100% Prettier-formatted, 52 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **77/77** unit + security tests passing across 21 suites.
   - `npm run test:integration` exited `0` (**1/1** live `@playwright/mcp` headless smoke test passing).
   - `npm audit --audit-level=high` reported **0 vulnerabilities**.
+
+## 2026-12-05 — Session Learnings & Guardrails (`00013`)
+- Persisted approved `/learn` + `/grill-me` guardrails across global (`~/.gemini/GEMINI.md`) and project (`AGENTS.md`, `spec/rules.md`) rules:
+  - Added `npm run format` before CI verification in `AGENTS.md` and `spec/rules.md`.
+  - Documented `127.0.0.1` IPv4 loopback probing, `NON_CHAT_MODEL_RE` non-chat model filtering, and deterministic-first / secret-free `recipes.json` invariants in `spec/rules.md`.
+  - Added Windows PowerShell 5.1, `127.0.0.1` IPv4 probing, shebang + `// @ts-check` line 2 placement, and format-before-CI hygiene to global `GEMINI.md`.
