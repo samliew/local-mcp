@@ -4,7 +4,8 @@ Expose a local private **Playwright MCP** server to cloud-hosted web AI clients 
 
 ## Features
 
-- **Tailscale Funnel Coexistence**: Mounts cleanly at `/browser` on port `443` (`https://<node>.ts.net/browser/mcp/<TOKEN>`) with conflict detection and surgical `off` teardown — never disturbing Easy MCP on `/`.
+- **Tailscale Funnel Coexistence**: Mounts cleanly at `/browser` on dedicated port `8443` by default (`https://<node>.ts.net:8443/browser/mcp/<TOKEN>`) with conflict detection and surgical `off` teardown — avoiding root `/` OAuth discovery conflicts and never disturbing Easy MCP on `:443/`.
+- **Bridge Extension Auto-Detect & Managed Fallback**: Checks Chrome/Edge profiles for the official **Playwright MCP Bridge** extension (`mmlmfjhmonkocbjadbfplnigmagldckm`) in default `extension` mode and automatically falls back to launching a managed Chrome window (`profile` mode at `~/.local-browser-mcp/chrome-profile`) when absent, preventing 60s `browser_navigate` timeouts.
 - **Fail-Closed Path-Token Auth**: Single persistent 256-bit secret token in `~/.local-browser-mcp/token`, SHA-256 constant-time verification, `Host` header rewrite to `127.0.0.1:8931`, legacy SSE `endpoint` rewriting, and rightmost-XFF per-IP `429` rate limiting.
 - **Proxy-Level Tool Guardrails**:
   - One-click **Read-Only Mode** (blocks mutating tools while permitting snapshots, screenshots, and navigation).
@@ -17,7 +18,7 @@ Expose a local private **Playwright MCP** server to cloud-hosted web AI clients 
 ## Quick Start
 
 ```powershell
-# Foreground launch (Playwright --extension, Proxy :8932, Dashboard :8933, Funnel /browser, Tray + Toasts)
+# Foreground launch (auto-detects Bridge extension or falls back to managed Chrome, Proxy :8932, Dashboard :8933, Funnel :8443/browser)
 npm start
 
 # Start detached in the background (logs to ~/.local-browser-mcp/logs/daemon.log)

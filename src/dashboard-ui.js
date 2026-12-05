@@ -226,6 +226,7 @@ export function renderDashboardHtml() {
         <h2>Playwright MCP</h2>
         <div class="metric" id="pw-status">—</div>
         <div class="meta" id="pw-meta">127.0.0.1:—</div>
+        <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window (profile) if not installed.</div>
       </div>
       <div class="card">
         <h2>Auth Reverse Proxy</h2>
@@ -1225,6 +1226,16 @@ export function renderDashboardHtml() {
         const pw = state.playwright || {};
         $('pw-status').textContent = (pw.status || 'unknown').toUpperCase();
         $('pw-meta').textContent = '127.0.0.1:' + (pw.port || '—') + ' • mode: ' + (pw.browserMode || '—') + (pw.pid ? ' • PID ' + pw.pid : '') + (pw.restartCount ? ' • restarts: ' + pw.restartCount : '');
+        const pwNote = $('pw-mode-note');
+        if (pwNote) {
+          if (pw.browserMode === 'extension') {
+            pwNote.textContent = 'Bridge extension detected — attaching to your active Chrome/Edge session.';
+          } else if (pw.browserMode === 'profile') {
+            pwNote.textContent = 'Managed Chrome window (~/.local-browser-mcp/chrome-profile). Used automatically if Bridge extension is not installed.';
+          } else {
+            pwNote.textContent = 'Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window if not installed.';
+          }
+        }
 
         const proxy = state.proxy || {};
         $('proxy-status').textContent = paused ? 'PAUSED' : (ro ? 'READ-ONLY' : (proxy.running ? 'LISTENING' : 'STOPPED'));
