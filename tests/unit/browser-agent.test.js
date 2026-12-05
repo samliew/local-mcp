@@ -691,7 +691,8 @@ describe('BrowserTaskAgent', () => {
       });
 
       assert.equal(batchRes.isError, false);
-      const parsed = JSON.parse(batchRes.content[0].text);
+      assert.equal(batchRes.content[0].type, 'text');
+      const parsed = JSON.parse(/** @type {{ text: string }} */ (batchRes.content[0]).text);
       assert.equal(parsed.status, 'completed');
       assert.equal(parsed.stepsExecuted, 3);
       assert.equal(maxConcurrent, 2, 'Consecutive parallel:true steps should run concurrently via Promise.all');
@@ -713,7 +714,7 @@ describe('BrowserTaskAgent', () => {
         },
       });
       assert.equal(blockedRes.isError, true);
-      assert.equal(JSON.parse(blockedRes.content[0].text).stepsExecuted, 1);
+      assert.equal(JSON.parse(/** @type {{ text: string }} */ (blockedRes.content[0]).text).stepsExecuted, 1);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
@@ -827,7 +828,7 @@ describe('BrowserTaskAgent', () => {
       });
 
       assert.equal(res.isError, false);
-      const out = JSON.parse(res.content[0].text);
+      const out = JSON.parse(/** @type {{ text: string }} */ (res.content[0]).text);
       assert.equal(out.status, 'completed');
       assert.equal(out.llmCalls, 0);
       assert.equal(out.results[1].outcome, 'skipped');
@@ -855,7 +856,7 @@ describe('BrowserTaskAgent', () => {
       });
       assert.equal(escalated.isError, false);
       assert.equal(llmCalled, 1);
-      assert.match(escalated.content[0].text, /Recovered via LLM/);
+      assert.match(/** @type {{ text: string }} */ (escalated.content[0]).text, /Recovered via LLM/);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
@@ -1043,6 +1044,114 @@ describe('BrowserTaskAgent', () => {
         recipeStore.find('https://reports.example.com', 'Analyze Q4 metrics and export csv')?.steps[1]?.match?.text,
         'Download CSV Report'
       );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('executes browser_inspect_page, browser_extract, browser_scroll_capture, and batch final screenshot/extractJs', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-combo-tools-'));
+    try {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'));
+      await secrets.load();
+      const settings = mergeUserSettings({}, DEFAULT_USER_SETTINGS);
+      const router = new LlmProviderRouter({ getSettings: () => settings, secretsStore: secrets });
+      const gallery = new ScreenshotGallery(5);
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => settings,
+        getPolicy: () => ({
+          readOnlyMode: true,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: gallery,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      const fakePngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');
+      /** @type {string[]} */
+      const calledTools = [];
+      /** @param {Record<string, unknown>} rpc */
+      const upstreamCall = async (rpc) => {
+        const name = String(/** @type {Record<string, unknown>} */ (rpc.params).name);
+        calledTools.push(name);
+        if (name === 'browser_take_screenshot') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { content: [{ type: 'image', data: fakePngBase64, mimeType: 'image/png' }] },
+          };
+        }
+        if (name === 'browser_evaluate') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify({ url: 'https://example.com', title: 'Example' }) }],
+            },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { content: [{ type: 'text', text: `OK:${name}` }] },
+        };
+      };
+
+      const inspectRes = await agent.runInspectPage({
+        args: { url: 'https://example.com' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(inspectRes.isError, false);
+      assert.equal(inspectRes.content.length, 2);
+      assert.equal(inspectRes.content[1].type, 'image');
+      assert.ok(calledTools.includes('browser_snapshot'));
+      assert.ok(calledTools.includes('browser_console_messages'));
+      assert.ok(calledTools.includes('browser_network_requests'));
+
+      const extractRes = await agent.runExtract({
+        args: { url: 'https://example.com', selectors: { heading: 'h1' } },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(extractRes.isError, false);
+      assert.match(extractRes.content[0].text, /Example/);
+
+      const scrollRes = await agent.runScrollCapture({
+        args: { url: 'https://example.com', steps: 2, waitBetweenMs: 100 },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(scrollRes.isError, false);
+      assert.equal(scrollRes.content.length, 2);
+      assert.equal(scrollRes.content[1].type, 'image');
+
+      const batchRes = await agent.runBatchSteps({
+        args: {
+          steps: [{ tool: 'browser_navigate', arguments: { url: 'https://example.com' } }],
+          includeFinalScreenshot: true,
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(batchRes.isError, false);
+      assert.equal(batchRes.content.length, 2);
+      assert.equal(batchRes.content[1].type, 'image');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

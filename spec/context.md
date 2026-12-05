@@ -208,3 +208,12 @@
 ## 2026-12-06 — Inline Saved `.yml` ARIA Snapshots on `browser_navigate` (`00024`)
 - Added `inlineSavedSnapshotsInText()` in `src/mcp-transform.js` so whenever `browser_navigate` (or any `tools/call`) returns a `- [Snapshot](...yml)` file link without inline YAML, the `.yml` ARIA snapshot (strictly within `process.cwd()`, `~/.local-browser-mcp`, or `os.tmpdir()`, capped at 60,000 chars) is inlined directly into the response `text` block.
 - Added unit test in `tests/unit/mcp-transform.test.js` and verified `npm run ci` (**81/81** passing) plus live `browser_navigate` to `https://samliew.com` returning the full inline `yaml` ARIA snapshot (`7,752` bytes).
+
+## 2026-12-06 — Combo Tools (`browser_inspect_page`, `browser_extract`, `browser_scroll_capture`) & Console Log Inlining (`00025`)
+- Added 3 read-only combo tools across `src/browser-agent.js`, `src/policy-engine.js`, and `src/proxy-server.js`:
+  - `browser_inspect_page`: Optional navigate + parallel ARIA snapshot, optimized `sharp` screenshot, console messages, and network requests in 1 call.
+  - `browser_extract`: Optional navigate + selector wait + structured DOM extraction (meta tags, CSS selector map, links, tables, body text).
+  - `browser_scroll_capture`: Optional navigate + incremental viewport scrolling for lazy-loaded pages + full-page optimized screenshot & snapshot.
+- Added `includeFinalScreenshot` and `extractJs` options to `browser_batch_steps`.
+- Extended `inlineSavedSnapshotsInText()` in `src/mcp-transform.js` to also inline `- New console entries: ...log#L...` snippets (up to 25 lines / 6,000 chars within allowed roots).
+- Added unit tests in `tests/unit/browser-agent.test.js` and `tests/unit/mcp-transform.test.js`, and verified `npm run ci` (**82/82** passing) + `npm run test:integration` (**1/1** passing).

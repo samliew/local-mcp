@@ -195,8 +195,123 @@ export const BROWSER_BATCH_STEPS_TOOL = {
         type: 'boolean',
         description: 'When true, append a final browser_snapshot if the last step did not already return one.',
       },
+      includeFinalScreenshot: {
+        type: 'boolean',
+        description: 'When true, capture and return an optimized final screenshot image in the response.',
+      },
+      extractJs: {
+        type: 'string',
+        description:
+          'Optional JS function string (e.g. "() => document.title") evaluated via browser_evaluate after all steps complete.',
+      },
     },
     required: ['steps'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * 1-call page inspection combo tool (optional navigate + parallel snapshot, screenshot, console, network).
+ */
+export const BROWSER_INSPECT_PAGE_TOOL = {
+  name: 'browser_inspect_page',
+  title: 'Inspect Page (Snapshot + Screenshot + Console + Network)',
+  description:
+    'Navigate to an optional URL and capture the ARIA snapshot, optimized screenshot, console messages, and network requests in a single parallel call (safe in Read-Only Mode).',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'Optional URL to navigate to before inspecting.' },
+      includeSnapshot: { type: 'boolean', description: 'Include ARIA snapshot (default: true).' },
+      includeScreenshot: { type: 'boolean', description: 'Include optimized viewport screenshot (default: true).' },
+      includeConsole: { type: 'boolean', description: 'Include console messages (default: true).' },
+      includeNetwork: { type: 'boolean', description: 'Include network requests (default: true).' },
+      waitMs: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 10000,
+        description: 'Optional settle delay in ms after navigation (default: 0).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+/**
+ * 1-call structured DOM extraction combo tool (optional navigate + selector wait + structured JSON extract).
+ */
+export const BROWSER_EXTRACT_TOOL = {
+  name: 'browser_extract',
+  title: 'Extract Structured Page Data',
+  description:
+    'Navigate to an optional URL, optionally wait for a CSS selector, and extract structured JSON (meta tags, text, CSS selector map, links, tables) in a single call.',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'Optional URL to navigate to before extracting.' },
+      waitForSelector: { type: 'string', description: 'Optional CSS selector to wait for (up to 5s).' },
+      selectors: {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+        description: 'Optional map of output key -> CSS selector (extracts trimmed textContent).',
+      },
+      includeLinks: { type: 'boolean', description: 'Include page links [{ text, href }] (default: false).' },
+      includeTables: { type: 'boolean', description: 'Include HTML tables as 2D string arrays (default: false).' },
+      includeMeta: {
+        type: 'boolean',
+        description: 'Include title, URL, description, and OpenGraph tags (default: true).',
+      },
+      maxTextChars: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 50000,
+        description: 'Max characters of document.body.innerText to include (default: 4000; 0 omits).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+/**
+ * 1-call lazy-load scroll + full-page screenshot + snapshot combo tool.
+ */
+export const BROWSER_SCROLL_CAPTURE_TOOL = {
+  name: 'browser_scroll_capture',
+  title: 'Scroll & Capture Full Page',
+  description:
+    'Optionally navigate to a URL, scroll down in viewport increments to trigger lazy-loaded content, then capture an optimized full-page screenshot and ARIA snapshot in one call.',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'Optional URL to navigate to first.' },
+      steps: { type: 'integer', minimum: 1, maximum: 12, description: 'Viewport scroll increments (default: 4).' },
+      waitBetweenMs: {
+        type: 'integer',
+        minimum: 100,
+        maximum: 3000,
+        description: 'Delay per scroll step in ms (default: 350).',
+      },
+      fullPage: { type: 'boolean', description: 'Capture full-page screenshot (default: true).' },
+      includeSnapshot: { type: 'boolean', description: 'Also return ARIA snapshot (default: true).' },
+    },
     additionalProperties: false,
   },
 };
@@ -1159,7 +1274,7 @@ export class BrowserTaskAgent {
    * concurrent groups, and optional `fallbackToAgent: true` automatic escalation to `browser_run_task`.
    *
    * @param {AgentRunContext} ctx
-   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>, structuredContent?: Record<string, unknown> }>}
    */
   async runBatchSteps(ctx) {
     const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
@@ -1173,6 +1288,8 @@ export class BrowserTaskAgent {
 
     const stopOnError = args.stopOnError !== false;
     const includeFinalSnapshot = Boolean(args.includeFinalSnapshot);
+    const includeFinalScreenshot = Boolean(args.includeFinalScreenshot);
+    const extractJs = typeof args.extractJs === 'string' && args.extractJs.trim() ? args.extractJs.trim() : null;
     const fallbackToAgent = Boolean(args.fallbackToAgent);
     const taskDescription = typeof args.taskDescription === 'string' ? args.taskDescription.trim() : '';
 
@@ -1291,6 +1408,29 @@ export class BrowserTaskAgent {
       }
     }
 
+    /** @type {string | null} */
+    let extractedText = null;
+    if (extractJs && planOut.allOk && !ctx.signal?.aborted && !this._isPaused()) {
+      const evalRes = await this._executeGuardedTool({
+        toolName: 'browser_evaluate',
+        rawArgs: { function: extractJs },
+        secrets,
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        upstreamCall: ctx.upstreamCall,
+        signal: ctx.signal,
+        transportLabel: 'batch',
+        auditNote: 'Final extractJs via browser_batch_steps',
+      });
+      extractedText = evalRes.text;
+    }
+
+    /** @type {{ type: 'image', data: string, mimeType: string } | null} */
+    let finalImageBlock = null;
+    if (includeFinalScreenshot && !ctx.signal?.aborted && !this._isPaused()) {
+      finalImageBlock = await this._captureOptimizedImageBlock(ctx, 'browser_batch_steps:screenshot');
+    }
+
     const payload = redactSecretsInValue(
       {
         status: ctx.signal?.aborted || this._isPaused() ? 'aborted' : planOut.allOk ? 'completed' : 'partial_error',
@@ -1300,14 +1440,21 @@ export class BrowserTaskAgent {
         stepsExecuted: planOut.results.length,
         results: planOut.results,
         ...(includeFinalSnapshot && finalSnapshot ? { finalSnapshot } : {}),
+        ...(extractedText !== null ? { extracted: extractedText } : {}),
       },
       secrets,
       ctx.activeToken
     );
 
+    /** @type {Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>} */
+    const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+    if (finalImageBlock) {
+      content.push(finalImageBlock);
+    }
+
     return {
       isError: !planOut.allOk,
-      content: [{ type: /** @type {'text'} */ ('text'), text: JSON.stringify(payload, null, 2) }],
+      content,
       structuredContent: redactSecretsInValue(
         {
           kind: 'batch_steps',
@@ -1324,6 +1471,335 @@ export class BrowserTaskAgent {
         secrets,
         ctx.activeToken
       ),
+    };
+  }
+
+  /**
+   * Captures a screenshot via `browser_take_screenshot`, optimizes it with `sharp`, and records it in `ScreenshotGallery`.
+   *
+   * @param {AgentRunContext} ctx
+   * @param {string} galleryLabel
+   * @param {{ fullPage?: boolean }} [shotOpts]
+   * @returns {Promise<{ type: 'image', data: string, mimeType: string } | null>}
+   */
+  async _captureOptimizedImageBlock(ctx, galleryLabel, shotOpts = {}) {
+    const shotRes = await this._executeGuardedTool({
+      toolName: 'browser_take_screenshot',
+      rawArgs: shotOpts.fullPage ? { fullPage: true } : {},
+      secrets: {},
+      clientIp: ctx.clientIp,
+      activeToken: ctx.activeToken,
+      upstreamCall: ctx.upstreamCall,
+      signal: ctx.signal,
+    });
+    if (!shotRes.ok || shotRes.images.length === 0) return null;
+    const rawImg = shotRes.images[0];
+    const opt = await optimizeScreenshotBuffer(
+      Buffer.from(rawImg.data, 'base64'),
+      rawImg.mimeType,
+      this._getScreenshotOptions()
+    );
+    this._screenshotGallery?.add({
+      toolName: galleryLabel,
+      mimeType: opt.mimeType,
+      buffer: opt.buffer,
+      originalBytes: opt.originalBytes,
+      optimizedBytes: opt.optimizedBytes,
+    });
+    return { type: 'image', data: opt.buffer.toString('base64'), mimeType: opt.mimeType };
+  }
+
+  /**
+   * Runs `browser_inspect_page`: optional navigate + parallel snapshot, screenshot, console & network capture.
+   *
+   * @param {AgentRunContext} ctx
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async runInspectPage(ctx) {
+    const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
+    const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
+    const includeSnapshot = args.includeSnapshot !== false;
+    const includeScreenshot = args.includeScreenshot !== false;
+    const includeConsole = args.includeConsole !== false;
+    const includeNetwork = args.includeNetwork !== false;
+    const waitMs =
+      typeof args.waitMs === 'number' && Number.isFinite(args.waitMs)
+        ? Math.min(10_000, Math.max(0, Math.round(args.waitMs)))
+        : 0;
+
+    if (url) {
+      const navRes = await this._executeGuardedTool({
+        toolName: 'browser_navigate',
+        rawArgs: { url },
+        secrets: {},
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        upstreamCall: ctx.upstreamCall,
+        signal: ctx.signal,
+      });
+      if (!navRes.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: navRes.text || `Navigation to ${url} failed.` }],
+        };
+      }
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+
+    const callSimple = (/** @type {string} */ toolName) =>
+      this._executeGuardedTool({
+        toolName,
+        rawArgs: {},
+        secrets: {},
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        upstreamCall: ctx.upstreamCall,
+        signal: ctx.signal,
+      });
+
+    const [snapRes, imgBlock, consoleRes, networkRes] = await Promise.all([
+      includeSnapshot ? callSimple('browser_snapshot') : Promise.resolve(null),
+      includeScreenshot ? this._captureOptimizedImageBlock(ctx, 'browser_inspect_page') : Promise.resolve(null),
+      includeConsole ? callSimple('browser_console_messages') : Promise.resolve(null),
+      includeNetwork ? callSimple('browser_network_requests') : Promise.resolve(null),
+    ]);
+
+    const report = redactSecretsInValue(
+      {
+        status: 'completed',
+        ...(url ? { url } : {}),
+        ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
+        ...(consoleRes ? { console: consoleRes.text.slice(0, 6000) } : {}),
+        ...(networkRes ? { network: networkRes.text.slice(0, 6000) } : {}),
+      },
+      {},
+      ctx.activeToken
+    );
+
+    /** @type {Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>} */
+    const content = [{ type: 'text', text: JSON.stringify(report, null, 2) }];
+    if (imgBlock) content.push(imgBlock);
+
+    return {
+      isError: false,
+      content,
+      structuredContent: {
+        kind: 'inspect_page',
+        status: 'completed',
+        url: url ?? undefined,
+        hasScreenshot: Boolean(imgBlock),
+      },
+    };
+  }
+
+  /**
+   * Runs `browser_extract`: optional navigate + selector wait + fixed read-only structured DOM extraction.
+   *
+   * @param {AgentRunContext} ctx
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async runExtract(ctx) {
+    const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
+    const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
+    const waitForSelector =
+      typeof args.waitForSelector === 'string' && args.waitForSelector.trim() ? args.waitForSelector.trim() : null;
+    const selectors =
+      args.selectors && typeof args.selectors === 'object' && !Array.isArray(args.selectors)
+        ? /** @type {Record<string, string>} */ (args.selectors)
+        : {};
+    const includeLinks = Boolean(args.includeLinks);
+    const includeTables = Boolean(args.includeTables);
+    const includeMeta = args.includeMeta !== false;
+    const maxTextChars =
+      typeof args.maxTextChars === 'number' && Number.isFinite(args.maxTextChars)
+        ? Math.min(50_000, Math.max(0, Math.round(args.maxTextChars)))
+        : 4000;
+
+    if (url) {
+      const navRes = await this._executeGuardedTool({
+        toolName: 'browser_navigate',
+        rawArgs: { url },
+        secrets: {},
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        upstreamCall: ctx.upstreamCall,
+        signal: ctx.signal,
+      });
+      if (!navRes.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: navRes.text || `Navigation to ${url} failed.` }],
+        };
+      }
+    }
+
+    const extractCfg = JSON.stringify({
+      waitForSelector,
+      selectors,
+      includeLinks,
+      includeTables,
+      includeMeta,
+      maxTextChars,
+    });
+
+    const extractorFn = `async () => {
+      const cfg = ${extractCfg};
+      if (cfg.waitForSelector) {
+        const deadline = Date.now() + 5000;
+        while (!document.querySelector(cfg.waitForSelector) && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+      const out = { url: location.href, title: document.title };
+      if (cfg.includeMeta) {
+        const meta = {};
+        document.querySelectorAll('meta[name], meta[property]').forEach((el) => {
+          const k = el.getAttribute('name') || el.getAttribute('property');
+          const v = el.getAttribute('content');
+          if (k && v && (k === 'description' || k.startsWith('og:') || k.startsWith('twitter:'))) meta[k] = v;
+        });
+        out.meta = meta;
+      }
+      if (cfg.selectors && Object.keys(cfg.selectors).length > 0) {
+        out.fields = {};
+        for (const [key, sel] of Object.entries(cfg.selectors)) {
+          const el = typeof sel === 'string' ? document.querySelector(sel) : null;
+          out.fields[key] = el ? (el.textContent || '').trim() : null;
+        }
+      }
+      if (cfg.includeLinks) {
+        out.links = Array.from(document.querySelectorAll('a[href]')).slice(0, 150).map((a) => ({
+          text: (a.textContent || '').trim().slice(0, 120),
+          href: a.href,
+        }));
+      }
+      if (cfg.includeTables) {
+        out.tables = Array.from(document.querySelectorAll('table')).slice(0, 10).map((t) =>
+          Array.from(t.querySelectorAll('tr')).slice(0, 100).map((tr) =>
+            Array.from(tr.querySelectorAll('th,td')).map((c) => (c.textContent || '').trim())
+          )
+        );
+      }
+      if (cfg.maxTextChars > 0) {
+        out.text = (document.body?.innerText || '').trim().slice(0, cfg.maxTextChars);
+      }
+      return out;
+    }`;
+
+    const up = await ctx.upstreamCall({
+      jsonrpc: '2.0',
+      id: this._nextId(),
+      method: 'tools/call',
+      params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
+    });
+    const parsed = extractMcpToolResult(up);
+    if (parsed.isError) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: redactSecretsInText(parsed.text, {}, ctx.activeToken) }],
+      };
+    }
+    const cleanText = redactSecretsInText(parsed.text, {}, ctx.activeToken);
+    return {
+      isError: false,
+      content: [{ type: 'text', text: cleanText }],
+      structuredContent: { kind: 'extract', status: 'completed', summary: cleanText.slice(0, 500) },
+    };
+  }
+
+  /**
+   * Runs `browser_scroll_capture`: optional navigate + incremental lazy-load scroll + full-page screenshot & snapshot.
+   *
+   * @param {AgentRunContext} ctx
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async runScrollCapture(ctx) {
+    const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
+    const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
+    const steps =
+      typeof args.steps === 'number' && Number.isInteger(args.steps) ? Math.min(12, Math.max(1, args.steps)) : 4;
+    const waitBetweenMs =
+      typeof args.waitBetweenMs === 'number' && Number.isFinite(args.waitBetweenMs)
+        ? Math.min(3000, Math.max(100, Math.round(args.waitBetweenMs)))
+        : 350;
+    const fullPage = args.fullPage !== false;
+    const includeSnapshot = args.includeSnapshot !== false;
+
+    if (url) {
+      const navRes = await this._executeGuardedTool({
+        toolName: 'browser_navigate',
+        rawArgs: { url },
+        secrets: {},
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        upstreamCall: ctx.upstreamCall,
+        signal: ctx.signal,
+      });
+      if (!navRes.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: navRes.text || `Navigation to ${url} failed.` }],
+        };
+      }
+    }
+
+    const scrollFn = `async () => {
+      for (let i = 0; i < ${steps}; i++) {
+        window.scrollBy(0, Math.max(300, window.innerHeight * 0.85));
+        await new Promise((r) => setTimeout(r, ${waitBetweenMs}));
+      }
+      window.scrollTo(0, 0);
+      await new Promise((r) => setTimeout(r, 150));
+      return { scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight };
+    }`;
+    await ctx.upstreamCall({
+      jsonrpc: '2.0',
+      id: this._nextId(),
+      method: 'tools/call',
+      params: { name: 'browser_evaluate', arguments: { function: scrollFn } },
+    });
+
+    const [imgBlock, snapRes] = await Promise.all([
+      this._captureOptimizedImageBlock(ctx, 'browser_scroll_capture', { fullPage }),
+      includeSnapshot
+        ? this._executeGuardedTool({
+            toolName: 'browser_snapshot',
+            rawArgs: {},
+            secrets: {},
+            clientIp: ctx.clientIp,
+            activeToken: ctx.activeToken,
+            upstreamCall: ctx.upstreamCall,
+            signal: ctx.signal,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const payload = redactSecretsInValue(
+      {
+        status: 'completed',
+        scrollSteps: steps,
+        fullPage,
+        ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
+      },
+      {},
+      ctx.activeToken
+    );
+
+    /** @type {Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>} */
+    const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+    if (imgBlock) content.push(imgBlock);
+
+    return {
+      isError: false,
+      content,
+      structuredContent: {
+        kind: 'scroll_capture',
+        status: 'completed',
+        scrollSteps: steps,
+        hasScreenshot: Boolean(imgBlock),
+      },
     };
   }
 

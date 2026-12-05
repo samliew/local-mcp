@@ -34,51 +34,86 @@ function isWithinAllowedRoots(targetPath, allowedRoots) {
 }
 
 const MAX_INLINE_SNAPSHOT_CHARS = 60_000;
+const MAX_INLINE_LOG_CHARS = 6_000;
 
 /**
- * Replaces `- [Snapshot](path.yml)` markdown links in MCP `text` blocks with the inline YAML
- * ARIA snapshot contents (strictly within allowed workspace/data/temp roots) so remote MCP
- * clients receive page contents directly on `browser_navigate` and other actions.
+ * Replaces `- [Snapshot](path.yml)` and `- New console entries: path.log#L...` links in MCP `text`
+ * blocks with their inline file contents (strictly within allowed workspace/data/temp roots)
+ * so remote MCP clients receive page snapshots and console errors directly.
  *
  * @param {string} text
  * @returns {Promise<string | null>} Updated text, or `null` if unchanged.
  */
 async function inlineSavedSnapshotsInText(text) {
-  if (!text.includes('[Snapshot](') || text.includes('```yaml')) {
+  const hasSnapshot = text.includes('[Snapshot](') && !text.includes('```yaml');
+  const hasConsole = text.includes('New console entries:') && !text.includes('```log');
+  if (!hasSnapshot && !hasConsole) {
     return null;
   }
   const allowedRoots = [process.cwd(), path.join(os.homedir(), '.local-browser-mcp'), os.tmpdir()];
-  const re = /(- \[Snapshot\]\(([^)\r\n]+)\))/gi;
-  /** @type {Array<{ full: string, filePath: string }>} */
-  const matches = [];
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    matches.push({ full: m[1], filePath: m[2].trim() });
-  }
-  if (matches.length === 0) return null;
-
   let next = text;
   let changed = false;
-  for (const item of matches) {
-    const candidatePath = path.resolve(process.cwd(), item.filePath);
-    const ext = path.extname(candidatePath).toLowerCase();
-    if ((ext !== '.yml' && ext !== '.yaml') || !isWithinAllowedRoots(candidatePath, allowedRoots)) {
-      continue;
+
+  if (hasSnapshot) {
+    const re = /(- \[Snapshot\]\(([^)\r\n]+)\))/gi;
+    /** @type {Array<{ full: string, filePath: string }>} */
+    const matches = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      matches.push({ full: m[1], filePath: m[2].trim() });
     }
-    try {
-      const info = await stat(candidatePath);
-      if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
-      let yaml = (await readFile(candidatePath, 'utf8')).trim();
-      if (!yaml) continue;
-      if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
-        yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
+    for (const item of matches) {
+      const candidatePath = path.resolve(process.cwd(), item.filePath);
+      const ext = path.extname(candidatePath).toLowerCase();
+      if ((ext !== '.yml' && ext !== '.yaml') || !isWithinAllowedRoots(candidatePath, allowedRoots)) {
+        continue;
       }
-      next = next.replace(item.full, `${item.full}\n\`\`\`yaml\n${yaml}\n\`\`\``);
-      changed = true;
-    } catch {
-      // Ignore missing or unreadable snapshot files.
+      try {
+        const info = await stat(candidatePath);
+        if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
+        let yaml = (await readFile(candidatePath, 'utf8')).trim();
+        if (!yaml) continue;
+        if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
+          yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
+        }
+        next = next.replace(item.full, `${item.full}\n\`\`\`yaml\n${yaml}\n\`\`\``);
+        changed = true;
+      } catch {
+        // Ignore missing or unreadable snapshot files.
+      }
     }
   }
+
+  if (hasConsole) {
+    const logRe = /(- New console entries:\s*([^\r\n#]+)(?:#L\d+(?:-L?\d+)?)?)/gi;
+    /** @type {Array<{ full: string, filePath: string }>} */
+    const logMatches = [];
+    let lm;
+    while ((lm = logRe.exec(text)) !== null) {
+      logMatches.push({ full: lm[1], filePath: lm[2].trim() });
+    }
+    for (const item of logMatches) {
+      const candidatePath = path.resolve(process.cwd(), item.filePath);
+      const ext = path.extname(candidatePath).toLowerCase();
+      if ((ext !== '.log' && ext !== '.txt') || !isWithinAllowedRoots(candidatePath, allowedRoots)) {
+        continue;
+      }
+      try {
+        const info = await stat(candidatePath);
+        if (!info.isFile() || info.size === 0 || info.size > 256 * 1024) continue;
+        const rawLog = (await readFile(candidatePath, 'utf8')).trim();
+        if (!rawLog) continue;
+        const lines = rawLog.split(/\r?\n/).slice(-25).join('\n');
+        const body =
+          lines.length > MAX_INLINE_LOG_CHARS ? `${lines.slice(-MAX_INLINE_LOG_CHARS)}\n# ... (truncated)` : lines;
+        next = next.replace(item.full, `${item.full}\n\`\`\`log\n${body}\n\`\`\``);
+        changed = true;
+      } catch {
+        // Ignore missing or unreadable console log files.
+      }
+    }
+  }
+
   return changed ? next : null;
 }
 

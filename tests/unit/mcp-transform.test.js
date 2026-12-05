@@ -192,6 +192,28 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
       const text = parsed.result.content[0].text;
       assert.match(text, /```yaml/);
       assert.match(text, /heading "Example Domain"/);
+
+      // Also inlines console log links
+      const logPath = path.join(tmpDir, 'console-test.log');
+      await writeFile(logPath, '[error] TypeError: Cannot read properties of null', 'utf8');
+      const logRpc = {
+        jsonrpc: '2.0',
+        id: 11,
+        result: {
+          content: [{ type: 'text', text: `### Events\n- New console entries: ${logPath}#L1` }],
+        },
+      };
+      const logRes = await transformMcpResponsePayload(JSON.stringify(logRpc), 'application/json', {
+        readOnlyMode: false,
+        rpcMethod: 'tools/call',
+        toolName: 'browser_navigate',
+        screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
+        gallery: null,
+      });
+      assert.equal(logRes.modified, true);
+      const logText = JSON.parse(logRes.text).result.content[0].text;
+      assert.match(logText, /```log/);
+      assert.match(logText, /TypeError: Cannot read properties of null/);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

@@ -11,8 +11,11 @@ import {
   BROWSER_APP_GET_SCREENSHOT_TOOL,
   BROWSER_APP_GET_STATE_TOOL,
   BROWSER_BATCH_STEPS_TOOL,
+  BROWSER_EXTRACT_TOOL,
+  BROWSER_INSPECT_PAGE_TOOL,
   BROWSER_OPEN_MONITOR_TOOL,
   BROWSER_RUN_TASK_TOOL,
+  BROWSER_SCROLL_CAPTURE_TOOL,
   MCP_APP_INSPECTOR_URI,
 } from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
@@ -50,6 +53,13 @@ const SYNTHETIC_INSPECTOR_TOOLS = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',
+]);
+
+const SYNTHETIC_COMBO_TOOLS = new Set([
+  'browser_batch_steps',
+  'browser_inspect_page',
+  'browser_extract',
+  'browser_scroll_capture',
 ]);
 
 /**
@@ -1114,7 +1124,8 @@ export class AuthProxyServer {
           parsed.endpoint === 'mcp' &&
           rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
-            ((rpcInfo.toolName === 'browser_run_task' || rpcInfo.toolName === 'browser_batch_steps') &&
+            ((rpcInfo.toolName === 'browser_run_task' ||
+              (rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
               this._browserAgent))
         ) {
           let singleRpc = null;
@@ -1542,7 +1553,12 @@ export class AuthProxyServer {
       /** @type {Array<Record<string, unknown>>} */
       const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
       if (this._browserAgent) {
-        injected.push(BROWSER_BATCH_STEPS_TOOL);
+        injected.push(
+          BROWSER_BATCH_STEPS_TOOL,
+          BROWSER_INSPECT_PAGE_TOOL,
+          BROWSER_EXTRACT_TOOL,
+          BROWSER_SCROLL_CAPTURE_TOOL
+        );
         if (this._llmRouter && this._isAgentEnabled()) {
           const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
           if (hasProvider) {
@@ -1870,7 +1886,7 @@ export class AuthProxyServer {
    *   req: http.IncomingMessage,
    *   res: http.ServerResponse,
    *   rpcReq: Record<string, unknown>,
-   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot',
+   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_inspect_page' | 'browser_extract' | 'browser_scroll_capture' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot',
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
    *   clientEncoding: 'br' | 'gzip' | null,
@@ -2093,7 +2109,13 @@ export class AuthProxyServer {
       const result =
         syntheticToolName === 'browser_batch_steps'
           ? await browserAgent.runBatchSteps(runCtx)
-          : await browserAgent.runTask(runCtx);
+          : syntheticToolName === 'browser_inspect_page'
+            ? await browserAgent.runInspectPage(runCtx)
+            : syntheticToolName === 'browser_extract'
+              ? await browserAgent.runExtract(runCtx)
+              : syntheticToolName === 'browser_scroll_capture'
+                ? await browserAgent.runScrollCapture(runCtx)
+                : await browserAgent.runTask(runCtx);
 
       if (res.writableEnded || res.destroyed) return;
 
@@ -2151,10 +2173,9 @@ export class AuthProxyServer {
           statusCode: 200,
           durationMs,
           outcome: result.isError ? 'error' : 'allowed',
-          note:
-            syntheticToolName === 'browser_batch_steps'
-              ? 'Executed via zero-LLM browser_batch_steps'
-              : 'Executed via local/cloud browser_run_task agent',
+          note: SYNTHETIC_COMBO_TOOLS.has(syntheticToolName)
+            ? `Executed via zero-LLM ${syntheticToolName}`
+            : 'Executed via local/cloud browser_run_task agent',
         },
         activeToken
       );
