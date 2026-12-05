@@ -1,13 +1,20 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { after, before, describe, it } from 'node:test';
 import { ApprovalQueue } from '../../src/approval-queue.js';
 import { AuditLog } from '../../src/audit-log.js';
+import { BrowserTaskAgent } from '../../src/browser-agent.js';
+import { LlmProviderRouter } from '../../src/llm-providers.js';
+import { LlmSecretsStore } from '../../src/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/mcp-transform.js';
 import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath, selectResponseEncoding } from '../../src/proxy-server.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
+import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/settings-store.js';
 import { TelemetryTracker } from '../../src/telemetry.js';
 import { generateToken } from '../../src/token-store.js';
 
@@ -552,5 +559,154 @@ describe('AuthProxyServer', () => {
     assert.equal(recoveredRes.statusCode, 200);
     assert.equal(recoveredRes.headers['mcp-session-id'], 'stale-session-id');
     assert.equal(telemetry.getSnapshot().sessionsRecovered, 1);
+  });
+
+  it('dynamically exposes browser_run_task in tools/list and streams SSE progress on execution', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-proxy-agent-'));
+    let runnerOnline = false;
+    let agentSettings = mergeUserSettings({ agentMaxSteps: 5 }, DEFAULT_USER_SETTINGS);
+    let llmStep = 0;
+
+    const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+    await secretsStore.load();
+
+    const router = new LlmProviderRouter({
+      getSettings: () => agentSettings,
+      secretsStore,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:1234/api/v0/models') {
+          if (!runnerOnline) throw new Error('ECONNREFUSED');
+          return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+          llmStep += 1;
+          const toolCalls =
+            llmStep === 1
+              ? [{ id: 'tc1', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) } }]
+              : [{ id: 'tc2', type: 'function', function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Clicked button via proxy' }) } }];
+          return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        throw new Error(`ECONNREFUSED ${url}`);
+      },
+    });
+
+    /** @type {AuthProxyServer} */
+    let agentProxy;
+
+    const browserAgent = new BrowserTaskAgent({
+      llmRouter: router,
+      getSettings: () => agentSettings,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5000,
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      approvalQueue,
+      auditLog,
+      screenshotGallery: gallery,
+      telemetry,
+      isPaused: () => agentProxy.isPaused(),
+    });
+
+    agentProxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort,
+      funnelPath: '/browser',
+      getActiveToken: () => activeToken,
+      rateLimiter,
+      auditLog,
+      approvalQueue,
+      screenshotGallery: gallery,
+      telemetry,
+      llmRouter: router,
+      browserAgent,
+      isAgentEnabled: () => agentSettings.agentEnabled,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5000,
+    });
+
+    try {
+      const agentProxyPort = await agentProxy.start();
+
+      // 1. Runner offline -> browser_run_task hidden
+      const listOffline = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 500, method: 'tools/list' })
+      );
+      assert.equal(listOffline.statusCode, 200);
+      assert.equal(
+        JSON.parse(listOffline.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
+        false
+      );
+
+      // 2. Runner online -> browser_run_task dynamically exposed
+      runnerOnline = true;
+      router.invalidateCache();
+      const listOnline = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 501, method: 'tools/list' })
+      );
+      assert.equal(listOnline.statusCode, 200);
+      assert.equal(
+        JSON.parse(listOnline.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
+        true
+      );
+
+      // 3. Call browser_run_task with Accept: text/event-stream -> streams progress + final result
+      const runSse = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-session-id': 'client-sess-9',
+        },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 502,
+          method: 'tools/call',
+          params: {
+            name: 'browser_run_task',
+            arguments: { task: 'Click the submit button' },
+            _meta: { progressToken: 'prog-1' },
+          },
+        })
+      );
+      assert.equal(runSse.statusCode, 200);
+      assert.match(String(runSse.headers['content-type']), /text\/event-stream/);
+      assert.match(runSse.body, /notifications\/progress/);
+      assert.match(runSse.body, /Clicked button via proxy/);
+
+      // 4. Disable lmstudio via per-provider toggle -> browser_run_task hidden again
+      agentSettings = mergeUserSettings({ agentDisabledProviders: ['lmstudio'] }, agentSettings);
+      router.invalidateCache();
+      const listDisabled = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 503, method: 'tools/list' })
+      );
+      assert.equal(
+        JSON.parse(listDisabled.body).result.tools.some((/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'),
+        false
+      );
+    } finally {
+      await agentProxy.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

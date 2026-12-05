@@ -52,6 +52,20 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.equal(sseRes.toolsFiltered, 2);
     assert.equal(sseRes.text.includes('browser_click'), false);
     assert.equal(sseRes.text.includes('browser_snapshot'), true);
+
+    const injectedRes = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: true,
+      rpcMethod: 'tools/list',
+      toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+      extraTools: [{ name: 'browser_run_task', description: 'Run task' }],
+    });
+    assert.equal(injectedRes.modified, true);
+    assert.deepEqual(
+      JSON.parse(injectedRes.text).result.tools.map((/** @type {{ name: string }} */ t) => t.name),
+      ['browser_snapshot', 'browser_take_screenshot', 'browser_run_task']
+    );
   });
 
   it('optimizes large base64 PNG screenshots to resized JPEG via sharp and records them in ScreenshotGallery', async () => {

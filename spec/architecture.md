@@ -39,27 +39,35 @@
 |   |-- rate-limiter.js          # Per-IP failed-auth sliding window (rightmost XFF) and 429 lockout
 |   |-- policy-engine.js         # Read-Only Mode, SSRF/internal URL blocking, domain blocklist/allowlist
 |   |-- approval-queue.js        # Opt-in interactive human-in-the-loop approval queue for high-risk tools
-|   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter
-|   |-- mcp-transform.js         # Read-Only tools/list filtering, sharp screenshot optimizer, live gallery
+|   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter, inline cred redaction
+|   |-- llm-secrets-store.js     # Dedicated 0o600 ~/.local-browser-mcp/llm-secrets.json store + env var precedence
+|   |-- llm-providers.js         # Auto-detect across 14 local runners + 6 cloud fallback providers + per-provider toggles
+|   |-- browser-agent.js         # Local/cloud LLM browser_run_task sub-agent with {{secret}} substitution & vision fallback
+|   |-- mcp-transform.js         # Read-Only tools/list filtering, dynamic extraTools injection, sharp screenshot optimizer, live gallery
 |   |-- telemetry.js             # Latency p50/p95, HTTP/screenshot bandwidth savings, top tools, session recovery
-|   |-- doctor.js                # Environment, Playwright, sharp, Tailscale, token, and port diagnostics
+|   |-- doctor.js                # Environment, Playwright, sharp, Tailscale, token, port, and LLM runner diagnostics
 |   |-- startup-installer.js     # Windows Startup folder hidden-window VBS login autostart installer
-|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE + keep-alive + br/gzip + recovery)
+|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE + keep-alive + br/gzip + recovery + browser_run_task)
 |   |-- playwright-manager.js    # Local @playwright/mcp launcher, port-collision check, crash auto-restart
 |   |-- tailscale-manager.js     # Tailscale Funnel JSON inspection, conflict guard, targeted enable/disable
 |   |-- idle-monitor.js          # Activity tracker & automatic Tailscale Funnel idle shutoff
 |   |-- notifier.js              # Throttled desktop toast wrapper (node-notifier)
 |   |-- desktop-tray.js          # Cross-platform system tray controller (systray2)
-|   |-- dashboard-ui.js          # Self-contained dark-mode SPA (Approvals, Settings, QR, Snippets, Audit)
-|   |-- dashboard-server.js      # Hardened loopback-only HTTP + SSE control/audit server
+|   |-- dashboard-ui.js          # Self-contained dark-mode SPA (Approvals, Task Agent toggles/keys, Settings, QR, Snippets, Audit)
+|   |-- dashboard-server.js      # Hardened loopback-only HTTP + SSE control/audit/agent server
 |   `-- orchestrator.js          # Full runtime composition, state.json tracking, deduplicated shutdown
 `-- tests/
     `-- unit/
         |-- approval-queue.test.js
         |-- audit-log.test.js
+        |-- browser-agent.test.js
         |-- config.test.js
         |-- dashboard-server.test.js
+        |-- doctor-startup.test.js
         |-- idle-monitor.test.js
+        |-- llm-providers.test.js
+        |-- llm-secrets-store.test.js
+        |-- mcp-transform.test.js
         |-- orchestrator.test.js
         |-- policy-engine.test.js
         |-- proxy-server.test.js
@@ -80,6 +88,7 @@
 ## 4. Runtime Data Directory (`~/.local-browser-mcp/`)
 - `token`: Single persistent 43-char base64url 256-bit secret token (file mode `0o600`, dir mode `0o700`).
 - `config.json`: Persistent user settings & guardrail policies editable from the local dashboard.
+- `llm-secrets.json`: Dedicated owner-only (`0o600`) cloud/custom LLM API keys editable via write-only Dashboard controls (overridden by standard env vars).
 - `state.json`: Non-secret runtime metadata (`pid`, `startedAt`, ports, Funnel mount) used by `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl`: Daily-rotated redacted MCP audit logs (default 14-day retention).
 - `logs/daemon.log`: Detached `--daemon` stdout/stderr log file.

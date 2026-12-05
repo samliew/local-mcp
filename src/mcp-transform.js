@@ -173,10 +173,11 @@ export async function optimizeScreenshotBuffer(inputBuf, inputMime, options) {
 /**
  * Transforms a single parsed JSON-RPC response object:
  * - Filters mutating tools out of `tools/list` when `readOnlyMode` is active.
+ * - Appends any synthetic `extraTools` (such as `browser_run_task`) to `tools/list` when non-duplicate.
  * - Optimizes base64 `{ type: 'image', data, mimeType }` content blocks via `sharp` and captures them in `gallery`.
  *
  * @param {unknown} obj
- * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null }} ctx
+ * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>> }} ctx
  * @returns {Promise<{ modified: boolean, bytesSaved: number, toolsFiltered: number }>}
  */
 async function transformRpcObject(obj, ctx) {
@@ -204,6 +205,23 @@ async function transformRpcObject(obj, ctx) {
     toolsFiltered = before - /** @type {unknown[]} */ (resObj.tools).length;
     if (toolsFiltered > 0) {
       modified = true;
+    }
+  }
+
+  // 1b. Dynamic synthetic tools injection (e.g. browser_run_task when LLM provider is available)
+  if (Array.isArray(resObj.tools) && Array.isArray(ctx.extraTools) && ctx.extraTools.length > 0) {
+    const existingNames = new Set(
+      resObj.tools
+        .filter((t) => t && typeof t === 'object')
+        .map((t) => String(/** @type {Record<string, unknown>} */ (t).name ?? ''))
+    );
+    for (const extraTool of ctx.extraTools) {
+      const extraName = typeof extraTool?.name === 'string' ? extraTool.name : '';
+      if (extraName && !existingNames.has(extraName)) {
+        resObj.tools.push(extraTool);
+        existingNames.add(extraName);
+        modified = true;
+      }
     }
   }
 
@@ -248,7 +266,7 @@ async function transformRpcObject(obj, ctx) {
  *
  * @param {string} rawText
  * @param {string} contentType
- * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null }} ctx
+ * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>> }} ctx
  * @returns {Promise<{ text: string, modified: boolean, bytesSaved: number, toolsFiltered: number }>}
  */
 export async function transformMcpResponsePayload(rawText, contentType, ctx) {

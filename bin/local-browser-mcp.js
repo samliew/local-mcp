@@ -58,6 +58,7 @@ async function callDashboardApi(port, apiPath, method, body) {
  */
 function printReadyBanner(snap, daemonLogFile = null) {
   const urls = /** @type {Record<string, string | null>} */ (snap.urls ?? {});
+  const agent = /** @type {Record<string, unknown>} */ (snap.agent ?? {});
   console.log('');
   console.log('==============================================================');
   console.log(daemonLogFile ? ' Local Browser MCP is READY (Background Daemon)' : ' Local Browser MCP is READY');
@@ -67,6 +68,13 @@ function printReadyBanner(snap, daemonLogFile = null) {
   if (urls.publicMcp) {
     console.log(` Public MCP URL   : ${urls.publicMcp}`);
     console.log(` Public SSE URL   : ${urls.publicSse}`);
+  }
+  if (agent.agentEnabled === false) {
+    console.log(' Task Agent LLM   : DISABLED');
+  } else if (agent.available && agent.activeProvider) {
+    console.log(` Task Agent LLM   : ${agent.activeProvider} (${agent.activeModel || 'default'})`);
+  } else {
+    console.log(' Task Agent LLM   : STANDBY (auto-detecting local runners / cloud keys)');
   }
   if (daemonLogFile) {
     console.log(` Daemon Log       : ${daemonLogFile}`);
@@ -228,10 +236,14 @@ async function main() {
       const proxy = /** @type {Record<string, unknown>} */ (live.data.proxy ?? {});
       const pw = /** @type {Record<string, unknown>} */ (live.data.playwright ?? {});
       const settings = /** @type {Record<string, unknown>} */ (live.data.settings ?? {});
+      const agent = /** @type {Record<string, unknown>} */ (live.data.agent ?? {});
       console.log('Local Browser MCP: RUNNING');
       console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
       console.log(
         `  Auth Proxy     : ${proxy.paused ? 'PAUSED' : settings.readOnlyMode ? 'READ-ONLY' : 'LISTENING'} (127.0.0.1:${proxy.port}, forwarded=${proxy.totalForwarded})`
+      );
+      console.log(
+        `  Task Agent LLM : ${agent.agentEnabled === false ? 'DISABLED' : agent.available ? `${agent.activeProvider} (${agent.activeModel || 'default'})` : 'STANDBY'}`
       );
       console.log(`  Dashboard      : ${urls.dashboard}`);
       console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);

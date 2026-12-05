@@ -25,3 +25,12 @@
 - [x] Upgrade `src/idle-monitor.js`, `src/dashboard-server.js`, `src/dashboard-ui.js`, and `src/desktop-tray.js` with live "What the AI Sees" screenshot gallery + lightbox, telemetry card, `+15m/+30m/+1h` quick Funnel extend, and screenshot/session-recovery Settings controls
 - [x] Implement `src/doctor.js` (`npm run doctor`) and `src/startup-installer.js` (`npm run install-startup` / `uninstall-startup`, starting `--daemon` with Tailscale Funnel ON by default)
 - [x] Add comprehensive tests (`mcp-transform.test.js`, `doctor-startup.test.js`, extended `idle-monitor`, `proxy-server`, `dashboard-server`) — 48/48 passing
+
+## Milestone: `v0.4.0` — Local & Cloud LLM Browser Task Agent (`browser_run_task`) — COMPLETED
+
+- [x] Implement `src/llm-secrets-store.js` (`0o600` `~/.local-browser-mcp/llm-secrets.json` + env precedence + masked summaries)
+- [x] Implement `src/llm-providers.js` (auto-detect across 14 local runners + 6 cloud fallback providers including Google AI Studio, Google Cloud Vertex AI API/ADC, OpenRouter, OpenAI, Anthropic, Custom Local/Cloud + per-provider dynamic enable/disable)
+- [x] Implement `src/browser-agent.js` (`browser_run_task` plain-language multi-step sub-agent with `{{secret}}` substitution, full `PolicyEngine`/`ApprovalQueue`/`AuditLog` checks per sub-step, and accessibility-first + optional vision fallback)
+- [x] Integrate dynamic `tools/list` injection, Streamable HTTP SSE progress streaming, and inline credential redaction across `mcp-transform.js`, `policy-engine.js`, `audit-log.js`, `proxy-server.js`, and `orchestrator.js`
+- [x] Upgrade `dashboard-server.js`, `dashboard-ui.js`, `doctor.js`, and CLI with Task Agent card, per-provider on/off toggle switches, probe/test buttons, and write-only API key inputs
+- [x] Add comprehensive tests (`llm-secrets-store.test.js`, `llm-providers.test.js`, `browser-agent.test.js`, and extended `proxy-server`, `dashboard-server`, `mcp-transform`, `settings-store`, `audit-log`) — 56/56 passing

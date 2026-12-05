@@ -48,6 +48,7 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_network_requests',
   'browser_wait_for',
   'browser_pdf_save',
+  'browser_run_task',
 ]);
 
 const BLOCKED_SCHEMES = new Set([
@@ -302,7 +303,7 @@ export function extractToolCallItems(rawBody) {
       const urls = [];
       if (params.arguments && typeof params.arguments === 'object') {
         const args = /** @type {Record<string, unknown>} */ (params.arguments);
-        for (const key of ['url', 'href', 'uri', 'targetUrl']) {
+        for (const key of ['url', 'href', 'uri', 'targetUrl', 'startUrl']) {
           if (typeof args[key] === 'string' && args[key].trim().length > 0) {
             urls.push(args[key].trim());
           }

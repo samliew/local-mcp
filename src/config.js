@@ -1,7 +1,13 @@
 // @ts-check
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from './settings-store.js';
+import {
+  DEFAULT_USER_SETTINGS,
+  mergeUserSettings,
+  readSettingsFileSync,
+  VALID_CLOUD_PROVIDER_IDS,
+  VALID_LOCAL_RUNNER_IDS,
+} from './settings-store.js';
 
 /**
  * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'install-startup' | 'uninstall-startup' | 'help'} CliCommand
@@ -43,6 +49,27 @@ import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from '
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
  * @property {boolean} autoOpenDashboard
+ * @property {boolean} agentEnabled
+ * @property {import('./settings-store.js').AgentProviderId} agentProvider
+ * @property {string} agentModel
+ * @property {number} agentMaxSteps
+ * @property {number} agentTimeoutMs
+ * @property {number} agentLlmTimeoutMs
+ * @property {boolean} agentVisionFallback
+ * @property {boolean} agentFallbackEnabled
+ * @property {import('./settings-store.js').ToggleableProviderId[]} agentDisabledProviders
+ * @property {import('./settings-store.js').CloudProviderId[]} agentCloudFallbackOrder
+ * @property {string} agentCustomLocalUrl
+ * @property {string} agentCustomLocalModel
+ * @property {string} agentCustomCloudUrl
+ * @property {string} agentCustomCloudModel
+ * @property {string} agentOpenRouterModel
+ * @property {string} agentOpenAiModel
+ * @property {string} agentGoogleAiModel
+ * @property {string} agentVertexProject
+ * @property {string} agentVertexLocation
+ * @property {string} agentVertexModel
+ * @property {string} agentAnthropicModel
  * @property {boolean} daemon
  * @property {boolean} daemonChild
  * @property {number} rateLimitMaxFailures
@@ -52,6 +79,7 @@ import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from '
  * @property {string} dataDir
  * @property {string} configFile
  * @property {string} tokenFile
+ * @property {string} llmSecretsFile
  * @property {string} stateFile
  * @property {string} logsDir
  * @property {string} tailscaleBin
@@ -73,6 +101,7 @@ const VALID_COMMANDS = new Set([
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
+const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_LOCAL_RUNNER_IDS, ...VALID_CLOUD_PROVIDER_IDS]);
 
 /**
  * Parses a human-readable duration string (e.g. "30m", "90s", "2h", "0") into milliseconds.
@@ -248,6 +277,52 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     env.LBM_NOTIFY !== undefined ? env.LBM_NOTIFY !== '0' && env.LBM_NOTIFY !== 'false' : persisted.notifyEnabled;
   let autoOpenDashboard =
     env.LBM_OPEN !== undefined ? env.LBM_OPEN === '1' || env.LBM_OPEN === 'true' : persisted.autoOpenDashboard;
+
+  let agentEnabled =
+    env.LBM_AGENT_ENABLED !== undefined
+      ? env.LBM_AGENT_ENABLED !== '0' && env.LBM_AGENT_ENABLED !== 'false'
+      : persisted.agentEnabled;
+  /** @type {import('./settings-store.js').AgentProviderId} */
+  let agentProvider = persisted.agentProvider;
+  if (env.LBM_AGENT_PROVIDER) {
+    const rawProv = env.LBM_AGENT_PROVIDER.trim().toLowerCase();
+    if (!VALID_AGENT_PROVIDERS.has(rawProv)) {
+      throw new Error(`Invalid LBM_AGENT_PROVIDER "${env.LBM_AGENT_PROVIDER}".`);
+    }
+    agentProvider = /** @type {import('./settings-store.js').AgentProviderId} */ (rawProv);
+  }
+  let agentModel = env.LBM_AGENT_MODEL !== undefined ? env.LBM_AGENT_MODEL.trim() : persisted.agentModel;
+  let agentMaxSteps = persisted.agentMaxSteps;
+  if (env.LBM_AGENT_MAX_STEPS) {
+    const n = Number(env.LBM_AGENT_MAX_STEPS);
+    if (!Number.isInteger(n) || n < 1 || n > 30) {
+      throw new Error(`Invalid LBM_AGENT_MAX_STEPS "${env.LBM_AGENT_MAX_STEPS}". Must be integer 1-30.`);
+    }
+    agentMaxSteps = n;
+  }
+  const agentTimeoutMs = persisted.agentTimeoutMs;
+  const agentLlmTimeoutMs = persisted.agentLlmTimeoutMs;
+  const agentVisionFallback = persisted.agentVisionFallback;
+  const agentFallbackEnabled = persisted.agentFallbackEnabled;
+  const agentDisabledProviders = [...persisted.agentDisabledProviders];
+  const agentCloudFallbackOrder = [...persisted.agentCloudFallbackOrder];
+  let agentCustomLocalUrl =
+    env.LBM_CUSTOM_LOCAL_URL !== undefined ? env.LBM_CUSTOM_LOCAL_URL.trim().replace(/\/+$/, '') : persisted.agentCustomLocalUrl;
+  const agentCustomLocalModel =
+    env.LBM_CUSTOM_LOCAL_MODEL !== undefined ? env.LBM_CUSTOM_LOCAL_MODEL.trim() : persisted.agentCustomLocalModel;
+  const agentCustomCloudUrl =
+    env.LBM_CUSTOM_CLOUD_URL !== undefined ? env.LBM_CUSTOM_CLOUD_URL.trim().replace(/\/+$/, '') : persisted.agentCustomCloudUrl;
+  const agentCustomCloudModel =
+    env.LBM_CUSTOM_CLOUD_MODEL !== undefined ? env.LBM_CUSTOM_CLOUD_MODEL.trim() : persisted.agentCustomCloudModel;
+  const agentOpenRouterModel = persisted.agentOpenRouterModel;
+  const agentOpenAiModel = persisted.agentOpenAiModel;
+  const agentGoogleAiModel = persisted.agentGoogleAiModel;
+  const agentVertexProject =
+    env.LBM_VERTEX_PROJECT ?? env.GOOGLE_CLOUD_PROJECT ?? env.GCLOUD_PROJECT ?? persisted.agentVertexProject;
+  const agentVertexLocation = env.LBM_VERTEX_LOCATION ?? persisted.agentVertexLocation;
+  const agentVertexModel = persisted.agentVertexModel;
+  const agentAnthropicModel = persisted.agentAnthropicModel;
+
   let daemon = false;
   let daemonChild = false;
 
@@ -418,6 +493,45 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--no-open':
         autoOpenDashboard = false;
         break;
+      case '--agent':
+        agentEnabled = true;
+        break;
+      case '--no-agent':
+        agentEnabled = false;
+        break;
+      case '--agent-provider': {
+        const prov = nextValue(arg).trim().toLowerCase();
+        if (!VALID_AGENT_PROVIDERS.has(prov)) {
+          throw new Error(`Invalid --agent-provider "${prov}".`);
+        }
+        agentProvider = /** @type {import('./settings-store.js').AgentProviderId} */ (prov);
+        break;
+      }
+      case '--agent-model':
+        agentModel = nextValue(arg).trim();
+        break;
+      case '--agent-max-steps': {
+        const steps = Number(nextValue(arg));
+        if (!Number.isInteger(steps) || steps < 1 || steps > 30) {
+          throw new Error('--agent-max-steps must be an integer between 1 and 30.');
+        }
+        agentMaxSteps = steps;
+        break;
+      }
+      case '--agent-local-url': {
+        const rawUrl = nextValue(arg).trim();
+        let parsedUrl;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          throw new Error(`Invalid --agent-local-url "${rawUrl}".`);
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          throw new Error(`Invalid --agent-local-url "${rawUrl}". Must be http:// or https://.`);
+        }
+        agentCustomLocalUrl = rawUrl.replace(/\/+$/, '');
+        break;
+      }
       case '--daemon':
         daemon = true;
         break;
@@ -507,6 +621,27 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     trayEnabled,
     notifyEnabled,
     autoOpenDashboard,
+    agentEnabled,
+    agentProvider,
+    agentModel,
+    agentMaxSteps,
+    agentTimeoutMs,
+    agentLlmTimeoutMs,
+    agentVisionFallback,
+    agentFallbackEnabled,
+    agentDisabledProviders,
+    agentCloudFallbackOrder,
+    agentCustomLocalUrl,
+    agentCustomLocalModel,
+    agentCustomCloudUrl,
+    agentCustomCloudModel,
+    agentOpenRouterModel,
+    agentOpenAiModel,
+    agentGoogleAiModel,
+    agentVertexProject,
+    agentVertexLocation,
+    agentVertexModel,
+    agentAnthropicModel,
     daemon,
     daemonChild,
     rateLimitMaxFailures,
@@ -516,6 +651,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     dataDir: resolvedDataDir,
     configFile,
     tokenFile: path.join(resolvedDataDir, 'token'),
+    llmSecretsFile: path.join(resolvedDataDir, 'llm-secrets.json'),
     stateFile: path.join(resolvedDataDir, 'state.json'),
     logsDir: path.join(resolvedDataDir, 'logs'),
     tailscaleBin,
@@ -567,6 +703,11 @@ export function formatHelpText() {
     '  --allow-domain <pattern>   Restrict navigation to matching domain/wildcard (repeatable)',
     '  --require-approval         Hold high-risk tools in Dashboard Approval Queue before executing',
     '  --no-auto-restart          Disable automatic Playwright MCP restart on unexpected crash',
+    '  --agent / --no-agent       Enable/disable local/cloud LLM browser_run_task tool (default: on)',
+    '  --agent-provider <id>      Force LLM provider (default: auto)',
+    '  --agent-model <name>       Override active LLM model name',
+    '  --agent-max-steps <n>      Max steps per browser_run_task call (1-30, default: 15)',
+    '  --agent-local-url <url>    Custom local OpenAI-compatible base URL',
     '  --playwright-port <port>   Loopback port for Playwright MCP (default: 8931)',
     '  --proxy-port <port>        Loopback port for Auth Reverse Proxy (default: 8932)',
     '  --dashboard-port <port>    Loopback port for Local Audit Dashboard (default: 8933)',

@@ -71,3 +71,14 @@
 - Verified:
   - `npm run ci` exited `0`: 36 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **48/48** tests passing across 14 suites.
   - Live `npm run doctor` reported `Overall: READY` (all 8 checks `[PASS]`).
+
+## 2026-12-05 — `v0.4.0` Local & Cloud LLM Browser Task Agent (`00006`)
+- Implemented enabled-by-default, auto-detecting local & cloud LLM task agent (`browser_run_task`) with zero new runtime dependencies:
+  - `src/llm-secrets-store.js`: Dedicated `0o600` atomic `~/.local-browser-mcp/llm-secrets.json` store with env-var precedence and masked metadata summaries (never returning plaintext keys).
+  - `src/llm-providers.js`: Parallel auto-detection across 14 local runners (`lmstudio`, `ollama`, `llamacpp`, `vllm`, `jan`, `localai`, `koboldcpp`, `tabbyapi`, `oobabooga`, `mlx`, `docker`, `foundry`, `gpt4all`, `custom_local`), 6 cloud fallback providers (`google_ai_studio`, `openrouter`, `openai`, `google_vertex` with API key or cached `gcloud` ADC token, `anthropic`, `custom_cloud`), per-provider dynamic enable/disable (`agentDisabledProviders`), and automatic local-first failover on offline/error/timeout.
+  - `src/browser-agent.js`: `browser_run_task` multi-step ReAct sub-agent with `{{key}}` secret placeholder substitution only at Playwright dispatch, full `PolicyEngine` + `ApprovalQueue` + `AuditLog` enforcement on every sub-step, and accessibility-first + optional `sharp` vision fallback.
+  - `src/mcp-transform.js`, `src/policy-engine.js`, `src/audit-log.js`, `src/proxy-server.js`: Dynamic `tools/list` visibility (shown only when an enabled runner/cloud key is available), `browser_run_task` interception with Streamable HTTP SSE `notifications/progress` streaming, and inline credential redaction.
+  - `src/dashboard-server.js`, `src/dashboard-ui.js`, `src/doctor.js`, `src/orchestrator.js`, `bin/local-browser-mcp.js`: Task Agent status card, per-provider on/off toggle switches, Re-scan/Test LLM controls, write-only API key forms, and `doctor` diagnostics.
+- Verified:
+  - `npm run ci` exited `0`: 42 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **56/56** tests passing across 17 suites.
+  - Live `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed Easy MCP `/` -> `http://127.0.0.1:9494` untouched.

@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import sharp from 'sharp';
+import { LlmProviderRouter } from './llm-providers.js';
+import { LlmSecretsStore } from './llm-secrets-store.js';
 import { resolveLocalPlaywrightMcpBin } from './playwright-manager.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { isValidTokenFormat } from './token-store.js';
@@ -46,7 +48,7 @@ function isPortOpen(port) {
  * Runs environment, dependency, Tailscale Funnel coexistence, token, and port diagnostics.
  *
  * @param {import('./config.js').AppConfig} config
- * @param {{ tailscaleManager?: TailscaleManager }} [deps]
+ * @param {{ tailscaleManager?: TailscaleManager, llmRouter?: LlmProviderRouter }} [deps]
  * @returns {Promise<{ ok: boolean, checks: DoctorCheck[] }>}
  */
 export async function runDoctor(config, deps = {}) {
@@ -161,6 +163,83 @@ export async function runDoctor(config, deps = {}) {
           ? 'In use (Local Browser MCP appears to be running)'
           : 'Port already in use by another process'
         : 'Available',
+    });
+  }
+
+  // 7. Task Agent LLM Runners & Cloud Fallbacks
+  try {
+    let router = deps.llmRouter;
+    if (!router) {
+      const secretsStore = new LlmSecretsStore(config.llmSecretsFile);
+      await secretsStore.load();
+      router = new LlmProviderRouter({
+        getSettings: () => ({
+          funnelEnabled: config.funnelEnabled,
+          funnelHttpsPort: config.funnelHttpsPort,
+          funnelPath: config.funnelPath,
+          browserMode: config.browserMode,
+          headless: config.headless,
+          sharedBrowserContext: config.sharedBrowserContext,
+          idleTimeoutMs: config.idleTimeoutMs,
+          readOnlyMode: config.readOnlyMode,
+          blockInternalUrls: config.blockInternalUrls,
+          blockedDomains: config.blockedDomains,
+          allowedDomains: config.allowedDomains,
+          approvalEnabled: config.approvalEnabled,
+          approvalTools: config.approvalTools,
+          approvalTimeoutMs: config.approvalTimeoutMs,
+          autoRestartPlaywright: config.autoRestartPlaywright,
+          auditRetentionDays: config.auditRetentionDays,
+          screenshotOptimize: config.screenshotOptimize,
+          screenshotFormat: config.screenshotFormat,
+          screenshotMaxWidth: config.screenshotMaxWidth,
+          screenshotQuality: config.screenshotQuality,
+          sessionRecovery: config.sessionRecovery,
+          trayEnabled: config.trayEnabled,
+          notifyEnabled: config.notifyEnabled,
+          autoOpenDashboard: config.autoOpenDashboard,
+          agentEnabled: config.agentEnabled,
+          agentProvider: config.agentProvider,
+          agentModel: config.agentModel,
+          agentMaxSteps: config.agentMaxSteps,
+          agentTimeoutMs: config.agentTimeoutMs,
+          agentLlmTimeoutMs: config.agentLlmTimeoutMs,
+          agentVisionFallback: config.agentVisionFallback,
+          agentFallbackEnabled: config.agentFallbackEnabled,
+          agentDisabledProviders: config.agentDisabledProviders,
+          agentCloudFallbackOrder: config.agentCloudFallbackOrder,
+          agentCustomLocalUrl: config.agentCustomLocalUrl,
+          agentCustomLocalModel: config.agentCustomLocalModel,
+          agentCustomCloudUrl: config.agentCustomCloudUrl,
+          agentCustomCloudModel: config.agentCustomCloudModel,
+          agentOpenRouterModel: config.agentOpenRouterModel,
+          agentOpenAiModel: config.agentOpenAiModel,
+          agentGoogleAiModel: config.agentGoogleAiModel,
+          agentVertexProject: config.agentVertexProject,
+          agentVertexLocation: config.agentVertexLocation,
+          agentVertexModel: config.agentVertexModel,
+          agentAnthropicModel: config.agentAnthropicModel,
+        }),
+        secretsStore,
+      });
+    }
+    const probe = await router.probeAll({ force: true });
+    const onlineLocal = probe.localRunners.filter((r) => r.online && r.enabled).map((r) => `${r.name}(${r.selectedModel || 'ready'})`);
+    const readyCloud = probe.cloudProviders.filter((c) => c.configured && c.enabled).map((c) => c.name);
+    checks.push({
+      name: 'Task Agent LLM Runners',
+      status: !config.agentEnabled ? 'pass' : probe.available ? 'pass' : 'warn',
+      detail: !config.agentEnabled
+        ? 'Disabled by configuration (--no-agent)'
+        : probe.available
+          ? `Active: ${probe.activeProvider} (${probe.activeModel || 'default'}); local online=[${onlineLocal.join(', ') || 'none'}]; cloud ready=[${readyCloud.join(', ') || 'none'}]`
+          : 'No local runner online and no cloud fallback key configured (browser_run_task hidden until available)',
+    });
+  } catch (err) {
+    checks.push({
+      name: 'Task Agent LLM Runners',
+      status: 'warn',
+      detail: `Probe error: ${err instanceof Error ? err.message : String(err)}`,
     });
   }
 

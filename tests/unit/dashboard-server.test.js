@@ -59,14 +59,29 @@ describe('DashboardServer', () => {
   let readOnlyMode = false;
   let extendedMs = 0;
   let tokenVersion = 1;
+  /** @type {string[]} */
+  let disabledProviders = [];
+  let storedOpenRouterMasked = /** @type {string | null} */ (null);
 
   const makeSnapshot = () => ({
-    settings: { readOnlyMode },
+    settings: { readOnlyMode, agentDisabledProviders: disabledProviders },
     proxy: { paused, running: true, port: 8932 },
     tailscale: { active: funnelEnabled, httpsPort: 443, funnelPath: '/browser' },
     urls: {
       publicMcp: 'https://sam-pc.pigeon-adelie.ts.net/browser/mcp/TEST_TOKEN_123456789012345678901234',
       localMcp: 'http://127.0.0.1:8932/mcp/TEST_TOKEN_123456789012345678901234',
+    },
+    agent: {
+      agentEnabled: true,
+      available: !disabledProviders.includes('lmstudio'),
+      activeProvider: disabledProviders.includes('lmstudio') ? null : 'lmstudio',
+      activeModel: disabledProviders.includes('lmstudio') ? null : 'qwen2.5-7b',
+      localRunners: [
+        { id: 'lmstudio', name: 'LM Studio', kind: 'local', enabled: !disabledProviders.includes('lmstudio'), online: true, baseUrl: 'http://127.0.0.1:1234/v1', models: ['qwen2.5-7b'], selectedModel: 'qwen2.5-7b', error: null },
+      ],
+      cloudProviders: [
+        { id: 'openrouter', name: 'OpenRouter', kind: 'cloud', enabled: !disabledProviders.includes('openrouter'), configured: Boolean(storedOpenRouterMasked), authSource: storedOpenRouterMasked ? 'file' : 'none', maskedSecret: storedOpenRouterMasked, selectedModel: 'google/gemini-2.5-flash', error: storedOpenRouterMasked ? null : 'API key not set' },
+      ],
     },
     tokenVersion,
     audit: auditLog.getRecent(50),
@@ -102,8 +117,29 @@ describe('DashboardServer', () => {
         },
         updateSettings: async (patch) => {
           if (typeof patch.readOnlyMode === 'boolean') readOnlyMode = patch.readOnlyMode;
+          if (Array.isArray(patch.agentDisabledProviders)) {
+            disabledProviders = patch.agentDisabledProviders.map(String);
+          }
           return makeSnapshot();
         },
+        getAgentStatus: async () => /** @type {import('../../src/llm-providers.js').ProviderProbeSummary} */ (/** @type {unknown} */ (makeSnapshot().agent)),
+        probeAgent: async () => makeSnapshot(),
+        updateLlmSecrets: async (patch) => {
+          if (typeof patch.openrouter === 'string' && patch.openrouter) {
+            storedOpenRouterMasked = 'sk-o...9999';
+          } else if (patch.openrouter === '') {
+            storedOpenRouterMasked = null;
+          }
+          return makeSnapshot();
+        },
+        testAgent: async (providerId) => ({
+          ok: true,
+          providerId: providerId || 'lmstudio',
+          model: 'qwen2.5-7b',
+          latencyMs: 42,
+          reply: 'OK',
+          error: null,
+        }),
         decideApproval: async (id, _approved) => ({
           found: id === 'valid-id',
           status: makeSnapshot(),
@@ -269,6 +305,42 @@ describe('DashboardServer', () => {
     );
     assert.equal(extRes.statusCode, 200);
     assert.equal(extendedMs, 30 * 60_000);
+
+    // Task agent endpoints (status, probe, write-only secrets, per-provider toggle, test)
+    const agentStatus = await rawReq(port, 'GET', '/api/agent/status', { host: `127.0.0.1:${port}` });
+    assert.equal(agentStatus.statusCode, 200);
+    assert.equal(JSON.parse(agentStatus.body).agent.activeProvider, 'lmstudio');
+
+    const secSave = await rawReq(
+      port,
+      'POST',
+      '/api/agent/secrets',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ openrouter: 'sk-or-secret-value-9999' })
+    );
+    assert.equal(secSave.statusCode, 200);
+    assert.equal(secSave.body.includes('sk-or-secret-value-9999'), false, 'Plaintext API key must never be returned');
+    assert.equal(JSON.parse(secSave.body).status.agent.cloudProviders[0].maskedSecret, 'sk-o...9999');
+
+    const toggleRes = await rawReq(
+      port,
+      'POST',
+      '/api/settings',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ agentDisabledProviders: ['lmstudio'] })
+    );
+    assert.equal(toggleRes.statusCode, 200);
+    assert.equal(JSON.parse(toggleRes.body).status.agent.available, false);
+
+    const testRes = await rawReq(
+      port,
+      'POST',
+      '/api/agent/test',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ providerId: 'lmstudio' })
+    );
+    assert.equal(testRes.statusCode, 200);
+    assert.equal(JSON.parse(testRes.body).reply, 'OK');
   });
 
   it('streams live audit entries over /api/events SSE', async () => {

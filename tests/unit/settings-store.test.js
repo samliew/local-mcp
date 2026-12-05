@@ -45,6 +45,28 @@ describe('SettingsStore and config.json precedence', () => {
       });
       assert.equal(fromCli.readOnlyMode, true);
       assert.equal(fromCli.trayEnabled, false);
+
+      // Agent settings & per-provider disabled list persistence + precedence
+      await store.update({
+        agentEnabled: true,
+        agentProvider: 'ollama',
+        agentMaxSteps: 10,
+        agentDisabledProviders: ['lmstudio', 'openai', 'invalid_ignored'],
+        agentCustomLocalUrl: 'http://127.0.0.1:9000/v1/',
+      });
+      const reloadedAgent = await new SettingsStore(configFile).load();
+      assert.equal(reloadedAgent.agentProvider, 'ollama');
+      assert.equal(reloadedAgent.agentMaxSteps, 10);
+      assert.deepEqual(reloadedAgent.agentDisabledProviders, ['lmstudio', 'openai']);
+      assert.equal(reloadedAgent.agentCustomLocalUrl, 'http://127.0.0.1:9000/v1');
+
+      const agentCli = parseConfig(['--data-dir', tmpDir, '--no-agent', '--agent-provider', 'lmstudio', '--agent-max-steps', '7'], {
+        LBM_AGENT_ENABLED: '1',
+        LBM_AGENT_PROVIDER: 'ollama',
+      });
+      assert.equal(agentCli.agentEnabled, false);
+      assert.equal(agentCli.agentProvider, 'lmstudio');
+      assert.equal(agentCli.agentMaxSteps, 7);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

@@ -63,7 +63,20 @@ export function renderDashboardHtml() {
     .url-val { font-family: var(--mono); font-size: 12px; background: #090e1c; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; color: #dbeafe; }
     .section { margin-bottom: 18px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    select, input[type="text"], input[type="number"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+    select, input[type="text"], input[type="number"], input[type="password"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+    .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+    .provider-card { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .provider-card.disabled { opacity: .55; }
+    .provider-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .provider-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; min-width: 0; }
+    .switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; cursor: pointer; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; inset: 0; background: #263456; border-radius: 999px; transition: background .15s; }
+    .slider::before { content: ""; position: absolute; height: 14px; width: 14px; left: 3px; top: 3px; background: #e6edf9; border-radius: 50%; transition: transform .15s; }
+    .switch input:checked + .slider { background: var(--green); }
+    .switch input:checked + .slider::before { transform: translateX(16px); }
+    .secret-row { display: grid; grid-template-columns: 165px 110px 1fr auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+    @media (max-width: 820px) { .secret-row { grid-template-columns: 1fr; } }
     .split { display: grid; grid-template-columns: 1fr 220px; gap: 16px; align-items: start; }
     @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
     .qr-box { background: #ffffff; border-radius: 10px; padding: 10px; text-align: center; }
@@ -152,6 +165,15 @@ export function renderDashboardHtml() {
           <button id="btn-clear-rl">Clear Lockouts</button>
         </div>
       </div>
+      <div class="card">
+        <h2>Task Agent (LLM)</h2>
+        <div class="metric" id="agent-status">—</div>
+        <div class="meta" id="agent-meta">Scanning local &amp; cloud runners...</div>
+        <div class="controls">
+          <button id="btn-agent-probe" class="primary">Re-scan Runners</button>
+          <button id="btn-agent-test">Test LLM</button>
+        </div>
+      </div>
     </div>
 
     <div class="card section">
@@ -232,6 +254,118 @@ export function renderDashboardHtml() {
           <div style="color:#0f172a;font-size:11px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
         </div>
       </div>
+    </div>
+
+    <div class="card section">
+      <details>
+        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Task Agent — Local Runners, Cloud Fallback &amp; Per-Provider Toggles</summary>
+        <div style="margin-top:12px;">
+          <div class="meta" style="margin-bottom:6px;font-weight:600;">Local LLM Runners (Auto-Detected — Toggle Any Runner On/Off)</div>
+          <div id="local-runners-grid" class="provider-grid"></div>
+          <div class="meta" style="margin-bottom:6px;font-weight:600;">Cloud Fallback Providers (Used When Local Runners Are Offline/Disabled or Error)</div>
+          <div id="cloud-providers-grid" class="provider-grid"></div>
+        </div>
+        <div class="settings-grid">
+          <div class="field">
+            <label class="check-row"><input id="set-agent-enabled" type="checkbox" /> Enable browser_run_task MCP Tool</label>
+            <label class="check-row"><input id="set-agent-fallback" type="checkbox" /> Auto-Fallback to Cloud on Local Failure/Offline</label>
+            <label class="check-row"><input id="set-agent-vision" type="checkbox" /> Vision Screenshot Fallback for Sparse Pages</label>
+            <label for="set-agent-provider" style="margin-top:6px;">Primary Provider Selection</label>
+            <select id="set-agent-provider">
+              <option value="auto">Auto-Detect (Local First -&gt; Cloud Fallback)</option>
+              <option value="lmstudio">LM Studio</option>
+              <option value="ollama">Ollama</option>
+              <option value="llamacpp">llama.cpp</option>
+              <option value="vllm">vLLM</option>
+              <option value="jan">Jan</option>
+              <option value="localai">LocalAI</option>
+              <option value="koboldcpp">KoboldCpp</option>
+              <option value="tabbyapi">TabbyAPI</option>
+              <option value="oobabooga">Text Generation WebUI</option>
+              <option value="mlx">MLX LM Server</option>
+              <option value="docker">Docker Model Runner</option>
+              <option value="foundry">Foundry Local</option>
+              <option value="gpt4all">GPT4All</option>
+              <option value="custom_local">Custom Local</option>
+              <option value="google_ai_studio">Google AI Studio (Gemini)</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="openai">OpenAI</option>
+              <option value="google_vertex">Google Cloud Vertex AI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="custom_cloud">Custom Cloud</option>
+            </select>
+            <label for="set-agent-model" style="margin-top:6px;">Model Override (blank = auto-pick)</label>
+            <input id="set-agent-model" type="text" placeholder="e.g. qwen2.5-14b-instruct" />
+          </div>
+          <div class="field">
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+              <div>
+                <label for="set-agent-steps">Max Steps</label>
+                <input id="set-agent-steps" type="number" min="1" max="30" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-agent-timeout">Task Timeout (s)</label>
+                <input id="set-agent-timeout" type="number" min="10" max="600" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
+                <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
+              </div>
+            </div>
+            <label for="set-agent-fallback-order" style="margin-top:6px;">Cloud Fallback Order (comma-separated)</label>
+            <input id="set-agent-fallback-order" type="text" placeholder="google_ai_studio, openrouter, openai, google_vertex, anthropic, custom_cloud" />
+            <label for="set-custom-local-url" style="margin-top:6px;">Custom Local Base URL (OpenAI-compatible)</label>
+            <input id="set-custom-local-url" type="text" placeholder="http://127.0.0.1:8080/v1" />
+            <label for="set-custom-local-model" style="margin-top:6px;">Custom Local Model</label>
+            <input id="set-custom-local-model" type="text" placeholder="my-local-model" />
+          </div>
+          <div class="field">
+            <label for="set-custom-cloud-url">Custom Cloud Base URL (OpenAI-compatible)</label>
+            <input id="set-custom-cloud-url" type="text" placeholder="https://api.example.com/v1" />
+            <label for="set-custom-cloud-model" style="margin-top:6px;">Custom Cloud Model</label>
+            <input id="set-custom-cloud-model" type="text" placeholder="fast-model" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+              <div>
+                <label for="set-google-ai-model">Google AI Studio Model</label>
+                <input id="set-google-ai-model" type="text" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-openrouter-model">OpenRouter Model</label>
+                <input id="set-openrouter-model" type="text" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-openai-model">OpenAI Model</label>
+                <input id="set-openai-model" type="text" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-anthropic-model">Anthropic Model</label>
+                <input id="set-anthropic-model" type="text" style="width:100%;" />
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
+              <div>
+                <label for="set-vertex-project">Vertex Project ID</label>
+                <input id="set-vertex-project" type="text" placeholder="my-gcp-project" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-vertex-loc">Vertex Region</label>
+                <input id="set-vertex-loc" type="text" placeholder="us-central1" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-vertex-model">Vertex Model</label>
+                <input id="set-vertex-model" type="text" style="width:100%;" />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="controls" style="margin-bottom:14px;">
+          <button id="btn-save-agent-settings" class="primary">Save Agent Settings</button>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:12px;">
+          <div class="meta" style="margin-bottom:8px;font-weight:600;">Write-Only Cloud &amp; Custom API Keys (~/.local-browser-mcp/llm-secrets.json, chmod 0600 — never returned in plaintext)</div>
+          <div id="agent-secrets-list"></div>
+        </div>
+      </details>
     </div>
 
     <div class="card section">
@@ -477,6 +611,151 @@ export function renderDashboardHtml() {
         $('set-shot-qual').value = String(s.screenshotQuality || 80);
         $('set-approval-tools').value = (s.approvalTools || []).join(', ');
         $('set-idle-min').value = String(Math.round((s.idleTimeoutMs || 0) / 60000));
+
+        $('set-agent-enabled').checked = s.agentEnabled !== false;
+        $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
+        $('set-agent-vision').checked = s.agentVisionFallback !== false;
+        $('set-agent-provider').value = s.agentProvider || 'auto';
+        $('set-agent-model').value = s.agentModel || '';
+        $('set-agent-steps').value = String(s.agentMaxSteps || 15);
+        $('set-agent-timeout').value = String(Math.round((s.agentTimeoutMs || 120000) / 1000));
+        $('set-agent-llm-timeout').value = String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000));
+        $('set-agent-fallback-order').value = (s.agentCloudFallbackOrder || []).join(', ');
+        $('set-custom-local-url').value = s.agentCustomLocalUrl || '';
+        $('set-custom-local-model').value = s.agentCustomLocalModel || '';
+        $('set-custom-cloud-url').value = s.agentCustomCloudUrl || '';
+        $('set-custom-cloud-model').value = s.agentCustomCloudModel || '';
+        $('set-google-ai-model').value = s.agentGoogleAiModel || 'gemini-2.5-flash';
+        $('set-openrouter-model').value = s.agentOpenRouterModel || 'google/gemini-2.5-flash';
+        $('set-openai-model').value = s.agentOpenAiModel || 'gpt-4.1-mini';
+        $('set-anthropic-model').value = s.agentAnthropicModel || 'claude-3-5-haiku-latest';
+        $('set-vertex-project').value = s.agentVertexProject || '';
+        $('set-vertex-loc').value = s.agentVertexLocation || 'us-central1';
+        $('set-vertex-model').value = s.agentVertexModel || 'gemini-2.5-flash';
+      }
+
+      const SECRET_PROVIDERS_UI = [
+        { id: 'google_ai_studio', label: 'Google AI Studio', placeholder: 'GEMINI_API_KEY / AIza...' },
+        { id: 'openrouter', label: 'OpenRouter', placeholder: 'OPENROUTER_API_KEY / sk-or-...' },
+        { id: 'openai', label: 'OpenAI', placeholder: 'OPENAI_API_KEY / sk-...' },
+        { id: 'google_vertex', label: 'Google Vertex AI', placeholder: 'VERTEX_API_KEY or ya29. token (optional if ADC)' },
+        { id: 'anthropic', label: 'Anthropic', placeholder: 'ANTHROPIC_API_KEY / sk-ant-...' },
+        { id: 'custom_local', label: 'Custom Local Key', placeholder: 'Optional Bearer key' },
+        { id: 'custom_cloud', label: 'Custom Cloud Key', placeholder: 'Optional Bearer key' },
+      ];
+
+      async function toggleProviderEnabled(providerId, enabled) {
+        const current = Array.isArray(state?.settings?.agentDisabledProviders)
+          ? [...state.settings.agentDisabledProviders]
+          : [];
+        const nextDisabled = enabled
+          ? current.filter((id) => id !== providerId)
+          : (current.includes(providerId) ? current : [...current, providerId]);
+        try {
+          await apiPost('/api/settings', { agentDisabledProviders: nextDisabled });
+          showToast(providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
+        } catch (err) {
+          showToast('Toggle failed: ' + err.message);
+          renderState();
+        }
+      }
+
+      function renderAgentSection() {
+        const agent = state?.agent;
+        if (!agent) return;
+
+        if (!agent.agentEnabled) {
+          $('agent-status').textContent = 'DISABLED';
+          $('agent-meta').textContent = 'browser_run_task is turned off in settings';
+        } else if (agent.available && agent.activeProvider) {
+          $('agent-status').textContent = agent.activeProvider.toUpperCase() + (agent.activeKind === 'cloud' ? ' (CLOUD)' : ' (LOCAL)');
+          $('agent-meta').textContent = 'Model: ' + (agent.activeModel || 'default') + ' • Online local: ' + (agent.localRunners || []).filter((r) => r.online && r.enabled).length;
+        } else {
+          $('agent-status').textContent = 'STANDBY';
+          $('agent-meta').textContent = 'No enabled runner or cloud key detected (tool hidden)';
+        }
+
+        const renderProviderCards = (items, containerId, isLocal) => {
+          const el = $(containerId);
+          if (!el) return;
+          el.innerHTML = (items || []).map((p) => {
+            const ready = isLocal ? p.online : p.configured;
+            const dotClass = !p.enabled ? 'dot' : (ready ? 'dot ok' : (isLocal ? 'dot' : 'dot warn'));
+            const stateText = !p.enabled ? 'Disabled' : (ready ? (isLocal ? 'Online' : 'Ready (' + p.authSource + ')') : (p.error || 'Offline'));
+            const detailText = p.selectedModel ? 'Model: ' + p.selectedModel : (p.baseUrl || p.maskedSecret || '');
+            return '<div class="provider-card' + (p.enabled ? '' : ' disabled') + '">'
+              + '<div class="provider-head">'
+              + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escapeHtml(p.name) + '</span></div>'
+              + '<label class="switch" title="Enable/Disable ' + escapeHtml(p.name) + '">'
+              + '<input type="checkbox" data-toggle-provider="' + escapeHtml(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
+              + '<span class="slider"></span></label>'
+              + '</div>'
+              + '<div class="meta">' + escapeHtml(stateText) + '</div>'
+              + (detailText ? '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(detailText) + '</div>' : '')
+              + '</div>';
+          }).join('');
+          el.querySelectorAll('input[data-toggle-provider]').forEach((chk) => {
+            chk.addEventListener('change', () => {
+              const id = chk.getAttribute('data-toggle-provider');
+              if (id) void toggleProviderEnabled(id, chk.checked);
+            });
+          });
+        };
+
+        renderProviderCards(agent.localRunners, 'local-runners-grid', true);
+        renderProviderCards(agent.cloudProviders, 'cloud-providers-grid', false);
+
+        const secretsHost = $('agent-secrets-list');
+        if (secretsHost && !secretsHost.dataset.built) {
+          secretsHost.dataset.built = '1';
+          secretsHost.innerHTML = SECRET_PROVIDERS_UI.map((sp) =>
+            '<div class="secret-row">'
+            + '<div style="font-weight:600;font-size:12px;">' + escapeHtml(sp.label) + '</div>'
+            + '<div id="sec-badge-' + escapeHtml(sp.id) + '" class="mono meta">NOT SET</div>'
+            + '<input id="sec-input-' + escapeHtml(sp.id) + '" type="password" autocomplete="off" placeholder="' + escapeHtml(sp.placeholder) + '" />'
+            + '<button data-save-secret="' + escapeHtml(sp.id) + '" class="primary">Save</button>'
+            + '<button data-clear-secret="' + escapeHtml(sp.id) + '">Clear</button>'
+            + '</div>'
+          ).join('');
+          secretsHost.querySelectorAll('button[data-save-secret]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const id = btn.getAttribute('data-save-secret');
+              const inp = $('sec-input-' + id);
+              const val = String(inp?.value || '').trim();
+              if (!val) { showToast('Enter an API key first'); return; }
+              try {
+                await apiPost('/api/agent/secrets', { [id]: val });
+                inp.value = '';
+                showToast('Saved key for ' + id);
+              } catch (err) { showToast('Error: ' + err.message); }
+            });
+          });
+          secretsHost.querySelectorAll('button[data-clear-secret]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const id = btn.getAttribute('data-clear-secret');
+              try {
+                await apiPost('/api/agent/secrets', { [id]: '' });
+                const inp = $('sec-input-' + id);
+                if (inp) inp.value = '';
+                showToast('Cleared stored key for ' + id);
+              } catch (err) { showToast('Error: ' + err.message); }
+            });
+          });
+        }
+
+        const cloudMap = new Map((agent.cloudProviders || []).map((c) => [c.id, c]));
+        for (const sp of SECRET_PROVIDERS_UI) {
+          const badge = $('sec-badge-' + sp.id);
+          if (!badge) continue;
+          const c = cloudMap.get(sp.id);
+          if (c && c.configured) {
+            badge.textContent = String(c.authSource || 'file').toUpperCase() + (c.maskedSecret ? ' ' + c.maskedSecret : '');
+            badge.style.color = '#86efac';
+          } else {
+            badge.textContent = 'NOT SET';
+            badge.style.color = 'var(--muted)';
+          }
+        }
       }
 
       function renderState() {
@@ -571,6 +850,8 @@ export function renderDashboardHtml() {
         $('pw-logs').textContent = logs.length
           ? logs.map((l) => '[' + l.timestamp.slice(11, 19) + '] [' + l.stream + '] ' + l.text).join('\\n')
           : '(no logs yet)';
+
+        renderAgentSection();
       }
 
       function renderAudit() {
@@ -700,6 +981,50 @@ export function renderDashboardHtml() {
       $('btn-clear-audit').addEventListener('click', async () => {
         try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }
         catch (err) { showToast('Error: ' + err.message); }
+      });
+      $('btn-agent-probe').addEventListener('click', async () => {
+        try { showToast('Scanning local & cloud LLM runners...'); await apiPost('/api/agent/probe'); showToast('Runner scan complete'); }
+        catch (err) { showToast('Probe error: ' + err.message); }
+      });
+      $('btn-agent-test').addEventListener('click', async () => {
+        try {
+          showToast('Testing active LLM provider...');
+          const res = await apiPost('/api/agent/test', {});
+          if (res.ok) {
+            showToast('LLM OK (' + res.providerId + ' / ' + res.model + ' in ' + res.latencyMs + 'ms): ' + res.reply);
+          } else {
+            showToast('LLM Test Failed: ' + (res.error || 'Unknown error'));
+          }
+        } catch (err) { showToast('Test error: ' + err.message); }
+      });
+      $('btn-save-agent-settings').addEventListener('click', async () => {
+        try {
+          const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+          await apiPost('/api/settings', {
+            agentEnabled: $('set-agent-enabled').checked,
+            agentFallbackEnabled: $('set-agent-fallback').checked,
+            agentVisionFallback: $('set-agent-vision').checked,
+            agentProvider: $('set-agent-provider').value,
+            agentModel: $('set-agent-model').value,
+            agentMaxSteps: Number($('set-agent-steps').value || 15),
+            agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
+            agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
+            agentCloudFallbackOrder: splitCsv($('set-agent-fallback-order').value),
+            agentCustomLocalUrl: $('set-custom-local-url').value,
+            agentCustomLocalModel: $('set-custom-local-model').value,
+            agentCustomCloudUrl: $('set-custom-cloud-url').value,
+            agentCustomCloudModel: $('set-custom-cloud-model').value,
+            agentGoogleAiModel: $('set-google-ai-model').value,
+            agentOpenRouterModel: $('set-openrouter-model').value,
+            agentOpenAiModel: $('set-openai-model').value,
+            agentAnthropicModel: $('set-anthropic-model').value,
+            agentVertexProject: $('set-vertex-project').value,
+            agentVertexLocation: $('set-vertex-loc').value,
+            agentVertexModel: $('set-vertex-model').value,
+          });
+          populateSettingsForm();
+          showToast('Task Agent settings saved');
+        } catch (err) { showToast('Save failed: ' + err.message); }
       });
       $('btn-save-settings').addEventListener('click', async () => {
         try {

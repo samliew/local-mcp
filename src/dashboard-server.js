@@ -2,6 +2,9 @@
 import http from 'node:http';
 import { renderSVG } from 'uqr';
 import { renderDashboardHtml } from './dashboard-ui.js';
+import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
+
+const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
 
 /**
  * @typedef {Object} DashboardController
@@ -13,6 +16,10 @@ import { renderDashboardHtml } from './dashboard-ui.js';
  * @property {() => Promise<Record<string, unknown>>} clearRateLimits
  * @property {() => Promise<Record<string, unknown>>} clearAuditLog
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSettings]
+ * @property {(force?: boolean) => Promise<import('./llm-providers.js').ProviderProbeSummary>} [getAgentStatus]
+ * @property {() => Promise<Record<string, unknown>>} [probeAgent]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateLlmSecrets]
+ * @property {(providerId?: import('./settings-store.js').ToggleableProviderId) => Promise<{ ok: boolean, providerId: string | null, model: string | null, latencyMs: number, reply: string | null, error: string | null }>} [testAgent]
  * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
  * @property {(extraMs: number) => Promise<Record<string, unknown>>} [extendIdle]
  * @property {() => Promise<Record<string, unknown>>} [clearScreenshots]
@@ -332,6 +339,63 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/status') {
         const status = await this._controller.getStatusSnapshot();
         sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agent/status') {
+        if (!this._controller.getAgentStatus) {
+          sendJson(res, 501, { error: 'Task agent is not enabled.' });
+          return;
+        }
+        const force = parsedUrl.searchParams.get('force') === '1';
+        const agent = await this._controller.getAgentStatus(force);
+        sendJson(res, 200, { ok: true, agent });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent/probe') {
+        if (!this._controller.probeAgent) {
+          sendJson(res, 501, { error: 'Task agent is not enabled.' });
+          return;
+        }
+        const status = await this._controller.probeAgent();
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent/secrets') {
+        if (!this._controller.updateLlmSecrets) {
+          sendJson(res, 501, { error: 'LLM secrets management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const status = await this._controller.updateLlmSecrets(body);
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent/test') {
+        if (!this._controller.testAgent) {
+          sendJson(res, 501, { error: 'Task agent testing is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const rawProvider = typeof body.providerId === 'string' ? body.providerId.trim().toLowerCase() : undefined;
+        if (
+          rawProvider !== undefined &&
+          rawProvider !== '' &&
+          !VALID_PROVIDER_SET.has(/** @type {import('./settings-store.js').ToggleableProviderId} */ (rawProvider))
+        ) {
+          sendJson(res, 400, { error: `Unknown providerId "${rawProvider}".` });
+          return;
+        }
+        const providerId = rawProvider
+          ? /** @type {import('./settings-store.js').ToggleableProviderId} */ (rawProvider)
+          : undefined;
+        const result = await this._controller.testAgent(providerId);
+        sendJson(res, 200, result);
         return;
       }
 

@@ -41,11 +41,39 @@ import { redactToken } from './token-store.js';
  */
 
 const SENSITIVE_KEY_PATTERN = /(?:pass|secret|token|auth|cookie|key|credential|bearer|session)/i;
+const INLINE_CREDENTIAL_PATTERNS = [
+  {
+    re: /\b(password|passwd|pass|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token)\b(\s*(?:is|=|:)\s*)([^\s,;'"`]+)/gi,
+    replace: '$1$2[REDACTED]',
+  },
+  {
+    re: /\b(bearer\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
+    replace: '$1[REDACTED]',
+  },
+  {
+    re: /\b((?:sk|rk|pk|AIza|ya29)[-_A-Za-z0-9]{12,})\b/g,
+    replace: '[REDACTED]',
+  },
+];
 const MAX_ARGS_SUMMARY_LEN = 220;
 const DAILY_LOG_PATTERN = /^audit-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 /**
- * Recursively redacts sensitive keys and active tokens before formatting an argument summary.
+ * Redacts inline credential patterns (e.g. `password is 123`, `api_key=abc`, `sk-...`) inside free-text strings.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactInlineCredentials(text) {
+  let out = text;
+  for (const pat of INLINE_CREDENTIAL_PATTERNS) {
+    out = out.replace(pat.re, pat.replace);
+  }
+  return out;
+}
+
+/**
+ * Recursively redacts sensitive keys, inline credentials, and active tokens before formatting an argument summary.
  *
  * @param {unknown} value
  * @param {string} [activeToken]
@@ -56,7 +84,7 @@ function sanitizeValue(value, activeToken, depth = 0) {
   if (depth > 3) return '[...]';
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
-    const clean = redactToken(value, activeToken);
+    const clean = redactInlineCredentials(redactToken(value, activeToken));
     return clean.length > 100 ? `${clean.slice(0, 97)}...` : clean;
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
@@ -243,11 +271,11 @@ export class AuditLog extends EventEmitter {
       path: redactToken(data.path, activeToken),
       rpcMethod: data.rpcMethod,
       toolName: data.toolName,
-      argsSummary: data.argsSummary ? redactToken(data.argsSummary, activeToken) : null,
+      argsSummary: data.argsSummary ? redactInlineCredentials(redactToken(data.argsSummary, activeToken)) : null,
       statusCode: data.statusCode,
       durationMs: Math.max(0, Math.round(data.durationMs)),
       outcome: data.outcome,
-      note: data.note ? redactToken(data.note, activeToken) : null,
+      note: data.note ? redactInlineCredentials(redactToken(data.note, activeToken)) : null,
     };
 
     this._entries.push(entry);

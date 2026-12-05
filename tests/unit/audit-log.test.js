@@ -33,6 +33,23 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     assert.equal(parsed.argsSummary.includes('my-password'), false);
     assert.equal(parsed.argsSummary.includes('sid=abc'), false);
     assert.match(parsed.argsSummary, /\[REDACTED\]/);
+
+    // Inline credentials inside plain-language task strings are also redacted
+    const taskRpc = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'tools/call',
+      params: {
+        name: 'browser_run_task',
+        arguments: {
+          task: 'Login with password is MyPlainPassword99 and bearer eyJhbGciOiJIUzI1NiJ9',
+        },
+      },
+    });
+    const parsedTask = parseMcpRpcSummary(taskRpc, secret);
+    assert.ok(parsedTask.argsSummary);
+    assert.equal(parsedTask.argsSummary.includes('MyPlainPassword99'), false);
+    assert.equal(parsedTask.argsSummary.includes('eyJhbGciOiJIUzI1NiJ9'), false);
   });
 
   it('handles malformed JSON safely and maintains bounded ring buffer', () => {

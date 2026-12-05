@@ -5,6 +5,22 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
+ * @typedef {'lmstudio' | 'ollama' | 'llamacpp' | 'vllm' | 'jan' | 'localai' | 'koboldcpp' | 'tabbyapi' | 'oobabooga' | 'mlx' | 'docker' | 'foundry' | 'gpt4all' | 'custom_local'} LocalRunnerId
+ */
+
+/**
+ * @typedef {'google_ai_studio' | 'openrouter' | 'openai' | 'google_vertex' | 'anthropic' | 'custom_cloud'} CloudProviderId
+ */
+
+/**
+ * @typedef {'auto' | LocalRunnerId | CloudProviderId} AgentProviderId
+ */
+
+/**
+ * @typedef {LocalRunnerId | CloudProviderId} ToggleableProviderId
+ */
+
+/**
  * @typedef {Object} UserSettings
  * @property {boolean} funnelEnabled
  * @property {443 | 8443 | 10000} funnelHttpsPort
@@ -30,7 +46,59 @@ import path from 'node:path';
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
  * @property {boolean} autoOpenDashboard
+ * @property {boolean} agentEnabled
+ * @property {AgentProviderId} agentProvider
+ * @property {string} agentModel
+ * @property {number} agentMaxSteps
+ * @property {number} agentTimeoutMs
+ * @property {number} agentLlmTimeoutMs
+ * @property {boolean} agentVisionFallback
+ * @property {boolean} agentFallbackEnabled
+ * @property {ToggleableProviderId[]} agentDisabledProviders
+ * @property {CloudProviderId[]} agentCloudFallbackOrder
+ * @property {string} agentCustomLocalUrl
+ * @property {string} agentCustomLocalModel
+ * @property {string} agentCustomCloudUrl
+ * @property {string} agentCustomCloudModel
+ * @property {string} agentOpenRouterModel
+ * @property {string} agentOpenAiModel
+ * @property {string} agentGoogleAiModel
+ * @property {string} agentVertexProject
+ * @property {string} agentVertexLocation
+ * @property {string} agentVertexModel
+ * @property {string} agentAnthropicModel
  */
+
+/** @type {readonly LocalRunnerId[]} */
+export const VALID_LOCAL_RUNNER_IDS = [
+  'lmstudio',
+  'ollama',
+  'llamacpp',
+  'vllm',
+  'jan',
+  'localai',
+  'koboldcpp',
+  'tabbyapi',
+  'oobabooga',
+  'mlx',
+  'docker',
+  'foundry',
+  'gpt4all',
+  'custom_local',
+];
+
+/** @type {readonly CloudProviderId[]} */
+export const VALID_CLOUD_PROVIDER_IDS = [
+  'google_ai_studio',
+  'openrouter',
+  'openai',
+  'google_vertex',
+  'anthropic',
+  'custom_cloud',
+];
+
+/** @type {readonly ToggleableProviderId[]} */
+export const VALID_TOGGLEABLE_PROVIDER_IDS = [...VALID_LOCAL_RUNNER_IDS, ...VALID_CLOUD_PROVIDER_IDS];
 
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
@@ -58,11 +126,87 @@ export const DEFAULT_USER_SETTINGS = {
   trayEnabled: true,
   notifyEnabled: true,
   autoOpenDashboard: false,
+  agentEnabled: true,
+  agentProvider: 'auto',
+  agentModel: '',
+  agentMaxSteps: 15,
+  agentTimeoutMs: 120_000,
+  agentLlmTimeoutMs: 30_000,
+  agentVisionFallback: true,
+  agentFallbackEnabled: true,
+  agentDisabledProviders: [],
+  agentCloudFallbackOrder: ['google_ai_studio', 'openrouter', 'openai', 'google_vertex', 'anthropic', 'custom_cloud'],
+  agentCustomLocalUrl: '',
+  agentCustomLocalModel: '',
+  agentCustomCloudUrl: '',
+  agentCustomCloudModel: '',
+  agentOpenRouterModel: 'google/gemini-2.5-flash',
+  agentOpenAiModel: 'gpt-4.1-mini',
+  agentGoogleAiModel: 'gemini-2.5-flash',
+  agentVertexProject: '',
+  agentVertexLocation: 'us-central1',
+  agentVertexModel: 'gemini-2.5-flash',
+  agentAnthropicModel: 'claude-3-5-haiku-latest',
 };
 
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
+const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_TOGGLEABLE_PROVIDER_IDS]);
+const VALID_CLOUD_SET = new Set(VALID_CLOUD_PROVIDER_IDS);
+const VALID_TOGGLEABLE_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
+
+/**
+ * Normalizes an optional HTTP/HTTPS endpoint URL (empty string clears).
+ * Rejects invalid schemes/URLs and strips trailing slashes.
+ *
+ * @param {unknown} raw
+ * @param {string} fallback
+ * @returns {string}
+ */
+function normalizeOptionalHttpUrl(raw, fallback) {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return fallback;
+    }
+    return trimmed.replace(/\/+$/, '');
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Normalizes an ordered allowlisted provider ID array, preserving order and deduplicating.
+ *
+ * @template {string} T
+ * @param {unknown} raw
+ * @param {Set<T>} allowSet
+ * @param {readonly T[]} fallback
+ * @param {boolean} allowEmpty
+ * @returns {T[]}
+ */
+function normalizeProviderIdList(raw, allowSet, fallback, allowEmpty) {
+  if (!Array.isArray(raw)) return [...fallback];
+  /** @type {T[]} */
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = /** @type {T} */ (item.trim().toLowerCase());
+    if (allowSet.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  if (!allowEmpty && out.length === 0) {
+    return [...fallback];
+  }
+  return out;
+}
 
 /**
  * Normalizes a string array (trims, removes empties, deduplicates).
@@ -100,6 +244,8 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
     approvalTools: [...base.approvalTools],
+    agentDisabledProviders: [...base.agentDisabledProviders],
+    agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
   };
 
   if (!patch || typeof patch !== 'object') {
@@ -179,6 +325,84 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   if (typeof patch.trayEnabled === 'boolean') next.trayEnabled = patch.trayEnabled;
   if (typeof patch.notifyEnabled === 'boolean') next.notifyEnabled = patch.notifyEnabled;
   if (typeof patch.autoOpenDashboard === 'boolean') next.autoOpenDashboard = patch.autoOpenDashboard;
+
+  if (typeof patch.agentEnabled === 'boolean') next.agentEnabled = patch.agentEnabled;
+  if (typeof patch.agentProvider === 'string') {
+    const candidate = patch.agentProvider.trim().toLowerCase();
+    if (VALID_AGENT_PROVIDERS.has(/** @type {AgentProviderId} */ (candidate))) {
+      next.agentProvider = /** @type {AgentProviderId} */ (candidate);
+    }
+  }
+  if (typeof patch.agentModel === 'string') next.agentModel = patch.agentModel.trim();
+  if (
+    typeof patch.agentMaxSteps === 'number' &&
+    Number.isInteger(patch.agentMaxSteps) &&
+    patch.agentMaxSteps >= 1 &&
+    patch.agentMaxSteps <= 30
+  ) {
+    next.agentMaxSteps = patch.agentMaxSteps;
+  }
+  if (
+    typeof patch.agentTimeoutMs === 'number' &&
+    Number.isFinite(patch.agentTimeoutMs) &&
+    patch.agentTimeoutMs >= 10_000 &&
+    patch.agentTimeoutMs <= 600_000
+  ) {
+    next.agentTimeoutMs = Math.round(patch.agentTimeoutMs);
+  }
+  if (
+    typeof patch.agentLlmTimeoutMs === 'number' &&
+    Number.isFinite(patch.agentLlmTimeoutMs) &&
+    patch.agentLlmTimeoutMs >= 3_000 &&
+    patch.agentLlmTimeoutMs <= 120_000
+  ) {
+    next.agentLlmTimeoutMs = Math.round(patch.agentLlmTimeoutMs);
+  }
+  if (typeof patch.agentVisionFallback === 'boolean') next.agentVisionFallback = patch.agentVisionFallback;
+  if (typeof patch.agentFallbackEnabled === 'boolean') next.agentFallbackEnabled = patch.agentFallbackEnabled;
+  if (patch.agentDisabledProviders !== undefined) {
+    next.agentDisabledProviders = normalizeProviderIdList(
+      patch.agentDisabledProviders,
+      VALID_TOGGLEABLE_SET,
+      next.agentDisabledProviders,
+      true
+    );
+  }
+  if (patch.agentCloudFallbackOrder !== undefined) {
+    next.agentCloudFallbackOrder = normalizeProviderIdList(
+      patch.agentCloudFallbackOrder,
+      VALID_CLOUD_SET,
+      next.agentCloudFallbackOrder,
+      false
+    );
+  }
+  if (patch.agentCustomLocalUrl !== undefined) {
+    next.agentCustomLocalUrl = normalizeOptionalHttpUrl(patch.agentCustomLocalUrl, next.agentCustomLocalUrl);
+  }
+  if (typeof patch.agentCustomLocalModel === 'string') next.agentCustomLocalModel = patch.agentCustomLocalModel.trim();
+  if (patch.agentCustomCloudUrl !== undefined) {
+    next.agentCustomCloudUrl = normalizeOptionalHttpUrl(patch.agentCustomCloudUrl, next.agentCustomCloudUrl);
+  }
+  if (typeof patch.agentCustomCloudModel === 'string') next.agentCustomCloudModel = patch.agentCustomCloudModel.trim();
+  if (typeof patch.agentOpenRouterModel === 'string' && patch.agentOpenRouterModel.trim()) {
+    next.agentOpenRouterModel = patch.agentOpenRouterModel.trim();
+  }
+  if (typeof patch.agentOpenAiModel === 'string' && patch.agentOpenAiModel.trim()) {
+    next.agentOpenAiModel = patch.agentOpenAiModel.trim();
+  }
+  if (typeof patch.agentGoogleAiModel === 'string' && patch.agentGoogleAiModel.trim()) {
+    next.agentGoogleAiModel = patch.agentGoogleAiModel.trim();
+  }
+  if (typeof patch.agentVertexProject === 'string') next.agentVertexProject = patch.agentVertexProject.trim();
+  if (typeof patch.agentVertexLocation === 'string' && patch.agentVertexLocation.trim()) {
+    next.agentVertexLocation = patch.agentVertexLocation.trim();
+  }
+  if (typeof patch.agentVertexModel === 'string' && patch.agentVertexModel.trim()) {
+    next.agentVertexModel = patch.agentVertexModel.trim();
+  }
+  if (typeof patch.agentAnthropicModel === 'string' && patch.agentAnthropicModel.trim()) {
+    next.agentAnthropicModel = patch.agentAnthropicModel.trim();
+  }
 
   return next;
 }

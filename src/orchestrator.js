@@ -4,9 +4,12 @@ import path from 'node:path';
 import open from 'open';
 import { ApprovalQueue } from './approval-queue.js';
 import { AuditLog } from './audit-log.js';
+import { BrowserTaskAgent } from './browser-agent.js';
 import { DashboardServer } from './dashboard-server.js';
 import { DesktopTray } from './desktop-tray.js';
 import { IdleMonitor } from './idle-monitor.js';
+import { LlmProviderRouter } from './llm-providers.js';
+import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from './mcp-transform.js';
 import { DesktopNotifier } from './notifier.js';
 import { PlaywrightManager } from './playwright-manager.js';
@@ -23,6 +26,7 @@ import { TokenStore } from './token-store.js';
  * @property {(line: string) => void} [log]
  * @property {TailscaleManager} [tailscaleManager]
  * @property {PlaywrightManager} [playwrightManager]
+ * @property {typeof fetch} [llmFetchFn]
  * @property {() => void} [onShutdown]
  */
 
@@ -64,8 +68,30 @@ export class LocalBrowserMcpOrchestrator {
       trayEnabled: this.config.trayEnabled,
       notifyEnabled: this.config.notifyEnabled,
       autoOpenDashboard: this.config.autoOpenDashboard,
+      agentEnabled: this.config.agentEnabled,
+      agentProvider: this.config.agentProvider,
+      agentModel: this.config.agentModel,
+      agentMaxSteps: this.config.agentMaxSteps,
+      agentTimeoutMs: this.config.agentTimeoutMs,
+      agentLlmTimeoutMs: this.config.agentLlmTimeoutMs,
+      agentVisionFallback: this.config.agentVisionFallback,
+      agentFallbackEnabled: this.config.agentFallbackEnabled,
+      agentDisabledProviders: this.config.agentDisabledProviders,
+      agentCloudFallbackOrder: this.config.agentCloudFallbackOrder,
+      agentCustomLocalUrl: this.config.agentCustomLocalUrl,
+      agentCustomLocalModel: this.config.agentCustomLocalModel,
+      agentCustomCloudUrl: this.config.agentCustomCloudUrl,
+      agentCustomCloudModel: this.config.agentCustomCloudModel,
+      agentOpenRouterModel: this.config.agentOpenRouterModel,
+      agentOpenAiModel: this.config.agentOpenAiModel,
+      agentGoogleAiModel: this.config.agentGoogleAiModel,
+      agentVertexProject: this.config.agentVertexProject,
+      agentVertexLocation: this.config.agentVertexLocation,
+      agentVertexModel: this.config.agentVertexModel,
+      agentAnthropicModel: this.config.agentAnthropicModel,
     });
 
+    this.llmSecretsStore = new LlmSecretsStore(this.config.llmSecretsFile);
     this.tokenStore = new TokenStore(this.config.tokenFile);
     this.rateLimiter = new RateLimiter({
       maxFailures: this.config.rateLimitMaxFailures,
@@ -81,6 +107,47 @@ export class LocalBrowserMcpOrchestrator {
     this.screenshotGallery = new ScreenshotGallery(10);
     this.telemetry = new TelemetryTracker(400);
     this.notifier = new DesktopNotifier({ enabled: this.config.notifyEnabled });
+
+    const getPolicy = () => {
+      const s = this.settingsStore.get();
+      return {
+        readOnlyMode: s.readOnlyMode,
+        blockInternalUrls: s.blockInternalUrls,
+        blockedDomains: s.blockedDomains,
+        allowedDomains: s.allowedDomains,
+        approvalEnabled: s.approvalEnabled,
+        approvalTools: s.approvalTools,
+      };
+    };
+
+    const getScreenshotOptions = () => {
+      const s = this.settingsStore.get();
+      return {
+        enabled: s.screenshotOptimize,
+        format: s.screenshotFormat,
+        maxWidth: s.screenshotMaxWidth,
+        quality: s.screenshotQuality,
+      };
+    };
+
+    this.llmRouter = new LlmProviderRouter({
+      getSettings: () => this.settingsStore.get(),
+      secretsStore: this.llmSecretsStore,
+      fetchFn: options.llmFetchFn,
+    });
+
+    this.browserAgent = new BrowserTaskAgent({
+      llmRouter: this.llmRouter,
+      getSettings: () => this.settingsStore.get(),
+      getPolicy,
+      getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
+      getScreenshotOptions,
+      approvalQueue: this.approvalQueue,
+      auditLog: this.auditLog,
+      screenshotGallery: this.screenshotGallery,
+      telemetry: this.telemetry,
+      isPaused: () => this.proxy.isPaused(),
+    });
 
     this.playwright =
       options.playwrightManager ??
@@ -133,27 +200,12 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       screenshotGallery: this.screenshotGallery,
       telemetry: this.telemetry,
-      getPolicy: () => {
-        const s = this.settingsStore.get();
-        return {
-          readOnlyMode: s.readOnlyMode,
-          blockInternalUrls: s.blockInternalUrls,
-          blockedDomains: s.blockedDomains,
-          allowedDomains: s.allowedDomains,
-          approvalEnabled: s.approvalEnabled,
-          approvalTools: s.approvalTools,
-        };
-      },
+      llmRouter: this.llmRouter,
+      browserAgent: this.browserAgent,
+      isAgentEnabled: () => this.settingsStore.get().agentEnabled,
+      getPolicy,
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
-      getScreenshotOptions: () => {
-        const s = this.settingsStore.get();
-        return {
-          enabled: s.screenshotOptimize,
-          format: s.screenshotFormat,
-          maxWidth: s.screenshotMaxWidth,
-          quality: s.screenshotQuality,
-        };
-      },
+      getScreenshotOptions,
       isSessionRecoveryEnabled: () => this.settingsStore.get().sessionRecovery,
       onActivity: () => {
         this.idleMonitor.touch();
@@ -206,9 +258,29 @@ export class LocalBrowserMcpOrchestrator {
           this.playwright.setAutoRestart(updated.autoRestartPlaywright);
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
+          this.llmRouter.invalidateCache();
+          await this.llmRouter.probeAll({ force: false }).catch(() => {});
           this._syncTray();
           this._log('[settings] Updated guardrails/settings in config.json.');
           return this.getStatusSnapshot(false);
+        },
+        getAgentStatus: async (force = false) => {
+          return this.llmRouter.probeAll({ force });
+        },
+        probeAgent: async () => {
+          await this.llmRouter.probeAll({ force: true });
+          this._log('[agent] Re-scanned local & cloud LLM providers.');
+          return this.getStatusSnapshot(false);
+        },
+        updateLlmSecrets: async (patch) => {
+          await this.llmSecretsStore.update(patch);
+          this.llmRouter.invalidateCache();
+          await this.llmRouter.probeAll({ force: true }).catch(() => {});
+          this._log('[agent] Updated encrypted-perm LLM provider API keys in llm-secrets.json.');
+          return this.getStatusSnapshot(false);
+        },
+        testAgent: async (providerId) => {
+          return this.llmRouter.testProvider(providerId);
         },
         decideApproval: async (id, approved, reason) => {
           const found = this.approvalQueue.decide(id, approved, reason);
@@ -410,6 +482,7 @@ export class LocalBrowserMcpOrchestrator {
     const publicUrls = this.tailscale.buildPublicUrls(token);
     const proxyPort = this.proxy.getPort();
     const localBase = `http://127.0.0.1:${proxyPort}`;
+    const agentSummary = await this.llmRouter.probeAll({ force: false });
 
     return {
       startedAt: this._startedAt,
@@ -423,6 +496,7 @@ export class LocalBrowserMcpOrchestrator {
       approvals: this.approvalQueue.getPending(),
       telemetry: this.telemetry.getSnapshot(),
       screenshots: this.screenshotGallery.list(),
+      agent: agentSummary,
       urls: {
         dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
         publicBase: publicUrls.baseUrl,
@@ -446,6 +520,7 @@ export class LocalBrowserMcpOrchestrator {
     this._startedAt = new Date().toISOString();
 
     await this.auditLog.init();
+    await this.llmSecretsStore.load();
     const { created } = await this.tokenStore.ensure();
     this._log(
       created
@@ -491,6 +566,19 @@ export class LocalBrowserMcpOrchestrator {
       });
 
       await this._writeStateFile();
+
+      // Run initial LLM runner probe in background so startup stays sub-second
+      void this.llmRouter
+        .probeAll({ force: true })
+        .then((snap) => {
+          if (snap.activeProvider) {
+            this._log(`[agent] Task agent ready (${snap.activeProvider}: ${snap.activeModel || 'default'}).`);
+          } else {
+            this._log('[agent] No local runner or cloud key detected yet (browser_run_task hidden until available).');
+          }
+          this._scheduleStateBroadcast();
+        })
+        .catch(() => {});
 
       if (this.config.autoOpenDashboard) {
         void open(`http://127.0.0.1:${dashPort}`).catch(() => {});

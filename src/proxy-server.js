@@ -4,6 +4,7 @@ import { Transform } from 'node:stream';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from './audit-log.js';
+import { BROWSER_RUN_TASK_TOOL } from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
@@ -55,6 +56,9 @@ const MAX_TRANSFORM_RESPONSE_BYTES = 25 * 1024 * 1024; // 25 MiB
  * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {import('./mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
  * @property {import('./telemetry.js').TelemetryTracker | null} [telemetry]
+ * @property {import('./llm-providers.js').LlmProviderRouter | null} [llmRouter]
+ * @property {import('./browser-agent.js').BrowserTaskAgent | null} [browserAgent]
+ * @property {() => boolean} [isAgentEnabled]
  * @property {() => void} [onActivity] - Callback invoked on authenticated activity (resets idle timer).
  * @property {(paused: boolean) => void} [onPauseChange] - Callback invoked when pause state changes.
  * @property {(ip: string, retryAfterSec: number) => void} [onRateLimitLockout]
@@ -357,6 +361,9 @@ export class AuthProxyServer {
     this._approvalQueue = options.approvalQueue ?? null;
     this._screenshotGallery = options.screenshotGallery ?? null;
     this._telemetry = options.telemetry ?? null;
+    this._llmRouter = options.llmRouter ?? null;
+    this._browserAgent = options.browserAgent ?? null;
+    this._isAgentEnabled = options.isAgentEnabled ?? (() => true);
     this._onActivity = options.onActivity ?? (() => {});
     this._onPauseChange = options.onPauseChange ?? (() => {});
     this._onRateLimitLockout = options.onRateLimitLockout ?? (() => {});
@@ -376,6 +383,8 @@ export class AuthProxyServer {
     this._sockets = new Set();
     /** @type {Set<{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null }>} */
     this._inFlight = new Set();
+    /** @type {Set<AbortController>} */
+    this._activeAgentControllers = new Set();
 
     // Transparent stale-session recovery state
     /** @type {Buffer | null} */
@@ -448,6 +457,15 @@ export class AuthProxyServer {
    * @param {string} reason
    */
   _abortInFlight(reason) {
+    for (const ac of this._activeAgentControllers) {
+      try {
+        ac.abort(new Error(reason));
+      } catch {
+        // Ignore already aborted controllers.
+      }
+    }
+    this._activeAgentControllers.clear();
+
     for (const entry of this._inFlight) {
       entry.abortedByControl = reason;
       try {
@@ -878,6 +896,40 @@ export class AuthProxyServer {
 
     if (shouldInterceptPostResponse && bodyBuf !== null) {
       try {
+        if (
+          parsed.endpoint === 'mcp' &&
+          rpcInfo.rpcMethod === 'tools/call' &&
+          rpcInfo.toolName === 'browser_run_task' &&
+          this._browserAgent
+        ) {
+          let singleRpc = null;
+          try {
+            const parsedReq = JSON.parse(bodyText);
+            if (parsedReq && !Array.isArray(parsedReq) && typeof parsedReq === 'object') {
+              singleRpc = /** @type {Record<string, unknown>} */ (parsedReq);
+            }
+          } catch {
+            singleRpc = null;
+          }
+          if (singleRpc) {
+            await this._handleBrowserRunTaskCall({
+              req,
+              res,
+              rpcReq: singleRpc,
+              clientSessionId,
+              mappedSessionId,
+              clientEncoding,
+              rpcInfo,
+              clientIp,
+              httpMethod,
+              rawUrl,
+              activeToken,
+              startedAt,
+            });
+            return;
+          }
+        }
+
         await this._forwardBufferedMcpPost({
           req,
           res,
@@ -1271,6 +1323,21 @@ export class AuthProxyServer {
     let finalBuf = upstream.body;
     let extraNote = recoveredSession ? 'Session auto-recovered' : null;
 
+    let extraTools;
+    if (
+      upstream.statusCode >= 200 &&
+      upstream.statusCode < 300 &&
+      rpcInfo.rpcMethod === 'tools/list' &&
+      this._browserAgent &&
+      this._llmRouter &&
+      this._isAgentEnabled()
+    ) {
+      const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
+      if (hasProvider) {
+        extraTools = [BROWSER_RUN_TASK_TOOL];
+      }
+    }
+
     if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, {
         readOnlyMode: policy.readOnlyMode,
@@ -1278,6 +1345,7 @@ export class AuthProxyServer {
         toolName: rpcInfo.toolName,
         screenshotOptions: this._getScreenshotOptions(),
         gallery: this._screenshotGallery,
+        extraTools,
       });
       if (transformed.modified) {
         finalBuf = Buffer.from(transformed.text, 'utf8');
@@ -1345,5 +1413,292 @@ export class AuthProxyServer {
       },
       activeToken
     );
+  }
+
+  /**
+   * Parses a buffered upstream MCP response body (either `application/json` or `text/event-stream`)
+   * into a single JSON-RPC response object.
+   *
+   * @param {Buffer} bodyBuf
+   * @param {string} contentType
+   * @returns {Record<string, unknown>}
+   */
+  _parseMcpRpcResponse(bodyBuf, contentType) {
+    const text = bodyBuf.toString('utf8');
+    if (contentType.toLowerCase().includes('text/event-stream')) {
+      for (const rawLine of text.split(/\r?\n/)) {
+        if (!rawLine.startsWith('data:')) continue;
+        const jsonStr = rawLine.slice(5).trim();
+        if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          if (parsed && typeof parsed === 'object') {
+            return Array.isArray(parsed) ? /** @type {Record<string, unknown>} */ (parsed[0] ?? {}) : /** @type {Record<string, unknown>} */ (parsed);
+          }
+        } catch {
+          // Continue scanning SSE frames.
+        }
+      }
+      return { error: { code: -32603, message: 'Empty SSE response from upstream Playwright MCP' } };
+    }
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === 'object' ? /** @type {Record<string, unknown>} */ (parsed) : {};
+    } catch {
+      return { error: { code: -32603, message: text.slice(0, 300) || 'Invalid upstream JSON response' } };
+    }
+  }
+
+  /**
+   * Intercepts `tools/call` for `browser_run_task` and executes it locally via {@link BrowserTaskAgent},
+   * sharing the caller's Playwright MCP session (with stale-session recovery) and streaming SSE
+   * `notifications/progress` heartbeats when the client accepts `text/event-stream`.
+   *
+   * @param {{
+   *   req: http.IncomingMessage,
+   *   res: http.ServerResponse,
+   *   rpcReq: Record<string, unknown>,
+   *   clientSessionId: string | null,
+   *   mappedSessionId: string | null,
+   *   clientEncoding: 'br' | 'gzip' | null,
+   *   rpcInfo: import('./audit-log.js').ParsedRpcInfo,
+   *   clientIp: string,
+   *   httpMethod: string,
+   *   rawUrl: string,
+   *   activeToken: string,
+   *   startedAt: number
+   * }} ctx
+   * @returns {Promise<void>}
+   */
+  async _handleBrowserRunTaskCall(ctx) {
+    const {
+      req,
+      res,
+      rpcReq,
+      clientSessionId,
+      mappedSessionId,
+      clientEncoding,
+      rpcInfo,
+      clientIp,
+      httpMethod,
+      rawUrl,
+      activeToken,
+      startedAt,
+    } = ctx;
+
+    if (!this._browserAgent || !this._isAgentEnabled()) {
+      sendJson(res, 200, {
+        jsonrpc: '2.0',
+        id: rpcReq.id ?? null,
+        error: { code: -32601, message: 'Task agent (browser_run_task) is disabled by operator.' },
+      });
+      return;
+    }
+
+    const params = rpcReq.params && typeof rpcReq.params === 'object' ? /** @type {Record<string, unknown>} */ (rpcReq.params) : {};
+    const toolArgs = params.arguments && typeof params.arguments === 'object' ? /** @type {Record<string, unknown>} */ (params.arguments) : {};
+    const meta = params._meta && typeof params._meta === 'object' ? /** @type {Record<string, unknown>} */ (params._meta) : {};
+    const progressToken = meta.progressToken ?? null;
+
+    const acceptHdr = String(req.headers.accept ?? '').toLowerCase();
+    const wantsSse = acceptHdr.includes('text/event-stream');
+
+    const abortController = new AbortController();
+    this._activeAgentControllers.add(abortController);
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort(new Error('Client disconnected'));
+      }
+    };
+    res.once('close', onClose);
+
+    let activeUpstreamSession = mappedSessionId;
+    let recoveredSession = false;
+
+    /**
+     * Calls upstream loopback Playwright MCP reusing the current session ID and auto-recovering if stale.
+     *
+     * @param {Record<string, unknown>} rpcPayload
+     * @returns {Promise<Record<string, unknown>>}
+     */
+    const upstreamCall = async (rpcPayload) => {
+      const payloadBuf = Buffer.from(JSON.stringify(rpcPayload), 'utf8');
+      /** @type {http.OutgoingHttpHeaders} */
+      const hdrs = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      };
+      if (activeUpstreamSession) {
+        hdrs['mcp-session-id'] = activeUpstreamSession;
+      }
+      let resp = await this._internalUpstreamPost(payloadBuf, hdrs);
+
+      if (
+        this._isSessionRecoveryEnabled() &&
+        clientSessionId &&
+        this._lastInitBody &&
+        (resp.statusCode === 400 || resp.statusCode === 404) &&
+        /session not found/i.test(resp.body.toString('utf8'))
+      ) {
+        const newUpstreamSessionId = await this._reinitializeUpstreamSession();
+        if (newUpstreamSessionId) {
+          this._sessionMap.set(clientSessionId, newUpstreamSessionId);
+          activeUpstreamSession = newUpstreamSessionId;
+          recoveredSession = true;
+          this._telemetry?.recordSessionRecovered();
+          hdrs['mcp-session-id'] = newUpstreamSessionId;
+          resp = await this._internalUpstreamPost(payloadBuf, hdrs);
+        }
+      }
+
+      if (!activeUpstreamSession) {
+        const newSid = resp.headers['mcp-session-id'];
+        const sidStr = Array.isArray(newSid) ? newSid[0] : newSid;
+        if (sidStr) {
+          activeUpstreamSession = sidStr;
+          if (clientSessionId) this._sessionMap.set(clientSessionId, sidStr);
+        }
+      }
+
+      return this._parseMcpRpcResponse(resp.body, String(resp.headers['content-type'] ?? 'application/json'));
+    };
+
+    if (wantsSse && !res.headersSent) {
+      /** @type {http.OutgoingHttpHeaders} */
+      const sseHeaders = {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-content-type-options': 'nosniff',
+      };
+      if (clientSessionId) {
+        sseHeaders['mcp-session-id'] = clientSessionId;
+      } else if (activeUpstreamSession) {
+        sseHeaders['mcp-session-id'] = activeUpstreamSession;
+      }
+      res.setTimeout(0);
+      res.writeHead(200, sseHeaders);
+      res.flushHeaders();
+    }
+
+    try {
+      const result = await this._browserAgent.runTask({
+        args: toolArgs,
+        clientIp,
+        activeToken,
+        upstreamCall,
+        signal: abortController.signal,
+        onProgress: ({ step, maxSteps, message }) => {
+          this._onActivity();
+          if (wantsSse && !res.writableEnded && !res.destroyed) {
+            const notif = {
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: {
+                ...(progressToken !== null ? { progressToken } : {}),
+                progress: step,
+                total: maxSteps,
+                message,
+              },
+            };
+            res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
+          }
+        },
+      });
+
+      if (res.writableEnded || res.destroyed) return;
+
+      const rpcResponse = {
+        jsonrpc: '2.0',
+        id: rpcReq.id ?? null,
+        result,
+      };
+
+      if (wantsSse) {
+        res.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
+        res.end();
+      } else {
+        let outBuf = Buffer.from(JSON.stringify(rpcResponse), 'utf8');
+        /** @type {http.OutgoingHttpHeaders} */
+        const outHeaders = {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        };
+        if (recoveredSession && clientSessionId) {
+          outHeaders['mcp-session-id'] = clientSessionId;
+        } else if (clientSessionId) {
+          outHeaders['mcp-session-id'] = clientSessionId;
+        } else if (activeUpstreamSession) {
+          outHeaders['mcp-session-id'] = activeUpstreamSession;
+        }
+        if (clientEncoding && outBuf.length >= 1024) {
+          const beforeBytes = outBuf.length;
+          outBuf =
+            clientEncoding === 'br'
+              ? await brotliCompressAsync(outBuf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+              : await gzipAsync(outBuf, { level: 6 });
+          outHeaders['content-encoding'] = clientEncoding;
+          outHeaders.vary = 'Accept-Encoding';
+          this._telemetry?.recordHttpCompression(beforeBytes, outBuf.length);
+        }
+        outHeaders['content-length'] = String(outBuf.length);
+        res.writeHead(200, outHeaders);
+        res.end(outBuf);
+      }
+
+      const durationMs = Date.now() - startedAt;
+      this._telemetry?.recordRequest(durationMs, 'browser_run_task');
+      this._auditLog.record(
+        {
+          clientIp,
+          httpMethod,
+          transport: 'mcp',
+          path: rawUrl,
+          rpcMethod: rpcInfo.rpcMethod,
+          toolName: 'browser_run_task',
+          argsSummary: rpcInfo.argsSummary,
+          statusCode: 200,
+          durationMs,
+          outcome: result.isError ? 'error' : 'allowed',
+          note: 'Executed via local/cloud browser_run_task agent',
+        },
+        activeToken
+      );
+    } catch (err) {
+      const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      if (!res.writableEnded && !res.destroyed) {
+        const errPayload = {
+          jsonrpc: '2.0',
+          id: rpcReq.id ?? null,
+          error: { code: -32603, message: msg },
+        };
+        if (wantsSse) {
+          res.write(`event: message\ndata: ${JSON.stringify(errPayload)}\n\n`);
+          res.end();
+        } else {
+          sendJson(res, 500, errPayload);
+        }
+      }
+      this._auditLog.record(
+        {
+          clientIp,
+          httpMethod,
+          transport: 'mcp',
+          path: rawUrl,
+          rpcMethod: rpcInfo.rpcMethod,
+          toolName: 'browser_run_task',
+          argsSummary: rpcInfo.argsSummary,
+          statusCode: 500,
+          durationMs: Date.now() - startedAt,
+          outcome: 'error',
+          note: `Task agent error: ${msg}`,
+        },
+        activeToken
+      );
+    } finally {
+      res.off('close', onClose);
+      this._activeAgentControllers.delete(abortController);
+    }
   }
 }

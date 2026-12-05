@@ -1,0 +1,1386 @@
+// @ts-check
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * @typedef {import('./settings-store.js').LocalRunnerId} LocalRunnerId
+ * @typedef {import('./settings-store.js').CloudProviderId} CloudProviderId
+ * @typedef {import('./settings-store.js').ToggleableProviderId} ToggleableProviderId
+ * @typedef {import('./settings-store.js').UserSettings} UserSettings
+ * @typedef {import('./llm-secrets-store.js').SecretSource} SecretSource
+ */
+
+/**
+ * @typedef {Object} LocalRunnerSpec
+ * @property {LocalRunnerId} id
+ * @property {string} name
+ * @property {string} defaultBaseUrl
+ * @property {string} modelsPath
+ */
+
+/**
+ * @typedef {Object} CloudProviderSpec
+ * @property {CloudProviderId} id
+ * @property {string} name
+ * @property {'openai' | 'gemini' | 'vertex' | 'anthropic'} protocol
+ * @property {string} baseUrl
+ */
+
+/**
+ * @typedef {Object} LocalRunnerStatus
+ * @property {LocalRunnerId} id
+ * @property {string} name
+ * @property {'local'} kind
+ * @property {boolean} enabled
+ * @property {boolean} online
+ * @property {string} baseUrl
+ * @property {string[]} models
+ * @property {string | null} selectedModel
+ * @property {string | null} error
+ */
+
+/**
+ * @typedef {Object} CloudProviderStatus
+ * @property {CloudProviderId} id
+ * @property {string} name
+ * @property {'cloud'} kind
+ * @property {boolean} enabled
+ * @property {boolean} configured
+ * @property {SecretSource | 'adc' | 'none'} authSource
+ * @property {string | null} maskedSecret
+ * @property {string} selectedModel
+ * @property {string | null} error
+ */
+
+/**
+ * @typedef {Object} ProviderProbeSummary
+ * @property {string} checkedAt
+ * @property {boolean} agentEnabled
+ * @property {boolean} available
+ * @property {ToggleableProviderId | null} activeProvider
+ * @property {string | null} activeModel
+ * @property {'local' | 'cloud' | null} activeKind
+ * @property {LocalRunnerStatus[]} localRunners
+ * @property {CloudProviderStatus[]} cloudProviders
+ */
+
+/**
+ * @typedef {Object} LlmToolSpec
+ * @property {string} name
+ * @property {string} description
+ * @property {Record<string, unknown>} parameters
+ */
+
+/**
+ * @typedef {Object} LlmMessage
+ * @property {'system' | 'user' | 'assistant' | 'tool'} role
+ * @property {string} content
+ * @property {string} [imageBase64]
+ * @property {string} [imageMimeType]
+ * @property {string} [toolCallId]
+ * @property {string} [toolName]
+ */
+
+/**
+ * @typedef {Object} LlmToolCall
+ * @property {string} id
+ * @property {string} name
+ * @property {Record<string, unknown>} arguments
+ */
+
+/**
+ * @typedef {Object} LlmCompletionRequest
+ * @property {string} systemPrompt
+ * @property {LlmMessage[]} messages
+ * @property {LlmToolSpec[]} [tools]
+ * @property {number} [temperature]
+ * @property {number} [maxTokens]
+ * @property {boolean} [preferVision]
+ */
+
+/**
+ * @typedef {Object} LlmAttemptRecord
+ * @property {string} providerId
+ * @property {string} model
+ * @property {boolean} ok
+ * @property {number} latencyMs
+ * @property {string | null} error
+ */
+
+/**
+ * @typedef {Object} LlmCompletionResponse
+ * @property {string} text
+ * @property {LlmToolCall[]} toolCalls
+ * @property {ToggleableProviderId} providerId
+ * @property {string} providerName
+ * @property {'local' | 'cloud'} kind
+ * @property {string} model
+ * @property {number} latencyMs
+ * @property {boolean} fellBack
+ * @property {LlmAttemptRecord[]} attempts
+ */
+
+/**
+ * @typedef {Object} ResolvedCandidate
+ * @property {ToggleableProviderId} id
+ * @property {string} name
+ * @property {'local' | 'cloud'} kind
+ * @property {'openai' | 'gemini' | 'vertex' | 'anthropic'} protocol
+ * @property {string} baseUrl
+ * @property {string} model
+ * @property {string | null} apiKey
+ * @property {boolean} [isAdc]
+ * @property {string} [vertexProject]
+ * @property {string} [vertexLocation]
+ */
+
+/** @type {readonly LocalRunnerSpec[]} */
+export const LOCAL_RUNNERS = [
+  { id: 'lmstudio', name: 'LM Studio', defaultBaseUrl: 'http://127.0.0.1:1234/v1', modelsPath: '/models' },
+  { id: 'ollama', name: 'Ollama', defaultBaseUrl: 'http://127.0.0.1:11434/v1', modelsPath: '/models' },
+  { id: 'llamacpp', name: 'llama.cpp', defaultBaseUrl: 'http://127.0.0.1:8080/v1', modelsPath: '/models' },
+  { id: 'vllm', name: 'vLLM', defaultBaseUrl: 'http://127.0.0.1:8000/v1', modelsPath: '/models' },
+  { id: 'jan', name: 'Jan', defaultBaseUrl: 'http://127.0.0.1:1337/v1', modelsPath: '/models' },
+  { id: 'localai', name: 'LocalAI', defaultBaseUrl: 'http://127.0.0.1:8081/v1', modelsPath: '/models' },
+  { id: 'koboldcpp', name: 'KoboldCpp', defaultBaseUrl: 'http://127.0.0.1:5001/v1', modelsPath: '/models' },
+  { id: 'tabbyapi', name: 'TabbyAPI', defaultBaseUrl: 'http://127.0.0.1:5000/v1', modelsPath: '/models' },
+  { id: 'oobabooga', name: 'Text Generation WebUI', defaultBaseUrl: 'http://127.0.0.1:5000/v1', modelsPath: '/models' },
+  { id: 'mlx', name: 'MLX LM Server', defaultBaseUrl: 'http://127.0.0.1:8080/v1', modelsPath: '/models' },
+  { id: 'docker', name: 'Docker Model Runner', defaultBaseUrl: 'http://127.0.0.1:12434/engines/llama.cpp/v1', modelsPath: '/models' },
+  { id: 'foundry', name: 'Foundry Local', defaultBaseUrl: 'http://127.0.0.1:5272/v1', modelsPath: '/models' },
+  { id: 'gpt4all', name: 'GPT4All', defaultBaseUrl: 'http://127.0.0.1:4891/v1', modelsPath: '/models' },
+  { id: 'custom_local', name: 'Custom Local', defaultBaseUrl: '', modelsPath: '/models' },
+];
+
+/** @type {readonly CloudProviderSpec[]} */
+export const CLOUD_PROVIDERS = [
+  { id: 'google_ai_studio', name: 'Google AI Studio (Gemini)', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+  { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1' },
+  { id: 'openai', name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com/v1' },
+  { id: 'google_vertex', name: 'Google Cloud Vertex AI', protocol: 'vertex', baseUrl: 'https://aiplatform.googleapis.com/v1' },
+  { id: 'anthropic', name: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+  { id: 'custom_cloud', name: 'Custom Cloud', protocol: 'openai', baseUrl: '' },
+];
+
+/** @type {readonly LocalRunnerId[]} */
+export const LOCAL_RUNNER_IDS = LOCAL_RUNNERS.map((r) => r.id);
+
+/** @type {readonly CloudProviderId[]} */
+export const CLOUD_PROVIDER_IDS = CLOUD_PROVIDERS.map((c) => c.id);
+
+/** @type {readonly ToggleableProviderId[]} */
+export const ALL_PROVIDER_IDS = [...LOCAL_RUNNER_IDS, ...CLOUD_PROVIDER_IDS];
+
+const LOCAL_RUNNER_MAP = new Map(LOCAL_RUNNERS.map((r) => [r.id, r]));
+const CLOUD_PROVIDER_MAP = new Map(CLOUD_PROVIDERS.map((c) => [c.id, c]));
+
+const NON_CHAT_MODEL_RE = /\b(?:embed|embedding|bge-|e5-|nomic-embed|minilm|rerank|qwen-image|flux|stable-diffusion|sdxl|whisper|kokoro|tts)\b/i;
+const FAST_TOOL_MODEL_RE = /(?:qwen|llama|mistral|ministral|gemma|phi-4|deepseek|gpt-oss|hermes|command-r|devstral)/i;
+const VISION_MODEL_RE = /(?:vl\b|-vl-|vision|pixtral|llava|gemma-?3|gemma-?4|gemini|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|sonnet|haiku|opus|qwen2\.5-vl|qwen3-vl|llama-3\.2.*vision|llama-4)/i;
+
+/**
+ * Ranks discovered local model IDs, filtering embedding/image/audio models and prioritizing fast tool-capable models.
+ *
+ * @param {string[]} models
+ * @returns {string[]}
+ */
+export function rankLocalModels(models) {
+  const unique = [];
+  const seen = new Set();
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+  const chatCapable = unique.filter((m) => !NON_CHAT_MODEL_RE.test(m));
+  const pool = chatCapable.length > 0 ? chatCapable : unique;
+  return pool.sort((a, b) => {
+    const aPreferred = FAST_TOOL_MODEL_RE.test(a) ? 0 : 1;
+    const bPreferred = FAST_TOOL_MODEL_RE.test(b) ? 0 : 1;
+    return aPreferred - bPreferred;
+  });
+}
+
+/**
+ * Heuristic check for whether a provider/model supports multimodal image input.
+ *
+ * @param {string} providerId
+ * @param {string} model
+ * @returns {boolean}
+ */
+export function isVisionCapableModel(providerId, model) {
+  if (providerId === 'google_ai_studio' || providerId === 'google_vertex' || providerId === 'anthropic') {
+    return true;
+  }
+  if (providerId === 'openai' && /^(?:gpt-4|gpt-5|o3|o4)/i.test(model)) {
+    return true;
+  }
+  return VISION_MODEL_RE.test(model);
+}
+
+/**
+ * Attempts to extract tool call JSON when a smaller local LLM emits raw JSON inside message content
+ * instead of structured OpenAI `tool_calls`.
+ *
+ * @param {string} text
+ * @returns {LlmToolCall[]}
+ */
+export function parseFallbackToolCallsFromText(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const trimmed = text.trim();
+  /** @type {string[]} */
+  const candidates = [];
+
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  if (fenceMatch && fenceMatch[1]) {
+    candidates.push(fenceMatch[1].trim());
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    candidates.push(trimmed);
+  } else {
+    const firstBrace = trimmed.indexOf('{');
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+  }
+
+  for (const rawJson of candidates) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      /** @type {LlmToolCall[]} */
+      const calls = [];
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || typeof item !== 'object') continue;
+        const rec = /** @type {Record<string, unknown>} */ (item);
+        const rawName = rec.name ?? rec.tool ?? (rec.function && typeof rec.function === 'object' ? /** @type {Record<string, unknown>} */ (rec.function).name : null);
+        if (typeof rawName !== 'string' || !rawName.trim()) continue;
+        let rawArgs = rec.arguments ?? rec.args ?? rec.input ?? (rec.function && typeof rec.function === 'object' ? /** @type {Record<string, unknown>} */ (rec.function).arguments : {});
+        if (typeof rawArgs === 'string') {
+          try {
+            rawArgs = JSON.parse(rawArgs);
+          } catch {
+            rawArgs = {};
+          }
+        }
+        calls.push({
+          id: typeof rec.id === 'string' && rec.id ? rec.id : `fallback_${i + 1}`,
+          name: rawName.trim(),
+          arguments: rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? /** @type {Record<string, unknown>} */ (rawArgs) : {},
+        });
+      }
+      if (calls.length > 0) return calls;
+    } catch {
+      // Ignore malformed candidate JSON.
+    }
+  }
+  return [];
+}
+
+/**
+ * Strips JSON Schema keywords rejected by Gemini's `functionDeclarations` API (`additionalProperties`, `$schema`, `default`).
+ *
+ * @param {unknown} schema
+ * @returns {unknown}
+ */
+export function sanitizeSchemaForGemini(schema) {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => sanitizeSchemaForGemini(item));
+  }
+  if (!schema || typeof schema !== 'object') {
+    return schema;
+  }
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (schema))) {
+    if (k === 'additionalProperties' || k === '$schema' || k === 'default') continue;
+    if (k === 'type' && Array.isArray(v)) {
+      const nonNull = v.find((t) => t !== 'null');
+      out.type = typeof nonNull === 'string' ? nonNull : 'string';
+      continue;
+    }
+    out[k] = sanitizeSchemaForGemini(v);
+  }
+  return out;
+}
+
+/**
+ * Combines caller cancellation signal with a timeout signal cleanly.
+ *
+ * @param {number} timeoutMs
+ * @param {AbortSignal} [callerSignal]
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
+ */
+function createTimeoutAbortSignal(timeoutMs, callerSignal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  if (typeof timer.unref === 'function') timer.unref();
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason ?? new Error('Aborted'));
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onCallerAbort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
+/**
+ * @param {string} rootUrl
+ * @param {string} suffix
+ * @returns {string}
+ */
+function joinUrl(rootUrl, suffix) {
+  const cleanRoot = rootUrl.replace(/\/+$/, '');
+  const cleanSuffix = suffix.startsWith('/') ? suffix : `/${suffix}`;
+  return `${cleanRoot}${cleanSuffix}`;
+}
+
+/**
+ * Routes LLM requests across auto-detected local runners (LM Studio, Ollama, llama.cpp, vLLM,
+ * Jan, LocalAI, KoboldCpp, TabbyAPI, oobabooga, MLX, Docker Model Runner, Foundry Local, GPT4All,
+ * custom local) and cloud fallback providers (Google AI Studio, OpenRouter, OpenAI, Google Cloud Vertex AI,
+ * Anthropic, custom cloud), respecting per-provider dynamic enable/disable toggles.
+ */
+export class LlmProviderRouter {
+  /**
+   * @param {{
+   *   getSettings: () => UserSettings,
+   *   secretsStore: import('./llm-secrets-store.js').LlmSecretsStore,
+   *   fetchFn?: typeof fetch,
+   *   execFileFn?: (file: string, args: string[], opts?: { timeout?: number }) => Promise<{ stdout: string, stderr?: string }>,
+   *   probeCacheTtlMs?: number,
+   *   probeTimeoutMs?: number,
+   * }} options
+   */
+  constructor(options) {
+    this._getSettings = options.getSettings;
+    this._secretsStore = options.secretsStore;
+    this._fetch = options.fetchFn ?? fetch;
+    this._execFile =
+      options.execFileFn ??
+      ((file, args, opts) => execFileAsync(file, args, { timeout: opts?.timeout ?? 4000, windowsHide: true }));
+    this._probeCacheTtlMs = options.probeCacheTtlMs ?? 15_000;
+    this._probeTimeoutMs = options.probeTimeoutMs ?? 700;
+
+    /** @type {{ expiresAt: number, data: ProviderProbeSummary } | null} */
+    this._probeCache = null;
+    /** @type {Promise<ProviderProbeSummary> | null} */
+    this._probeInFlight = null;
+    /** @type {{ token: string, expiresAt: number } | null} */
+    this._adcTokenCache = null;
+  }
+
+  /**
+   * Clears cached local runner probes (call whenever settings or LLM secrets change).
+   */
+  invalidateCache() {
+    this._probeCache = null;
+  }
+
+  /**
+   * Checks whether a specific provider is currently enabled (not in `agentDisabledProviders`).
+   *
+   * @param {ToggleableProviderId} providerId
+   * @param {UserSettings} [settings]
+   * @returns {boolean}
+   */
+  isProviderEnabled(providerId, settings = this._getSettings()) {
+    return !settings.agentDisabledProviders.includes(providerId);
+  }
+
+  /**
+   * Fetches JSON from a local runner endpoint with a short probe timeout.
+   *
+   * @param {string} url
+   * @param {Record<string, string>} [headers]
+   * @returns {Promise<{ ok: boolean, status: number, json: unknown, error: string | null }>}
+   */
+  async _probeJson(url, headers = {}) {
+    const { signal, cleanup } = createTimeoutAbortSignal(this._probeTimeoutMs);
+    try {
+      const res = await this._fetch(url, { method: 'GET', headers, signal });
+      const text = await res.text();
+      if (!res.ok) {
+        return { ok: false, status: res.status, json: null, error: `HTTP ${res.status}` };
+      }
+      try {
+        return { ok: true, status: res.status, json: JSON.parse(text), error: null };
+      } catch {
+        return { ok: true, status: res.status, json: null, error: null };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        json: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      cleanup();
+    }
+  }
+
+  /**
+   * Extracts model IDs from OpenAI `/v1/models` or LM Studio `/api/v0/models` payloads.
+   *
+   * @param {unknown} payload
+   * @param {boolean} [preferLoaded]
+   * @returns {string[]}
+   */
+  _extractModelIds(payload, preferLoaded = false) {
+    if (!payload || typeof payload !== 'object') return [];
+    const rec = /** @type {Record<string, unknown>} */ (payload);
+    const arr = Array.isArray(rec.data)
+      ? rec.data
+      : Array.isArray(rec.models)
+        ? rec.models
+        : Array.isArray(payload)
+          ? payload
+          : [];
+    /** @type {string[]} */
+    const loaded = [];
+    /** @type {string[]} */
+    const all = [];
+    for (const item of arr) {
+      if (typeof item === 'string') {
+        all.push(item);
+        continue;
+      }
+      if (!item || typeof item !== 'object') continue;
+      const obj = /** @type {Record<string, unknown>} */ (item);
+      const id = obj.id ?? obj.name ?? obj.model;
+      if (typeof id !== 'string' || !id.trim()) continue;
+      if (obj.type === 'embeddings') continue;
+      all.push(id.trim());
+      if (preferLoaded && obj.state === 'loaded') {
+        loaded.push(id.trim());
+      }
+    }
+    return loaded.length > 0 ? rankLocalModels(loaded) : rankLocalModels(all);
+  }
+
+  /**
+   * Probes a single local runner endpoint (using specialized LM Studio / Ollama endpoints when applicable).
+   *
+   * @param {LocalRunnerSpec} spec
+   * @param {UserSettings} settings
+   * @returns {Promise<{ online: boolean, baseUrl: string, models: string[], error: string | null }>}
+   */
+  async _probeSingleLocalEndpoint(spec, settings) {
+    const baseUrl = spec.id === 'custom_local' ? settings.agentCustomLocalUrl : spec.defaultBaseUrl;
+    if (!baseUrl) {
+      return { online: false, baseUrl: '', models: [], error: 'Not configured' };
+    }
+
+    /** @type {Record<string, string>} */
+    const headers = {};
+    if (spec.id === 'custom_local') {
+      const apiKey = this._secretsStore.getSecret('custom_local').value;
+      if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    }
+
+    if (spec.id === 'lmstudio') {
+      let origin = '';
+      try {
+        origin = new URL(baseUrl).origin;
+      } catch {
+        origin = '';
+      }
+      if (origin) {
+        const v0 = await this._probeJson(`${origin}/api/v0/models`, headers);
+        if (v0.ok && v0.json) {
+          const models = this._extractModelIds(v0.json, true);
+          return { online: true, baseUrl, models, error: null };
+        }
+      }
+    }
+
+    if (spec.id === 'ollama') {
+      let origin = '';
+      try {
+        origin = new URL(baseUrl).origin;
+      } catch {
+        origin = '';
+      }
+      if (origin) {
+        const [psRes, tagsRes] = await Promise.all([
+          this._probeJson(`${origin}/api/ps`, headers),
+          this._probeJson(`${origin}/api/tags`, headers),
+        ]);
+        if (psRes.ok || tagsRes.ok) {
+          const loaded = psRes.ok ? this._extractModelIds(psRes.json, false) : [];
+          const tagged = tagsRes.ok ? this._extractModelIds(tagsRes.json, false) : [];
+          const merged = [...loaded, ...tagged.filter((m) => !loaded.includes(m))];
+          return { online: true, baseUrl, models: merged, error: null };
+        }
+      }
+    }
+
+    const v1 = await this._probeJson(joinUrl(baseUrl, spec.modelsPath), headers);
+    if (v1.ok) {
+      const models = this._extractModelIds(v1.json, false);
+      return { online: true, baseUrl, models, error: null };
+    }
+
+    // Some llama.cpp / koboldcpp builds expose /health or /props when no /v1/models list is returned
+    if (spec.id === 'llamacpp' || spec.id === 'koboldcpp') {
+      let origin = '';
+      try {
+        origin = new URL(baseUrl).origin;
+      } catch {
+        origin = '';
+      }
+      if (origin) {
+        const health = await this._probeJson(`${origin}/health`, headers);
+        if (health.ok) {
+          return { online: true, baseUrl, models: ['default'], error: null };
+        }
+      }
+    }
+
+    return { online: false, baseUrl, models: [], error: v1.error };
+  }
+
+  /**
+   * Checks whether `gcloud` Application Default Credentials (ADC) can mint an access token.
+   * Result is cached for 45 minutes.
+   *
+   * @returns {Promise<string | null>}
+   */
+  async getVertexAdcToken() {
+    if (this._adcTokenCache && this._adcTokenCache.expiresAt > Date.now()) {
+      return this._adcTokenCache.token;
+    }
+    const candidates = process.platform === 'win32' ? ['gcloud.cmd', 'gcloud'] : ['gcloud'];
+    for (const bin of candidates) {
+      try {
+        const { stdout } = await this._execFile(bin, ['auth', 'application-default', 'print-access-token'], {
+          timeout: 3500,
+        });
+        const tok = String(stdout ?? '').trim();
+        if (tok && !tok.includes(' ')) {
+          this._adcTokenCache = { token: tok, expiresAt: Date.now() + 45 * 60_000 };
+          return tok;
+        }
+      } catch {
+        // Try next binary name or fail closed.
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Probes all 14 local runners concurrently (deduplicated by endpoint URL) and checks all 6 cloud
+   * fallback providers, returning a cached or fresh {@link ProviderProbeSummary}.
+   *
+   * @param {{ force?: boolean }} [options]
+   * @returns {Promise<ProviderProbeSummary>}
+   */
+  async probeAll(options = {}) {
+    if (!options.force && this._probeCache && this._probeCache.expiresAt > Date.now()) {
+      return this._probeCache.data;
+    }
+    if (!options.force && this._probeInFlight) {
+      return this._probeInFlight;
+    }
+
+    const run = async () => {
+      const settings = this._getSettings();
+      const disabledSet = new Set(settings.agentDisabledProviders);
+
+      // Deduplicate identical baseUrl probes (e.g. port 8080 for llamacpp/mlx, 5000 for tabbyapi/oobabooga)
+      /** @type {Map<string, Promise<{ online: boolean, baseUrl: string, models: string[], error: string | null }>>} */
+      const endpointPromises = new Map();
+
+      const localPromises = LOCAL_RUNNERS.map(async (spec) => {
+        const enabled = !disabledSet.has(spec.id);
+        const baseUrl = spec.id === 'custom_local' ? settings.agentCustomLocalUrl : spec.defaultBaseUrl;
+        let probeResult;
+        if (!baseUrl) {
+          probeResult = { online: false, baseUrl: '', models: [], error: 'Not configured' };
+        } else {
+          // Use distinct cache key for lmstudio / ollama since they use specialized endpoints
+          const probeKey = spec.id === 'lmstudio' || spec.id === 'ollama' ? `${spec.id}:${baseUrl}` : baseUrl;
+          let shared = endpointPromises.get(probeKey);
+          if (!shared) {
+            shared = this._probeSingleLocalEndpoint(spec, settings);
+            endpointPromises.set(probeKey, shared);
+          }
+          probeResult = await shared;
+        }
+
+        const overrideModel =
+          settings.agentProvider === spec.id && settings.agentModel
+            ? settings.agentModel
+            : spec.id === 'custom_local' && settings.agentCustomLocalModel
+              ? settings.agentCustomLocalModel
+              : settings.agentModel || probeResult.models[0] || null;
+
+        /** @type {LocalRunnerStatus} */
+        const status = {
+          id: spec.id,
+          name: spec.name,
+          kind: 'local',
+          enabled,
+          online: probeResult.online,
+          baseUrl: probeResult.baseUrl,
+          models: probeResult.models,
+          selectedModel: probeResult.online ? overrideModel : null,
+          error: probeResult.error,
+        };
+        return status;
+      });
+
+      const localRunners = await Promise.all(localPromises);
+
+      const secretSummary = this._secretsStore.getMaskedSummary();
+      /** @type {CloudProviderStatus[]} */
+      const cloudProviders = [];
+      for (const spec of CLOUD_PROVIDERS) {
+        const enabled = !disabledSet.has(spec.id);
+        const secretInfo = secretSummary[spec.id];
+        let configured = Boolean(secretInfo?.configured);
+        /** @type {SecretSource | 'adc' | 'none'} */
+        let authSource = secretInfo?.source ?? 'none';
+        let error = configured ? null : 'API key not set';
+
+        if (spec.id === 'custom_cloud') {
+          if (!settings.agentCustomCloudUrl) {
+            configured = false;
+            error = 'Base URL not set';
+          } else {
+            // Custom cloud endpoint may allow unauthenticated or keyed endpoints if URL+model are configured
+            configured = Boolean(settings.agentCustomCloudModel || settings.agentModel);
+            error = configured ? null : 'Model name not set';
+          }
+        } else if (spec.id === 'google_vertex') {
+          if (!settings.agentVertexProject) {
+            configured = false;
+            error = 'Vertex project ID not set';
+          } else if (!configured) {
+            const adcTok = await this.getVertexAdcToken();
+            if (adcTok) {
+              configured = true;
+              authSource = 'adc';
+              error = null;
+            } else {
+              error = 'Set VERTEX_API_KEY / OAuth token or run gcloud auth application-default login';
+            }
+          }
+        }
+
+        const selectedModel = this._resolveDefaultModelForCloud(spec.id, settings);
+        cloudProviders.push({
+          id: spec.id,
+          name: spec.name,
+          kind: 'cloud',
+          enabled,
+          configured,
+          authSource,
+          maskedSecret: secretInfo?.masked ?? null,
+          selectedModel,
+          error,
+        });
+      }
+
+      const candidates = this._buildCandidatesFromProbe(settings, localRunners, cloudProviders);
+      const primary = candidates[0] ?? null;
+
+      /** @type {ProviderProbeSummary} */
+      const summary = {
+        checkedAt: new Date().toISOString(),
+        agentEnabled: settings.agentEnabled,
+        available: settings.agentEnabled && candidates.length > 0,
+        activeProvider: primary ? primary.id : null,
+        activeModel: primary ? primary.model : null,
+        activeKind: primary ? primary.kind : null,
+        localRunners,
+        cloudProviders,
+      };
+
+      this._probeCache = {
+        expiresAt: Date.now() + this._probeCacheTtlMs,
+        data: summary,
+      };
+      return summary;
+    };
+
+    this._probeInFlight = run().finally(() => {
+      this._probeInFlight = null;
+    });
+    return this._probeInFlight;
+  }
+
+  /**
+   * Fast availability check used by `tools/list` dynamic injection.
+   *
+   * @returns {Promise<boolean>}
+   */
+  async hasAvailableProvider() {
+    const settings = this._getSettings();
+    if (!settings.agentEnabled) return false;
+    const summary = await this.probeAll();
+    return summary.available;
+  }
+
+  /**
+   * @param {CloudProviderId} id
+   * @param {UserSettings} settings
+   * @returns {string}
+   */
+  _resolveDefaultModelForCloud(id, settings) {
+    if (settings.agentProvider === id && settings.agentModel) {
+      return settings.agentModel;
+    }
+    switch (id) {
+      case 'google_ai_studio':
+        return settings.agentGoogleAiModel;
+      case 'openrouter':
+        return settings.agentOpenRouterModel;
+      case 'openai':
+        return settings.agentOpenAiModel;
+      case 'google_vertex':
+        return settings.agentVertexModel;
+      case 'anthropic':
+        return settings.agentAnthropicModel;
+      case 'custom_cloud':
+        return settings.agentCustomCloudModel || settings.agentModel || 'default';
+    }
+  }
+
+  /**
+   * Builds the ordered execution chain from probe results, honoring `agentDisabledProviders`,
+   * `agentProvider`, and `agentFallbackEnabled`.
+   *
+   * @param {UserSettings} settings
+   * @param {LocalRunnerStatus[]} localRunners
+   * @param {CloudProviderStatus[]} cloudProviders
+   * @returns {ResolvedCandidate[]}
+   */
+  _buildCandidatesFromProbe(settings, localRunners, cloudProviders) {
+    if (!settings.agentEnabled) return [];
+    const disabled = new Set(settings.agentDisabledProviders);
+    /** @type {ResolvedCandidate[]} */
+    const out = [];
+    const added = new Set();
+
+    /** @param {LocalRunnerStatus} lr */
+    const addLocal = (lr) => {
+      if (added.has(lr.id) || disabled.has(lr.id) || !lr.online || !lr.baseUrl) return;
+      const model =
+        (settings.agentProvider === lr.id && settings.agentModel) ||
+        (lr.id === 'custom_local' && settings.agentCustomLocalModel) ||
+        settings.agentModel ||
+        lr.models[0] ||
+        'default';
+      const apiKey = lr.id === 'custom_local' ? this._secretsStore.getSecret('custom_local').value : null;
+      added.add(lr.id);
+      out.push({
+        id: lr.id,
+        name: lr.name,
+        kind: 'local',
+        protocol: 'openai',
+        baseUrl: lr.baseUrl,
+        model,
+        apiKey,
+      });
+    };
+
+    /** @param {CloudProviderStatus} cp */
+    const addCloud = (cp) => {
+      if (added.has(cp.id) || disabled.has(cp.id) || !cp.configured) return;
+      const spec = CLOUD_PROVIDER_MAP.get(cp.id);
+      if (!spec) return;
+      const apiKey = this._secretsStore.getSecret(cp.id).value;
+      const baseUrl = cp.id === 'custom_cloud' ? settings.agentCustomCloudUrl : spec.baseUrl;
+      if (!baseUrl) return;
+      added.add(cp.id);
+      out.push({
+        id: cp.id,
+        name: cp.name,
+        kind: 'cloud',
+        protocol: spec.protocol,
+        baseUrl,
+        model: cp.selectedModel,
+        apiKey,
+        isAdc: cp.id === 'google_vertex' && cp.authSource === 'adc',
+        vertexProject: settings.agentVertexProject,
+        vertexLocation: settings.agentVertexLocation || 'us-central1',
+      });
+    };
+
+    // 1. Pinned provider first (if not 'auto' and enabled)
+    if (settings.agentProvider !== 'auto' && !disabled.has(settings.agentProvider)) {
+      const pinnedLocal = localRunners.find((r) => r.id === settings.agentProvider);
+      if (pinnedLocal) addLocal(pinnedLocal);
+      const pinnedCloud = cloudProviders.find((c) => c.id === settings.agentProvider);
+      if (pinnedCloud) addCloud(pinnedCloud);
+    }
+
+    // 2. Auto-detect local runners (prefer custom_local first if configured & online, then preset order)
+    if (settings.agentProvider === 'auto') {
+      const customLocal = localRunners.find((r) => r.id === 'custom_local');
+      if (customLocal) addLocal(customLocal);
+      for (const lr of localRunners) {
+        if (lr.id !== 'custom_local') addLocal(lr);
+      }
+    }
+
+    // 3. Automatic cloud fallback chain
+    if (settings.agentFallbackEnabled || (settings.agentProvider !== 'auto' && out.length === 0 && settings.agentFallbackEnabled)) {
+      for (const cloudId of settings.agentCloudFallbackOrder) {
+        const cp = cloudProviders.find((c) => c.id === cloudId);
+        if (cp) addCloud(cp);
+      }
+      for (const cp of cloudProviders) {
+        addCloud(cp);
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * Resolves the ordered execution chain of enabled, ready LLM candidates.
+   *
+   * @param {{ forceProbe?: boolean }} [options]
+   * @returns {Promise<ResolvedCandidate[]>}
+   */
+  async resolveCandidates(options = {}) {
+    const settings = this._getSettings();
+    const summary = await this.probeAll({ force: Boolean(options.forceProbe) });
+    return this._buildCandidatesFromProbe(settings, summary.localRunners, summary.cloudProviders);
+  }
+
+  /**
+   * Executes a single OpenAI-compatible chat completion call (local runners, OpenRouter, OpenAI, Custom Cloud).
+   *
+   * @param {ResolvedCandidate} candidate
+   * @param {LlmCompletionRequest} request
+   * @param {AbortSignal} signal
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   */
+  async _callOpenAiCompatible(candidate, request, signal) {
+    /** @type {Array<Record<string, unknown>>} */
+    const messages = [];
+    if (request.systemPrompt) {
+      messages.push({ role: 'system', content: request.systemPrompt });
+    }
+    for (const msg of request.messages) {
+      if (msg.role === 'tool') {
+        messages.push({
+          role: 'tool',
+          tool_call_id: msg.toolCallId || 'call_1',
+          content: msg.content,
+        });
+        continue;
+      }
+      if (msg.imageBase64 && msg.role === 'user') {
+        messages.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: msg.content },
+            {
+              type: 'image_url',
+              image_url: { url: `data:${msg.imageMimeType || 'image/jpeg'};base64,${msg.imageBase64}` },
+            },
+          ],
+        });
+        continue;
+      }
+      messages.push({ role: msg.role, content: msg.content });
+    }
+
+    /** @type {Record<string, unknown>} */
+    const body = {
+      model: candidate.model,
+      messages,
+      temperature: request.temperature ?? 0.1,
+      max_tokens: request.maxTokens ?? 1024,
+    };
+
+    if (request.tools && request.tools.length > 0) {
+      body.tools = request.tools.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+      body.tool_choice = 'auto';
+    }
+
+    /** @type {Record<string, string>} */
+    const headers = { 'content-type': 'application/json' };
+    if (candidate.apiKey) {
+      headers.authorization = `Bearer ${candidate.apiKey}`;
+    }
+    if (candidate.id === 'openrouter') {
+      headers['http-referer'] = 'https://github.com/samliew/local-browser-mcp';
+      headers['x-title'] = 'local-browser-mcp';
+    }
+
+    const endpoint = joinUrl(candidate.baseUrl, '/chat/completions');
+    const res = await this._fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw new Error(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+    }
+
+    const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
+    const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+    const first = /** @type {Record<string, unknown>} */ (choices[0] ?? {});
+    const message = /** @type {Record<string, unknown>} */ (first.message ?? {});
+    const text = typeof message.content === 'string' ? message.content : '';
+
+    /** @type {LlmToolCall[]} */
+    const toolCalls = [];
+    if (Array.isArray(message.tool_calls)) {
+      for (let i = 0; i < message.tool_calls.length; i++) {
+        const tc = /** @type {Record<string, unknown>} */ (message.tool_calls[i]);
+        const fn = tc?.function && typeof tc.function === 'object' ? /** @type {Record<string, unknown>} */ (tc.function) : null;
+        if (!fn || typeof fn.name !== 'string') continue;
+        /** @type {Record<string, unknown>} */
+        let args = {};
+        if (typeof fn.arguments === 'string' && fn.arguments.trim()) {
+          try {
+            const parsedArgs = JSON.parse(fn.arguments);
+            if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
+              args = parsedArgs;
+            }
+          } catch {
+            args = {};
+          }
+        } else if (fn.arguments && typeof fn.arguments === 'object') {
+          args = /** @type {Record<string, unknown>} */ (fn.arguments);
+        }
+        toolCalls.push({
+          id: typeof tc.id === 'string' && tc.id ? tc.id : `call_${i + 1}`,
+          name: fn.name,
+          arguments: args,
+        });
+      }
+    }
+
+    if (toolCalls.length === 0 && text && request.tools && request.tools.length > 0) {
+      const allowedNames = new Set(request.tools.map((t) => t.name));
+      const fallbackCalls = parseFallbackToolCallsFromText(text).filter((c) => allowedNames.has(c.name));
+      if (fallbackCalls.length > 0) {
+        return { text: '', toolCalls: fallbackCalls };
+      }
+    }
+
+    return { text, toolCalls };
+  }
+
+  /**
+   * Executes a Google AI Studio or Google Cloud Vertex AI Gemini `:generateContent` call.
+   *
+   * @param {ResolvedCandidate} candidate
+   * @param {LlmCompletionRequest} request
+   * @param {AbortSignal} signal
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   */
+  async _callGeminiProtocol(candidate, request, signal) {
+    /** @type {Array<Record<string, unknown>>} */
+    const contents = [];
+    for (const msg of request.messages) {
+      const role = msg.role === 'assistant' ? 'model' : 'user';
+      /** @type {Array<Record<string, unknown>>} */
+      const parts = [{ text: msg.role === 'tool' ? `Tool result (${msg.toolName || 'tool'}): ${msg.content}` : msg.content }];
+      if (msg.imageBase64 && msg.role === 'user') {
+        parts.push({
+          inlineData: {
+            mimeType: msg.imageMimeType || 'image/jpeg',
+            data: msg.imageBase64,
+          },
+        });
+      }
+      contents.push({ role, parts });
+    }
+
+    /** @type {Record<string, unknown>} */
+    const body = {
+      contents,
+      generationConfig: {
+        temperature: request.temperature ?? 0.1,
+        maxOutputTokens: request.maxTokens ?? 1024,
+      },
+    };
+    if (request.systemPrompt) {
+      body.systemInstruction = { parts: [{ text: request.systemPrompt }] };
+    }
+    if (request.tools && request.tools.length > 0) {
+      body.tools = [
+        {
+          functionDeclarations: request.tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: sanitizeSchemaForGemini(t.parameters),
+          })),
+        },
+      ];
+    }
+
+    /** @type {Record<string, string>} */
+    const headers = { 'content-type': 'application/json' };
+    let url = '';
+
+    if (candidate.protocol === 'gemini') {
+      if (!candidate.apiKey) throw new Error('Missing Google AI Studio API key.');
+      const modelId = encodeURIComponent(candidate.model);
+      url = `${candidate.baseUrl}/models/${modelId}:generateContent?key=${encodeURIComponent(candidate.apiKey)}`;
+    } else {
+      const project = candidate.vertexProject;
+      const loc = candidate.vertexLocation || 'us-central1';
+      if (!project) throw new Error('Missing Google Cloud Vertex AI project ID.');
+      const host = loc === 'global' ? 'https://aiplatform.googleapis.com' : `https://${loc}-aiplatform.googleapis.com`;
+      const modelId = encodeURIComponent(candidate.model);
+      const basePath = `${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(loc)}/publishers/google/models/${modelId}:generateContent`;
+
+      if (candidate.isAdc) {
+        const adcToken = await this.getVertexAdcToken();
+        if (!adcToken) throw new Error('Failed to obtain gcloud ADC access token.');
+        headers.authorization = `Bearer ${adcToken}`;
+        url = basePath;
+      } else if (candidate.apiKey) {
+        // Support either OAuth access token (ya29.*) or Vertex API key (AQ.*)
+        if (candidate.apiKey.startsWith('ya29.')) {
+          headers.authorization = `Bearer ${candidate.apiKey}`;
+          url = basePath;
+        } else {
+          url = `${basePath}?key=${encodeURIComponent(candidate.apiKey)}`;
+        }
+      } else {
+        throw new Error('Missing Vertex AI credentials.');
+      }
+    }
+
+    const res = await this._fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw new Error(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+    }
+
+    const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
+    const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
+    const first = /** @type {Record<string, unknown>} */ (candidates[0] ?? {});
+    const content = /** @type {Record<string, unknown>} */ (first.content ?? {});
+    const parts = Array.isArray(content.parts) ? content.parts : [];
+
+    let textOut = '';
+    /** @type {LlmToolCall[]} */
+    const toolCalls = [];
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = /** @type {Record<string, unknown>} */ (parts[i]);
+      if (typeof part.text === 'string') {
+        textOut += part.text;
+      }
+      if (part.functionCall && typeof part.functionCall === 'object') {
+        const fc = /** @type {Record<string, unknown>} */ (part.functionCall);
+        if (typeof fc.name === 'string' && fc.name) {
+          const args =
+            fc.args && typeof fc.args === 'object' && !Array.isArray(fc.args)
+              ? /** @type {Record<string, unknown>} */ (fc.args)
+              : {};
+          toolCalls.push({ id: `gemini_call_${i + 1}`, name: fc.name, arguments: args });
+        }
+      }
+    }
+
+    return { text: textOut, toolCalls };
+  }
+
+  /**
+   * Executes an Anthropic Messages API (`/v1/messages`) call.
+   *
+   * @param {ResolvedCandidate} candidate
+   * @param {LlmCompletionRequest} request
+   * @param {AbortSignal} signal
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   */
+  async _callAnthropicProtocol(candidate, request, signal) {
+    if (!candidate.apiKey) throw new Error('Missing Anthropic API key.');
+
+    /** @type {Array<Record<string, unknown>>} */
+    const messages = [];
+    for (const msg of request.messages) {
+      if (msg.role === 'system') continue;
+      if (msg.role === 'tool') {
+        messages.push({
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: msg.toolCallId || 'tool_1', content: msg.content }],
+        });
+        continue;
+      }
+      if (msg.imageBase64 && msg.role === 'user') {
+        messages.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: msg.content },
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: msg.imageMimeType || 'image/jpeg',
+                data: msg.imageBase64,
+              },
+            },
+          ],
+        });
+        continue;
+      }
+      messages.push({ role: msg.role, content: msg.content });
+    }
+
+    /** @type {Record<string, unknown>} */
+    const body = {
+      model: candidate.model,
+      max_tokens: request.maxTokens ?? 1024,
+      temperature: request.temperature ?? 0.1,
+      messages,
+    };
+    if (request.systemPrompt) {
+      body.system = request.systemPrompt;
+    }
+    if (request.tools && request.tools.length > 0) {
+      body.tools = request.tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+      }));
+    }
+
+    const res = await this._fetch(joinUrl(candidate.baseUrl, '/messages'), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': candidate.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw new Error(`${candidate.name} HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+    }
+
+    const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
+    const contentBlocks = Array.isArray(parsed.content) ? parsed.content : [];
+
+    let textOut = '';
+    /** @type {LlmToolCall[]} */
+    const toolCalls = [];
+
+    for (let i = 0; i < contentBlocks.length; i++) {
+      const blk = /** @type {Record<string, unknown>} */ (contentBlocks[i]);
+      if (blk.type === 'text' && typeof blk.text === 'string') {
+        textOut += blk.text;
+      } else if (blk.type === 'tool_use' && typeof blk.name === 'string') {
+        const input =
+          blk.input && typeof blk.input === 'object' && !Array.isArray(blk.input)
+            ? /** @type {Record<string, unknown>} */ (blk.input)
+            : {};
+        toolCalls.push({
+          id: typeof blk.id === 'string' && blk.id ? blk.id : `anthropic_call_${i + 1}`,
+          name: blk.name,
+          arguments: input,
+        });
+      }
+    }
+
+    return { text: textOut, toolCalls };
+  }
+
+  /**
+   * Executes a single candidate completion call with timeout + caller abort support.
+   *
+   * @param {ResolvedCandidate} candidate
+   * @param {LlmCompletionRequest} request
+   * @param {AbortSignal} [callerSignal]
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   */
+  async _executeCandidate(candidate, request, callerSignal) {
+    const settings = this._getSettings();
+    const { signal, cleanup } = createTimeoutAbortSignal(settings.agentLlmTimeoutMs, callerSignal);
+    try {
+      if (candidate.protocol === 'gemini' || candidate.protocol === 'vertex') {
+        return await this._callGeminiProtocol(candidate, request, signal);
+      }
+      if (candidate.protocol === 'anthropic') {
+        return await this._callAnthropicProtocol(candidate, request, signal);
+      }
+      return await this._callOpenAiCompatible(candidate, request, signal);
+    } finally {
+      cleanup();
+    }
+  }
+
+  /**
+   * Completes an LLM turn with automatic local-first failover across enabled configured cloud providers.
+   *
+   * @param {LlmCompletionRequest} request
+   * @param {AbortSignal} [callerSignal]
+   * @returns {Promise<LlmCompletionResponse>}
+   */
+  async completeWithFallback(request, callerSignal) {
+    const candidates = await this.resolveCandidates();
+    if (candidates.length === 0) {
+      throw new Error(
+        'No enabled local LLM runner or configured cloud fallback provider is available. Start LM Studio/Ollama or configure a cloud API key in the Dashboard.'
+      );
+    }
+
+    /** @type {LlmAttemptRecord[]} */
+    const attempts = [];
+    let lastError = 'Unknown LLM error';
+
+    for (let i = 0; i < candidates.length; i++) {
+      if (callerSignal?.aborted) {
+        throw new Error('Task aborted by caller or operator.');
+      }
+      const candidate = candidates[i];
+      const t0 = Date.now();
+      try {
+        const result = await this._executeCandidate(candidate, request, callerSignal);
+        const latencyMs = Date.now() - t0;
+        attempts.push({ providerId: candidate.id, model: candidate.model, ok: true, latencyMs, error: null });
+        return {
+          text: result.text,
+          toolCalls: result.toolCalls,
+          providerId: candidate.id,
+          providerName: candidate.name,
+          kind: candidate.kind,
+          model: candidate.model,
+          latencyMs,
+          fellBack: i > 0,
+          attempts,
+        };
+      } catch (err) {
+        const latencyMs = Date.now() - t0;
+        if (callerSignal?.aborted) {
+          throw new Error('Task aborted by caller or operator.');
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        lastError = message;
+        attempts.push({ providerId: candidate.id, model: candidate.model, ok: false, latencyMs, error: message });
+      }
+    }
+
+    throw new Error(`All configured LLM providers failed (${attempts.map((a) => `${a.providerId}: ${a.error}`).join('; ') || lastError})`);
+  }
+
+  /**
+   * Runs a lightweight `"Reply with OK"` connectivity test against either a specific provider or the active fallback chain.
+   *
+   * @param {ToggleableProviderId} [providerId]
+   * @returns {Promise<{ ok: boolean, providerId: string | null, model: string | null, latencyMs: number, reply: string | null, error: string | null }>}
+   */
+  async testProvider(providerId) {
+    const t0 = Date.now();
+    try {
+      if (providerId) {
+        const summary = await this.probeAll({ force: true });
+        const settings = this._getSettings();
+        const local = summary.localRunners.find((r) => r.id === providerId);
+        const cloud = summary.cloudProviders.find((c) => c.id === providerId);
+        const dummySettings = {
+          ...settings,
+          agentEnabled: true,
+          agentProvider: providerId,
+          agentFallbackEnabled: false,
+          agentDisabledProviders: settings.agentDisabledProviders.filter((id) => id !== providerId),
+        };
+        const candidates = this._buildCandidatesFromProbe(
+          dummySettings,
+          local ? [local] : [],
+          cloud ? [cloud] : []
+        );
+        if (candidates.length === 0) {
+          return {
+            ok: false,
+            providerId,
+            model: null,
+            latencyMs: Date.now() - t0,
+            reply: null,
+            error: local?.error || cloud?.error || 'Provider unavailable or not configured',
+          };
+        }
+        const cand = candidates[0];
+        const res = await this._executeCandidate(cand, {
+          systemPrompt: 'Respond with OK only.',
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+          maxTokens: 16,
+          temperature: 0,
+        });
+        return {
+          ok: true,
+          providerId: cand.id,
+          model: cand.model,
+          latencyMs: Date.now() - t0,
+          reply: res.text.trim() || 'OK',
+          error: null,
+        };
+      }
+
+      const res = await this.completeWithFallback({
+        systemPrompt: 'Respond with OK only.',
+        messages: [{ role: 'user', content: 'Reply with OK.' }],
+        maxTokens: 16,
+        temperature: 0,
+      });
+      return {
+        ok: true,
+        providerId: res.providerId,
+        model: res.model,
+        latencyMs: Date.now() - t0,
+        reply: res.text.trim() || 'OK',
+        error: null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        providerId: providerId ?? null,
+        model: null,
+        latencyMs: Date.now() - t0,
+        reply: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+}
