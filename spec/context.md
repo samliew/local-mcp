@@ -59,3 +59,15 @@
   - **Dashboard QR masking & non-clobbering approval countdown (`src/dashboard-ui.js`)**: Hid QR code (and deferred `/api/qr` fetch) until "Reveal Token" is active; updated only `.approval-ttl` text nodes on the 1s timer so Approve/Deny clicks are never swallowed by `innerHTML` rebuilds.
   - **Playwright crash retry, Settings NTFS race & daemon fast-fail (`src/playwright-manager.js`, `src/settings-store.js`, `src/orchestrator.js`, `bin/local-browser-mcp.js`)**: Continued exponential backoff when an auto-restart attempt fails, added 250ms port-release grace on Windows restart, serialized `SettingsStore.save()` via `_saveQueue`, synced `auditRetentionDays` live, and made `--daemon` detect immediate child exit and print `daemon.log` tail instead of waiting 30s.
 - Verified with `npm run ci`: 30 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **42/42** tests passing across 12 suites.
+
+## 2026-12-05 — `v0.3.0` MCP Intelligence, Visual Telemetry & Operator Diagnostics (`00005`)
+- Installed `sharp` (`^0.35.6`, built-in `.d.mts` types, 0 vulnerabilities).
+- Implemented:
+  - `src/mcp-transform.js`: Filters mutating tools out of `tools/list` in Read-Only Mode (both `application/json` and Streamable HTTP `text/event-stream`), optimizes base64 screenshots to resized JPEG/WebP via `sharp` (default max 1280px, JPEG q80), and maintains a 10-item `ScreenshotGallery` ring buffer.
+  - `src/telemetry.js`: Tracks `p50`/`p95` request latencies, HTTP Brotli/Gzip + `sharp` screenshot bandwidth savings, per-tool call frequency, and auto-recovered stale MCP sessions.
+  - `src/proxy-server.js`: Added transparent stale-session auto-recovery (caches `initialize`, maps `clientSessionId -> upstreamSessionId`, re-initializes + replays once on `400`/`404 Session not found`), integrated `transformMcpResponsePayload` and `TelemetryTracker`.
+  - `src/idle-monitor.js`, `src/dashboard-server.js`, `src/dashboard-ui.js`, `src/desktop-tray.js`: Added quick Funnel extend (`+15m`, `+30m`, `+1h` in dashboard + `Extend Funnel +30m` in system tray), live "What the AI Sees" screenshot preview strip + lightbox (`GET /api/screenshots/:id`), Telemetry card, and Screenshot/Session-Recovery Settings.
+  - `src/doctor.js` & `src/startup-installer.js`: Added `npm run doctor` environment/Tailscale/port diagnostics and `npm run install-startup` / `uninstall-startup` Windows Startup VBS autostart (starts `--daemon` with Funnel ON by default).
+- Verified:
+  - `npm run ci` exited `0`: 36 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **48/48** tests passing across 14 suites.
+  - Live `npm run doctor` reported `Overall: READY` (all 8 checks `[PASS]`).

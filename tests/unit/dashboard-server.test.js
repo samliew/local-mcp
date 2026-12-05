@@ -4,6 +4,7 @@ import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { AuditLog } from '../../src/audit-log.js';
 import { DashboardServer, isAllowedDashboardHost, isAllowedMutationOrigin } from '../../src/dashboard-server.js';
+import { ScreenshotGallery } from '../../src/mcp-transform.js';
 
 /**
  * Helper to issue raw HTTP requests with explicit Host/Origin/Sec-Fetch-Site headers.
@@ -47,6 +48,8 @@ function rawReq(port, method, reqPath, headers = {}, body = '') {
 describe('DashboardServer', () => {
   /** @type {AuditLog} */
   let auditLog;
+  /** @type {ScreenshotGallery} */
+  let gallery;
   /** @type {DashboardServer} */
   let dashboard;
   let port = 0;
@@ -54,6 +57,7 @@ describe('DashboardServer', () => {
   let paused = false;
   let funnelEnabled = false;
   let readOnlyMode = false;
+  let extendedMs = 0;
   let tokenVersion = 1;
 
   const makeSnapshot = () => ({
@@ -70,10 +74,12 @@ describe('DashboardServer', () => {
 
   before(async () => {
     auditLog = new AuditLog(100);
+    gallery = new ScreenshotGallery(5);
     dashboard = new DashboardServer({
       host: '127.0.0.1',
       listenPort: 0,
       auditLog,
+      screenshotGallery: gallery,
       controller: {
         getStatusSnapshot: async () => makeSnapshot(),
         setPaused: async (next) => {
@@ -102,6 +108,14 @@ describe('DashboardServer', () => {
           found: id === 'valid-id',
           status: makeSnapshot(),
         }),
+        extendIdle: async (extraMs) => {
+          extendedMs += extraMs;
+          return makeSnapshot();
+        },
+        clearScreenshots: async () => {
+          gallery.clear();
+          return makeSnapshot();
+        },
         requestShutdown: async () => {},
       },
     });
@@ -233,6 +247,28 @@ describe('DashboardServer', () => {
     const csvRes = await rawReq(port, 'GET', '/api/audit/export?format=csv', { host: `127.0.0.1:${port}` });
     assert.equal(csvRes.statusCode, 200);
     assert.match(csvRes.body, /^id,timestamp,outcome,/);
+
+    // Screenshot gallery fetch + clear + Idle extend
+    const shotMeta = gallery.add({
+      toolName: 'browser_take_screenshot',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from([0xff, 0xd8, 0xff]),
+      originalBytes: 1000,
+      optimizedBytes: 3,
+    });
+    const shotRes = await rawReq(port, 'GET', `/api/screenshots/${shotMeta.id}`, { host: `127.0.0.1:${port}` });
+    assert.equal(shotRes.statusCode, 200);
+    assert.equal(shotRes.headers['content-type'], 'image/jpeg');
+
+    const extRes = await rawReq(
+      port,
+      'POST',
+      '/api/idle/extend',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ minutes: 30 })
+    );
+    assert.equal(extRes.statusCode, 200);
+    assert.equal(extendedMs, 30 * 60_000);
   });
 
   it('streams live audit entries over /api/events SSE', async () => {

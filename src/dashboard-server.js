@@ -14,6 +14,8 @@ import { renderDashboardHtml } from './dashboard-ui.js';
  * @property {() => Promise<Record<string, unknown>>} clearAuditLog
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSettings]
  * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
+ * @property {(extraMs: number) => Promise<Record<string, unknown>>} [extendIdle]
+ * @property {() => Promise<Record<string, unknown>>} [clearScreenshots]
  * @property {() => Promise<void>} requestShutdown
  */
 
@@ -23,6 +25,7 @@ import { renderDashboardHtml } from './dashboard-ui.js';
  * @property {number} listenPort - Loopback port (default 8933, 0 allowed in tests).
  * @property {import('./audit-log.js').AuditLog} auditLog
  * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
+ * @property {import('./mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
  * @property {DashboardController} controller
  */
 
@@ -125,6 +128,7 @@ export class DashboardServer {
     this.listenPort = options.listenPort;
     this._auditLog = options.auditLog;
     this._approvalQueue = options.approvalQueue ?? null;
+    this._screenshotGallery = options.screenshotGallery ?? null;
     this._controller = options.controller;
     /** @type {http.Server | null} */
     this._server = null;
@@ -146,6 +150,9 @@ export class DashboardServer {
     };
     this._onApprovalResolved = (/** @type {Record<string, unknown>} */ item) => {
       this._broadcast('approval_resolved', item);
+    };
+    this._onScreenshot = (/** @type {import('./mcp-transform.js').ScreenshotMetadata} */ meta) => {
+      this._broadcast('screenshot', meta);
     };
   }
 
@@ -188,6 +195,7 @@ export class DashboardServer {
     this._auditLog.on('cleared', this._onAuditCleared);
     this._approvalQueue?.on('requested', this._onApprovalRequested);
     this._approvalQueue?.on('resolved', this._onApprovalResolved);
+    this._screenshotGallery?.on('screenshot', this._onScreenshot);
 
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
@@ -236,6 +244,7 @@ export class DashboardServer {
     this._auditLog.off('cleared', this._onAuditCleared);
     this._approvalQueue?.off('requested', this._onApprovalRequested);
     this._approvalQueue?.off('resolved', this._onApprovalResolved);
+    this._screenshotGallery?.off('screenshot', this._onScreenshot);
 
     if (this._keepaliveTimer) {
       clearInterval(this._keepaliveTimer);
@@ -363,6 +372,51 @@ export class DashboardServer {
           'x-content-type-options': 'nosniff',
         });
         res.end(body);
+        return;
+      }
+
+      const screenshotMatch = method === 'GET' ? /^\/api\/screenshots\/([A-Za-z0-9_-]+)$/.exec(pathname) : null;
+      if (screenshotMatch) {
+        const stored = this._screenshotGallery?.get(screenshotMatch[1]) ?? null;
+        if (!stored) {
+          sendJson(res, 404, { error: 'Screenshot not found.' });
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': stored.mimeType,
+          'content-length': String(stored.buffer.length),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(stored.buffer);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/screenshots/clear') {
+        if (!this._controller.clearScreenshots) {
+          sendJson(res, 501, { error: 'Screenshot gallery is not enabled.' });
+          return;
+        }
+        const status = await this._controller.clearScreenshots();
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/idle/extend') {
+        if (!this._controller.extendIdle) {
+          sendJson(res, 501, { error: 'Idle extend is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const minutes = Number(body.minutes ?? 30);
+        if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
+          sendJson(res, 400, { error: 'minutes must be between 1 and 480.' });
+          return;
+        }
+        const status = await this._controller.extendIdle(Math.round(minutes * 60_000));
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
         return;
       }
 

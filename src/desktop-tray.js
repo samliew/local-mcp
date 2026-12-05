@@ -33,6 +33,7 @@ function buildIcoBase64() {
  * @property {() => Promise<void> | void} onTogglePause
  * @property {() => Promise<void> | void} onToggleReadOnly
  * @property {() => Promise<void> | void} onToggleFunnel
+ * @property {() => Promise<void> | void} [onExtendFunnel30m]
  * @property {() => Promise<void> | void} onQuit
  */
 
@@ -65,6 +66,7 @@ export class DesktopTray {
     this._pauseItem = { title: 'Pause Proxy (Kill-Switch)', tooltip: 'Halt incoming MCP calls', enabled: true, checked: false };
     this._readOnlyItem = { title: 'Read-Only Mode', tooltip: 'Block mutating browser tools', enabled: true, checked: false };
     this._funnelItem = { title: 'Tailscale Funnel (Public)', tooltip: 'Toggle public Tailscale Funnel', enabled: true, checked: false };
+    this._extendItem = { title: 'Extend Funnel +30m', tooltip: 'Add 30 minutes to Funnel idle auto-off timer', enabled: true, checked: false };
     this._quitItem = { title: 'Quit Local Browser MCP', tooltip: 'Stop proxy and disable Funnel', enabled: true, checked: false };
   }
 
@@ -95,6 +97,7 @@ export class DesktopTray {
             this._pauseItem,
             this._readOnlyItem,
             this._funnelItem,
+            this._extendItem,
             this._quitItem,
           ],
         },
@@ -117,6 +120,9 @@ export class DesktopTray {
             void this._callbacks.onToggleFunnel();
             break;
           case 5:
+            void this._callbacks.onExtendFunnel30m?.();
+            break;
+          case 6:
             void this._callbacks.onQuit();
             break;
           default:

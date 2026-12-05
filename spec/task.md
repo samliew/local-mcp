@@ -15,3 +15,13 @@
 
 ## Completed Earlier Milestones
 - [x] `v0.1.0` (`00001`, `00002`): Initial MVP bootstrap, authenticating reverse proxy, Tailscale Funnel `/browser` coexistence with Easy MCP, loopback audit dashboard, and full security/reliability code review hardening.
+
+## Milestone: `v0.3.0` — MCP Intelligence, Visual Telemetry & Operator Diagnostics — COMPLETED
+
+- [x] Install `sharp` (`^0.35.6`) for proxy-level base64 PNG → JPEG/WebP screenshot optimization (default 1280px max width, quality 80)
+- [x] Implement `src/mcp-transform.js` (Read-Only `tools/list` filtering for JSON + Streamable HTTP SSE, `sharp` optimization, and 10-item `ScreenshotGallery` ring buffer)
+- [x] Implement `src/telemetry.js` (`p50`/`p95` latency percentiles, HTTP & screenshot bytes saved, top tools, auto-recovered sessions)
+- [x] Upgrade `src/proxy-server.js` with transparent stale-session auto-recovery (`400`/`404 Session not found` → re-initialize + replay)
+- [x] Upgrade `src/idle-monitor.js`, `src/dashboard-server.js`, `src/dashboard-ui.js`, and `src/desktop-tray.js` with live "What the AI Sees" screenshot gallery + lightbox, telemetry card, `+15m/+30m/+1h` quick Funnel extend, and screenshot/session-recovery Settings controls
+- [x] Implement `src/doctor.js` (`npm run doctor`) and `src/startup-installer.js` (`npm run install-startup` / `uninstall-startup`, starting `--daemon` with Tailscale Funnel ON by default)
+- [x] Add comprehensive tests (`mcp-transform.test.js`, `doctor-startup.test.js`, extended `idle-monitor`, `proxy-server`, `dashboard-server`) — 48/48 passing

@@ -22,6 +22,11 @@ import path from 'node:path';
  * @property {number} approvalTimeoutMs
  * @property {boolean} autoRestartPlaywright
  * @property {number} auditRetentionDays
+ * @property {boolean} screenshotOptimize
+ * @property {'jpeg' | 'webp' | 'png'} screenshotFormat
+ * @property {number} screenshotMaxWidth
+ * @property {number} screenshotQuality
+ * @property {boolean} sessionRecovery
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
  * @property {boolean} autoOpenDashboard
@@ -45,6 +50,11 @@ export const DEFAULT_USER_SETTINGS = {
   approvalTimeoutMs: 60_000,
   autoRestartPlaywright: true,
   auditRetentionDays: 14,
+  screenshotOptimize: true,
+  screenshotFormat: 'jpeg',
+  screenshotMaxWidth: 1280,
+  screenshotQuality: 80,
+  sessionRecovery: true,
   trayEnabled: true,
   notifyEnabled: true,
   autoOpenDashboard: false,
@@ -52,6 +62,7 @@ export const DEFAULT_USER_SETTINGS = {
 
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
+const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 
 /**
  * Normalizes a string array (trims, removes empties, deduplicates).
@@ -144,6 +155,27 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   ) {
     next.auditRetentionDays = patch.auditRetentionDays;
   }
+  if (typeof patch.screenshotOptimize === 'boolean') next.screenshotOptimize = patch.screenshotOptimize;
+  if (typeof patch.screenshotFormat === 'string' && VALID_SCREENSHOT_FORMATS.has(patch.screenshotFormat)) {
+    next.screenshotFormat = /** @type {'jpeg' | 'webp' | 'png'} */ (patch.screenshotFormat);
+  }
+  if (
+    typeof patch.screenshotMaxWidth === 'number' &&
+    Number.isFinite(patch.screenshotMaxWidth) &&
+    patch.screenshotMaxWidth >= 320 &&
+    patch.screenshotMaxWidth <= 4096
+  ) {
+    next.screenshotMaxWidth = Math.round(patch.screenshotMaxWidth);
+  }
+  if (
+    typeof patch.screenshotQuality === 'number' &&
+    Number.isFinite(patch.screenshotQuality) &&
+    patch.screenshotQuality >= 20 &&
+    patch.screenshotQuality <= 100
+  ) {
+    next.screenshotQuality = Math.round(patch.screenshotQuality);
+  }
+  if (typeof patch.sessionRecovery === 'boolean') next.sessionRecovery = patch.sessionRecovery;
   if (typeof patch.trayEnabled === 'boolean') next.trayEnabled = patch.trayEnabled;
   if (typeof patch.notifyEnabled === 'boolean') next.notifyEnabled = patch.notifyEnabled;
   if (typeof patch.autoOpenDashboard === 'boolean') next.autoOpenDashboard = patch.autoOpenDashboard;

@@ -7,12 +7,14 @@ import { AuditLog } from './audit-log.js';
 import { DashboardServer } from './dashboard-server.js';
 import { DesktopTray } from './desktop-tray.js';
 import { IdleMonitor } from './idle-monitor.js';
+import { ScreenshotGallery } from './mcp-transform.js';
 import { DesktopNotifier } from './notifier.js';
 import { PlaywrightManager } from './playwright-manager.js';
 import { AuthProxyServer } from './proxy-server.js';
 import { RateLimiter } from './rate-limiter.js';
 import { SettingsStore } from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
+import { TelemetryTracker } from './telemetry.js';
 import { TokenStore } from './token-store.js';
 
 /**
@@ -54,6 +56,11 @@ export class LocalBrowserMcpOrchestrator {
       approvalTimeoutMs: this.config.approvalTimeoutMs,
       autoRestartPlaywright: this.config.autoRestartPlaywright,
       auditRetentionDays: this.config.auditRetentionDays,
+      screenshotOptimize: this.config.screenshotOptimize,
+      screenshotFormat: this.config.screenshotFormat,
+      screenshotMaxWidth: this.config.screenshotMaxWidth,
+      screenshotQuality: this.config.screenshotQuality,
+      sessionRecovery: this.config.sessionRecovery,
       trayEnabled: this.config.trayEnabled,
       notifyEnabled: this.config.notifyEnabled,
       autoOpenDashboard: this.config.autoOpenDashboard,
@@ -71,6 +78,8 @@ export class LocalBrowserMcpOrchestrator {
       retentionDays: this.config.auditRetentionDays,
     });
     this.approvalQueue = new ApprovalQueue();
+    this.screenshotGallery = new ScreenshotGallery(10);
+    this.telemetry = new TelemetryTracker(400);
     this.notifier = new DesktopNotifier({ enabled: this.config.notifyEnabled });
 
     this.playwright =
@@ -122,6 +131,8 @@ export class LocalBrowserMcpOrchestrator {
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
+      screenshotGallery: this.screenshotGallery,
+      telemetry: this.telemetry,
       getPolicy: () => {
         const s = this.settingsStore.get();
         return {
@@ -134,6 +145,16 @@ export class LocalBrowserMcpOrchestrator {
         };
       },
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
+      getScreenshotOptions: () => {
+        const s = this.settingsStore.get();
+        return {
+          enabled: s.screenshotOptimize,
+          format: s.screenshotFormat,
+          maxWidth: s.screenshotMaxWidth,
+          quality: s.screenshotQuality,
+        };
+      },
+      isSessionRecoveryEnabled: () => this.settingsStore.get().sessionRecovery,
       onActivity: () => {
         this.idleMonitor.touch();
       },
@@ -151,6 +172,7 @@ export class LocalBrowserMcpOrchestrator {
       listenPort: this.config.dashboardPort,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
+      screenshotGallery: this.screenshotGallery,
       controller: {
         getStatusSnapshot: () => this.getStatusSnapshot(true),
         setPaused: async (paused) => {
@@ -192,6 +214,20 @@ export class LocalBrowserMcpOrchestrator {
           const found = this.approvalQueue.decide(id, approved, reason);
           const status = await this.getStatusSnapshot(false);
           return { found, status };
+        },
+        extendIdle: async (extraMs) => {
+          if (!this._funnelOwned && !this.tailscale.getLastSnapshot()?.active) {
+            await this.tailscale.enable();
+            this._funnelOwned = true;
+          }
+          this.idleMonitor.extend(extraMs);
+          this._syncTray();
+          this._log(`[idle] Extended Funnel auto-off timer by +${Math.round(extraMs / 60_000)}m.`);
+          return this.getStatusSnapshot(false);
+        },
+        clearScreenshots: async () => {
+          this.screenshotGallery.clear();
+          return this.getStatusSnapshot(false);
         },
         rotateToken: async () => {
           await this.tokenStore.rotate();
@@ -261,6 +297,20 @@ export class LocalBrowserMcpOrchestrator {
             this._scheduleStateBroadcast();
           } catch (err) {
             this._log(`[tray] Funnel toggle failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        },
+        onExtendFunnel30m: async () => {
+          try {
+            if (!this._funnelOwned && !this.tailscale.getLastSnapshot()?.active) {
+              await this.tailscale.enable();
+              this._funnelOwned = true;
+            }
+            this.idleMonitor.extend(30 * 60_000);
+            this._syncTray();
+            this._scheduleStateBroadcast();
+            this._log('[tray] Extended Funnel timer by +30m.');
+          } catch (err) {
+            this._log(`[tray] Extend Funnel failed: ${err instanceof Error ? err.message : String(err)}`);
           }
         },
         onQuit: async () => {
@@ -371,6 +421,8 @@ export class LocalBrowserMcpOrchestrator {
       idle: this.idleMonitor.getSnapshot(),
       rateLimit: this.rateLimiter.getSummary(),
       approvals: this.approvalQueue.getPending(),
+      telemetry: this.telemetry.getSnapshot(),
+      screenshots: this.screenshotGallery.list(),
       urls: {
         dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
         publicBase: publicUrls.baseUrl,

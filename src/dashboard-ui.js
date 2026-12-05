@@ -86,6 +86,16 @@ export function renderDashboardHtml() {
     .pill.denied, .pill.policy_blocked, .pill.approval_denied, .pill.error { background: rgba(239,68,68,.2); color: #fca5a5; }
     .pill.rate_limited, .pill.paused { background: rgba(245,158,11,.22); color: #fcd34d; }
     .table-wrap { max-height: 400px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: #0d1426; }
+    .shots-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; }
+    .shot-card { background: #090e1c; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; transition: border-color .12s; }
+    .shot-card:hover { border-color: var(--accent); }
+    .shot-card img { width: 100%; height: 110px; object-fit: cover; display: block; background: #000; }
+    .shot-meta { padding: 6px 8px; font-size: 11px; color: var(--muted); }
+    .tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-family: var(--mono); }
+    .lightbox { position: fixed; inset: 0; background: rgba(2,6,23,.88); display: none; align-items: center; justify-content: center; padding: 24px; z-index: 40; cursor: zoom-out; }
+    .lightbox.show { display: flex; }
+    .lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 10px; border: 1px solid var(--border); }
     .toast { position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--accent); color: var(--text); padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; }
     .toast.show { display: block; }
   </style>
@@ -136,8 +146,45 @@ export function renderDashboardHtml() {
         <div class="metric" id="idle-status">—</div>
         <div class="meta" id="rl-meta">Failed auths: 0 • Locked IPs: 0</div>
         <div class="controls">
+          <button data-extend="15">+15m</button>
+          <button data-extend="30" class="primary">+30m</button>
+          <button data-extend="60">+1h</button>
           <button id="btn-clear-rl">Clear Lockouts</button>
         </div>
+      </div>
+    </div>
+
+    <div class="card section">
+      <div class="toolbar">
+        <h2 style="margin:0;">Performance Telemetry &amp; Bandwidth Savings</h2>
+        <div class="meta" id="tel-sessions">Auto-Recovered Sessions: 0</div>
+      </div>
+      <div class="grid" style="margin-bottom:0;">
+        <div>
+          <div class="meta">Latency (p50 / p95)</div>
+          <div class="metric" id="tel-latency">—</div>
+        </div>
+        <div>
+          <div class="meta">Total Bandwidth Saved</div>
+          <div class="metric" id="tel-saved">0 KB</div>
+          <div class="meta" id="tel-saved-detail">HTTP: 0 KB • Screenshots: 0 KB</div>
+        </div>
+        <div>
+          <div class="meta">Top MCP Tools</div>
+          <div id="tel-tools" class="tool-chips"><span class="meta">No tool calls yet</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card section">
+      <div class="toolbar">
+        <h2 style="margin:0;">What the AI Sees — Live Screenshot Gallery</h2>
+        <div class="controls" style="margin:0;">
+          <button id="btn-clear-shots">Clear Gallery</button>
+        </div>
+      </div>
+      <div id="shots-strip" class="shots-strip">
+        <div class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>
       </div>
     </div>
 
@@ -196,6 +243,8 @@ export function renderDashboardHtml() {
             <label class="check-row"><input id="set-ssrf" type="checkbox" /> Block Internal / SSRF URLs (localhost, RFC1918, file://)</label>
             <label class="check-row"><input id="set-approval" type="checkbox" /> Interactive Approval Queue for high-risk tools</label>
             <label class="check-row"><input id="set-autorestart" type="checkbox" /> Auto-Restart Playwright MCP on crash</label>
+            <label class="check-row"><input id="set-session-rec" type="checkbox" /> Transparent Stale-Session Auto-Recovery</label>
+            <label class="check-row"><input id="set-shot-opt" type="checkbox" /> Optimize Screenshots with sharp</label>
             <label class="check-row"><input id="set-notify" type="checkbox" /> Desktop Toast Notifications</label>
           </div>
           <div class="field">
@@ -203,6 +252,20 @@ export function renderDashboardHtml() {
             <input id="set-blocked" type="text" placeholder="*.bank.com, 1password.com" />
             <label for="set-allowed" style="margin-top:6px;">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
             <input id="set-allowed" type="text" placeholder="example.com, *.github.com" />
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">
+              <div>
+                <label for="set-shot-fmt">Img Format</label>
+                <select id="set-shot-fmt" style="width:100%;"><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="png">PNG</option></select>
+              </div>
+              <div>
+                <label for="set-shot-width">Max Width</label>
+                <input id="set-shot-width" type="number" min="320" max="4096" style="width:100%;" />
+              </div>
+              <div>
+                <label for="set-shot-qual">Quality</label>
+                <input id="set-shot-qual" type="number" min="20" max="100" style="width:100%;" />
+              </div>
+            </div>
           </div>
           <div class="field">
             <label for="set-approval-tools">High-Risk Tools Requiring Approval (comma-separated)</label>
@@ -265,6 +328,7 @@ export function renderDashboardHtml() {
       </details>
     </div>
   </div>
+  <div id="lightbox" class="lightbox"><img id="lightbox-img" alt="Zoomed screenshot" /></div>
   <div id="toast" class="toast"></div>
 
   <script>
@@ -272,6 +336,7 @@ export function renderDashboardHtml() {
       let state = null;
       let auditEntries = [];
       let pendingApprovals = [];
+      let screenshots = [];
       let revealToken = false;
       let activeSnippet = 'web';
       let lastQrUrl = '';
@@ -366,6 +431,35 @@ export function renderDashboardHtml() {
         });
       }
 
+      function fmtBytes(b) {
+        const n = Number(b || 0);
+        if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+        return Math.round(n / 1024) + ' KB';
+      }
+
+      function renderScreenshots() {
+        const strip = $('shots-strip');
+        if (!screenshots.length) {
+          strip.innerHTML = '<div class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>';
+          return;
+        }
+        strip.innerHTML = screenshots.map((s) => {
+          const pct = s.originalBytes > 0 ? Math.round((s.savedBytes / s.originalBytes) * 100) : 0;
+          const badge = pct > 0 ? ' (-' + pct + '%)' : '';
+          return '<div class="shot-card" data-shot-id="' + escapeHtml(s.id) + '">'
+            + '<img src="/api/screenshots/' + encodeURIComponent(s.id) + '" alt="' + escapeHtml(s.toolName) + '" loading="lazy" />'
+            + '<div class="shot-meta"><div><strong>' + escapeHtml(String(s.timestamp || '').slice(11, 19)) + '</strong> • ' + escapeHtml(fmtBytes(s.optimizedBytes)) + escapeHtml(badge) + '</div>'
+            + '<div class="mono">' + escapeHtml(s.toolName) + '</div></div></div>';
+        }).join('');
+        strip.querySelectorAll('.shot-card').forEach((card) => {
+          card.addEventListener('click', () => {
+            const id = card.getAttribute('data-shot-id');
+            $('lightbox-img').src = '/api/screenshots/' + encodeURIComponent(id);
+            $('lightbox').classList.add('show');
+          });
+        });
+      }
+
       function populateSettingsForm() {
         const s = state?.settings;
         if (!s) return;
@@ -373,9 +467,14 @@ export function renderDashboardHtml() {
         $('set-ssrf').checked = Boolean(s.blockInternalUrls);
         $('set-approval').checked = Boolean(s.approvalEnabled);
         $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
+        $('set-session-rec').checked = Boolean(s.sessionRecovery);
+        $('set-shot-opt').checked = Boolean(s.screenshotOptimize);
         $('set-notify').checked = Boolean(s.notifyEnabled);
         $('set-blocked').value = (s.blockedDomains || []).join(', ');
         $('set-allowed').value = (s.allowedDomains || []).join(', ');
+        $('set-shot-fmt').value = s.screenshotFormat || 'jpeg';
+        $('set-shot-width').value = String(s.screenshotMaxWidth || 1280);
+        $('set-shot-qual').value = String(s.screenshotQuality || 80);
         $('set-approval-tools').value = (s.approvalTools || []).join(', ');
         $('set-idle-min').value = String(Math.round((s.idleTimeoutMs || 0) / 60000));
       }
@@ -421,6 +520,21 @@ export function renderDashboardHtml() {
 
         const rl = state.rateLimit || {};
         $('rl-meta').textContent = 'Failed auths: ' + (rl.totalFailedAttempts || 0) + ' • Locked IPs: ' + ((rl.lockedIps || []).length) + ' • 429s: ' + (rl.totalBlockedResponses || 0);
+
+        const tel = state.telemetry || {};
+        $('tel-latency').textContent = tel.sampleCount ? (tel.p50Ms + 'ms / ' + tel.p95Ms + 'ms') : '—';
+        $('tel-saved').textContent = fmtBytes(tel.totalBytesSaved);
+        $('tel-saved-detail').textContent = 'HTTP: ' + fmtBytes(tel.httpBytesSaved) + ' • Screenshots: ' + fmtBytes(tel.screenshotBytesSaved);
+        $('tel-sessions').textContent = 'Auto-Recovered Sessions: ' + (tel.sessionsRecovered || 0);
+        const tools = tel.topTools || [];
+        $('tel-tools').innerHTML = tools.length
+          ? tools.map((t) => '<span class="chip">' + escapeHtml(t.tool) + ' ×' + escapeHtml(t.count) + '</span>').join('')
+          : '<span class="meta">No tool calls yet</span>';
+
+        if (Array.isArray(state.screenshots)) {
+          screenshots = state.screenshots;
+          renderScreenshots();
+        }
 
         const urls = state.urls || {};
         $('url-public-mcp').textContent = maskUrl(urls.publicMcp);
@@ -541,6 +655,11 @@ export function renderDashboardHtml() {
           pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
           renderApprovals();
         });
+        es.addEventListener('screenshot', (ev) => {
+          const meta = JSON.parse(ev.data);
+          screenshots = [meta, ...screenshots.filter((s) => s.id !== meta.id)].slice(0, 10);
+          renderScreenshots();
+        });
         es.addEventListener('cleared', () => { auditEntries = []; renderAudit(); });
       }
 
@@ -591,6 +710,11 @@ export function renderDashboardHtml() {
             blockInternalUrls: $('set-ssrf').checked,
             approvalEnabled: $('set-approval').checked,
             autoRestartPlaywright: $('set-autorestart').checked,
+            sessionRecovery: $('set-session-rec').checked,
+            screenshotOptimize: $('set-shot-opt').checked,
+            screenshotFormat: $('set-shot-fmt').value,
+            screenshotMaxWidth: Number($('set-shot-width').value || 1280),
+            screenshotQuality: Number($('set-shot-qual').value || 80),
             notifyEnabled: $('set-notify').checked,
             blockedDomains: splitCsv($('set-blocked').value),
             allowedDomains: splitCsv($('set-allowed').value),
@@ -601,6 +725,23 @@ export function renderDashboardHtml() {
           showToast('Settings saved to config.json');
         } catch (err) { showToast('Save failed: ' + err.message); }
       });
+
+      document.querySelectorAll('button[data-extend]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const minutes = Number(btn.getAttribute('data-extend'));
+          try {
+            await apiPost('/api/idle/extend', { minutes });
+            showToast('Extended Funnel timer by +' + minutes + 'm');
+          } catch (err) { showToast('Extend failed: ' + err.message); }
+        });
+      });
+
+      $('btn-clear-shots').addEventListener('click', async () => {
+        try { await apiPost('/api/screenshots/clear'); screenshots = []; renderScreenshots(); showToast('Screenshot gallery cleared'); }
+        catch (err) { showToast('Error: ' + err.message); }
+      });
+
+      $('lightbox').addEventListener('click', () => { $('lightbox').classList.remove('show'); });
 
       $('filter-outcome').addEventListener('change', renderAudit);
       $('search-audit').addEventListener('input', renderAudit);

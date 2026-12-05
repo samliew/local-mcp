@@ -29,10 +29,15 @@ npm run start:local
 # Start in Read-Only mode and auto-open the dashboard
 node bin/local-browser-mcp.js start --read-only --open
 
-# Check status, rotate token live, or stop cleanly
+# Check status, run diagnostics, rotate token live, or stop cleanly
 npm run status
+npm run doctor
 npm run rotate-token
 npm run stop
+
+# Register/remove Windows login autostart (runs --daemon with Funnel ON by default)
+npm run install-startup
+npm run uninstall-startup
 ```
 
 ## Development & Verification

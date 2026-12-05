@@ -18,7 +18,7 @@
 
 /**
  * Tracks authenticated MCP traffic and triggers an automatic Tailscale Funnel shutoff
- * after the configured inactivity period.
+ * after the configured inactivity period, with support for quick `+Nm` deadline extensions.
  */
 export class IdleMonitor {
   /**
@@ -33,6 +33,8 @@ export class IdleMonitor {
     this._armed = false;
     /** @type {number | null} */
     this._lastActivityAt = null;
+    /** @type {number | null} */
+    this._deadlineAt = null;
   }
 
   /**
@@ -41,10 +43,13 @@ export class IdleMonitor {
   arm() {
     if (this.timeoutMs <= 0) {
       this._armed = false;
+      this._deadlineAt = null;
       return;
     }
+    const now = this._now();
     this._armed = true;
-    this._lastActivityAt = this._now();
+    this._lastActivityAt = now;
+    this._deadlineAt = now + this.timeoutMs;
     this._reschedule();
   }
 
@@ -53,6 +58,7 @@ export class IdleMonitor {
    */
   disarm() {
     this._armed = false;
+    this._deadlineAt = null;
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
@@ -60,31 +66,51 @@ export class IdleMonitor {
   }
 
   /**
-   * Records fresh authenticated MCP activity and resets the countdown if armed.
+   * Records fresh authenticated MCP activity and extends deadline to at least `now + timeoutMs`.
    */
   touch() {
-    this._lastActivityAt = this._now();
+    const now = this._now();
+    this._lastActivityAt = now;
     if (this._armed && this.timeoutMs > 0) {
+      const candidate = now + this.timeoutMs;
+      this._deadlineAt = this._deadlineAt !== null ? Math.max(this._deadlineAt, candidate) : candidate;
       this._reschedule();
     }
   }
 
   /**
-   * Schedules (or reschedules) the single timeout callback.
+   * Adds `extraMs` to the current Funnel auto-off deadline (or arms a new deadline if currently disarmed).
+   *
+   * @param {number} extraMs
+   */
+  extend(extraMs) {
+    if (!Number.isFinite(extraMs) || extraMs <= 0) return;
+    const now = this._now();
+    this._lastActivityAt = now;
+    this._armed = true;
+    const base = this._deadlineAt !== null && this._deadlineAt > now ? this._deadlineAt : now;
+    this._deadlineAt = base + Math.round(extraMs);
+    this._reschedule();
+  }
+
+  /**
+   * Schedules (or reschedules) the single timeout callback for `_deadlineAt`.
    */
   _reschedule() {
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
     }
-    if (!this._armed || this.timeoutMs <= 0) return;
+    if (!this._armed || this._deadlineAt === null) return;
 
+    const delay = Math.max(1, this._deadlineAt - this._now());
     this._timer = setTimeout(() => {
       this._timer = null;
       if (!this._armed) return;
       this._armed = false;
+      this._deadlineAt = null;
       void this._onIdleTimeout();
-    }, this.timeoutMs);
+    }, delay);
     if (typeof this._timer.unref === 'function') {
       this._timer.unref();
     }
@@ -96,10 +122,10 @@ export class IdleMonitor {
    * @returns {IdleMonitorSnapshot}
    */
   getSnapshot() {
-    const enabled = this.timeoutMs > 0;
+    const enabled = this.timeoutMs > 0 || this._armed;
     let remainingMs = null;
-    if (enabled && this._armed && this._lastActivityAt !== null) {
-      remainingMs = Math.max(0, this.timeoutMs - (this._now() - this._lastActivityAt));
+    if (this._armed && this._deadlineAt !== null) {
+      remainingMs = Math.max(0, this._deadlineAt - this._now());
     }
     return {
       enabled,

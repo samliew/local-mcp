@@ -1,0 +1,327 @@
+// @ts-check
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import sharp from 'sharp';
+import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
+
+/**
+ * @typedef {'jpeg' | 'webp' | 'png'} ScreenshotFormat
+ */
+
+/**
+ * @typedef {Object} ScreenshotOptimizeOptions
+ * @property {boolean} enabled
+ * @property {ScreenshotFormat} format
+ * @property {number} maxWidth
+ * @property {number} quality
+ */
+
+/**
+ * @typedef {Object} ScreenshotMetadata
+ * @property {string} id
+ * @property {string} timestamp
+ * @property {string} toolName
+ * @property {string} mimeType
+ * @property {number} originalBytes
+ * @property {number} optimizedBytes
+ * @property {number} savedBytes
+ */
+
+/**
+ * @typedef {ScreenshotMetadata & { buffer: Buffer }} StoredScreenshot
+ */
+
+/**
+ * In-memory ring buffer storing the most recent screenshots returned by Playwright MCP
+ * so the local dashboard can display a live "What the AI Sees" preview gallery.
+ */
+export class ScreenshotGallery extends EventEmitter {
+  /**
+   * @param {number} [maxItems]
+   */
+  constructor(maxItems = 10) {
+    super();
+    this.maxItems = maxItems;
+    /** @type {StoredScreenshot[]} */
+    this._items = [];
+  }
+
+  /**
+   * Stores a screenshot and broadcasts a metadata-only `'screenshot'` event for SSE subscribers.
+   *
+   * @param {{ toolName: string, mimeType: string, buffer: Buffer, originalBytes: number, optimizedBytes: number }} item
+   * @returns {ScreenshotMetadata}
+   */
+  add(item) {
+    const id = crypto.randomBytes(6).toString('hex');
+    /** @type {StoredScreenshot} */
+    const stored = {
+      id,
+      timestamp: new Date().toISOString(),
+      toolName: item.toolName,
+      mimeType: item.mimeType,
+      originalBytes: item.originalBytes,
+      optimizedBytes: item.optimizedBytes,
+      savedBytes: Math.max(0, item.originalBytes - item.optimizedBytes),
+      buffer: item.buffer,
+    };
+    this._items.push(stored);
+    if (this._items.length > this.maxItems) {
+      this._items.splice(0, this._items.length - this.maxItems);
+    }
+    const meta = this._toMeta(stored);
+    this.emit('screenshot', meta);
+    return meta;
+  }
+
+  /**
+   * Returns metadata for recent screenshots (newest first).
+   *
+   * @returns {ScreenshotMetadata[]}
+   */
+  list() {
+    return this._items.slice().reverse().map((s) => this._toMeta(s));
+  }
+
+  /**
+   * Looks up raw image buffer and MIME type by ID.
+   *
+   * @param {string} id
+   * @returns {StoredScreenshot | null}
+   */
+  get(id) {
+    return this._items.find((s) => s.id === id) ?? null;
+  }
+
+  /**
+   * Clears all stored screenshots.
+   */
+  clear() {
+    this._items = [];
+    this.emit('cleared');
+  }
+
+  /**
+   * @param {StoredScreenshot} item
+   * @returns {ScreenshotMetadata}
+   */
+  _toMeta(item) {
+    return {
+      id: item.id,
+      timestamp: item.timestamp,
+      toolName: item.toolName,
+      mimeType: item.mimeType,
+      originalBytes: item.originalBytes,
+      optimizedBytes: item.optimizedBytes,
+      savedBytes: item.savedBytes,
+    };
+  }
+}
+
+/**
+ * Optimizes a single raw image buffer via `sharp` (resize to `maxWidth` without enlargement,
+ * re-encode as JPEG/WebP/PNG at `quality`). Returns the smaller of original vs optimized.
+ *
+ * @param {Buffer} inputBuf
+ * @param {string} inputMime
+ * @param {ScreenshotOptimizeOptions} options
+ * @returns {Promise<{ buffer: Buffer, mimeType: string, originalBytes: number, optimizedBytes: number }>}
+ */
+export async function optimizeScreenshotBuffer(inputBuf, inputMime, options) {
+  const originalBytes = inputBuf.length;
+  if (!options.enabled || originalBytes === 0) {
+    return { buffer: inputBuf, mimeType: inputMime, originalBytes, optimizedBytes: originalBytes };
+  }
+
+  try {
+    let pipeline = sharp(inputBuf, { failOn: 'none' }).resize({
+      width: Math.max(320, options.maxWidth),
+      withoutEnlargement: true,
+    });
+
+    /** @type {string} */
+    let outMime = inputMime;
+    const quality = Math.min(100, Math.max(20, options.quality));
+
+    if (options.format === 'webp') {
+      pipeline = pipeline.webp({ quality });
+      outMime = 'image/webp';
+    } else if (options.format === 'png') {
+      pipeline = pipeline.png({ compressionLevel: 9, palette: true });
+      outMime = 'image/png';
+    } else {
+      pipeline = pipeline.jpeg({ quality, mozjpeg: true });
+      outMime = 'image/jpeg';
+    }
+
+    const outBuf = await pipeline.toBuffer();
+    if (outBuf.length < originalBytes) {
+      return {
+        buffer: outBuf,
+        mimeType: outMime,
+        originalBytes,
+        optimizedBytes: outBuf.length,
+      };
+    }
+    return { buffer: inputBuf, mimeType: inputMime, originalBytes, optimizedBytes: originalBytes };
+  } catch {
+    // Never corrupt or drop a screenshot if sharp cannot decode an unusual format.
+    return { buffer: inputBuf, mimeType: inputMime, originalBytes, optimizedBytes: originalBytes };
+  }
+}
+
+/**
+ * Transforms a single parsed JSON-RPC response object:
+ * - Filters mutating tools out of `tools/list` when `readOnlyMode` is active.
+ * - Optimizes base64 `{ type: 'image', data, mimeType }` content blocks via `sharp` and captures them in `gallery`.
+ *
+ * @param {unknown} obj
+ * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null }} ctx
+ * @returns {Promise<{ modified: boolean, bytesSaved: number, toolsFiltered: number }>}
+ */
+async function transformRpcObject(obj, ctx) {
+  if (!obj || typeof obj !== 'object') {
+    return { modified: false, bytesSaved: 0, toolsFiltered: 0 };
+  }
+  const rec = /** @type {Record<string, unknown>} */ (obj);
+  const result = rec.result;
+  if (!result || typeof result !== 'object') {
+    return { modified: false, bytesSaved: 0, toolsFiltered: 0 };
+  }
+  const resObj = /** @type {Record<string, unknown>} */ (result);
+  let modified = false;
+  let bytesSaved = 0;
+  let toolsFiltered = 0;
+
+  // 1. Read-Only tools/list filtering
+  if (ctx.readOnlyMode && Array.isArray(resObj.tools)) {
+    const before = resObj.tools.length;
+    resObj.tools = resObj.tools.filter((t) => {
+      if (!t || typeof t !== 'object') return false;
+      const name = /** @type {Record<string, unknown>} */ (t).name;
+      return typeof name === 'string' && READ_ONLY_ALLOWED_TOOLS.has(name);
+    });
+    toolsFiltered = before - /** @type {unknown[]} */ (resObj.tools).length;
+    if (toolsFiltered > 0) {
+      modified = true;
+    }
+  }
+
+  // 2. Screenshot optimization + live gallery capture on MCP content blocks
+  if (Array.isArray(resObj.content)) {
+    for (const block of resObj.content) {
+      if (!block || typeof block !== 'object') continue;
+      const item = /** @type {Record<string, unknown>} */ (block);
+      if (item.type !== 'image' || typeof item.data !== 'string' || !item.data) continue;
+      const mimeType = typeof item.mimeType === 'string' ? item.mimeType : 'image/png';
+      if (!mimeType.startsWith('image/')) continue;
+
+      const inputBuf = Buffer.from(item.data, 'base64');
+      if (inputBuf.length === 0) continue;
+
+      const opt = await optimizeScreenshotBuffer(inputBuf, mimeType, ctx.screenshotOptions);
+      if (opt.optimizedBytes < opt.originalBytes) {
+        item.data = opt.buffer.toString('base64');
+        item.mimeType = opt.mimeType;
+        bytesSaved += opt.originalBytes - opt.optimizedBytes;
+        modified = true;
+      }
+
+      if (ctx.gallery) {
+        ctx.gallery.add({
+          toolName: ctx.toolName || ctx.rpcMethod || 'browser_take_screenshot',
+          mimeType: opt.mimeType,
+          buffer: opt.buffer,
+          originalBytes: opt.originalBytes,
+          optimizedBytes: opt.optimizedBytes,
+        });
+      }
+    }
+  }
+
+  return { modified, bytesSaved, toolsFiltered };
+}
+
+/**
+ * Transforms an MCP HTTP response body (supporting both `application/json` and Streamable HTTP
+ * `text/event-stream` `data:` frames) for Read-Only `tools/list` filtering and screenshot optimization.
+ *
+ * @param {string} rawText
+ * @param {string} contentType
+ * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null }} ctx
+ * @returns {Promise<{ text: string, modified: boolean, bytesSaved: number, toolsFiltered: number }>}
+ */
+export async function transformMcpResponsePayload(rawText, contentType, ctx) {
+  const lowerCt = contentType.toLowerCase();
+
+  if (lowerCt.includes('application/json')) {
+    try {
+      const parsed = JSON.parse(rawText);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      let modified = false;
+      let bytesSaved = 0;
+      let toolsFiltered = 0;
+      for (const entry of list) {
+        const res = await transformRpcObject(entry, ctx);
+        if (res.modified) modified = true;
+        bytesSaved += res.bytesSaved;
+        toolsFiltered += res.toolsFiltered;
+      }
+      return {
+        text: modified ? JSON.stringify(parsed) : rawText,
+        modified,
+        bytesSaved,
+        toolsFiltered,
+      };
+    } catch {
+      return { text: rawText, modified: false, bytesSaved: 0, toolsFiltered: 0 };
+    }
+  }
+
+  if (lowerCt.includes('text/event-stream')) {
+    const lines = rawText.split('\n');
+    let modified = false;
+    let bytesSaved = 0;
+    let toolsFiltered = 0;
+    /** @type {string[]} */
+    const outLines = [];
+
+    for (const rawLine of lines) {
+      const hasCr = rawLine.endsWith('\r');
+      const line = hasCr ? rawLine.slice(0, -1) : rawLine;
+      if (line.startsWith('data:')) {
+        const jsonStr = line.slice(5).trim();
+        if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(jsonStr);
+            const list = Array.isArray(parsed) ? parsed : [parsed];
+            let lineMod = false;
+            for (const entry of list) {
+              const res = await transformRpcObject(entry, ctx);
+              if (res.modified) lineMod = true;
+              bytesSaved += res.bytesSaved;
+              toolsFiltered += res.toolsFiltered;
+            }
+            if (lineMod) {
+              modified = true;
+              outLines.push(`data: ${JSON.stringify(parsed)}${hasCr ? '\r' : ''}`);
+              continue;
+            }
+          } catch {
+            // Leave non-JSON SSE data untouched.
+          }
+        }
+      }
+      outLines.push(rawLine);
+    }
+
+    return {
+      text: modified ? outLines.join('\n') : rawText,
+      modified,
+      bytesSaved,
+      toolsFiltered,
+    };
+  }
+
+  return { text: rawText, modified: false, bytesSaved: 0, toolsFiltered: 0 };
+}

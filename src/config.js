@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'token' | 'rotate-token' | 'stop' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'install-startup' | 'uninstall-startup' | 'help'} CliCommand
  */
 
 /**
@@ -35,6 +35,11 @@ import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from '
  * @property {number} approvalTimeoutMs
  * @property {boolean} autoRestartPlaywright
  * @property {number} auditRetentionDays
+ * @property {boolean} screenshotOptimize
+ * @property {'jpeg' | 'webp' | 'png'} screenshotFormat
+ * @property {number} screenshotMaxWidth
+ * @property {number} screenshotQuality
+ * @property {boolean} sessionRecovery
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
  * @property {boolean} autoOpenDashboard
@@ -54,9 +59,20 @@ import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from '
  * @property {string[]} playwrightExtraArgs
  */
 
-const VALID_COMMANDS = new Set(['start', 'status', 'token', 'rotate-token', 'stop', 'help']);
+const VALID_COMMANDS = new Set([
+  'start',
+  'status',
+  'doctor',
+  'token',
+  'rotate-token',
+  'stop',
+  'install-startup',
+  'uninstall-startup',
+  'help',
+]);
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
+const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 
 /**
  * Parses a human-readable duration string (e.g. "30m", "90s", "2h", "0") into milliseconds.
@@ -220,6 +236,12 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       ? env.LBM_AUTO_RESTART !== '0' && env.LBM_AUTO_RESTART !== 'false'
       : persisted.autoRestartPlaywright;
   const auditRetentionDays = persisted.auditRetentionDays;
+  let screenshotOptimize = persisted.screenshotOptimize;
+  /** @type {'jpeg' | 'webp' | 'png'} */
+  let screenshotFormat = persisted.screenshotFormat;
+  let screenshotMaxWidth = persisted.screenshotMaxWidth;
+  let screenshotQuality = persisted.screenshotQuality;
+  let sessionRecovery = persisted.sessionRecovery;
   let trayEnabled =
     env.LBM_TRAY !== undefined ? env.LBM_TRAY !== '0' && env.LBM_TRAY !== 'false' : persisted.trayEnabled;
   let notifyEnabled =
@@ -348,6 +370,36 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--no-auto-restart':
         autoRestartPlaywright = false;
         break;
+      case '--no-screenshot-optimize':
+        screenshotOptimize = false;
+        break;
+      case '--screenshot-format': {
+        const fmt = nextValue(arg).trim().toLowerCase();
+        if (!VALID_SCREENSHOT_FORMATS.has(fmt)) {
+          throw new Error(`Invalid --screenshot-format "${fmt}". Use jpeg, webp, or png.`);
+        }
+        screenshotFormat = /** @type {'jpeg' | 'webp' | 'png'} */ (fmt);
+        break;
+      }
+      case '--screenshot-max-width': {
+        const w = Number(nextValue(arg));
+        if (!Number.isInteger(w) || w < 320 || w > 4096) {
+          throw new Error('--screenshot-max-width must be an integer between 320 and 4096.');
+        }
+        screenshotMaxWidth = w;
+        break;
+      }
+      case '--screenshot-quality': {
+        const q = Number(nextValue(arg));
+        if (!Number.isInteger(q) || q < 20 || q > 100) {
+          throw new Error('--screenshot-quality must be an integer between 20 and 100.');
+        }
+        screenshotQuality = q;
+        break;
+      }
+      case '--no-session-recovery':
+        sessionRecovery = false;
+        break;
       case '--tray':
         trayEnabled = true;
         break;
@@ -447,6 +499,11 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     approvalTimeoutMs,
     autoRestartPlaywright,
     auditRetentionDays,
+    screenshotOptimize,
+    screenshotFormat,
+    screenshotMaxWidth,
+    screenshotQuality,
+    sessionRecovery,
     trayEnabled,
     notifyEnabled,
     autoOpenDashboard,
@@ -474,18 +531,21 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
  */
 export function formatHelpText() {
   return [
-    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel (v0.2.0)',
+    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel (v0.3.0)',
     '',
     'Usage:',
     '  local-browser-mcp [command] [options] [-- <extra @playwright/mcp args>]',
     '',
     'Commands:',
-    '  start          Launch Playwright MCP, auth proxy, local dashboard, and Funnel (default)',
-    '  status         Show live status from running dashboard or Tailscale Funnel',
-    '  token          Print (or initialize) the persistent 256-bit secret token',
-    '  rotate-token   Rotate the secret token and live-reload a running instance',
-    '  stop           Gracefully stop the running orchestrator and remove our Funnel mount',
-    '  help           Show this help message',
+    '  start              Launch Playwright MCP, auth proxy, local dashboard, and Funnel (default)',
+    '  status             Show live status from running dashboard or Tailscale Funnel',
+    '  doctor             Run environment, Playwright, sharp, Tailscale, and port diagnostics',
+    '  token              Print (or initialize) the persistent 256-bit secret token',
+    '  rotate-token       Rotate the secret token and live-reload a running instance',
+    '  stop               Gracefully stop the running orchestrator and remove our Funnel mount',
+    '  install-startup    Register detached daemon autostart on Windows login (Funnel ON by default)',
+    '  uninstall-startup  Remove Windows login autostart launcher',
+    '  help               Show this help message',
     '',
     'Options:',
     '  --daemon                   Start detached in the background (logs to ~/.local-browser-mcp/logs/daemon.log)',

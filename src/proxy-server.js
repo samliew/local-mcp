@@ -1,11 +1,16 @@
 // @ts-check
 import http from 'node:http';
 import { Transform } from 'node:stream';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from './audit-log.js';
+import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
 import { redactToken, verifyToken } from './token-store.js';
+
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -19,6 +24,7 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB
+const MAX_TRANSFORM_RESPONSE_BYTES = 25 * 1024 * 1024; // 25 MiB
 
 /**
  * @typedef {'mcp' | 'sse' | 'messages'} McpEndpoint
@@ -43,18 +49,38 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB
  * @property {import('./audit-log.js').AuditLog} auditLog
  * @property {() => import('./policy-engine.js').ToolPolicyConfig} [getPolicy]
  * @property {() => number} [getApprovalTimeoutMs]
+ * @property {() => import('./mcp-transform.js').ScreenshotOptimizeOptions} [getScreenshotOptions]
+ * @property {() => boolean} [isSessionRecoveryEnabled]
  * @property {import('./policy-engine.js').DnsLookupFn} [dnsLookupFn]
  * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
+ * @property {import('./mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
+ * @property {import('./telemetry.js').TelemetryTracker | null} [telemetry]
  * @property {() => void} [onActivity] - Callback invoked on authenticated activity (resets idle timer).
  * @property {(paused: boolean) => void} [onPauseChange] - Callback invoked when pause state changes.
  * @property {(ip: string, retryAfterSec: number) => void} [onRateLimitLockout]
  */
 
+/** @type {import('./policy-engine.js').ToolPolicyConfig} */
+const PERMISSIVE_POLICY = {
+  readOnlyMode: false,
+  blockInternalUrls: false,
+  blockedDomains: [],
+  allowedDomains: [],
+  approvalEnabled: false,
+  approvalTools: [],
+};
+
+/** @type {import('./mcp-transform.js').ScreenshotOptimizeOptions} */
+const DEFAULT_SCREENSHOT_OPTIONS = {
+  enabled: true,
+  format: 'jpeg',
+  maxWidth: 1280,
+  quality: 80,
+};
+
 /**
  * Parses and validates an incoming proxy URL against the strict path-token route grammar:
  * `[funnelPath]/(mcp|sse|messages)/<TOKEN>[?query]`.
- *
- * Returns `null` for any unmatched path (fail closed -> 403 Forbidden).
  *
  * @param {string} rawUrl
  * @param {string} funnelPath
@@ -138,8 +164,8 @@ export function selectResponseEncoding(acceptEncoding) {
  * Creates a streaming line-preserving Transform that rewrites MCP legacy SSE
  * `event: endpoint` `data:` URLs so clients post back with the public mount prefix and token.
  *
- * @param {string} publicPrefix - e.g. '/browser' or ''
- * @param {string} token - Active secret token
+ * @param {string} publicPrefix
+ * @param {string} token
  * @returns {Transform}
  */
 export function createSseEndpointRewriter(publicPrefix, token) {
@@ -205,20 +231,20 @@ export function createSseEndpointRewriter(publicPrefix, token) {
 }
 
 /**
- * Buffers an incoming HTTP request body up to `maxBytes`.
+ * Buffers an incoming HTTP stream up to `maxBytes`.
  *
- * @param {http.IncomingMessage} req
+ * @param {import('node:stream').Readable} stream
  * @param {number} maxBytes
  * @returns {Promise<Buffer>}
  */
-function readRequestBody(req, maxBytes) {
+function readStreamBuffer(stream, maxBytes) {
   return new Promise((resolve, reject) => {
     /** @type {Buffer[]} */
     const chunks = [];
     let total = 0;
     let settled = false;
 
-    req.on('data', (chunk) => {
+    stream.on('data', (chunk) => {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
@@ -232,13 +258,13 @@ function readRequestBody(req, maxBytes) {
       chunks.push(buf);
     });
 
-    req.on('end', () => {
+    stream.on('end', () => {
       if (settled) return;
       settled = true;
       resolve(Buffer.concat(chunks));
     });
 
-    req.on('error', (err) => {
+    stream.on('error', (err) => {
       if (settled) return;
       settled = true;
       reject(err);
@@ -247,15 +273,16 @@ function readRequestBody(req, maxBytes) {
 }
 
 /**
- * Builds upstream-safe HTTP headers: strips hop-by-hop, Cookie, and proxy headers and rewrites Host
- * strictly to `127.0.0.1:<upstreamPort>` so Playwright MCP's DNS rebinding protection remains active.
+ * Builds upstream-safe HTTP headers: strips hop-by-hop, Cookie, Accept-Encoding, and proxy headers
+ * and rewrites Host strictly to `127.0.0.1:<upstreamPort>`.
  *
  * @param {http.IncomingHttpHeaders} incoming
  * @param {number} upstreamPort
  * @param {number | null} contentLength
+ * @param {string | null} [overrideSessionId]
  * @returns {http.OutgoingHttpHeaders}
  */
-function buildUpstreamHeaders(incoming, upstreamPort, contentLength) {
+function buildUpstreamHeaders(incoming, upstreamPort, contentLength, overrideSessionId = null) {
   /** @type {http.OutgoingHttpHeaders} */
   const headers = {};
   for (const [key, value] of Object.entries(incoming)) {
@@ -276,6 +303,9 @@ function buildUpstreamHeaders(incoming, upstreamPort, contentLength) {
     headers[lower] = value;
   }
   headers.host = `127.0.0.1:${upstreamPort}`;
+  if (overrideSessionId) {
+    headers['mcp-session-id'] = overrideSessionId;
+  }
   if (contentLength !== null) {
     headers['content-length'] = String(contentLength);
   }
@@ -302,18 +332,9 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-/** @type {import('./policy-engine.js').ToolPolicyConfig} */
-const PERMISSIVE_POLICY = {
-  readOnlyMode: false,
-  blockInternalUrls: false,
-  blockedDomains: [],
-  allowedDomains: [],
-  approvalEnabled: false,
-  approvalTools: [],
-};
-
 /**
  * Loopback authenticating reverse proxy for Playwright MCP with tool guardrails,
+ * Read-Only `tools/list` filtering, `sharp` screenshot optimization, stale-session auto-recovery,
  * opt-in interactive approval queue, keep-alive pooling, and Brotli/Gzip compression.
  */
 export class AuthProxyServer {
@@ -330,8 +351,12 @@ export class AuthProxyServer {
     this._auditLog = options.auditLog;
     this._getPolicy = options.getPolicy ?? (() => PERMISSIVE_POLICY);
     this._getApprovalTimeoutMs = options.getApprovalTimeoutMs ?? (() => 60_000);
+    this._getScreenshotOptions = options.getScreenshotOptions ?? (() => DEFAULT_SCREENSHOT_OPTIONS);
+    this._isSessionRecoveryEnabled = options.isSessionRecoveryEnabled ?? (() => true);
     this._dnsLookupFn = options.dnsLookupFn;
     this._approvalQueue = options.approvalQueue ?? null;
+    this._screenshotGallery = options.screenshotGallery ?? null;
+    this._telemetry = options.telemetry ?? null;
     this._onActivity = options.onActivity ?? (() => {});
     this._onPauseChange = options.onPauseChange ?? (() => {});
     this._onRateLimitLockout = options.onRateLimitLockout ?? (() => {});
@@ -351,6 +376,13 @@ export class AuthProxyServer {
     this._sockets = new Set();
     /** @type {Set<{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null }>} */
     this._inFlight = new Set();
+
+    // Transparent stale-session recovery state
+    /** @type {Buffer | null} */
+    this._lastInitBody = null;
+    this._lastInitAccept = 'application/json, text/event-stream';
+    /** @type {Map<string, string>} */
+    this._sessionMap = new Map();
   }
 
   /**
@@ -493,8 +525,77 @@ export class AuthProxyServer {
   }
 
   /**
-   * Handles a single incoming HTTP request with fail-closed auth, rate limiting, kill-switch,
-   * tool policy guardrails, opt-in interactive approval, Host rewrite, compression, and SSE rewriting.
+   * Performs a single internal loopback `POST /mcp` request (used for transparent session re-initialization).
+   *
+   * @param {Buffer} body
+   * @param {http.OutgoingHttpHeaders} headers
+   * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer }>}
+   */
+  _internalUpstreamPost(body, headers) {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: this.upstreamPort,
+          agent: this._upstreamAgent,
+          method: 'POST',
+          path: '/mcp',
+          headers: {
+            ...headers,
+            host: `127.0.0.1:${this.upstreamPort}`,
+            'content-length': String(body.length),
+          },
+        },
+        async (res) => {
+          try {
+            const buf = await readStreamBuffer(res, MAX_TRANSFORM_RESPONSE_BYTES);
+            resolve({ statusCode: res.statusCode ?? 502, headers: res.headers, body: buf });
+          } catch (err) {
+            reject(err);
+          }
+        }
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+  }
+
+  /**
+   * Re-initializes a fresh upstream MCP session using the cached `initialize` payload
+   * and returns the new upstream `Mcp-Session-Id`.
+   *
+   * @returns {Promise<string | null>}
+   */
+  async _reinitializeUpstreamSession() {
+    if (!this._lastInitBody) return null;
+    try {
+      const initRes = await this._internalUpstreamPost(this._lastInitBody, {
+        'content-type': 'application/json',
+        accept: this._lastInitAccept,
+      });
+      if (initRes.statusCode < 200 || initRes.statusCode >= 300) {
+        return null;
+      }
+      const rawSession = initRes.headers['mcp-session-id'];
+      const newSessionId = Array.isArray(rawSession) ? rawSession[0] : rawSession;
+      if (!newSessionId) return null;
+
+      // Send MCP notifications/initialized handshake
+      const notifBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }), 'utf8');
+      await this._internalUpstreamPost(notifBody, {
+        'content-type': 'application/json',
+        accept: this._lastInitAccept,
+        'mcp-session-id': newSessionId,
+      }).catch(() => {});
+
+      return newSessionId;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Handles a single incoming HTTP request.
    *
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
@@ -576,7 +677,7 @@ export class AuthProxyServer {
 
     if (shouldReadBody) {
       try {
-        bodyBuf = await readRequestBody(req, MAX_BODY_BYTES);
+        bodyBuf = await readStreamBuffer(req, MAX_BODY_BYTES);
         if (bodyBuf.length > 0) {
           bodyText = bodyBuf.toString('utf8');
           rpcInfo = parseMcpRpcSummary(bodyText, activeToken);
@@ -638,8 +739,8 @@ export class AuthProxyServer {
     }
 
     // 5. Proxy-Level Tool Policy Guardrails (Read-Only, SSRF/DNS/Domain blocklist, Batch-safe Interactive Approval)
+    const policy = this._getPolicy();
     if (shouldReadBody && bodyText) {
-      const policy = this._getPolicy();
       const decision = await evaluateToolCallPolicyAsync(bodyText, policy, this._dnsLookupFn);
       if (decision.action === 'block') {
         sendJson(res, 403, {
@@ -734,7 +835,14 @@ export class AuthProxyServer {
       }
     }
 
-    // 6. Record valid authenticated activity and proxy to Playwright MCP on 127.0.0.1
+    // Cache initialize payload for transparent stale-session auto-recovery
+    if (parsed.endpoint === 'mcp' && httpMethod === 'POST' && rpcInfo.rpcMethod === 'initialize' && bodyBuf) {
+      this._lastInitBody = Buffer.from(bodyBuf);
+      const acceptHdr = req.headers.accept;
+      this._lastInitAccept = typeof acceptHdr === 'string' && acceptHdr ? acceptHdr : 'application/json, text/event-stream';
+    }
+
+    // 6. Forward to Playwright MCP on 127.0.0.1
     this._onActivity();
     this._activeConnections++;
     this._totalForwarded++;
@@ -748,24 +856,65 @@ export class AuthProxyServer {
     const publicPrefix = useMountPrefixInSse ? this.funnelPath : '';
     const clientEncoding = selectResponseEncoding(req.headers['accept-encoding']);
 
-    const upstreamHeaders = buildUpstreamHeaders(
-      req.headers,
-      this.upstreamPort,
-      bodyBuf !== null ? bodyBuf.length : null
-    );
+    const rawClientSession = req.headers['mcp-session-id'];
+    const clientSessionId = Array.isArray(rawClientSession) ? rawClientSession[0] : rawClientSession ?? null;
+    const mappedSessionId = clientSessionId ? (this._sessionMap.get(clientSessionId) ?? clientSessionId) : null;
+
+    const shouldInterceptPostResponse =
+      parsed.endpoint === 'mcp' &&
+      httpMethod === 'POST' &&
+      bodyBuf !== null &&
+      (rpcInfo.rpcMethod === 'tools/list' ||
+        rpcInfo.rpcMethod === 'tools/call' ||
+        (Boolean(clientSessionId) && this._isSessionRecoveryEnabled()));
 
     let finished = false;
-    /** @type {{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null } | null} */
-    let inFlightEntry = null;
     const markDone = () => {
-      if (inFlightEntry) {
-        this._inFlight.delete(inFlightEntry);
-        inFlightEntry = null;
-      }
       if (!finished) {
         finished = true;
         this._activeConnections = Math.max(0, this._activeConnections - 1);
       }
+    };
+
+    if (shouldInterceptPostResponse && bodyBuf !== null) {
+      try {
+        await this._forwardBufferedMcpPost({
+          req,
+          res,
+          upstreamPath,
+          bodyBuf,
+          clientSessionId,
+          mappedSessionId,
+          clientEncoding,
+          policy,
+          rpcInfo,
+          clientIp,
+          httpMethod,
+          rawUrl,
+          activeToken,
+          startedAt,
+        });
+      } finally {
+        markDone();
+      }
+      return;
+    }
+
+    const upstreamHeaders = buildUpstreamHeaders(
+      req.headers,
+      this.upstreamPort,
+      bodyBuf !== null ? bodyBuf.length : null,
+      mappedSessionId
+    );
+
+    /** @type {{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null } | null} */
+    let inFlightEntry = null;
+    const cleanupInFlight = () => {
+      if (inFlightEntry) {
+        this._inFlight.delete(inFlightEntry);
+        inFlightEntry = null;
+      }
+      markDone();
     };
 
     const upstreamReq = http.request(
@@ -780,7 +929,7 @@ export class AuthProxyServer {
       (upstreamRes) => {
         if (res.writableEnded || res.destroyed) {
           upstreamRes.destroy();
-          markDone();
+          cleanupInFlight();
           return;
         }
 
@@ -826,6 +975,8 @@ export class AuthProxyServer {
         const recordAudit = (/** @type {string | null} */ note) => {
           if (logged) return;
           logged = true;
+          const durationMs = Date.now() - startedAt;
+          this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
           this._auditLog.record(
             {
               clientIp,
@@ -836,7 +987,7 @@ export class AuthProxyServer {
               toolName: rpcInfo.toolName,
               argsSummary: rpcInfo.argsSummary,
               statusCode,
-              durationMs: Date.now() - startedAt,
+              durationMs,
               outcome: statusCode >= 500 ? 'error' : 'allowed',
               note,
             },
@@ -845,7 +996,7 @@ export class AuthProxyServer {
         };
 
         const handleStreamError = (/** @type {Error} */ streamErr) => {
-          markDone();
+          cleanupInFlight();
           const msg = redactToken(streamErr.message, activeToken);
           recordAudit(`Upstream stream error: ${msg}`);
           if (!res.writableEnded) {
@@ -863,10 +1014,21 @@ export class AuthProxyServer {
           });
           upstreamRes.pipe(rewriter).pipe(res);
         } else if (shouldCompress && clientEncoding) {
+          let beforeBytes = 0;
+          let afterBytes = 0;
+          upstreamRes.on('data', (c) => {
+            beforeBytes += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c);
+          });
           const compressor =
             clientEncoding === 'br'
               ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
               : zlib.createGzip({ level: 6 });
+          compressor.on('data', (c) => {
+            afterBytes += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c);
+          });
+          compressor.on('end', () => {
+            this._telemetry?.recordHttpCompression(beforeBytes, afterBytes);
+          });
           compressor.on('error', handleStreamError);
           upstreamRes.pipe(compressor).pipe(res);
         } else {
@@ -883,12 +1045,12 @@ export class AuthProxyServer {
         }
 
         res.once('finish', () => {
-          markDone();
+          cleanupInFlight();
           recordAudit(isSse ? 'SSE stream' : null);
         });
         res.once('close', () => {
           upstreamRes.destroy();
-          markDone();
+          cleanupInFlight();
           recordAudit(isSse ? 'SSE stream closed' : null);
         });
       }
@@ -901,12 +1063,12 @@ export class AuthProxyServer {
     res.once('close', () => {
       if (!res.writableEnded) {
         upstreamReq.destroy();
-        markDone();
+        cleanupInFlight();
       }
     });
 
     upstreamReq.on('error', (err) => {
-      markDone();
+      cleanupInFlight();
       if (currentEntry.abortedByControl) {
         return;
       }
@@ -941,5 +1103,247 @@ export class AuthProxyServer {
     } else {
       req.pipe(upstreamReq);
     }
+  }
+
+  /**
+   * Forwards `POST /mcp` with response buffering for:
+   * - Transparent stale-session recovery (`Session not found` -> re-init + single replay)
+   * - Read-Only `tools/list` filtering
+   * - `sharp` screenshot optimization + live gallery capture
+   * - Brotli/Gzip compression & telemetry accounting
+   *
+   * @param {{
+   *   req: http.IncomingMessage,
+   *   res: http.ServerResponse,
+   *   upstreamPath: string,
+   *   bodyBuf: Buffer,
+   *   clientSessionId: string | null,
+   *   mappedSessionId: string | null,
+   *   clientEncoding: 'br' | 'gzip' | null,
+   *   policy: import('./policy-engine.js').ToolPolicyConfig,
+   *   rpcInfo: import('./audit-log.js').ParsedRpcInfo,
+   *   clientIp: string,
+   *   httpMethod: string,
+   *   rawUrl: string,
+   *   activeToken: string,
+   *   startedAt: number
+   * }} ctx
+   * @returns {Promise<void>}
+   */
+  async _forwardBufferedMcpPost(ctx) {
+    const {
+      req,
+      res,
+      upstreamPath,
+      bodyBuf,
+      clientSessionId,
+      mappedSessionId,
+      clientEncoding,
+      policy,
+      rpcInfo,
+      clientIp,
+      httpMethod,
+      rawUrl,
+      activeToken,
+      startedAt,
+    } = ctx;
+
+    /**
+     * Executes one upstream POST attempt and returns buffered status/headers/body.
+     *
+     * @param {string | null} sessionId
+     * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer }>}
+     */
+    const executeAttempt = (sessionId) =>
+      new Promise((resolve, reject) => {
+        const headers = buildUpstreamHeaders(req.headers, this.upstreamPort, bodyBuf.length, sessionId);
+        /** @type {{ upstreamReq: http.ClientRequest, res: http.ServerResponse, abortedByControl: string | null } | null} */
+        let entry = null;
+
+        const upstreamReq = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: this.upstreamPort,
+            agent: this._upstreamAgent,
+            method: httpMethod,
+            path: upstreamPath,
+            headers,
+          },
+          async (upstreamRes) => {
+            try {
+              const buf = await readStreamBuffer(upstreamRes, MAX_TRANSFORM_RESPONSE_BYTES);
+              if (entry) this._inFlight.delete(entry);
+              resolve({ statusCode: upstreamRes.statusCode ?? 502, headers: upstreamRes.headers, body: buf });
+            } catch (err) {
+              if (entry) this._inFlight.delete(entry);
+              reject(err);
+            }
+          }
+        );
+
+        entry = { upstreamReq, res, abortedByControl: null };
+        this._inFlight.add(entry);
+
+        const onClientClose = () => {
+          if (!res.writableEnded) {
+            upstreamReq.destroy();
+          }
+        };
+        res.once('close', onClientClose);
+
+        upstreamReq.on('error', (err) => {
+          res.off('close', onClientClose);
+          const aborted = entry?.abortedByControl ?? null;
+          if (entry) this._inFlight.delete(entry);
+          const wrapped = /** @type {Error & { abortedByControl?: string | null }} */ (err);
+          wrapped.abortedByControl = aborted;
+          reject(wrapped);
+        });
+        upstreamReq.on('close', () => {
+          res.off('close', onClientClose);
+        });
+
+        upstreamReq.end(bodyBuf);
+      });
+
+    /** @type {{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer }} */
+    let upstream;
+    let recoveredSession = false;
+
+    try {
+      upstream = await executeAttempt(mappedSessionId);
+
+      // Transparent stale-session recovery on 400/404 "Session not found"
+      if (
+        this._isSessionRecoveryEnabled() &&
+        clientSessionId &&
+        this._lastInitBody &&
+        (upstream.statusCode === 400 || upstream.statusCode === 404) &&
+        /session not found/i.test(upstream.body.toString('utf8'))
+      ) {
+        const newUpstreamSessionId = await this._reinitializeUpstreamSession();
+        if (newUpstreamSessionId) {
+          if (this._sessionMap.size >= 100) {
+            const oldest = this._sessionMap.keys().next().value;
+            if (oldest !== undefined) this._sessionMap.delete(oldest);
+          }
+          this._sessionMap.set(clientSessionId, newUpstreamSessionId);
+          this._telemetry?.recordSessionRecovered();
+          recoveredSession = true;
+          upstream = await executeAttempt(newUpstreamSessionId);
+        }
+      }
+    } catch (err) {
+      if (/** @type {Error & { abortedByControl?: string | null }} */ (err).abortedByControl) {
+        return;
+      }
+      const message = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      if (!res.headersSent && !res.destroyed) {
+        sendJson(res, 502, { error: 'Upstream Playwright MCP unavailable', detail: message });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+      this._auditLog.record(
+        {
+          clientIp,
+          httpMethod,
+          transport: 'mcp',
+          path: rawUrl,
+          rpcMethod: rpcInfo.rpcMethod,
+          toolName: rpcInfo.toolName,
+          argsSummary: rpcInfo.argsSummary,
+          statusCode: 502,
+          durationMs: Date.now() - startedAt,
+          outcome: 'error',
+          note: `Upstream error: ${message}`,
+        },
+        activeToken
+      );
+      return;
+    }
+
+    if (res.writableEnded || res.destroyed) {
+      return;
+    }
+
+    const contentType = String(upstream.headers['content-type'] ?? '');
+    const lowerCt = contentType.toLowerCase();
+    let finalBuf = upstream.body;
+    let extraNote = recoveredSession ? 'Session auto-recovered' : null;
+
+    if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
+      const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, {
+        readOnlyMode: policy.readOnlyMode,
+        rpcMethod: rpcInfo.rpcMethod,
+        toolName: rpcInfo.toolName,
+        screenshotOptions: this._getScreenshotOptions(),
+        gallery: this._screenshotGallery,
+      });
+      if (transformed.modified) {
+        finalBuf = Buffer.from(transformed.text, 'utf8');
+      }
+      if (transformed.bytesSaved > 0) {
+        this._telemetry?.recordScreenshotSavings(transformed.bytesSaved);
+        extraNote = `${extraNote ? `${extraNote}; ` : ''}Screenshot -${Math.round(transformed.bytesSaved / 1024)}KB`;
+      }
+      if (transformed.toolsFiltered > 0) {
+        extraNote = `${extraNote ? `${extraNote}; ` : ''}Filtered ${transformed.toolsFiltered} mutating tools`;
+      }
+    }
+
+    /** @type {http.OutgoingHttpHeaders} */
+    const outHeaders = {};
+    for (const [key, value] of Object.entries(upstream.headers)) {
+      const lower = key.toLowerCase();
+      if (value === undefined || HOP_BY_HOP_HEADERS.has(lower) || lower === 'content-length') continue;
+      outHeaders[lower] = value;
+    }
+    // Preserve client's original Mcp-Session-Id if we recovered under a new upstream ID
+    if (recoveredSession && clientSessionId) {
+      outHeaders['mcp-session-id'] = clientSessionId;
+    }
+
+    const isSse = lowerCt.includes('text/event-stream');
+    const alreadyEncoded = Boolean(upstream.headers['content-encoding']);
+    const hasBody = upstream.statusCode !== 204 && upstream.statusCode !== 304 && upstream.statusCode >= 200;
+    const isCompressible =
+      lowerCt.includes('application/json') || lowerCt.includes('text/') || lowerCt.includes('javascript');
+
+    if (hasBody && !isSse && !alreadyEncoded && clientEncoding && isCompressible && finalBuf.length >= 1024) {
+      const beforeBytes = finalBuf.length;
+      finalBuf =
+        clientEncoding === 'br'
+          ? await brotliCompressAsync(finalBuf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+          : await gzipAsync(finalBuf, { level: 6 });
+      outHeaders['content-encoding'] = clientEncoding;
+      outHeaders.vary = 'Accept-Encoding';
+      this._telemetry?.recordHttpCompression(beforeBytes, finalBuf.length);
+    }
+
+    if (hasBody) {
+      outHeaders['content-length'] = String(finalBuf.length);
+    }
+
+    res.writeHead(upstream.statusCode, outHeaders);
+    res.end(hasBody ? finalBuf : undefined);
+
+    const durationMs = Date.now() - startedAt;
+    this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
+    this._auditLog.record(
+      {
+        clientIp,
+        httpMethod,
+        transport: 'mcp',
+        path: rawUrl,
+        rpcMethod: rpcInfo.rpcMethod,
+        toolName: rpcInfo.toolName,
+        argsSummary: rpcInfo.argsSummary,
+        statusCode: upstream.statusCode,
+        durationMs,
+        outcome: upstream.statusCode >= 500 ? 'error' : 'allowed',
+        note: extraNote,
+      },
+      activeToken
+    );
   }
 }

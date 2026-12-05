@@ -6,6 +6,7 @@
   - `@playwright/mcp` (`^0.0.86`): Local pinned Playwright MCP CLI for <500ms offline-capable launch.
   - `uqr` (`^0.1.3`): Pure-ESM SVG QR code generator for dashboard connector URLs.
   - `open` (`^11.0.4`): Cross-platform browser launcher for `--open` and tray `Open Dashboard`.
+  - `sharp` (`^0.35.6`): Fast libvips image resizer/encoder for base64 Playwright screenshot optimization (PNG → JPEG/WebP, max 1280px).
   - `systray2` (`^2.1.4`): Cross-platform desktop system tray icon & quick controls.
   - `node-notifier` (`^12.1.0`): Cross-platform desktop toast notifications.
 - **Native Node.js Core**: HTTP reverse proxy (`node:http` with `keepAlive` `http.Agent`), Brotli/Gzip response compression (`node:zlib`), constant-time SHA-256 token verification (`node:crypto`), daily-rotated JSONL audit logs & atomic JSON settings (`node:fs/promises`), and native `node:test`.
@@ -39,7 +40,11 @@
 |   |-- policy-engine.js         # Read-Only Mode, SSRF/internal URL blocking, domain blocklist/allowlist
 |   |-- approval-queue.js        # Opt-in interactive human-in-the-loop approval queue for high-risk tools
 |   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter
-|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE rewriting + keep-alive + br/gzip)
+|   |-- mcp-transform.js         # Read-Only tools/list filtering, sharp screenshot optimizer, live gallery
+|   |-- telemetry.js             # Latency p50/p95, HTTP/screenshot bandwidth savings, top tools, session recovery
+|   |-- doctor.js                # Environment, Playwright, sharp, Tailscale, token, and port diagnostics
+|   |-- startup-installer.js     # Windows Startup folder hidden-window VBS login autostart installer
+|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE + keep-alive + br/gzip + recovery)
 |   |-- playwright-manager.js    # Local @playwright/mcp launcher, port-collision check, crash auto-restart
 |   |-- tailscale-manager.js     # Tailscale Funnel JSON inspection, conflict guard, targeted enable/disable
 |   |-- idle-monitor.js          # Activity tracker & automatic Tailscale Funnel idle shutoff

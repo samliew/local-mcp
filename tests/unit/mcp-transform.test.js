@@ -1,0 +1,115 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { describe, it } from 'node:test';
+import sharp from 'sharp';
+import {
+  optimizeScreenshotBuffer,
+  ScreenshotGallery,
+  transformMcpResponsePayload,
+} from '../../src/mcp-transform.js';
+import { TelemetryTracker } from '../../src/telemetry.js';
+
+describe('MCP response transform, sharp screenshot optimizer, gallery & telemetry', () => {
+  it('filters mutating tools out of tools/list in both JSON and Streamable HTTP SSE frames', async () => {
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        tools: [
+          { name: 'browser_snapshot', description: 'Read DOM' },
+          { name: 'browser_click', description: 'Click element' },
+          { name: 'browser_evaluate', description: 'Run JS' },
+          { name: 'browser_take_screenshot', description: 'Screenshot' },
+        ],
+      },
+    };
+
+    const jsonRes = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: true,
+      rpcMethod: 'tools/list',
+      toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+    });
+    assert.equal(jsonRes.modified, true);
+    assert.equal(jsonRes.toolsFiltered, 2);
+    const parsedJson = JSON.parse(jsonRes.text);
+    assert.deepEqual(
+      parsedJson.result.tools.map((/** @type {{ name: string }} */ t) => t.name),
+      ['browser_snapshot', 'browser_take_screenshot']
+    );
+
+    const ssePayload = `event: message\ndata: ${JSON.stringify(rpc)}\n\n`;
+    const sseRes = await transformMcpResponsePayload(ssePayload, 'text/event-stream', {
+      readOnlyMode: true,
+      rpcMethod: 'tools/list',
+      toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+    });
+    assert.equal(sseRes.modified, true);
+    assert.equal(sseRes.toolsFiltered, 2);
+    assert.equal(sseRes.text.includes('browser_click'), false);
+    assert.equal(sseRes.text.includes('browser_snapshot'), true);
+  });
+
+  it('optimizes large base64 PNG screenshots to resized JPEG via sharp and records them in ScreenshotGallery', async () => {
+    // Generate a 1600x900 realistic high-entropy PNG so PNG deflate cannot trivially RLE-compress it
+    const rawPixels = crypto.randomBytes(1600 * 900 * 3);
+    const largePng = await sharp(rawPixels, { raw: { width: 1600, height: 900, channels: 3 } }).png().toBuffer();
+
+    const opt = await optimizeScreenshotBuffer(largePng, 'image/png', {
+      enabled: true,
+      format: 'jpeg',
+      maxWidth: 1280,
+      quality: 80,
+    });
+    assert.equal(opt.mimeType, 'image/jpeg');
+    assert.ok(opt.optimizedBytes < opt.originalBytes, `Expected JPEG (${opt.optimizedBytes}) < PNG (${opt.originalBytes})`);
+
+    const meta = await sharp(opt.buffer).metadata();
+    assert.equal(meta.width, 1280);
+
+    const gallery = new ScreenshotGallery(2);
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 2,
+      result: {
+        content: [{ type: 'image', data: largePng.toString('base64'), mimeType: 'image/png' }],
+      },
+    };
+    const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: false,
+      rpcMethod: 'tools/call',
+      toolName: 'browser_take_screenshot',
+      screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery,
+    });
+    assert.equal(res.modified, true);
+    assert.ok(res.bytesSaved > 0);
+    assert.equal(gallery.list().length, 1);
+    const stored = gallery.get(gallery.list()[0].id);
+    assert.ok(stored && stored.mimeType === 'image/jpeg');
+  });
+
+  it('computes telemetry latency percentiles, bandwidth savings, top tools, and recovered sessions', () => {
+    const tel = new TelemetryTracker(100);
+    for (const ms of [10, 20, 30, 40, 50, 60, 70, 80, 90, 200]) {
+      tel.recordRequest(ms, ms <= 50 ? 'browser_snapshot' : 'browser_navigate');
+    }
+    tel.recordHttpCompression(100_000, 15_000);
+    tel.recordScreenshotSavings(500_000);
+    tel.recordSessionRecovered();
+
+    const snap = tel.getSnapshot();
+    assert.equal(snap.sampleCount, 10);
+    assert.equal(snap.p50Ms, 50);
+    assert.equal(snap.p95Ms, 200);
+    assert.equal(snap.httpBytesSaved, 85_000);
+    assert.equal(snap.screenshotBytesSaved, 500_000);
+    assert.equal(snap.totalBytesSaved, 585_000);
+    assert.equal(snap.sessionsRecovered, 1);
+    assert.equal(snap.topTools.length, 2);
+  });
+});

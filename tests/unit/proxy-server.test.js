@@ -5,8 +5,10 @@ import zlib from 'node:zlib';
 import { after, before, describe, it } from 'node:test';
 import { ApprovalQueue } from '../../src/approval-queue.js';
 import { AuditLog } from '../../src/audit-log.js';
+import { ScreenshotGallery } from '../../src/mcp-transform.js';
 import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath, selectResponseEncoding } from '../../src/proxy-server.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
+import { TelemetryTracker } from '../../src/telemetry.js';
 import { generateToken } from '../../src/token-store.js';
 
 /**
@@ -62,7 +64,12 @@ describe('AuthProxyServer', () => {
   let auditLog;
   /** @type {ApprovalQueue} */
   let approvalQueue;
+  /** @type {TelemetryTracker} */
+  let telemetry;
+  /** @type {ScreenshotGallery} */
+  let gallery;
   let activeToken = generateToken();
+  let currentValidSession = 'mock-session-1';
   let activityCount = 0;
   /** @type {import('../../src/policy-engine.js').ToolPolicyConfig} */
   let activePolicy = {
@@ -138,11 +145,55 @@ describe('AuthProxyServer', () => {
       }
 
       if (req.url === '/mcp') {
+        /** @type {Record<string, unknown>} */
+        let rpc = {};
+        try {
+          rpc = JSON.parse(body || '{}');
+        } catch {
+          // ignore
+        }
+
+        if (rpc.method === 'initialize') {
+          currentValidSession = `mock-session-${upstreamHits.length}`;
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'mcp-session-id': currentValidSession,
+          });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: { protocolVersion: '2025-03-26' } }));
+          return;
+        }
+
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202, { 'content-type': 'application/json' });
+          res.end('{}');
+          return;
+        }
+
+        if (req.headers['mcp-session-id'] === 'stale-session-id') {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Session not found' }));
+          return;
+        }
+
+        if (rpc.method === 'tools/list') {
+          res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'mock-session-1' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id ?? 1,
+              result: {
+                tools: [{ name: 'browser_snapshot' }, { name: 'browser_click' }, { name: 'browser_evaluate' }],
+              },
+            })
+          );
+          return;
+        }
+
         res.writeHead(200, {
           'content-type': 'application/json',
           'mcp-session-id': 'mock-session-1',
         });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { hostSeen: req.headers.host } }));
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: { hostSeen: req.headers.host, sessionUsed: req.headers['mcp-session-id'] } }));
         return;
       }
 
@@ -160,6 +211,8 @@ describe('AuthProxyServer', () => {
     rateLimiter = new RateLimiter({ maxFailures: 3, windowMs: 60_000, lockoutMs: 60_000 });
     auditLog = new AuditLog(100);
     approvalQueue = new ApprovalQueue();
+    telemetry = new TelemetryTracker(100);
+    gallery = new ScreenshotGallery(5);
 
     proxy = new AuthProxyServer({
       host: '127.0.0.1',
@@ -170,6 +223,8 @@ describe('AuthProxyServer', () => {
       rateLimiter,
       auditLog,
       approvalQueue,
+      screenshotGallery: gallery,
+      telemetry,
       getPolicy: () => activePolicy,
       getApprovalTimeoutMs: () => 5_000,
       onActivity: () => {
@@ -461,5 +516,41 @@ describe('AuthProxyServer', () => {
       ])
     );
     assert.equal(batchSsrf.statusCode, 403);
+
+    // 7. Read-Only tools/list filters mutating tools end-to-end
+    activePolicy.readOnlyMode = true;
+    const listRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 201, method: 'tools/list' })
+    );
+    assert.equal(listRes.statusCode, 200);
+    const listParsed = JSON.parse(listRes.body);
+    assert.deepEqual(
+      listParsed.result.tools.map((/** @type {{ name: string }} */ t) => t.name),
+      ['browser_snapshot']
+    );
+    activePolicy.readOnlyMode = false;
+
+    // 8. Transparent stale-session auto-recovery on 404 "Session not found"
+    await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 300, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
+    );
+    const recoveredRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json', 'mcp-session-id': 'stale-session-id' },
+      JSON.stringify({ jsonrpc: '2.0', id: 301, method: 'tools/call', params: { name: 'browser_snapshot', arguments: {} } })
+    );
+    assert.equal(recoveredRes.statusCode, 200);
+    assert.equal(recoveredRes.headers['mcp-session-id'], 'stale-session-id');
+    assert.equal(telemetry.getSnapshot().sessionsRecovered, 1);
   });
 });

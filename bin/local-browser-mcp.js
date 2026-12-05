@@ -6,7 +6,9 @@ import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/config.js';
+import { formatDoctorReport, runDoctor } from '../src/doctor.js';
 import { LocalBrowserMcpOrchestrator } from '../src/orchestrator.js';
+import { installWindowsStartup, uninstallWindowsStartup } from '../src/startup-installer.js';
 import { TailscaleManager } from '../src/tailscale-manager.js';
 import { TokenStore } from '../src/token-store.js';
 
@@ -154,6 +156,34 @@ async function main() {
 
   if (config.command === 'help') {
     console.log(formatHelpText());
+    return;
+  }
+
+  if (config.command === 'doctor') {
+    const report = await runDoctor(config);
+    console.log(formatDoctorReport(report));
+    if (!report.ok) {
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (config.command === 'install-startup') {
+    const cliScript = fileURLToPath(import.meta.url);
+    const extraArgs = rawArgv.filter((a) => a !== 'install-startup');
+    const { scriptPath } = await installWindowsStartup({ cliScript, extraArgs });
+    console.log(`Installed Windows login autostart launcher: ${scriptPath}`);
+    console.log('Mode: background --daemon (Tailscale Funnel ON by default; pass --no-funnel to keep local-only).');
+    return;
+  }
+
+  if (config.command === 'uninstall-startup') {
+    const { removed, scriptPath } = await uninstallWindowsStartup();
+    console.log(
+      removed
+        ? `Removed Windows login autostart launcher: ${scriptPath}`
+        : `No Windows login autostart launcher found at: ${scriptPath}`
+    );
     return;
   }
 
