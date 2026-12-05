@@ -1,7 +1,7 @@
 // @ts-check
 
 /**
- * Renders the self-contained loopback-only operator dashboard HTML (zero external dependencies).
+ * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
  *
  * @returns {string}
  */
@@ -29,89 +29,64 @@ export function renderDashboardHtml() {
       --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 14px;
-      line-height: 1.5;
-    }
-    .wrap { max-width: 1180px; margin: 0 auto; padding: 20px; }
-    header {
-      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
-      border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 18px;
-    }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 20px; }
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 18px; }
     h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }
     .sub { color: var(--muted); font-size: 12px; }
-    .badge {
-      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
-      font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border);
-    }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34,197,94,.6); }
     .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,.6); }
     .dot.err { background: var(--red); box-shadow: 0 0 8px rgba(239,68,68,.6); }
-    .banner {
-      display: none; padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; font-weight: 600;
-      background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.55); color: #fecaca;
-      align-items: center; justify-content: space-between; gap: 12px;
-    }
+    .banner { display: none; padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; font-weight: 600; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.55); color: #fecaca; align-items: center; justify-content: space-between; gap: 12px; }
     .banner.show { display: flex; }
+    .approval-box { display: none; background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.6); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+    .approval-box.show { display: block; }
+    .approval-item { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid rgba(245,158,11,.25); }
+    .approval-item:first-of-type { border-top: 0; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-bottom: 18px; }
-    .card {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
-    }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
     .card h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
     .metric { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
     .meta { color: var(--muted); font-size: 12px; }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-    button {
-      background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
-      padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s;
-    }
-    button:hover { background: #1f2d52; border-color: #3a4f82; }
+    button, a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
+    button:hover, a.btn:hover { background: #1f2d52; border-color: #3a4f82; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     button.primary { background: rgba(56,189,248,.16); border-color: rgba(56,189,248,.5); color: #bae6fd; }
+    button.warn { background: rgba(245,158,11,.18); border-color: rgba(245,158,11,.55); color: #fde68a; }
     button.danger { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.55); color: #fecaca; }
     button.success { background: rgba(34,197,94,.16); border-color: rgba(34,197,94,.5); color: #bbf7d0; }
-    .url-row {
-      display: grid; grid-template-columns: 150px 1fr auto; gap: 8px; align-items: center;
-      margin-bottom: 8px;
-    }
+    .url-row { display: grid; grid-template-columns: 150px 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
     .url-label { font-size: 12px; color: var(--muted); font-weight: 600; }
-    .url-val {
-      font-family: var(--mono); font-size: 12px; background: #090e1c; border: 1px solid var(--border);
-      border-radius: 6px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; color: #dbeafe;
-    }
+    .url-val { font-family: var(--mono); font-size: 12px; background: #090e1c; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; color: #dbeafe; }
     .section { margin-bottom: 18px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    select {
-      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 6px 10px; font-size: 13px;
-    }
+    select, input[type="text"], input[type="number"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+    .split { display: grid; grid-template-columns: 1fr 220px; gap: 16px; align-items: start; }
+    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+    .qr-box { background: #ffffff; border-radius: 10px; padding: 10px; text-align: center; }
+    .qr-box img { width: 180px; height: 180px; display: block; margin: 0 auto; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
+    .tab { padding: 5px 10px; font-size: 12px; }
+    .tab.active { background: rgba(56,189,248,.22); border-color: var(--accent); color: #e0f2fe; }
+    pre.snippet, pre.logs { margin: 0; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; overflow: auto; }
+    pre.logs { max-height: 220px; }
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
     .mono { font-family: var(--mono); }
-    .pill {
-      display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700;
-    }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }
     .pill.allowed { background: rgba(34,197,94,.18); color: #86efac; }
-    .pill.denied { background: rgba(239,68,68,.2); color: #fca5a5; }
-    .pill.rate_limited { background: rgba(245,158,11,.22); color: #fcd34d; }
-    .pill.paused { background: rgba(245,158,11,.22); color: #fde68a; }
-    .pill.error { background: rgba(239,68,68,.2); color: #fca5a5; }
+    .pill.denied, .pill.policy_blocked, .pill.approval_denied, .pill.error { background: rgba(239,68,68,.2); color: #fca5a5; }
+    .pill.rate_limited, .pill.paused { background: rgba(245,158,11,.22); color: #fcd34d; }
     .table-wrap { max-height: 400px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: #0d1426; }
-    pre.logs {
-      margin: 0; max-height: 220px; overflow: auto; background: #090e1c; border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; color: #cbd5e1;
-      white-space: pre-wrap; word-break: break-word;
-    }
-    .toast {
-      position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--accent);
-      color: var(--text); padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20;
-    }
+    .toast { position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--accent); color: var(--text); padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; }
     .toast.show { display: block; }
   </style>
 </head>
@@ -124,6 +99,7 @@ export function renderDashboardHtml() {
       </div>
       <div class="controls">
         <button id="btn-pause" class="danger">Pause Proxy (Kill-Switch)</button>
+        <button id="btn-readonly">Read-Only: OFF</button>
         <button id="btn-funnel" class="primary">Toggle Funnel</button>
         <button id="btn-restart-pw">Restart Playwright</button>
       </div>
@@ -132,6 +108,11 @@ export function renderDashboardHtml() {
     <div id="paused-banner" class="banner">
       <span>KILL-SWITCH ENGAGED: All incoming authenticated MCP requests are blocked (HTTP 503). Chrome remains open.</span>
       <button id="btn-resume-banner" class="success">Resume Proxy</button>
+    </div>
+
+    <div id="approval-box" class="approval-box">
+      <div style="font-weight:700;color:#fde68a;margin-bottom:6px;">Pending High-Risk Tool Approvals</div>
+      <div id="approval-list"></div>
     </div>
 
     <div class="grid">
@@ -162,43 +143,95 @@ export function renderDashboardHtml() {
 
     <div class="card section">
       <div class="toolbar">
-        <h2 style="margin:0;">Connector URLs (Path-Token Auth)</h2>
+        <h2 style="margin:0;">Connector URLs, QR Code &amp; Client Snippets</h2>
         <div class="controls" style="margin:0;">
           <button id="btn-reveal">Reveal Token</button>
           <button id="btn-rotate" class="danger">Rotate Token</button>
         </div>
       </div>
-      <div class="url-row">
-        <div class="url-label">Public MCP (HTTP)</div>
-        <div class="url-val" id="url-public-mcp">—</div>
-        <button data-copy="publicMcp">Copy</button>
+      <div class="split">
+        <div>
+          <div class="url-row">
+            <div class="url-label">Public MCP (HTTP)</div>
+            <div class="url-val" id="url-public-mcp">—</div>
+            <button data-copy="publicMcp">Copy</button>
+          </div>
+          <div class="url-row">
+            <div class="url-label">Public SSE (Legacy)</div>
+            <div class="url-val" id="url-public-sse">—</div>
+            <button data-copy="publicSse">Copy</button>
+          </div>
+          <div class="url-row">
+            <div class="url-label">Local MCP (Loopback)</div>
+            <div class="url-val" id="url-local-mcp">—</div>
+            <button data-copy="localMcp">Copy</button>
+          </div>
+          <div class="meta" id="mounts-meta"></div>
+
+          <div class="tabs">
+            <button class="tab active" data-snippet="web">Claude Web / ChatGPT</button>
+            <button class="tab" data-snippet="desktop">Claude Desktop</button>
+            <button class="tab" data-snippet="cursor">Cursor / Windsurf</button>
+            <button class="tab" data-snippet="curl">cURL Test</button>
+            <button id="btn-copy-snippet" class="primary" style="margin-left:auto;">Copy Snippet</button>
+          </div>
+          <pre id="snippet-box" class="snippet"></pre>
+        </div>
+        <div class="qr-box">
+          <img id="qr-img" alt="Public MCP QR Code" />
+          <div style="color:#0f172a;font-size:11px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
+        </div>
       </div>
-      <div class="url-row">
-        <div class="url-label">Public SSE (Legacy)</div>
-        <div class="url-val" id="url-public-sse">—</div>
-        <button data-copy="publicSse">Copy</button>
-      </div>
-      <div class="url-row">
-        <div class="url-label">Local MCP (Loopback)</div>
-        <div class="url-val" id="url-local-mcp">—</div>
-        <button data-copy="localMcp">Copy</button>
-      </div>
-      <div class="meta" id="mounts-meta"></div>
+    </div>
+
+    <div class="card section">
+      <details>
+        <summary style="cursor:pointer;font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Security Guardrails &amp; Persistent Settings (config.json)</summary>
+        <div class="settings-grid">
+          <div class="field">
+            <label class="check-row"><input id="set-readonly" type="checkbox" /> Read-Only Mode (block mutating tools)</label>
+            <label class="check-row"><input id="set-ssrf" type="checkbox" /> Block Internal / SSRF URLs (localhost, RFC1918, file://)</label>
+            <label class="check-row"><input id="set-approval" type="checkbox" /> Interactive Approval Queue for high-risk tools</label>
+            <label class="check-row"><input id="set-autorestart" type="checkbox" /> Auto-Restart Playwright MCP on crash</label>
+            <label class="check-row"><input id="set-notify" type="checkbox" /> Desktop Toast Notifications</label>
+          </div>
+          <div class="field">
+            <label for="set-blocked">Blocked Domains (comma-separated, supports *.example.com)</label>
+            <input id="set-blocked" type="text" placeholder="*.bank.com, 1password.com" />
+            <label for="set-allowed" style="margin-top:6px;">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
+            <input id="set-allowed" type="text" placeholder="example.com, *.github.com" />
+          </div>
+          <div class="field">
+            <label for="set-approval-tools">High-Risk Tools Requiring Approval (comma-separated)</label>
+            <input id="set-approval-tools" type="text" placeholder="browser_evaluate, browser_file_upload" />
+            <label for="set-idle-min" style="margin-top:6px;">Idle Funnel Auto-Off (minutes, 0 = disabled)</label>
+            <input id="set-idle-min" type="number" min="0" max="1440" />
+          </div>
+        </div>
+        <div class="controls">
+          <button id="btn-save-settings" class="primary">Save &amp; Apply Settings</button>
+        </div>
+      </details>
     </div>
 
     <div class="card section">
       <div class="toolbar">
         <h2 style="margin:0;">Live MCP JSON-RPC Audit Log</h2>
         <div class="controls" style="margin:0;">
+          <input id="search-audit" type="text" placeholder="Search tool, args, IP..." />
           <select id="filter-outcome" aria-label="Filter outcome">
             <option value="all">All outcomes</option>
             <option value="allowed">Allowed</option>
             <option value="denied">Denied (403)</option>
+            <option value="policy_blocked">Policy Blocked</option>
+            <option value="approval_denied">Approval Denied</option>
             <option value="rate_limited">Rate-limited (429)</option>
             <option value="paused">Paused (503)</option>
             <option value="error">Errors</option>
           </select>
-          <button id="btn-clear-audit">Clear Log</button>
+          <a class="btn" href="/api/audit/export?format=jsonl">Export JSONL</a>
+          <a class="btn" href="/api/audit/export?format=csv">Export CSV</a>
+          <button id="btn-clear-audit">Clear View</button>
         </div>
       </div>
       <div class="table-wrap">
@@ -235,9 +268,13 @@ export function renderDashboardHtml() {
     (() => {
       let state = null;
       let auditEntries = [];
+      let pendingApprovals = [];
       let revealToken = false;
+      let activeSnippet = 'web';
+      let lastQrUrl = '';
 
       const $ = (id) => document.getElementById(id);
+      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
 
       function showToast(msg) {
         const el = $('toast');
@@ -270,7 +307,75 @@ export function renderDashboardHtml() {
           .replace(/'/g, '&#39;');
       }
 
-      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'rate_limited', 'paused', 'error']);
+      function buildSnippetText(kind, mask) {
+        const rawUrl = state?.urls?.publicMcp || state?.urls?.localMcp || 'https://<host>.ts.net/browser/mcp/<TOKEN>';
+        const url = mask ? maskUrl(rawUrl) : rawUrl;
+        if (kind === 'web') {
+          return 'Connector URL (Streamable HTTP):\\n' + url;
+        }
+        if (kind === 'desktop') {
+          return JSON.stringify({
+            mcpServers: {
+              'local-browser': {
+                command: 'npx',
+                args: ['-y', 'mcp-remote', url],
+              },
+            },
+          }, null, 2);
+        }
+        if (kind === 'cursor') {
+          return JSON.stringify({
+            mcpServers: {
+              'local-browser': { url },
+            },
+          }, null, 2);
+        }
+        return 'curl -sS -X POST "' + url + '" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d \\'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}\\'';
+      }
+
+      function renderApprovals() {
+        const box = $('approval-box');
+        const list = $('approval-list');
+        if (!pendingApprovals.length) {
+          box.classList.remove('show');
+          list.innerHTML = '';
+          return;
+        }
+        box.classList.add('show');
+        list.innerHTML = pendingApprovals.map((a) =>
+          '<div class="approval-item">'
+          + '<div><strong>' + escapeHtml(a.toolName) + '</strong> <span class="meta">from ' + escapeHtml(a.clientIp) + ' • expires in ' + fmtDuration(a.remainingMs) + '</span>'
+          + '<div class="mono meta">' + escapeHtml(a.argsSummary || '{}') + '</div></div>'
+          + '<div class="controls" style="margin:0;">'
+          + '<button class="success" data-decide="approve" data-id="' + escapeHtml(a.id) + '">Approve</button>'
+          + '<button class="danger" data-decide="deny" data-id="' + escapeHtml(a.id) + '">Deny</button>'
+          + '</div></div>'
+        ).join('');
+        list.querySelectorAll('button[data-decide]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const id = btn.getAttribute('data-id');
+            const approved = btn.getAttribute('data-decide') === 'approve';
+            try {
+              await apiPost('/api/approvals/' + encodeURIComponent(id) + '/decide', { approved });
+              showToast(approved ? 'Tool call approved' : 'Tool call denied');
+            } catch (err) { showToast('Error: ' + err.message); }
+          });
+        });
+      }
+
+      function populateSettingsForm() {
+        const s = state?.settings;
+        if (!s) return;
+        $('set-readonly').checked = Boolean(s.readOnlyMode);
+        $('set-ssrf').checked = Boolean(s.blockInternalUrls);
+        $('set-approval').checked = Boolean(s.approvalEnabled);
+        $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
+        $('set-notify').checked = Boolean(s.notifyEnabled);
+        $('set-blocked').value = (s.blockedDomains || []).join(', ');
+        $('set-allowed').value = (s.allowedDomains || []).join(', ');
+        $('set-approval-tools').value = (s.approvalTools || []).join(', ');
+        $('set-idle-min').value = String(Math.round((s.idleTimeoutMs || 0) / 60000));
+      }
 
       function renderState() {
         if (!state) return;
@@ -281,12 +386,17 @@ export function renderDashboardHtml() {
         pauseBtn.textContent = paused ? 'Resume Proxy' : 'Pause Proxy (Kill-Switch)';
         pauseBtn.className = paused ? 'success' : 'danger';
 
+        const ro = Boolean(state.settings?.readOnlyMode);
+        const roBtn = $('btn-readonly');
+        roBtn.textContent = ro ? 'Read-Only: ON' : 'Read-Only: OFF';
+        roBtn.className = ro ? 'warn' : '';
+
         const pw = state.playwright || {};
         $('pw-status').textContent = (pw.status || 'unknown').toUpperCase();
-        $('pw-meta').textContent = '127.0.0.1:' + (pw.port || '—') + ' • mode: ' + (pw.browserMode || '—') + (pw.pid ? ' • PID ' + pw.pid : '');
+        $('pw-meta').textContent = '127.0.0.1:' + (pw.port || '—') + ' • mode: ' + (pw.browserMode || '—') + (pw.pid ? ' • PID ' + pw.pid : '') + (pw.restartCount ? ' • restarts: ' + pw.restartCount : '');
 
         const proxy = state.proxy || {};
-        $('proxy-status').textContent = paused ? 'PAUSED' : (proxy.running ? 'LISTENING' : 'STOPPED');
+        $('proxy-status').textContent = paused ? 'PAUSED' : (ro ? 'READ-ONLY' : (proxy.running ? 'LISTENING' : 'STOPPED'));
         $('proxy-meta').textContent = '127.0.0.1:' + (proxy.port || '—') + ' • Active: ' + (proxy.activeConnections || 0) + ' • Total: ' + (proxy.totalForwarded || 0);
 
         const ts = state.tailscale || {};
@@ -304,13 +414,7 @@ export function renderDashboardHtml() {
         }
 
         const idle = state.idle || {};
-        if (!idle.enabled) {
-          $('idle-status').textContent = 'Auto-Off Disabled';
-        } else if (!idle.armed) {
-          $('idle-status').textContent = 'Idle: Standby';
-        } else {
-          $('idle-status').textContent = 'Auto-Off in ' + fmtDuration(idle.remainingMs);
-        }
+        $('idle-status').textContent = !idle.enabled ? 'Auto-Off Disabled' : (!idle.armed ? 'Idle: Standby' : 'Auto-Off in ' + fmtDuration(idle.remainingMs));
 
         const rl = state.rateLimit || {};
         $('rl-meta').textContent = 'Failed auths: ' + (rl.totalFailedAttempts || 0) + ' • Locked IPs: ' + ((rl.lockedIps || []).length) + ' • 429s: ' + (rl.totalBlockedResponses || 0);
@@ -320,9 +424,20 @@ export function renderDashboardHtml() {
         $('url-public-sse').textContent = maskUrl(urls.publicSse);
         $('url-local-mcp').textContent = maskUrl(urls.localMcp);
         $('btn-reveal').textContent = revealToken ? 'Hide Token' : 'Reveal Token';
+        $('snippet-box').textContent = buildSnippetText(activeSnippet, !revealToken);
+
+        const qrTarget = urls.publicMcp ? 'publicMcp' : 'localMcp';
+        const qrKey = (urls.publicMcp || urls.localMcp || '');
+        if (qrKey && qrKey !== lastQrUrl) {
+          lastQrUrl = qrKey;
+          $('qr-img').src = '/api/qr?target=' + qrTarget + '&v=' + Date.now();
+        }
 
         const otherMounts = (ts.existingMounts || []).map((m) => m.hostPort + m.mountPath + ' -> ' + m.proxyTarget);
         $('mounts-meta').textContent = otherMounts.length ? 'Active Tailscale mounts: ' + otherMounts.join(' | ') : '';
+
+        pendingApprovals = state.approvals || [];
+        renderApprovals();
 
         const logs = pw.logs || [];
         $('pw-logs').textContent = logs.length
@@ -332,7 +447,13 @@ export function renderDashboardHtml() {
 
       function renderAudit() {
         const filter = $('filter-outcome').value;
-        const rows = filter === 'all' ? auditEntries : auditEntries.filter((e) => e.outcome === filter);
+        const q = ($('search-audit').value || '').trim().toLowerCase();
+        const rows = auditEntries.filter((e) => {
+          if (filter !== 'all' && e.outcome !== filter) return false;
+          if (!q) return true;
+          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.note, e.clientIp, e.path].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
         const tbody = $('audit-tbody');
         if (!rows.length) {
           tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching audit entries.</td></tr>';
@@ -377,22 +498,16 @@ export function renderDashboardHtml() {
         state = await res.json();
         auditEntries = state.audit || [];
         renderState();
+        populateSettingsForm();
         renderAudit();
       }
 
       function connectEvents() {
         const es = new EventSource('/api/events');
-        es.onopen = () => {
-          $('sse-dot').className = 'dot ok';
-          $('sse-label').textContent = 'Live';
-        };
-        es.onerror = () => {
-          $('sse-dot').className = 'dot warn';
-          $('sse-label').textContent = 'Reconnecting';
-        };
+        es.onopen = () => { $('sse-dot').className = 'dot ok'; $('sse-label').textContent = 'Live'; };
+        es.onerror = () => { $('sse-dot').className = 'dot warn'; $('sse-label').textContent = 'Reconnecting'; };
         es.addEventListener('entry', (ev) => {
-          const entry = JSON.parse(ev.data);
-          auditEntries.unshift(entry);
+          auditEntries.unshift(JSON.parse(ev.data));
           if (auditEntries.length > 500) auditEntries.length = 500;
           renderAudit();
         });
@@ -400,87 +515,105 @@ export function renderDashboardHtml() {
           state = JSON.parse(ev.data);
           renderState();
         });
-        es.addEventListener('cleared', () => {
-          auditEntries = [];
-          renderAudit();
+        es.addEventListener('approval_requested', (ev) => {
+          const item = JSON.parse(ev.data);
+          pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
+          pendingApprovals.unshift(item);
+          renderApprovals();
+          showToast('Approval requested: ' + item.toolName);
         });
+        es.addEventListener('approval_resolved', (ev) => {
+          const item = JSON.parse(ev.data);
+          pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
+          renderApprovals();
+        });
+        es.addEventListener('cleared', () => { auditEntries = []; renderAudit(); });
       }
 
       $('btn-pause').addEventListener('click', async () => {
-        try {
-          const next = !Boolean(state?.proxy?.paused);
-          await apiPost('/api/pause', { paused: next });
-          showToast(next ? 'Proxy paused (Kill-Switch ON)' : 'Proxy resumed');
-        } catch (err) { showToast('Error: ' + err.message); }
+        try { const next = !Boolean(state?.proxy?.paused); await apiPost('/api/pause', { paused: next }); showToast(next ? 'Proxy paused (Kill-Switch ON)' : 'Proxy resumed'); }
+        catch (err) { showToast('Error: ' + err.message); }
       });
-
       $('btn-resume-banner').addEventListener('click', async () => {
+        try { await apiPost('/api/pause', { paused: false }); showToast('Proxy resumed'); }
+        catch (err) { showToast('Error: ' + err.message); }
+      });
+      $('btn-readonly').addEventListener('click', async () => {
         try {
-          await apiPost('/api/pause', { paused: false });
-          showToast('Proxy resumed');
+          const next = !Boolean(state?.settings?.readOnlyMode);
+          await apiPost('/api/settings', { readOnlyMode: next });
+          populateSettingsForm();
+          showToast(next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
         } catch (err) { showToast('Error: ' + err.message); }
       });
-
       $('btn-funnel').addEventListener('click', async () => {
-        try {
-          const next = !Boolean(state?.tailscale?.active);
-          await apiPost('/api/funnel', { enabled: next });
-          showToast(next ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled');
-        } catch (err) { showToast('Funnel error: ' + err.message); }
+        try { const next = !Boolean(state?.tailscale?.active); await apiPost('/api/funnel', { enabled: next }); showToast(next ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled'); }
+        catch (err) { showToast('Funnel error: ' + err.message); }
       });
-
       $('btn-restart-pw').addEventListener('click', async () => {
-        try {
-          showToast('Restarting Playwright MCP...');
-          await apiPost('/api/playwright/restart');
-          showToast('Playwright MCP restarted');
-        } catch (err) { showToast('Restart failed: ' + err.message); }
+        try { showToast('Restarting Playwright MCP...'); await apiPost('/api/playwright/restart'); showToast('Playwright MCP restarted'); }
+        catch (err) { showToast('Restart failed: ' + err.message); }
       });
-
-      $('btn-reveal').addEventListener('click', () => {
-        revealToken = !revealToken;
-        renderState();
-      });
-
+      $('btn-reveal').addEventListener('click', () => { revealToken = !revealToken; renderState(); });
       $('btn-rotate').addEventListener('click', async () => {
         if (!confirm('Rotate secret token? Existing MCP clients will immediately get 403 until updated with the new URL.')) return;
-        try {
-          await apiPost('/api/token/rotate');
-          showToast('Secret token rotated live');
-        } catch (err) { showToast('Rotate failed: ' + err.message); }
+        try { await apiPost('/api/token/rotate'); showToast('Secret token rotated live'); }
+        catch (err) { showToast('Rotate failed: ' + err.message); }
       });
-
       $('btn-clear-rl').addEventListener('click', async () => {
-        try {
-          await apiPost('/api/rate-limit/clear');
-          showToast('Rate-limit lockouts cleared');
-        } catch (err) { showToast('Error: ' + err.message); }
+        try { await apiPost('/api/rate-limit/clear'); showToast('Rate-limit lockouts cleared'); }
+        catch (err) { showToast('Error: ' + err.message); }
       });
-
       $('btn-clear-audit').addEventListener('click', async () => {
+        try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }
+        catch (err) { showToast('Error: ' + err.message); }
+      });
+      $('btn-save-settings').addEventListener('click', async () => {
         try {
-          await apiPost('/api/audit/clear');
-          showToast('Audit log cleared');
-        } catch (err) { showToast('Error: ' + err.message); }
+          const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+          const idleMin = Math.max(0, Number($('set-idle-min').value || 0));
+          await apiPost('/api/settings', {
+            readOnlyMode: $('set-readonly').checked,
+            blockInternalUrls: $('set-ssrf').checked,
+            approvalEnabled: $('set-approval').checked,
+            autoRestartPlaywright: $('set-autorestart').checked,
+            notifyEnabled: $('set-notify').checked,
+            blockedDomains: splitCsv($('set-blocked').value),
+            allowedDomains: splitCsv($('set-allowed').value),
+            approvalTools: splitCsv($('set-approval-tools').value),
+            idleTimeoutMs: idleMin * 60000,
+          });
+          populateSettingsForm();
+          showToast('Settings saved to config.json');
+        } catch (err) { showToast('Save failed: ' + err.message); }
       });
 
       $('filter-outcome').addEventListener('change', renderAudit);
+      $('search-audit').addEventListener('input', renderAudit);
+
+      document.querySelectorAll('button.tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeSnippet = btn.getAttribute('data-snippet') || 'web';
+          document.querySelectorAll('button.tab').forEach((b) => b.classList.toggle('active', b === btn));
+          $('snippet-box').textContent = buildSnippetText(activeSnippet, !revealToken);
+        });
+      });
+
+      $('btn-copy-snippet').addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(buildSnippetText(activeSnippet, false)); showToast('Copied snippet (with live token)'); }
+        catch { showToast('Clipboard blocked; click Reveal Token to copy manually.'); }
+      });
 
       document.querySelectorAll('button[data-copy]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const key = btn.getAttribute('data-copy');
           const value = state?.urls?.[key];
           if (!value) { showToast('URL not available'); return; }
-          try {
-            await navigator.clipboard.writeText(value);
-            showToast('Copied URL to clipboard');
-          } catch {
-            showToast('Clipboard blocked; click Reveal Token to copy manually.');
-          }
+          try { await navigator.clipboard.writeText(value); showToast('Copied URL to clipboard'); }
+          catch { showToast('Clipboard blocked; click Reveal Token to copy manually.'); }
         });
       });
 
-      // Refresh idle countdown every second locally
       setInterval(() => {
         if (state?.idle?.armed && typeof state.idle.remainingMs === 'number') {
           const prev = state.idle.remainingMs;
@@ -489,6 +622,10 @@ export function renderDashboardHtml() {
           if (prev > 0 && state.idle.remainingMs === 0) {
             setTimeout(() => { loadInitial().catch(() => {}); }, 1500);
           }
+        }
+        if (pendingApprovals.length) {
+          pendingApprovals = pendingApprovals.map((a) => ({ ...a, remainingMs: Math.max(0, (a.remainingMs || 0) - 1000) }));
+          renderApprovals();
         }
       }, 1000);
 

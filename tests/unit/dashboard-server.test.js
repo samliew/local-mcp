@@ -53,11 +53,17 @@ describe('DashboardServer', () => {
 
   let paused = false;
   let funnelEnabled = false;
+  let readOnlyMode = false;
   let tokenVersion = 1;
 
   const makeSnapshot = () => ({
+    settings: { readOnlyMode },
     proxy: { paused, running: true, port: 8932 },
     tailscale: { active: funnelEnabled, httpsPort: 443, funnelPath: '/browser' },
+    urls: {
+      publicMcp: 'https://sam-pc.pigeon-adelie.ts.net/browser/mcp/TEST_TOKEN_123456789012345678901234',
+      localMcp: 'http://127.0.0.1:8932/mcp/TEST_TOKEN_123456789012345678901234',
+    },
     tokenVersion,
     audit: auditLog.getRecent(50),
   });
@@ -88,6 +94,14 @@ describe('DashboardServer', () => {
           auditLog.clear();
           return makeSnapshot();
         },
+        updateSettings: async (patch) => {
+          if (typeof patch.readOnlyMode === 'boolean') readOnlyMode = patch.readOnlyMode;
+          return makeSnapshot();
+        },
+        decideApproval: async (id, _approved) => ({
+          found: id === 'valid-id',
+          status: makeSnapshot(),
+        }),
         requestShutdown: async () => {},
       },
     });
@@ -188,6 +202,37 @@ describe('DashboardServer', () => {
     );
     assert.equal(rotRes.statusCode, 200);
     assert.equal(JSON.parse(rotRes.body).status.tokenVersion, 2);
+
+    // QR code SVG endpoint
+    const qrRes = await rawReq(port, 'GET', '/api/qr?target=publicMcp', { host: `127.0.0.1:${port}` });
+    assert.equal(qrRes.statusCode, 200);
+    assert.match(String(qrRes.headers['content-type']), /image\/svg\+xml/);
+    assert.match(qrRes.body, /<svg/);
+
+    // Settings update & approval decision endpoints
+    const setRes = await rawReq(
+      port,
+      'POST',
+      '/api/settings',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ readOnlyMode: true })
+    );
+    assert.equal(setRes.statusCode, 200);
+    assert.equal(JSON.parse(setRes.body).status.settings.readOnlyMode, true);
+
+    const appRes = await rawReq(
+      port,
+      'POST',
+      '/api/approvals/valid-id/decide',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ approved: true })
+    );
+    assert.equal(appRes.statusCode, 200);
+
+    // Audit CSV export
+    const csvRes = await rawReq(port, 'GET', '/api/audit/export?format=csv', { host: `127.0.0.1:${port}` });
+    assert.equal(csvRes.statusCode, 200);
+    assert.match(csvRes.body, /^id,timestamp,outcome,/);
   });
 
   it('streams live audit entries over /api/events SSE', async () => {

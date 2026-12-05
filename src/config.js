@@ -1,6 +1,7 @@
 // @ts-check
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_USER_SETTINGS, mergeUserSettings, readSettingsFileSync } from './settings-store.js';
 
 /**
  * @typedef {'start' | 'status' | 'token' | 'rotate-token' | 'stop' | 'help'} CliCommand
@@ -25,13 +26,29 @@ import path from 'node:path';
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
  * @property {number} idleTimeoutMs
+ * @property {boolean} readOnlyMode
+ * @property {boolean} blockInternalUrls
+ * @property {string[]} blockedDomains
+ * @property {string[]} allowedDomains
+ * @property {boolean} approvalEnabled
+ * @property {string[]} approvalTools
+ * @property {number} approvalTimeoutMs
+ * @property {boolean} autoRestartPlaywright
+ * @property {number} auditRetentionDays
+ * @property {boolean} trayEnabled
+ * @property {boolean} notifyEnabled
+ * @property {boolean} autoOpenDashboard
+ * @property {boolean} daemon
+ * @property {boolean} daemonChild
  * @property {number} rateLimitMaxFailures
  * @property {number} rateLimitWindowMs
  * @property {number} rateLimitLockoutMs
  * @property {number} playwrightStartupTimeoutMs
  * @property {string} dataDir
+ * @property {string} configFile
  * @property {string} tokenFile
  * @property {string} stateFile
+ * @property {string} logsDir
  * @property {string} tailscaleBin
  * @property {string | null} playwrightCmd
  * @property {string[]} playwrightExtraArgs
@@ -117,24 +134,41 @@ export function normalizeFunnelPath(raw) {
 }
 
 /**
- * Parses CLI argv and environment variables into a validated {@link AppConfig}.
+ * Parses CLI argv, environment variables, and persisted `config.json` into a validated {@link AppConfig}.
+ * Precedence: CLI flags > `LBM_*` env vars > `~/.local-browser-mcp/config.json` > defaults.
  *
  * @param {string[]} [argv] - Arguments after node & script path (default `process.argv.slice(2)`).
  * @param {NodeJS.ProcessEnv} [env] - Environment object (default `process.env`).
  * @returns {AppConfig}
  */
 export function parseConfig(argv = process.argv.slice(2), env = process.env) {
-  let dataDir = env.LBM_DATA_DIR || path.join(os.homedir(), '.local-browser-mcp');
-  let customProfileDir = Boolean(env.LBM_PROFILE_DIR);
+  const passthroughIdx = argv.indexOf('--');
+  const mainArgs = passthroughIdx === -1 ? argv : argv.slice(0, passthroughIdx);
+  /** @type {string[]} */
+  const playwrightExtraArgs = passthroughIdx === -1 ? [] : argv.slice(passthroughIdx + 1);
 
+  // Pre-scan --data-dir so we load config.json from the right directory.
+  let dataDir = env.LBM_DATA_DIR || path.join(os.homedir(), '.local-browser-mcp');
+  for (let i = 0; i < mainArgs.length; i++) {
+    if (mainArgs[i] === '--data-dir' && mainArgs[i + 1] && !mainArgs[i + 1].startsWith('-')) {
+      dataDir = path.resolve(mainArgs[i + 1]);
+    }
+  }
+  const resolvedDataDir = path.resolve(dataDir);
+  const configFile = path.join(resolvedDataDir, 'config.json');
+  const persisted = mergeUserSettings(readSettingsFileSync(configFile), DEFAULT_USER_SETTINGS);
+
+  let customProfileDir = Boolean(env.LBM_PROFILE_DIR);
   /** @type {CliCommand} */
   let command = 'start';
   let playwrightPort = env.LBM_PLAYWRIGHT_PORT ? parsePort(env.LBM_PLAYWRIGHT_PORT, 'LBM_PLAYWRIGHT_PORT') : 8931;
   let proxyPort = env.LBM_PROXY_PORT ? parsePort(env.LBM_PROXY_PORT, 'LBM_PROXY_PORT') : 8932;
   let dashboardPort = env.LBM_DASHBOARD_PORT ? parsePort(env.LBM_DASHBOARD_PORT, 'LBM_DASHBOARD_PORT') : 8933;
-  let funnelEnabled = env.LBM_FUNNEL !== 'false' && env.LBM_FUNNEL !== '0';
+
+  let funnelEnabled =
+    env.LBM_FUNNEL !== undefined ? env.LBM_FUNNEL !== 'false' && env.LBM_FUNNEL !== '0' : persisted.funnelEnabled;
   /** @type {443 | 8443 | 10000} */
-  let funnelHttpsPort = 443;
+  let funnelHttpsPort = persisted.funnelHttpsPort;
   if (env.LBM_FUNNEL_PORT) {
     const parsed = parsePort(env.LBM_FUNNEL_PORT, 'LBM_FUNNEL_PORT');
     if (!VALID_FUNNEL_PORTS.has(parsed)) {
@@ -142,9 +176,11 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     }
     funnelHttpsPort = /** @type {443 | 8443 | 10000} */ (parsed);
   }
-  let funnelPath = normalizeFunnelPath(env.LBM_FUNNEL_PATH ?? '/browser');
+  let funnelPath =
+    env.LBM_FUNNEL_PATH !== undefined ? normalizeFunnelPath(env.LBM_FUNNEL_PATH) : persisted.funnelPath;
+
   /** @type {BrowserMode} */
-  let browserMode = 'extension';
+  let browserMode = persisted.browserMode;
   if (env.LBM_BROWSER_MODE) {
     const rawMode = env.LBM_BROWSER_MODE.trim().toLowerCase();
     if (!VALID_BROWSER_MODES.has(rawMode)) {
@@ -152,10 +188,47 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     }
     browserMode = /** @type {BrowserMode} */ (rawMode);
   }
-  let profileDir = env.LBM_PROFILE_DIR || path.join(dataDir, 'chrome-profile');
-  let headless = env.LBM_HEADLESS === '1' || env.LBM_HEADLESS === 'true';
-  let sharedBrowserContext = env.LBM_SHARED_BROWSER_CONTEXT === '1' || env.LBM_SHARED_BROWSER_CONTEXT === 'true';
-  let idleTimeoutMs = env.LBM_IDLE_TIMEOUT ? parseDurationMs(env.LBM_IDLE_TIMEOUT) : 30 * 60_000;
+
+  let profileDir = env.LBM_PROFILE_DIR || path.join(resolvedDataDir, 'chrome-profile');
+  let headless =
+    env.LBM_HEADLESS !== undefined ? env.LBM_HEADLESS === '1' || env.LBM_HEADLESS === 'true' : persisted.headless;
+  let sharedBrowserContext =
+    env.LBM_SHARED_BROWSER_CONTEXT !== undefined
+      ? env.LBM_SHARED_BROWSER_CONTEXT === '1' || env.LBM_SHARED_BROWSER_CONTEXT === 'true'
+      : persisted.sharedBrowserContext;
+  let idleTimeoutMs =
+    env.LBM_IDLE_TIMEOUT !== undefined ? parseDurationMs(env.LBM_IDLE_TIMEOUT) : persisted.idleTimeoutMs;
+
+  let readOnlyMode =
+    env.LBM_READ_ONLY !== undefined ? env.LBM_READ_ONLY === '1' || env.LBM_READ_ONLY === 'true' : persisted.readOnlyMode;
+  let blockInternalUrls =
+    env.LBM_BLOCK_INTERNAL_URLS !== undefined
+      ? env.LBM_BLOCK_INTERNAL_URLS !== '0' && env.LBM_BLOCK_INTERNAL_URLS !== 'false'
+      : persisted.blockInternalUrls;
+  /** @type {string[]} */
+  const blockedDomains = [...persisted.blockedDomains];
+  /** @type {string[]} */
+  const allowedDomains = [...persisted.allowedDomains];
+  let approvalEnabled =
+    env.LBM_REQUIRE_APPROVAL !== undefined
+      ? env.LBM_REQUIRE_APPROVAL === '1' || env.LBM_REQUIRE_APPROVAL === 'true'
+      : persisted.approvalEnabled;
+  const approvalTools = [...persisted.approvalTools];
+  let approvalTimeoutMs = persisted.approvalTimeoutMs;
+  let autoRestartPlaywright =
+    env.LBM_AUTO_RESTART !== undefined
+      ? env.LBM_AUTO_RESTART !== '0' && env.LBM_AUTO_RESTART !== 'false'
+      : persisted.autoRestartPlaywright;
+  const auditRetentionDays = persisted.auditRetentionDays;
+  let trayEnabled =
+    env.LBM_TRAY !== undefined ? env.LBM_TRAY !== '0' && env.LBM_TRAY !== 'false' : persisted.trayEnabled;
+  let notifyEnabled =
+    env.LBM_NOTIFY !== undefined ? env.LBM_NOTIFY !== '0' && env.LBM_NOTIFY !== 'false' : persisted.notifyEnabled;
+  let autoOpenDashboard =
+    env.LBM_OPEN !== undefined ? env.LBM_OPEN === '1' || env.LBM_OPEN === 'true' : persisted.autoOpenDashboard;
+  let daemon = false;
+  let daemonChild = false;
+
   let rateLimitMaxFailures = env.LBM_RATE_LIMIT_MAX ? Number(env.LBM_RATE_LIMIT_MAX) : 20;
   let rateLimitWindowMs = env.LBM_RATE_LIMIT_WINDOW ? parseDurationMs(env.LBM_RATE_LIMIT_WINDOW) : 60_000;
   let rateLimitLockoutMs = env.LBM_RATE_LIMIT_LOCKOUT ? parseDurationMs(env.LBM_RATE_LIMIT_LOCKOUT) : 5 * 60_000;
@@ -163,14 +236,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let tailscaleBin = env.LBM_TAILSCALE_BIN || 'tailscale';
   /** @type {string | null} */
   let playwrightCmd = env.LBM_PLAYWRIGHT_CMD || null;
-  /** @type {string[]} */
-  let playwrightExtraArgs = [];
-
-  const passthroughIdx = argv.indexOf('--');
-  const mainArgs = passthroughIdx === -1 ? argv : argv.slice(0, passthroughIdx);
-  if (passthroughIdx !== -1) {
-    playwrightExtraArgs = argv.slice(passthroughIdx + 1);
-  }
 
   let idx = 0;
   if (mainArgs.length > 0 && !mainArgs[0].startsWith('-')) {
@@ -255,6 +320,58 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--idle-timeout':
         idleTimeoutMs = parseDurationMs(nextValue(arg));
         break;
+      case '--read-only':
+        readOnlyMode = true;
+        break;
+      case '--no-read-only':
+        readOnlyMode = false;
+        break;
+      case '--no-ssrf-block':
+        blockInternalUrls = false;
+        break;
+      case '--block-domain': {
+        const dom = nextValue(arg).trim().toLowerCase();
+        if (dom && !blockedDomains.includes(dom)) blockedDomains.push(dom);
+        break;
+      }
+      case '--allow-domain': {
+        const dom = nextValue(arg).trim().toLowerCase();
+        if (dom && !allowedDomains.includes(dom)) allowedDomains.push(dom);
+        break;
+      }
+      case '--require-approval':
+        approvalEnabled = true;
+        break;
+      case '--approval-timeout':
+        approvalTimeoutMs = parseDurationMs(nextValue(arg));
+        break;
+      case '--no-auto-restart':
+        autoRestartPlaywright = false;
+        break;
+      case '--tray':
+        trayEnabled = true;
+        break;
+      case '--no-tray':
+        trayEnabled = false;
+        break;
+      case '--notify':
+        notifyEnabled = true;
+        break;
+      case '--no-notify':
+        notifyEnabled = false;
+        break;
+      case '--open':
+        autoOpenDashboard = true;
+        break;
+      case '--no-open':
+        autoOpenDashboard = false;
+        break;
+      case '--daemon':
+        daemon = true;
+        break;
+      case '--daemon-child':
+        daemonChild = true;
+        break;
       case '--rate-limit-max': {
         const parsed = Number(nextValue(arg));
         if (!Number.isInteger(parsed) || parsed < 1) {
@@ -269,12 +386,13 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--rate-limit-lockout':
         rateLimitLockoutMs = parseDurationMs(nextValue(arg));
         break;
-      case '--data-dir':
-        dataDir = path.resolve(nextValue(arg));
+      case '--data-dir': {
+        const dir = path.resolve(nextValue(arg));
         if (!customProfileDir) {
-          profileDir = path.join(dataDir, 'chrome-profile');
+          profileDir = path.join(dir, 'chrome-profile');
         }
         break;
+      }
       case '--playwright-cmd':
         playwrightCmd = nextValue(arg);
         break;
@@ -306,7 +424,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     throw new Error('playwrightStartupTimeoutMs must be at least 1000ms (1s).');
   }
 
-  const resolvedDataDir = path.resolve(dataDir);
   return {
     command,
     host: '127.0.0.1',
@@ -321,13 +438,29 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     headless,
     sharedBrowserContext,
     idleTimeoutMs,
+    readOnlyMode,
+    blockInternalUrls,
+    blockedDomains,
+    allowedDomains,
+    approvalEnabled,
+    approvalTools,
+    approvalTimeoutMs,
+    autoRestartPlaywright,
+    auditRetentionDays,
+    trayEnabled,
+    notifyEnabled,
+    autoOpenDashboard,
+    daemon,
+    daemonChild,
     rateLimitMaxFailures,
     rateLimitWindowMs,
     rateLimitLockoutMs,
     playwrightStartupTimeoutMs,
     dataDir: resolvedDataDir,
+    configFile,
     tokenFile: path.join(resolvedDataDir, 'token'),
     stateFile: path.join(resolvedDataDir, 'state.json'),
+    logsDir: path.join(resolvedDataDir, 'logs'),
     tailscaleBin,
     playwrightCmd,
     playwrightExtraArgs,
@@ -341,7 +474,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
  */
 export function formatHelpText() {
   return [
-    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel',
+    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel (v0.2.0)',
     '',
     'Usage:',
     '  local-browser-mcp [command] [options] [-- <extra @playwright/mcp args>]',
@@ -355,6 +488,10 @@ export function formatHelpText() {
     '  help           Show this help message',
     '',
     'Options:',
+    '  --daemon                   Start detached in the background (logs to ~/.local-browser-mcp/logs/daemon.log)',
+    '  --open / --no-open         Auto-open local dashboard in default browser (default: off)',
+    '  --tray / --no-tray         Enable/disable desktop system tray icon (default: on)',
+    '  --notify / --no-notify     Enable/disable desktop toast notifications (default: on)',
     '  --no-funnel                Run locally without enabling Tailscale Funnel',
     '  --funnel-path <path>       Tailscale Funnel sub-path (default: /browser)',
     '  --funnel-port <port>       Tailscale Funnel HTTPS port: 443, 8443, or 10000 (default: 443)',
@@ -364,13 +501,20 @@ export function formatHelpText() {
     '  --headless                 Run browser headless (with --isolated or --profile)',
     '  --shared-browser-context   Reuse one browser context across HTTP clients',
     '  --idle-timeout <dur>       Auto-disable Funnel after idle duration (default: 30m, 0 disables)',
+    '  --read-only                Block mutating Playwright tools (allow snapshot/screenshot/navigate)',
+    '  --no-ssrf-block            Disable default internal/localhost/file:// URL navigation guard',
+    '  --block-domain <pattern>   Block navigation matching domain/wildcard (repeatable)',
+    '  --allow-domain <pattern>   Restrict navigation to matching domain/wildcard (repeatable)',
+    '  --require-approval         Hold high-risk tools in Dashboard Approval Queue before executing',
+    '  --no-auto-restart          Disable automatic Playwright MCP restart on unexpected crash',
     '  --playwright-port <port>   Loopback port for Playwright MCP (default: 8931)',
     '  --proxy-port <port>        Loopback port for Auth Reverse Proxy (default: 8932)',
     '  --dashboard-port <port>    Loopback port for Local Audit Dashboard (default: 8933)',
     '  --rate-limit-max <n>       Failed auth attempts before IP lockout (default: 20)',
     '  --rate-limit-window <dur>  Sliding window for failed attempts (default: 60s)',
     '  --rate-limit-lockout <dur> Lockout duration after threshold (default: 5m)',
-    '  --playwright-cmd <cmd>     Custom executable instead of npx @playwright/mcp@latest',
+    '  --data-dir <dir>           Custom runtime directory (default: ~/.local-browser-mcp)',
+    '  --playwright-cmd <cmd>     Custom executable instead of local @playwright/mcp',
     '  --tailscale-bin <path>     Custom tailscale binary path',
   ].join('\n');
 }

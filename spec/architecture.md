@@ -2,11 +2,14 @@
 
 ## 1. Technology Stack
 - **Runtime**: Node.js 22+ native ES Modules (`"type": "module"`), pure ES6+ JavaScript with `// @ts-check` and strict JSDoc types.
-- **Runtime Dependencies**: Zero (`dependencies: {}`). Uses only Node.js built-ins (`node:http`, `node:net`, `node:crypto`, `node:child_process`, `node:fs/promises`, `node:os`, `node:path`, `node:url`, `node:stream`, `node:events`).
-- **Dev Dependencies**: `typescript` and `@types/node` for `tsc --noEmit` static verification alongside `scripts/typecheck.mjs` and native `node:test`.
-- **External Tools Orchestrated**:
-  - `@playwright/mcp` spawned via `npx --yes @playwright/mcp@latest` (overridable via `--playwright-cmd`).
-  - `tailscale` CLI invoked via `child_process.execFile` (no shell interpolation).
+- **Runtime Dependencies**:
+  - `@playwright/mcp` (`^0.0.86`): Local pinned Playwright MCP CLI for <500ms offline-capable launch.
+  - `uqr` (`^0.1.3`): Pure-ESM SVG QR code generator for dashboard connector URLs.
+  - `open` (`^11.0.4`): Cross-platform browser launcher for `--open` and tray `Open Dashboard`.
+  - `systray2` (`^2.1.4`): Cross-platform desktop system tray icon & quick controls.
+  - `node-notifier` (`^12.1.0`): Cross-platform desktop toast notifications.
+- **Native Node.js Core**: HTTP reverse proxy (`node:http` with `keepAlive` `http.Agent`), Brotli/Gzip response compression (`node:zlib`), constant-time SHA-256 token verification (`node:crypto`), daily-rotated JSONL audit logs & atomic JSON settings (`node:fs/promises`), and native `node:test`.
+- **Dev Dependencies**: `typescript` and `@types/node` for strict `tsc --noEmit` verification alongside `scripts/typecheck.mjs`.
 
 ## 2. Directory Architecture
 
@@ -17,9 +20,9 @@
 |-- README.md                    # Operator quickstart and CLI reference
 |-- jsconfig.json                # Editor // @ts-check configuration
 |-- tsconfig.json                # Strict tsc --noEmit verification config
-|-- package.json                 # ESM package scripts and devDependencies
+|-- package.json                 # ESM package scripts, runtime & dev dependencies
 |-- bin/
-|   `-- local-browser-mcp.js     # Executable CLI (start, status, token, rotate-token, stop, help)
+|   `-- local-browser-mcp.js     # Executable CLI (start, --daemon, status, token, rotate-token, stop, help)
 |-- scripts/
 |   `-- typecheck.mjs            # Zero-dep // @ts-check, import, and JSDoc contract verifier
 |-- spec/
@@ -29,27 +32,36 @@
 |   |-- task.md                  # Active task roadmap
 |   `-- context.md               # Chronological session history
 |-- src/
-|   |-- config.js                # CLI/env parsing, defaults, and loopback/port validation
-|   |-- token-store.js           # 256-bit secret token persistence, rotation, timing-safe check, redaction
-|   |-- rate-limiter.js          # Per-IP failed-auth sliding window and 429 lockout
-|   |-- audit-log.js             # Ring buffer, JSON-RPC tool inspector, redaction, live event emitter
-|   |-- proxy-server.js          # Loopback auth reverse proxy (Streamable HTTP + SSE rewriting + kill-switch)
-|   |-- playwright-manager.js    # @playwright/mcp child process lifecycle, Windows tree-kill, TCP readiness probe
-|   |-- tailscale-manager.js     # Tailscale Funnel JSON status inspection, conflict guard, targeted enable/disable
+|   |-- config.js                # CLI > env > config.json > defaults parsing and validation
+|   |-- settings-store.js        # Atomic persistent ~/.local-browser-mcp/config.json store
+|   |-- token-store.js           # Single persistent 256-bit token, rotation, timing-safe check, redaction
+|   |-- rate-limiter.js          # Per-IP failed-auth sliding window (rightmost XFF) and 429 lockout
+|   |-- policy-engine.js         # Read-Only Mode, SSRF/internal URL blocking, domain blocklist/allowlist
+|   |-- approval-queue.js        # Opt-in interactive human-in-the-loop approval queue for high-risk tools
+|   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter
+|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE rewriting + keep-alive + br/gzip)
+|   |-- playwright-manager.js    # Local @playwright/mcp launcher, port-collision check, crash auto-restart
+|   |-- tailscale-manager.js     # Tailscale Funnel JSON inspection, conflict guard, targeted enable/disable
 |   |-- idle-monitor.js          # Activity tracker & automatic Tailscale Funnel idle shutoff
-|   |-- dashboard-ui.js          # Zero-build self-contained dark-mode SPA HTML/CSS/JS
+|   |-- notifier.js              # Throttled desktop toast wrapper (node-notifier)
+|   |-- desktop-tray.js          # Cross-platform system tray controller (systray2)
+|   |-- dashboard-ui.js          # Self-contained dark-mode SPA (Approvals, Settings, QR, Snippets, Audit)
 |   |-- dashboard-server.js      # Hardened loopback-only HTTP + SSE control/audit server
-|   `-- orchestrator.js          # Full runtime composition, state.json tracking, graceful shutdown
+|   `-- orchestrator.js          # Full runtime composition, state.json tracking, deduplicated shutdown
 `-- tests/
     `-- unit/
-        |-- config.test.js
-        |-- token-store.test.js
-        |-- rate-limiter.test.js
+        |-- approval-queue.test.js
         |-- audit-log.test.js
+        |-- config.test.js
+        |-- dashboard-server.test.js
         |-- idle-monitor.test.js
-        |-- tailscale-manager.test.js
+        |-- orchestrator.test.js
+        |-- policy-engine.test.js
         |-- proxy-server.test.js
-        `-- dashboard-server.test.js
+        |-- rate-limiter.test.js
+        |-- settings-store.test.js
+        |-- tailscale-manager.test.js
+        `-- token-store.test.js
 ```
 
 ## 3. Port & Network Isolation Boundary
@@ -61,17 +73,22 @@
 | Local Audit Dashboard | `127.0.0.1` | `8933` | **NEVER** |
 
 ## 4. Runtime Data Directory (`~/.local-browser-mcp/`)
-- `token`: 43-char base64url 256-bit secret token (file mode `0o600`, dir mode `0o700`).
-- `state.json`: Non-secret runtime metadata (`pid`, `startedAt`, `playwrightPort`, `proxyPort`, `dashboardPort`, `funnelHttpsPort`, `funnelPath`) used by `status` and `stop` subcommands.
+- `token`: Single persistent 43-char base64url 256-bit secret token (file mode `0o600`, dir mode `0o700`).
+- `config.json`: Persistent user settings & guardrail policies editable from the local dashboard.
+- `state.json`: Non-secret runtime metadata (`pid`, `startedAt`, ports, Funnel mount) used by `status` and `stop`.
+- `logs/audit-YYYY-MM-DD.jsonl`: Daily-rotated redacted MCP audit logs (default 14-day retention).
+- `logs/daemon.log`: Detached `--daemon` stdout/stderr log file.
 - `chrome-profile/`: Optional isolated Chromium user data directory when launched with `--profile`.
 
 ## 5. Request Lifecycle (Auth Proxy)
-1. Extract client IP (`X-Forwarded-For` leftmost IP only when socket peer is loopback; otherwise `socket.remoteAddress`).
+1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback; otherwise `socket.remoteAddress`).
 2. Check per-IP rate limiter → if locked out, respond `429 Too Many Requests` with `Retry-After`.
 3. Normalize optional leading `funnelPath` prefix and match strictly `^/(mcp|sse|messages)/([A-Za-z0-9_-]+)$`.
-4. Verify `<TOKEN>` against active token via SHA-256 + `crypto.timingSafeEqual`. Non-match → `403 Forbidden`, record failure strike, emit `denied` audit entry.
-5. Check Pause Kill-Switch → if paused, respond `503 Service Unavailable` (JSON-RPC error for POSTs), emit `paused` audit entry, do not forward upstream.
-6. Touch `IdleMonitor` to reset Funnel inactivity timer and clear IP failure streak.
-7. Forward to `http://127.0.0.1:<playwrightPort>/${endpoint}${search}` with `Host: 127.0.0.1:<playwrightPort>`.
-8. If `GET /sse` returns `text/event-stream`, rewrite `event: endpoint` `data:` relative URLs to include the public prefix (when accessed via Funnel) and `/<TOKEN>`.
-9. Emit redacted `AuditEntry` (with JSON-RPC method/tool/args summary, status code, duration) to stdout and dashboard SSE subscribers.
+4. Verify `<TOKEN>` against active token via SHA-256 + `crypto.timingSafeEqual`. Non-match → `403 Forbidden`, record failure strike, emit `denied` audit entry (and desktop toast on lockout).
+5. Check Pause Kill-Switch → if paused, respond `503 Service Unavailable` (JSON-RPC error for POSTs), do not forward upstream.
+6. Evaluate `PolicyEngine` on `tools/call`:
+   - Enforce Read-Only Mode (`-32001`), SSRF/internal-URL blocking (`-32001`), and domain blocklist/allowlist (`-32001`).
+   - If Interactive Approval Queue is enabled for the tool, hold request in `ApprovalQueue` (pushing SSE + desktop toast) until approved, denied (`-32002`), or timed out.
+7. Touch `IdleMonitor`, strip `Cookie`/hop-by-hop headers, rewrite `Host` strictly to `127.0.0.1:<playwrightPort>`, and forward via keep-alive `http.Agent`.
+8. Stream response back: rewrite legacy SSE `event: endpoint` URLs on `/sse`, or compress non-SSE JSON/text responses (`>= 1024B`) with native Brotli (`br`) or `gzip` when accepted by the client.
+9. Emit redacted `AuditEntry` to stdout, daily JSONL log, and dashboard SSE subscribers.

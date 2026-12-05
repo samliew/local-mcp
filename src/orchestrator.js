@@ -1,12 +1,17 @@
 // @ts-check
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import open from 'open';
+import { ApprovalQueue } from './approval-queue.js';
 import { AuditLog } from './audit-log.js';
 import { DashboardServer } from './dashboard-server.js';
+import { DesktopTray } from './desktop-tray.js';
 import { IdleMonitor } from './idle-monitor.js';
+import { DesktopNotifier } from './notifier.js';
 import { PlaywrightManager } from './playwright-manager.js';
 import { AuthProxyServer } from './proxy-server.js';
 import { RateLimiter } from './rate-limiter.js';
+import { SettingsStore } from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TokenStore } from './token-store.js';
 
@@ -20,8 +25,8 @@ import { TokenStore } from './token-store.js';
  */
 
 /**
- * Composes and manages the full lifecycle of Playwright MCP, Auth Proxy, Tailscale Funnel,
- * Idle Auto-Off, and the loopback-only Audit Dashboard.
+ * Composes and manages the full lifecycle of Playwright MCP, Auth Proxy, Tool Guardrails,
+ * Approval Queue, Tailscale Funnel, Idle Auto-Off, Desktop Tray/Notifications, and Audit Dashboard.
  */
 export class LocalBrowserMcpOrchestrator {
   /**
@@ -31,13 +36,42 @@ export class LocalBrowserMcpOrchestrator {
     this.config = options.config;
     this._log = options.log ?? ((line) => console.log(line));
     this._onShutdown = options.onShutdown ?? (() => process.exit(0));
+
+    this.settingsStore = new SettingsStore(this.config.configFile, {
+      funnelEnabled: this.config.funnelEnabled,
+      funnelHttpsPort: this.config.funnelHttpsPort,
+      funnelPath: this.config.funnelPath,
+      browserMode: this.config.browserMode,
+      headless: this.config.headless,
+      sharedBrowserContext: this.config.sharedBrowserContext,
+      idleTimeoutMs: this.config.idleTimeoutMs,
+      readOnlyMode: this.config.readOnlyMode,
+      blockInternalUrls: this.config.blockInternalUrls,
+      blockedDomains: this.config.blockedDomains,
+      allowedDomains: this.config.allowedDomains,
+      approvalEnabled: this.config.approvalEnabled,
+      approvalTools: this.config.approvalTools,
+      approvalTimeoutMs: this.config.approvalTimeoutMs,
+      autoRestartPlaywright: this.config.autoRestartPlaywright,
+      auditRetentionDays: this.config.auditRetentionDays,
+      trayEnabled: this.config.trayEnabled,
+      notifyEnabled: this.config.notifyEnabled,
+      autoOpenDashboard: this.config.autoOpenDashboard,
+    });
+
     this.tokenStore = new TokenStore(this.config.tokenFile);
     this.rateLimiter = new RateLimiter({
       maxFailures: this.config.rateLimitMaxFailures,
       windowMs: this.config.rateLimitWindowMs,
       lockoutMs: this.config.rateLimitLockoutMs,
     });
-    this.auditLog = new AuditLog(500);
+    this.auditLog = new AuditLog({
+      maxEntries: 500,
+      logDir: this.config.logsDir,
+      retentionDays: this.config.auditRetentionDays,
+    });
+    this.approvalQueue = new ApprovalQueue();
+    this.notifier = new DesktopNotifier({ enabled: this.config.notifyEnabled });
 
     this.playwright =
       options.playwrightManager ??
@@ -50,6 +84,7 @@ export class LocalBrowserMcpOrchestrator {
         startupTimeoutMs: this.config.playwrightStartupTimeoutMs,
         playwrightCmd: this.config.playwrightCmd,
         playwrightExtraArgs: this.config.playwrightExtraArgs,
+        autoRestart: this.config.autoRestartPlaywright,
         getActiveToken: () => this.tokenStore.getCurrent(),
       });
 
@@ -66,9 +101,11 @@ export class LocalBrowserMcpOrchestrator {
       timeoutMs: this.config.idleTimeoutMs,
       onIdleTimeout: async () => {
         this._log('[idle] Inactivity timeout reached — disabling Tailscale Funnel (local server remains running).');
+        this.notifier.notify('idle_off', 'Tailscale Funnel Auto-Off', 'Disabled public Funnel after inactivity.');
         try {
           await this.tailscale.disable();
           this._funnelOwned = false;
+          this._syncTray();
           this.dashboard.broadcastState(await this.getStatusSnapshot(false));
         } catch (err) {
           this._log(`[idle] Failed to disable Funnel cleanly: ${err instanceof Error ? err.message : String(err)}`);
@@ -84,11 +121,28 @@ export class LocalBrowserMcpOrchestrator {
       getActiveToken: () => this.tokenStore.getCurrent(),
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
+      getPolicy: () => {
+        const s = this.settingsStore.get();
+        return {
+          readOnlyMode: s.readOnlyMode,
+          blockInternalUrls: s.blockInternalUrls,
+          blockedDomains: s.blockedDomains,
+          allowedDomains: s.allowedDomains,
+          approvalEnabled: s.approvalEnabled,
+          approvalTools: s.approvalTools,
+        };
+      },
+      getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
       onActivity: () => {
         this.idleMonitor.touch();
       },
       onPauseChange: () => {
+        this._syncTray();
         this._scheduleStateBroadcast();
+      },
+      onRateLimitLockout: (ip, retryAfterSec) => {
+        this.notifier.notify('rate_limit', 'IP Rate-Limited', `Locked out ${ip} for ${retryAfterSec}s after failed auths.`);
       },
     });
 
@@ -96,6 +150,7 @@ export class LocalBrowserMcpOrchestrator {
       host: '127.0.0.1',
       listenPort: this.config.dashboardPort,
       auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
       controller: {
         getStatusSnapshot: () => this.getStatusSnapshot(true),
         setPaused: async (paused) => {
@@ -116,7 +171,26 @@ export class LocalBrowserMcpOrchestrator {
             this.idleMonitor.disarm();
             this._log('[tailscale] Funnel disabled.');
           }
+          this._syncTray();
           return this.getStatusSnapshot(false);
+        },
+        updateSettings: async (patch) => {
+          const updated = await this.settingsStore.update(patch);
+          this.idleMonitor.timeoutMs = updated.idleTimeoutMs;
+          if (this._funnelOwned) {
+            if (updated.idleTimeoutMs > 0) this.idleMonitor.arm();
+            else this.idleMonitor.disarm();
+          }
+          this.playwright.setAutoRestart(updated.autoRestartPlaywright);
+          this.notifier.setEnabled(updated.notifyEnabled);
+          this._syncTray();
+          this._log('[settings] Updated guardrails/settings in config.json.');
+          return this.getStatusSnapshot(false);
+        },
+        decideApproval: async (id, approved, reason) => {
+          const found = this.approvalQueue.decide(id, approved, reason);
+          const status = await this.getStatusSnapshot(false);
+          return { found, status };
         },
         rotateToken: async () => {
           await this.tokenStore.rotate();
@@ -147,6 +221,57 @@ export class LocalBrowserMcpOrchestrator {
       },
     });
 
+    this.tray = new DesktopTray({
+      enabled: this.config.trayEnabled,
+      log: (msg) => this._log(msg),
+      callbacks: {
+        onOpenDashboard: async () => {
+          try {
+            await open(`http://127.0.0.1:${this.dashboard.getPort()}`);
+          } catch {
+            // Ignore browser launch errors.
+          }
+        },
+        onTogglePause: () => {
+          const next = !this.proxy.isPaused();
+          this.proxy.setPaused(next);
+          this._log(`[tray] Kill-Switch ${next ? 'ENGAGED' : 'RELEASED'}.`);
+        },
+        onToggleReadOnly: async () => {
+          const next = !this.settingsStore.get().readOnlyMode;
+          await this.settingsStore.update({ readOnlyMode: next });
+          this._syncTray();
+          this._scheduleStateBroadcast();
+          this._log(`[tray] Read-Only Mode ${next ? 'ON' : 'OFF'}.`);
+        },
+        onToggleFunnel: async () => {
+          try {
+            const active = Boolean(this.tailscale.getLastSnapshot()?.active);
+            if (active) {
+              await this.tailscale.disable();
+              this._funnelOwned = false;
+              this.idleMonitor.disarm();
+            } else {
+              await this.tailscale.enable();
+              this._funnelOwned = true;
+              this.idleMonitor.arm();
+            }
+            this._syncTray();
+            this._scheduleStateBroadcast();
+          } catch (err) {
+            this._log(`[tray] Funnel toggle failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        },
+        onQuit: async () => {
+          try {
+            await this.stop();
+          } finally {
+            this._onShutdown();
+          }
+        },
+      },
+    });
+
     this._funnelOwned = false;
     this._startedAt = '';
     this._stopping = false;
@@ -158,6 +283,24 @@ export class LocalBrowserMcpOrchestrator {
     this.playwright.on('state', () => {
       this._scheduleStateBroadcast();
     });
+    this.playwright.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
+      this.notifier.notify(
+        'pw_restart',
+        'Playwright MCP Crashed',
+        `Auto-restarting (attempt #${info.attempt})...`
+      );
+    });
+    this.approvalQueue.on('requested', (/** @type {import('./approval-queue.js').PendingApprovalSnapshot} */ item) => {
+      this.notifier.notify(
+        `approval_${item.id}`,
+        'Tool Approval Required',
+        `${item.toolName} requested from ${item.clientIp}. Open Dashboard to approve/deny.`
+      );
+      this._scheduleStateBroadcast();
+    });
+    this.approvalQueue.on('resolved', () => {
+      this._scheduleStateBroadcast();
+    });
 
     this.auditLog.on('entry', (/** @type {import('./audit-log.js').AuditEntry} */ entry) => {
       const label = entry.toolName
@@ -167,6 +310,17 @@ export class LocalBrowserMcpOrchestrator {
         `[audit] ${entry.outcome.toUpperCase()} ${entry.statusCode} ${entry.clientIp} ${entry.transport} ${label} (${entry.durationMs}ms)`
       );
       this._scheduleStateBroadcast();
+    });
+  }
+
+  /**
+   * Synchronizes system tray menu items with live state.
+   */
+  _syncTray() {
+    this.tray.updateState({
+      paused: this.proxy.isPaused(),
+      readOnlyMode: this.settingsStore.get().readOnlyMode,
+      funnelActive: Boolean(this.tailscale.getLastSnapshot()?.active),
     });
   }
 
@@ -209,11 +363,13 @@ export class LocalBrowserMcpOrchestrator {
     return {
       startedAt: this._startedAt,
       pid: process.pid,
+      settings: this.settingsStore.get(),
       playwright: this.playwright.getSnapshot(),
       proxy: this.proxy.getStats(),
       tailscale: tsSnapshot,
       idle: this.idleMonitor.getSnapshot(),
       rateLimit: this.rateLimiter.getSummary(),
+      approvals: this.approvalQueue.getPending(),
       urls: {
         dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
         publicBase: publicUrls.baseUrl,
@@ -227,12 +383,7 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
-   * Starts every subsystem in safe dependency order:
-   * 1. Token store
-   * 2. Playwright MCP (127.0.0.1:8931)
-   * 3. Auth Reverse Proxy (127.0.0.1:8932)
-   * 4. Local Audit Dashboard (127.0.0.1:8933)
-   * 5. Tailscale Funnel (if enabled) + Idle Auto-Off monitor
+   * Starts every subsystem in safe dependency order.
    *
    * @returns {Promise<Record<string, unknown>>}
    */
@@ -241,6 +392,7 @@ export class LocalBrowserMcpOrchestrator {
     this._stopPromise = null;
     this._startedAt = new Date().toISOString();
 
+    await this.auditLog.init();
     const { created } = await this.tokenStore.ensure();
     this._log(
       created
@@ -279,7 +431,18 @@ export class LocalBrowserMcpOrchestrator {
         this._log('[tailscale] Funnel skipped (--no-funnel). Running in local-only mode.');
       }
 
+      await this.tray.start({
+        paused: this.proxy.isPaused(),
+        readOnlyMode: this.settingsStore.get().readOnlyMode,
+        funnelActive: Boolean(this.tailscale.getLastSnapshot()?.active),
+      });
+
       await this._writeStateFile();
+
+      if (this.config.autoOpenDashboard) {
+        void open(`http://127.0.0.1:${dashPort}`).catch(() => {});
+      }
+
       return this.getStatusSnapshot(false);
     } catch (err) {
       await this.stop();
@@ -307,8 +470,7 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
-   * Idempotent graceful shutdown: deduplicates concurrent callers via `_stopPromise` so
-   * signal handlers always wait until Funnel teardown and Playwright cleanup complete.
+   * Idempotent graceful shutdown deduplicated via `_stopPromise`.
    *
    * @returns {Promise<void>}
    */
@@ -328,10 +490,13 @@ export class LocalBrowserMcpOrchestrator {
    */
   async _performStop() {
     this.idleMonitor.disarm();
+    this.approvalQueue.rejectAll('Server shutting down.');
     if (this._stateBroadcastTimer) {
       clearTimeout(this._stateBroadcastTimer);
       this._stateBroadcastTimer = null;
     }
+
+    await this.tray.stop();
 
     if (this._funnelOwned) {
       this._funnelOwned = false;
@@ -346,6 +511,7 @@ export class LocalBrowserMcpOrchestrator {
     await this.dashboard.stop();
     await this.proxy.stop();
     await this.playwright.stop();
+    await this.auditLog.flush();
 
     try {
       await unlink(this.config.stateFile);

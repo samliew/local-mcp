@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // @ts-check
-import { readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { closeSync, openSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/config.js';
 import { LocalBrowserMcpOrchestrator } from '../src/orchestrator.js';
 import { TailscaleManager } from '../src/tailscale-manager.js';
@@ -45,12 +49,86 @@ async function callDashboardApi(port, apiPath, method, body) {
 }
 
 /**
+ * Prints the startup ready banner with Dashboard & Connector URLs.
+ *
+ * @param {Record<string, unknown>} snap
+ * @param {string | null} [daemonLogFile]
+ */
+function printReadyBanner(snap, daemonLogFile = null) {
+  const urls = /** @type {Record<string, string | null>} */ (snap.urls ?? {});
+  console.log('');
+  console.log('==============================================================');
+  console.log(daemonLogFile ? ' Local Browser MCP is READY (Background Daemon)' : ' Local Browser MCP is READY');
+  console.log('==============================================================');
+  console.log(` Local Dashboard  : ${urls.dashboard}`);
+  console.log(` Local MCP URL    : ${urls.localMcp}`);
+  if (urls.publicMcp) {
+    console.log(` Public MCP URL   : ${urls.publicMcp}`);
+    console.log(` Public SSE URL   : ${urls.publicSse}`);
+  }
+  if (daemonLogFile) {
+    console.log(` Daemon Log       : ${daemonLogFile}`);
+    console.log('--------------------------------------------------------------');
+    console.log(' Run "npm run stop" (or use the system tray) to stop cleanly.');
+  } else {
+    console.log('--------------------------------------------------------------');
+    console.log(' Press Ctrl+C to stop and disable the Tailscale Funnel mount.');
+  }
+  console.log('==============================================================');
+  console.log('');
+}
+
+/**
+ * Spawns a detached background daemon and waits until its loopback dashboard reports ready.
+ *
+ * @param {import('../src/config.js').AppConfig} config
+ * @param {string[]} rawArgv
+ * @returns {Promise<void>}
+ */
+async function launchDaemon(config, rawArgv) {
+  const existing = await callDashboardApi(config.dashboardPort, '/api/status', 'GET');
+  if (existing.reachable && existing.ok) {
+    throw new Error(`Local Browser MCP is already running on http://127.0.0.1:${config.dashboardPort}.`);
+  }
+
+  await mkdir(config.logsDir, { recursive: true, mode: 0o700 });
+  const logFile = path.join(config.logsDir, 'daemon.log');
+  const scriptPath = fileURLToPath(import.meta.url);
+  const childArgs = [scriptPath, ...rawArgv.filter((a) => a !== '--daemon'), '--daemon-child'];
+
+  const outFd = openSync(logFile, 'a');
+  try {
+    const child = spawn(process.execPath, childArgs, {
+      detached: true,
+      stdio: ['ignore', outFd, outFd],
+      windowsHide: true,
+    });
+    child.unref();
+  } finally {
+    closeSync(outFd);
+  }
+
+  const deadline = Date.now() + Math.max(15_000, config.playwrightStartupTimeoutMs);
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 300));
+    const res = await callDashboardApi(config.dashboardPort, '/api/status', 'GET');
+    if (res.reachable && res.ok && res.data) {
+      printReadyBanner(res.data, logFile);
+      return;
+    }
+  }
+
+  throw new Error(`Timed out waiting for background daemon to become ready. Inspect ${logFile} for details.`);
+}
+
+/**
  * Main CLI entrypoint.
  *
  * @returns {Promise<void>}
  */
 async function main() {
-  const config = parseConfig(process.argv.slice(2), process.env);
+  const rawArgv = process.argv.slice(2);
+  const config = parseConfig(rawArgv, process.env);
 
   if (config.command === 'help') {
     console.log(formatHelpText());
@@ -97,9 +175,12 @@ async function main() {
       const ts = /** @type {Record<string, unknown>} */ (live.data.tailscale ?? {});
       const proxy = /** @type {Record<string, unknown>} */ (live.data.proxy ?? {});
       const pw = /** @type {Record<string, unknown>} */ (live.data.playwright ?? {});
+      const settings = /** @type {Record<string, unknown>} */ (live.data.settings ?? {});
       console.log('Local Browser MCP: RUNNING');
       console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
-      console.log(`  Auth Proxy     : ${proxy.paused ? 'PAUSED' : 'LISTENING'} (127.0.0.1:${proxy.port}, forwarded=${proxy.totalForwarded})`);
+      console.log(
+        `  Auth Proxy     : ${proxy.paused ? 'PAUSED' : settings.readOnlyMode ? 'READ-ONLY' : 'LISTENING'} (127.0.0.1:${proxy.port}, forwarded=${proxy.totalForwarded})`
+      );
       console.log(`  Dashboard      : ${urls.dashboard}`);
       console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);
       if (urls.publicMcp) {
@@ -152,6 +233,12 @@ async function main() {
     return;
   }
 
+  // Handle detached background daemon mode
+  if (config.daemon && !config.daemonChild) {
+    await launchDaemon(config, rawArgv);
+    return;
+  }
+
   // Default: start
   const orchestrator = new LocalBrowserMcpOrchestrator({ config });
 
@@ -183,22 +270,7 @@ async function main() {
   });
 
   const snap = await orchestrator.start();
-  const urls = /** @type {Record<string, string | null>} */ (snap.urls ?? {});
-
-  console.log('');
-  console.log('==============================================================');
-  console.log(' Local Browser MCP is READY');
-  console.log('==============================================================');
-  console.log(` Local Dashboard  : ${urls.dashboard}`);
-  console.log(` Local MCP URL    : ${urls.localMcp}`);
-  if (urls.publicMcp) {
-    console.log(` Public MCP URL   : ${urls.publicMcp}`);
-    console.log(` Public SSE URL   : ${urls.publicSse}`);
-  }
-  console.log('--------------------------------------------------------------');
-  console.log(' Press Ctrl+C to stop and disable the Tailscale Funnel mount.');
-  console.log('==============================================================');
-  console.log('');
+  printReadyBanner(snap);
 }
 
 main().catch((err) => {

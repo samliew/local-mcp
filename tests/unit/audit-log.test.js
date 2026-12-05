@@ -1,5 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AuditLog, parseMcpRpcSummary } from '../../src/audit-log.js';
 
@@ -65,5 +69,47 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     assert.equal(recent.length, 3);
     assert.equal(recent[0].id, 5);
     assert.equal(recent[0].path, '/browser/mcp/[REDACTED]');
+  });
+
+  it('persists daily JSONL logs, reloads on init, prunes expired files, and exports CSV/JSONL', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-audit-'));
+    try {
+      // Seed an expired log file from 2020
+      const oldFile = path.join(tmpDir, 'audit-2020-01-01.jsonl');
+      await writeFile(oldFile, '{"id":1,"timestamp":"2020-01-01T00:00:00.000Z"}\n', 'utf8');
+
+      const log1 = new AuditLog({ maxEntries: 50, logDir: tmpDir, retentionDays: 7 });
+      await log1.init();
+      assert.equal(existsSync(oldFile), false, 'Expired daily log should have been pruned');
+
+      log1.record({
+        clientIp: '198.51.100.1',
+        httpMethod: 'POST',
+        transport: 'mcp',
+        path: '/browser/mcp/secret',
+        rpcMethod: 'tools/call',
+        toolName: 'browser_snapshot',
+        argsSummary: '{}',
+        statusCode: 200,
+        durationMs: 18,
+        outcome: 'allowed',
+        note: null,
+      });
+      await log1.flush();
+
+      const log2 = new AuditLog({ maxEntries: 50, logDir: tmpDir, retentionDays: 7 });
+      await log2.init();
+      const hydrated = log2.getRecent(10);
+      assert.equal(hydrated.length, 1);
+      assert.equal(hydrated[0].toolName, 'browser_snapshot');
+
+      const csv = log2.exportEntries('csv');
+      assert.match(csv, /^id,timestamp,outcome,/);
+      assert.match(csv, /browser_snapshot/);
+      const jsonl = log2.exportEntries('jsonl');
+      assert.equal(JSON.parse(jsonl.trim()).toolName, 'browser_snapshot');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

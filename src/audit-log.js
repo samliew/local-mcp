@@ -1,9 +1,11 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
+import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import { redactToken } from './token-store.js';
 
 /**
- * @typedef {'allowed' | 'denied' | 'rate_limited' | 'paused' | 'error'} AuditOutcome
+ * @typedef {'allowed' | 'denied' | 'rate_limited' | 'paused' | 'policy_blocked' | 'approval_denied' | 'error'} AuditOutcome
  */
 
 /**
@@ -31,8 +33,16 @@ import { redactToken } from './token-store.js';
  * @property {string | null} note
  */
 
+/**
+ * @typedef {Object} AuditLogOptions
+ * @property {number} [maxEntries]
+ * @property {string | null} [logDir]
+ * @property {number} [retentionDays]
+ */
+
 const SENSITIVE_KEY_PATTERN = /(?:pass|secret|token|auth|cookie|key|credential|bearer|session)/i;
 const MAX_ARGS_SUMMARY_LEN = 220;
+const DAILY_LOG_PATTERN = /^audit-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 /**
  * Recursively redacts sensitive keys and active tokens before formatting an argument summary.
@@ -115,22 +125,104 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
 }
 
 /**
- * Bounded in-memory audit ring buffer with EventEmitter notifications for live dashboard streaming.
+ * Escapes a single CSV cell safely.
+ *
+ * @param {unknown} val
+ * @returns {string}
+ */
+function csvCell(val) {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+/**
+ * Bounded in-memory audit ring buffer with optional daily-rotated JSONL persistence
+ * and EventEmitter notifications for live dashboard streaming.
  */
 export class AuditLog extends EventEmitter {
   /**
-   * @param {number} [maxEntries]
+   * @param {number | AuditLogOptions} [optionsOrMax]
    */
-  constructor(maxEntries = 500) {
+  constructor(optionsOrMax = 500) {
     super();
-    this.maxEntries = maxEntries;
+    const opts = typeof optionsOrMax === 'number' ? { maxEntries: optionsOrMax } : optionsOrMax;
+    this.maxEntries = opts.maxEntries ?? 500;
+    this.logDir = opts.logDir ?? null;
+    this.retentionDays = opts.retentionDays ?? 14;
     /** @type {AuditEntry[]} */
     this._entries = [];
     this._nextId = 1;
+    /** @type {Promise<void>} */
+    this._writeQueue = Promise.resolve();
   }
 
   /**
-   * Appends a new redacted audit entry and broadcasts an `'entry'` event.
+   * Initializes persistent log directory, prunes expired daily JSONL files, and hydrates
+   * the most recent entries into memory so history survives restarts.
+   *
+   * @returns {Promise<void>}
+   */
+  async init() {
+    if (!this.logDir) return;
+    await mkdir(this.logDir, { recursive: true, mode: 0o700 });
+
+    const files = (await readdir(this.logDir)).filter((f) => DAILY_LOG_PATTERN.test(f)).sort();
+    const cutoffMs = Date.now() - this.retentionDays * 86_400_000;
+
+    /** @type {string[]} */
+    const kept = [];
+    for (const file of files) {
+      const m = DAILY_LOG_PATTERN.exec(file);
+      if (!m) continue;
+      const fileDateMs = Date.parse(`${m[1]}T00:00:00Z`);
+      if (Number.isFinite(fileDateMs) && fileDateMs < cutoffMs) {
+        try {
+          await unlink(path.join(this.logDir, file));
+        } catch {
+          // Ignore races on cleanup.
+        }
+      } else {
+        kept.push(file);
+      }
+    }
+
+    // Hydrate from the last 2 daily files
+    const recentFiles = kept.slice(-2);
+    /** @type {AuditEntry[]} */
+    const loaded = [];
+    for (const file of recentFiles) {
+      try {
+        const text = await readFile(path.join(this.logDir, file), 'utf8');
+        for (const line of text.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try {
+            const parsed = /** @type {AuditEntry} */ (JSON.parse(line));
+            if (parsed && typeof parsed.timestamp === 'string') {
+              loaded.push(parsed);
+            }
+          } catch {
+            // Skip malformed JSONL lines.
+          }
+        }
+      } catch {
+        // Ignore unreadable file.
+      }
+    }
+
+    const tail = loaded.slice(-this.maxEntries);
+    this._entries = tail;
+    let maxId = 0;
+    for (const e of tail) {
+      if (typeof e.id === 'number' && e.id > maxId) maxId = e.id;
+    }
+    this._nextId = maxId + 1;
+  }
+
+  /**
+   * Appends a new redacted audit entry, queues async JSONL write (if enabled), and emits `'entry'`.
    *
    * @param {Omit<AuditEntry, 'id' | 'timestamp'>} data
    * @param {string} [activeToken]
@@ -159,8 +251,30 @@ export class AuditLog extends EventEmitter {
       this._entries.splice(0, this._entries.length - this.maxEntries);
     }
 
+    if (this.logDir) {
+      const logDir = this.logDir;
+      const day = entry.timestamp.slice(0, 10);
+      const filePath = path.join(logDir, `audit-${day}.jsonl`);
+      const line = `${JSON.stringify(entry)}\n`;
+      this._writeQueue = this._writeQueue
+        .then(async () => {
+          await mkdir(logDir, { recursive: true, mode: 0o700 });
+          await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
+        })
+        .catch(() => {});
+    }
+
     this.emit('entry', entry);
     return entry;
+  }
+
+  /**
+   * Flushes any pending disk JSONL writes (used in tests and graceful shutdown).
+   *
+   * @returns {Promise<void>}
+   */
+  async flush() {
+    await this._writeQueue;
   }
 
   /**
@@ -174,7 +288,40 @@ export class AuditLog extends EventEmitter {
   }
 
   /**
-   * Clears all stored audit entries and emits `'cleared'`.
+   * Exports stored audit entries as JSONL or CSV for dashboard download.
+   *
+   * @param {'jsonl' | 'csv'} format
+   * @returns {string}
+   */
+  exportEntries(format) {
+    if (format === 'csv') {
+      const header = 'id,timestamp,outcome,statusCode,clientIp,httpMethod,transport,path,rpcMethod,toolName,argsSummary,durationMs,note';
+      const rows = this._entries.map((e) =>
+        [
+          e.id,
+          e.timestamp,
+          e.outcome,
+          e.statusCode,
+          e.clientIp,
+          e.httpMethod,
+          e.transport,
+          e.path,
+          e.rpcMethod ?? '',
+          e.toolName ?? '',
+          e.argsSummary ?? '',
+          e.durationMs,
+          e.note ?? '',
+        ]
+          .map(csvCell)
+          .join(',')
+      );
+      return `${header}\n${rows.join('\n')}\n`;
+    }
+    return `${this._entries.map((e) => JSON.stringify(e)).join('\n')}${this._entries.length ? '\n' : ''}`;
+  }
+
+  /**
+   * Clears all in-memory audit entries and emits `'cleared'`.
    */
   clear() {
     this._entries = [];

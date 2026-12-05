@@ -74,6 +74,8 @@ server.listen(port, '127.0.0.1', () => {
     const config = parseConfig(
       [
         'start',
+        '--no-tray',
+        '--no-notify',
         '--playwright-port',
         '18931',
         '--proxy-port',

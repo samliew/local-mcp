@@ -33,3 +33,18 @@
   - **Proxy reliability & connectivity (`src/proxy-server.js`)**: Added `upstreamRes` and SSE `rewriter` error handlers, early client-disconnect abort (`res.once('close')`), Node 22 `requestTimeout = 0` + `headersTimeout = 30s` for long-lived SSE streams, `Cookie` header stripping, absolute loopback SSE `endpoint` URL rewriting, and immediate `503` abort of in-flight requests when Kill-Switch engages.
   - **Orchestrator & CLI lifecycle (`src/orchestrator.js`, `bin/local-browser-mcp.js`, `src/config.js`, `src/token-store.js`)**: Deduplicated concurrent `stop()` via `_stopPromise`, added startup-abort checks between async phases, added throttled live dashboard state broadcasts on audit events, validated rate-limit/timeout minimums and `LBM_BROWSER_MODE`, distinguished unreachable vs HTTP errors in CLI API calls, added `SIGBREAK`/`SIGHUP`/`uncaughtException`/`unhandledRejection` teardown handlers, and redacted URL-encoded active tokens.
 - Verified with `npm run ci` (22 files typechecked with 0 errors, **32/32** tests passing across 9 suites) and live Windows smoke test confirming direct `node npx-cli.js` spawn and clean shutdown.
+
+## 2026-12-05 — `v0.2.0` Usability, Guardrails, Performance & Desktop UX (`00003`)
+- Added 5 vetted runtime packages with first-party built-in `.d.ts` types: `@playwright/mcp`, `uqr`, `open`, `systray2`, and `node-notifier` (0 vulnerabilities). Kept single shared `~/.local-browser-mcp/token`.
+- Implemented:
+  - `src/settings-store.js` & `src/config.js`: Persistent atomic `~/.local-browser-mcp/config.json` with CLI > env > config.json > defaults precedence and live editing via Dashboard Settings UI (`POST /api/settings`).
+  - `src/policy-engine.js`: Proxy-level Read-Only Mode (`-32001`), SSRF/internal-URL blocking ON by default (`localhost`, `127.0.0.1`, RFC1918, `169.254.169.254`, `*.ts.net`, `file://`, `chrome://`), and wildcard `blockedDomains` / `allowedDomains`.
+  - `src/approval-queue.js`: Opt-in Interactive Tool Approval Queue for high-risk tools (`browser_evaluate`, `browser_run_code`, `browser_file_upload`, `browser_fill_form`) with live Dashboard Approve/Deny (`POST /api/approvals/:id/decide`) and desktop toast alerts.
+  - `src/proxy-server.js`: Integrated policy guardrails + approvals, loopback `http.Agent({ keepAlive: true })` pooling, and native `node:zlib` Brotli/Gzip response compression for non-SSE responses `>= 1024B`.
+  - `src/audit-log.js`: Daily-rotated persistent JSONL logs under `~/.local-browser-mcp/logs/`, startup hydration, retention pruning, and JSONL/CSV export (`GET /api/audit/export`).
+  - `src/playwright-manager.js`: Direct local pinned `@playwright/mcp` `cli.js` launch (<500ms) + exponential-backoff crash auto-restart.
+  - `src/notifier.js`, `src/desktop-tray.js`, `bin/local-browser-mcp.js`: Desktop toast notifications, system tray quick controls, `--open` auto-launch dashboard, and detached `--daemon` background mode (`npm run start:daemon`).
+  - `src/dashboard-server.js` & `src/dashboard-ui.js`: QR code SVG (`GET /api/qr` via `uqr`), tabbed copyable client snippets (Claude Web/ChatGPT, Claude Desktop `mcp-remote`, Cursor, cURL), Pending Approvals banner, Settings panel, and searchable audit log with JSONL/CSV export.
+- Verified:
+  - `npm run ci` exited `0`: 30 files verified with `// @ts-check` + strict `tsc --noEmit`, and **41/41** tests passing across 12 suites.
+  - Live `--daemon` smoke test confirmed 794ms cold startup via local `node cli.js`, valid SVG QR endpoint, clean `stop`, and Easy MCP `/` Funnel mount untouched.

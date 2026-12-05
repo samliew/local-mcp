@@ -1,5 +1,6 @@
 // @ts-check
 import http from 'node:http';
+import { renderSVG } from 'uqr';
 import { renderDashboardHtml } from './dashboard-ui.js';
 
 /**
@@ -11,6 +12,8 @@ import { renderDashboardHtml } from './dashboard-ui.js';
  * @property {() => Promise<Record<string, unknown>>} restartPlaywright
  * @property {() => Promise<Record<string, unknown>>} clearRateLimits
  * @property {() => Promise<Record<string, unknown>>} clearAuditLog
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSettings]
+ * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
  * @property {() => Promise<void>} requestShutdown
  */
 
@@ -19,6 +22,7 @@ import { renderDashboardHtml } from './dashboard-ui.js';
  * @property {'127.0.0.1'} [host]
  * @property {number} listenPort - Loopback port (default 8933, 0 allowed in tests).
  * @property {import('./audit-log.js').AuditLog} auditLog
+ * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {DashboardController} controller
  */
 
@@ -120,6 +124,7 @@ export class DashboardServer {
     this.host = options.host ?? '127.0.0.1';
     this.listenPort = options.listenPort;
     this._auditLog = options.auditLog;
+    this._approvalQueue = options.approvalQueue ?? null;
     this._controller = options.controller;
     /** @type {http.Server | null} */
     this._server = null;
@@ -135,6 +140,12 @@ export class DashboardServer {
     };
     this._onAuditCleared = () => {
       this._broadcast('cleared', {});
+    };
+    this._onApprovalRequested = (/** @type {import('./approval-queue.js').PendingApprovalSnapshot} */ item) => {
+      this._broadcast('approval_requested', item);
+    };
+    this._onApprovalResolved = (/** @type {Record<string, unknown>} */ item) => {
+      this._broadcast('approval_resolved', item);
     };
   }
 
@@ -175,11 +186,12 @@ export class DashboardServer {
 
     this._auditLog.on('entry', this._onAuditEntry);
     this._auditLog.on('cleared', this._onAuditCleared);
+    this._approvalQueue?.on('requested', this._onApprovalRequested);
+    this._approvalQueue?.on('resolved', this._onApprovalResolved);
 
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
     });
-    // Prevent Node's default 5m requestTimeout from severing the dashboard SSE /api/events stream.
     server.requestTimeout = 0;
     server.headersTimeout = 30_000;
     server.on('connection', (socket) => {
@@ -222,6 +234,8 @@ export class DashboardServer {
   async stop() {
     this._auditLog.off('entry', this._onAuditEntry);
     this._auditLog.off('cleared', this._onAuditCleared);
+    this._approvalQueue?.off('requested', this._onApprovalRequested);
+    this._approvalQueue?.off('resolved', this._onApprovalResolved);
 
     if (this._keepaliveTimer) {
       clearInterval(this._keepaliveTimer);
@@ -279,8 +293,8 @@ export class DashboardServer {
     }
 
     const method = req.method || 'GET';
-    const rawUrl = req.url || '/';
-    const pathname = rawUrl.split('?')[0];
+    const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
+    const pathname = parsedUrl.pathname;
 
     if (pathname.startsWith('/api/')) {
       const isMutation = method !== 'GET' && method !== 'HEAD';
@@ -300,7 +314,7 @@ export class DashboardServer {
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
           'content-security-policy':
-            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
         });
         res.end(html);
         return;
@@ -309,6 +323,46 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/status') {
         const status = await this._controller.getStatusSnapshot();
         sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/qr') {
+        const target = parsedUrl.searchParams.get('target') || 'publicMcp';
+        const allowedTargets = new Set(['publicMcp', 'publicSse', 'localMcp']);
+        if (!allowedTargets.has(target)) {
+          sendJson(res, 400, { error: 'Invalid QR target. Use publicMcp, publicSse, or localMcp.' });
+          return;
+        }
+        const status = await this._controller.getStatusSnapshot();
+        const urls = /** @type {Record<string, string | null> | undefined} */ (status.urls);
+        const urlValue = urls?.[target];
+        if (!urlValue) {
+          sendJson(res, 404, { error: 'Requested connector URL is currently unavailable.' });
+          return;
+        }
+        const svg = renderSVG(urlValue, { ecc: 'M', border: 2 });
+        res.writeHead(200, {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'content-length': String(Buffer.byteLength(svg)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(svg);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/audit/export') {
+        const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
+        const body = this._auditLog.exportEntries(format);
+        const filename = `local-browser-mcp-audit.${format}`;
+        res.writeHead(200, {
+          'content-type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',
+          'content-disposition': `attachment; filename="${filename}"`,
+          'content-length': String(Buffer.byteLength(body)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(body);
         return;
       }
 
@@ -350,6 +404,40 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/settings') {
+        if (!this._controller.updateSettings) {
+          sendJson(res, 501, { error: 'Settings updates are not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const status = await this._controller.updateSettings(body);
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      const approvalMatch = method === 'POST' ? /^\/api\/approvals\/([A-Za-z0-9_-]+)\/decide$/.exec(pathname) : null;
+      if (approvalMatch) {
+        if (!this._controller.decideApproval) {
+          sendJson(res, 501, { error: 'Approval queue is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.approved !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing boolean "approved" field.' });
+          return;
+        }
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        const result = await this._controller.decideApproval(approvalMatch[1], body.approved, reason);
+        if (!result.found) {
+          sendJson(res, 404, { error: 'Approval request not found or already resolved.' });
+          return;
+        }
+        this.broadcastState(result.status);
+        sendJson(res, 200, { ok: true, status: result.status });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/token/rotate') {
         const status = await this._controller.rotateToken();
         this.broadcastState(status);
@@ -373,6 +461,7 @@ export class DashboardServer {
 
       if (method === 'POST' && pathname === '/api/audit/clear') {
         const status = await this._controller.clearAuditLog();
+        this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
         return;
       }

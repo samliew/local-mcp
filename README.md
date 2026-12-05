@@ -1,91 +1,44 @@
 # Local Browser MCP (`local-browser-mcp`)
 
-Expose a local private **Playwright MCP** server to cloud-hosted web AI clients (Claude Web, ChatGPT, Gemini Web) over a persistent **Tailscale Funnel** HTTPS URL — paired with a zero-dependency authenticating reverse proxy, security guardrails, and a loopback-only live audit dashboard.
+Expose a local private **Playwright MCP** server to cloud-hosted web AI clients (Claude Web, ChatGPT, Gemini Web) over a persistent **Tailscale Funnel** HTTPS URL — paired with an authenticating reverse proxy, tool-level security guardrails, Brotli/Gzip compression, desktop tray/notifications, and a loopback-only live audit dashboard.
 
-## Architecture
+## Features
 
-```text
-Cloud AI Client
-   │  HTTPS  https://<host>.ts.net/browser/mcp/<TOKEN>
-   ▼
-Tailscale Funnel (port 443, --set-path=/browser)  ──► leaves `/` untouched (e.g. Easy MCP)
-   │  HTTP   http://127.0.0.1:8932
-   ▼
-Auth Reverse Proxy (127.0.0.1:8932)
-   │  • Constant-time path-token verification (/mcp/<TOKEN>, /sse/<TOKEN>, /messages/<TOKEN>)
-   │  • Per-IP failed-auth rate limiting & lockout (429)
-   │  • Instant Pause / Kill-Switch (503)
-   │  • Host header rewrite to 127.0.0.1:8931 (preserves Playwright DNS-rebinding check)
-   │  • Legacy SSE endpoint URL rewriting
-   ▼
-Playwright MCP (127.0.0.1:8931) ──► Chrome / Edge (--extension by default)
-
-Local Audit Dashboard (127.0.0.1:8933 — loopback ONLY, never exposed via Funnel)
-```
+- **Tailscale Funnel Coexistence**: Mounts cleanly at `/browser` on port `443` (`https://<node>.ts.net/browser/mcp/<TOKEN>`) with conflict detection and surgical `off` teardown — never disturbing Easy MCP on `/`.
+- **Fail-Closed Path-Token Auth**: Single persistent 256-bit secret token in `~/.local-browser-mcp/token`, SHA-256 constant-time verification, `Host` header rewrite to `127.0.0.1:8931`, legacy SSE `endpoint` rewriting, and rightmost-XFF per-IP `429` rate limiting.
+- **Proxy-Level Tool Guardrails**:
+  - One-click **Read-Only Mode** (blocks mutating tools while permitting snapshots, screenshots, and navigation).
+  - **SSRF & Domain Protection** (ON by default: blocks `localhost`, `127.0.0.1`, RFC1918/link-local IPs, `*.ts.net`, `file://`, `chrome://`, plus user-defined `blockedDomains` / `allowedDomains`).
+  - Opt-in **Interactive Tool Approval Queue** in the local dashboard for high-risk tools (`browser_evaluate`, `browser_file_upload`, `browser_fill_form`).
+- **Performance & Reliability**: Pinned local `@playwright/mcp` binary for <500ms offline-capable launch, exponential-backoff auto-restart on crash, HTTP `keepAlive` loopback pooling, and native Brotli/Gzip response compression for large accessibility snapshots.
+- **Loopback-Only Live Dashboard (`127.0.0.1:8933`)**: QR codes (`uqr`), copyable setup snippets (Claude Web/ChatGPT, Claude Desktop `mcp-remote`, Cursor, cURL), live Settings editor (`~/.local-browser-mcp/config.json`), Pending Approvals banner, Pause Kill-Switch, and searchable daily-rotated JSONL audit logs with JSONL/CSV export.
+- **Desktop & Background UX**: System tray icon (`systray2`), desktop toast notifications (`node-notifier`), `--open` auto-launch browser (`open`), and detached `--daemon` background mode.
 
 ## Quick Start
 
-### Prerequisites
-
-- **Node.js 22+**
-- **Tailscale** installed and signed in with Funnel enabled on your tailnet
-- **Playwright MCP Bridge** browser extension installed in Chrome/Edge (when using the default `--extension` mode)
-
-### Run
-
 ```powershell
-# Start Playwright MCP (--extension), Auth Proxy (8932), Dashboard (8933), and Tailscale Funnel (/browser)
+# Foreground launch (Playwright --extension, Proxy :8932, Dashboard :8933, Funnel /browser, Tray + Toasts)
 npm start
+
+# Start detached in the background (logs to ~/.local-browser-mcp/logs/daemon.log)
+npm run start:daemon
 
 # Local-only mode (no Tailscale Funnel exposure)
 npm run start:local
 
-# Isolated ephemeral browser instead of attaching to existing Chrome/Edge
-node bin/local-browser-mcp.js start --isolated --headless
+# Start in Read-Only mode and auto-open the dashboard
+node bin/local-browser-mcp.js start --read-only --open
 
-# Persistent dedicated Chrome profile under ~/.local-browser-mcp/chrome-profile
-node bin/local-browser-mcp.js start --profile --shared-browser-context
+# Check status, rotate token live, or stop cleanly
+npm run status
+npm run rotate-token
+npm run stop
 ```
-
-Press `Ctrl+C` (or run `npm run stop`) to cleanly turn off **only** the `/browser` Funnel mount and terminate Playwright MCP.
-
-## Subcommands & Flags
-
-| Command | Description |
-|---------|-------------|
-| `start` *(default)* | Launches Playwright MCP, Auth Proxy, Local Dashboard, and Tailscale Funnel |
-| `status` | Displays status from the running dashboard API (or Tailscale Funnel status) |
-| `token` | Prints the persistent secret token from `~/.local-browser-mcp/token` |
-| `rotate-token` | Generates a new 256-bit token and live-reloads the running proxy |
-| `stop` | Gracefully shuts down the running orchestrator and removes our Funnel mount |
-| `help` | Prints CLI usage |
-
-### Common Flags
-
-- `--funnel-path <path>` — Tailscale Funnel sub-path (default: `/browser`; set `/` when using a dedicated `--funnel-port`)
-- `--funnel-port <443|8443|10000>` — Tailscale Funnel HTTPS port (default: `443`)
-- `--no-funnel` — Run locally without modifying Tailscale Funnel
-- `--extension` *(default)* / `--isolated` / `--profile [dir]` — Browser isolation mode
-- `--headless` — Launch headless browser (for `--isolated` or `--profile`)
-- `--shared-browser-context` — Pass `--shared-browser-context` to Playwright MCP
-- `--idle-timeout <duration>` — Auto-disable Funnel after inactivity (default: `30m`; `0` disables; accepts `s`, `m`, `h`)
-- `--playwright-port <port>` — Loopback port for Playwright MCP (default: `8931`)
-- `--proxy-port <port>` — Loopback port for Auth Reverse Proxy (default: `8932`)
-- `--dashboard-port <port>` — Loopback port for Local Dashboard (default: `8933`)
-- `-- <args...>` — Pass extra CLI flags directly to `@playwright/mcp` (e.g. `-- --allowed-origins https://example.com`)
-
-## Security Model
-
-- **Loopback-only binding**: Playwright MCP, Auth Proxy, and Local Dashboard strictly bind to `127.0.0.1`.
-- **Fail-closed path-token auth**: Only `/mcp/<TOKEN>`, `/sse/<TOKEN>`, and `/messages/<TOKEN>` (optionally prefixed with `--funnel-path`) are accepted via constant-time SHA-256 `timingSafeEqual`; every other path returns `403 Forbidden`.
-- **DNS rebinding protection preserved**: The proxy rewrites `Host` to `127.0.0.1:<playwrightPort>` so Playwright MCP never needs `--allowed-hosts '*'`.
-- **Coexistence safety**: `TailscaleManager` inspects `tailscale funnel status --json` before mounting, refuses to overwrite another service on the same `(port, path)`, and never executes `tailscale funnel reset`.
-- **Dashboard isolation**: The local dashboard runs on a separate loopback port (`8933`), enforces `Host` + `Origin` / `Sec-Fetch-Site` checks against browser DNS rebinding and CSRF, and is never exposed through Funnel.
 
 ## Development & Verification
 
 ```powershell
-npm run typecheck   # // @ts-check + JSDoc verifier + tsc --noEmit
+npm run typecheck   # // @ts-check + JSDoc verifier + strict tsc --noEmit
 npm test            # Native Node.js unit & HTTP integration tests
 npm run ci          # Full verification pipeline
 ```

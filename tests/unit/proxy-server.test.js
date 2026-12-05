@@ -1,7 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { after, before, describe, it } from 'node:test';
+import { ApprovalQueue } from '../../src/approval-queue.js';
 import { AuditLog } from '../../src/audit-log.js';
 import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath } from '../../src/proxy-server.js';
 import { RateLimiter } from '../../src/rate-limiter.js';
@@ -15,7 +17,7 @@ import { generateToken } from '../../src/token-store.js';
  * @param {string} reqPath
  * @param {Record<string, string>} [headers]
  * @param {string} [body]
- * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string }>}
+ * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string, rawBody: Buffer }>}
  */
 function rawRequest(port, method, reqPath, headers = {}, body = '') {
   return new Promise((resolve, reject) => {
@@ -36,6 +38,7 @@ function rawRequest(port, method, reqPath, headers = {}, body = '') {
             statusCode: res.statusCode ?? 0,
             headers: res.headers,
             body: Buffer.concat(chunks).toString('utf8'),
+            rawBody: Buffer.concat(chunks),
           });
         });
       }
@@ -57,8 +60,19 @@ describe('AuthProxyServer', () => {
   let rateLimiter;
   /** @type {AuditLog} */
   let auditLog;
+  /** @type {ApprovalQueue} */
+  let approvalQueue;
   let activeToken = generateToken();
   let activityCount = 0;
+  /** @type {import('../../src/policy-engine.js').ToolPolicyConfig} */
+  let activePolicy = {
+    readOnlyMode: false,
+    blockInternalUrls: true,
+    blockedDomains: ['*.blocked.test'],
+    allowedDomains: [],
+    approvalEnabled: false,
+    approvalTools: ['browser_evaluate'],
+  };
 
   /** @type {{ method: string, url: string, host: string | undefined, cookie: string | undefined, sessionId: string | undefined, body: string }[]} */
   const upstreamHits = [];
@@ -107,6 +121,16 @@ describe('AuthProxyServer', () => {
         return;
       }
 
+      if (req.url === '/mcp?large=1') {
+        const bigPayload = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tree: 'A'.repeat(4000) } });
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(bigPayload)),
+        });
+        res.end(bigPayload);
+        return;
+      }
+
       if (req.url === '/mcp') {
         res.writeHead(200, {
           'content-type': 'application/json',
@@ -129,6 +153,7 @@ describe('AuthProxyServer', () => {
 
     rateLimiter = new RateLimiter({ maxFailures: 3, windowMs: 60_000, lockoutMs: 60_000 });
     auditLog = new AuditLog(100);
+    approvalQueue = new ApprovalQueue();
 
     proxy = new AuthProxyServer({
       host: '127.0.0.1',
@@ -138,6 +163,9 @@ describe('AuthProxyServer', () => {
       getActiveToken: () => activeToken,
       rateLimiter,
       auditLog,
+      approvalQueue,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5_000,
       onActivity: () => {
         activityCount++;
       },
@@ -327,5 +355,78 @@ describe('AuthProxyServer', () => {
 
     const newRes = await rawRequest(proxyPort, 'POST', `/mcp/${activeToken}`, { 'x-forwarded-for': '198.51.100.30' }, '{}');
     assert.equal(newRes.statusCode, 200);
+  });
+
+  it('enforces Read-Only Mode, SSRF blocking, interactive approvals, and Brotli/Gzip compression', async () => {
+    // 1. SSRF block on browser_navigate to 127.0.0.1
+    const ssrfRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8933/' } },
+      })
+    );
+    assert.equal(ssrfRes.statusCode, 403);
+    assert.equal(JSON.parse(ssrfRes.body).error.code, -32001);
+
+    // 2. Read-Only mode blocks browser_click
+    activePolicy.readOnlyMode = true;
+    const roRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 102,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { ref: 'e1' } },
+      })
+    );
+    assert.equal(roRes.statusCode, 403);
+    assert.match(JSON.parse(roRes.body).error.message, /Read-Only/);
+    activePolicy.readOnlyMode = false;
+
+    // 3. Interactive approval queue holds browser_evaluate until approved
+    activePolicy.approvalEnabled = true;
+    /** @type {string} */
+    let approvalId = '';
+    approvalQueue.once('requested', (item) => {
+      approvalId = item.id;
+      setTimeout(() => approvalQueue.decide(approvalId, true), 25);
+    });
+    const appRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 103,
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { fn: '1+1' } },
+      })
+    );
+    assert.equal(appRes.statusCode, 200);
+    assert.ok(approvalId);
+    activePolicy.approvalEnabled = false;
+
+    // 4. Brotli compression on large JSON responses
+    const compRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?large=1`,
+      { 'content-type': 'application/json', 'accept-encoding': 'gzip, br' },
+      '{}'
+    );
+    assert.equal(compRes.statusCode, 200);
+    assert.equal(compRes.headers['content-encoding'], 'br');
+    const inflated = zlib.brotliDecompressSync(compRes.rawBody).toString('utf8');
+    assert.equal(JSON.parse(inflated).result.tree.length, 4000);
   });
 });

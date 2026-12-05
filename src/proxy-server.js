@@ -1,7 +1,9 @@
 // @ts-check
 import http from 'node:http';
 import { Transform } from 'node:stream';
+import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from './audit-log.js';
+import { evaluateToolCallPolicy } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
 import { redactToken, verifyToken } from './token-store.js';
 
@@ -39,8 +41,12 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB
  * @property {() => string} getActiveToken - Returns current secret token (supports live rotation).
  * @property {import('./rate-limiter.js').RateLimiter} rateLimiter
  * @property {import('./audit-log.js').AuditLog} auditLog
+ * @property {() => import('./policy-engine.js').ToolPolicyConfig} [getPolicy]
+ * @property {() => number} [getApprovalTimeoutMs]
+ * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {() => void} [onActivity] - Callback invoked on authenticated activity (resets idle timer).
  * @property {(paused: boolean) => void} [onPauseChange] - Callback invoked when pause state changes.
+ * @property {(ip: string, retryAfterSec: number) => void} [onRateLimitLockout]
  */
 
 /**
@@ -99,15 +105,22 @@ function isLoopbackHostHeader(hostHeader) {
 }
 
 /**
+ * Picks the best supported HTTP response compression algorithm from `Accept-Encoding`.
+ *
+ * @param {string | string[] | undefined} acceptEncoding
+ * @returns {'br' | 'gzip' | null}
+ */
+function selectResponseEncoding(acceptEncoding) {
+  const raw = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
+  const lower = raw.toLowerCase();
+  if (/\bbr\b/.test(lower)) return 'br';
+  if (/\bgzip\b/.test(lower)) return 'gzip';
+  return null;
+}
+
+/**
  * Creates a streaming line-preserving Transform that rewrites MCP legacy SSE
  * `event: endpoint` `data:` URLs so clients post back with the public mount prefix and token.
- *
- * Example:
- *   `event: endpoint`
- *   `data: /messages?sessionId=abc`
- * becomes:
- *   `event: endpoint`
- *   `data: /browser/messages/<TOKEN>?sessionId=abc`
  *
  * @param {string} publicPrefix - e.g. '/browser' or ''
  * @param {string} token - Active secret token
@@ -118,8 +131,6 @@ export function createSseEndpointRewriter(publicPrefix, token) {
   let inEndpointEvent = false;
 
   /**
-   * Processes a single SSE line (excluding trailing line ending).
-   *
    * @param {string} line
    * @returns {string}
    */
@@ -136,7 +147,6 @@ export function createSseEndpointRewriter(publicPrefix, token) {
     }
     if (inEndpointEvent && trimmed.startsWith('data:')) {
       const payload = trimmed.slice(5).trim();
-      // Supports relative paths (/messages?sessionId=...) and absolute loopback URLs (http://127.0.0.1:8931/messages?...)
       const match = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?(\/(?:messages|sse|mcp))(\?.*)?$/.exec(payload);
       if (match) {
         const endpointPath = match[1];
@@ -221,8 +231,8 @@ function readRequestBody(req, maxBytes) {
 }
 
 /**
- * Builds upstream-safe HTTP headers: strips hop-by-hop headers and rewrites Host strictly
- * to `127.0.0.1:<upstreamPort>` so Playwright MCP's DNS rebinding protection remains active.
+ * Builds upstream-safe HTTP headers: strips hop-by-hop, Cookie, and proxy headers and rewrites Host
+ * strictly to `127.0.0.1:<upstreamPort>` so Playwright MCP's DNS rebinding protection remains active.
  *
  * @param {http.IncomingHttpHeaders} incoming
  * @param {number} upstreamPort
@@ -240,6 +250,7 @@ function buildUpstreamHeaders(incoming, upstreamPort, contentLength) {
       lower === 'host' ||
       lower === 'content-length' ||
       lower === 'cookie' ||
+      lower === 'accept-encoding' ||
       lower === 'x-forwarded-host' ||
       lower === 'x-forwarded-proto' ||
       lower === 'x-forwarded-for'
@@ -275,8 +286,19 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
+/** @type {import('./policy-engine.js').ToolPolicyConfig} */
+const PERMISSIVE_POLICY = {
+  readOnlyMode: false,
+  blockInternalUrls: false,
+  blockedDomains: [],
+  allowedDomains: [],
+  approvalEnabled: false,
+  approvalTools: [],
+};
+
 /**
- * Loopback authenticating reverse proxy for Playwright MCP.
+ * Loopback authenticating reverse proxy for Playwright MCP with tool guardrails,
+ * opt-in interactive approval queue, keep-alive pooling, and Brotli/Gzip compression.
  */
 export class AuthProxyServer {
   /**
@@ -290,11 +312,21 @@ export class AuthProxyServer {
     this._getActiveToken = options.getActiveToken;
     this._rateLimiter = options.rateLimiter;
     this._auditLog = options.auditLog;
+    this._getPolicy = options.getPolicy ?? (() => PERMISSIVE_POLICY);
+    this._getApprovalTimeoutMs = options.getApprovalTimeoutMs ?? (() => 60_000);
+    this._approvalQueue = options.approvalQueue ?? null;
     this._onActivity = options.onActivity ?? (() => {});
     this._onPauseChange = options.onPauseChange ?? (() => {});
+    this._onRateLimitLockout = options.onRateLimitLockout ?? (() => {});
 
     /** @type {http.Server | null} */
     this._server = null;
+    /** @type {http.Agent} */
+    this._upstreamAgent = new http.Agent({
+      keepAlive: true,
+      keepAliveMsecs: 30_000,
+      maxSockets: 32,
+    });
     this._paused = false;
     this._activeConnections = 0;
     this._totalForwarded = 0;
@@ -316,7 +348,6 @@ export class AuthProxyServer {
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
     });
-    // Allow long-lived MCP Streamable HTTP / legacy SSE connections while protecting against Slowloris headers.
     server.requestTimeout = 0;
     server.headersTimeout = 30_000;
     server.on('connection', (socket) => {
@@ -339,16 +370,18 @@ export class AuthProxyServer {
   }
 
   /**
-   * Gracefully stops the proxy server and closes active sockets.
+   * Gracefully stops the proxy server, closes active sockets, and destroys the keep-alive agent.
    *
    * @returns {Promise<void>}
    */
   async stop() {
     const server = this._server;
     this._server = null;
-    if (!server) return;
-
+    this._approvalQueue?.rejectAll('Proxy server stopping.');
     this._abortInFlight('Proxy stopping');
+    this._upstreamAgent.destroy();
+
+    if (!server) return;
 
     for (const socket of this._sockets) {
       socket.destroy();
@@ -418,6 +451,7 @@ export class AuthProxyServer {
     if (this._paused !== next) {
       this._paused = next;
       if (next) {
+        this._approvalQueue?.rejectAll('Paused by operator Kill-Switch.');
         this._abortInFlight('Paused by operator Kill-Switch');
       }
       this._onPauseChange(next);
@@ -443,7 +477,7 @@ export class AuthProxyServer {
 
   /**
    * Handles a single incoming HTTP request with fail-closed auth, rate limiting, kill-switch,
-   * Host header rewrite, and SSE endpoint rewriting.
+   * tool policy guardrails, opt-in interactive approval, Host rewrite, compression, and SSE rewriting.
    *
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
@@ -488,6 +522,9 @@ export class AuthProxyServer {
     const parsed = parseProxyPath(rawUrl, this.funnelPath);
     if (!parsed || !verifyToken(parsed.token, activeToken)) {
       const strike = this._rateLimiter.recordFailure(clientIp);
+      if (strike.locked) {
+        this._onRateLimitLockout(clientIp, strike.retryAfterSec);
+      }
       sendJson(res, 403, { error: 'Forbidden' });
       this._auditLog.record(
         {
@@ -512,10 +549,11 @@ export class AuthProxyServer {
 
     this._rateLimiter.recordSuccess(clientIp);
 
-    // 3. Buffer request body on methods that carry JSON-RPC payloads so we can inspect & audit
+    // 3. Buffer request body on methods that carry JSON-RPC payloads
     const shouldReadBody = httpMethod === 'POST' || httpMethod === 'PUT' || httpMethod === 'PATCH';
     /** @type {Buffer | null} */
     let bodyBuf = null;
+    let bodyText = '';
     /** @type {import('./audit-log.js').ParsedRpcInfo} */
     let rpcInfo = { rpcMethod: null, toolName: null, argsSummary: null, rpcId: null };
 
@@ -523,7 +561,8 @@ export class AuthProxyServer {
       try {
         bodyBuf = await readRequestBody(req, MAX_BODY_BYTES);
         if (bodyBuf.length > 0) {
-          rpcInfo = parseMcpRpcSummary(bodyBuf.toString('utf8'), activeToken);
+          bodyText = bodyBuf.toString('utf8');
+          rpcInfo = parseMcpRpcSummary(bodyText, activeToken);
         }
       } catch (err) {
         const status = /** @type {Error & { statusCode?: number }} */ (err).statusCode ?? 400;
@@ -581,7 +620,81 @@ export class AuthProxyServer {
       return;
     }
 
-    // 5. Record valid authenticated activity and proxy to Playwright MCP on 127.0.0.1
+    // 5. Proxy-Level Tool Policy Guardrails (Read-Only, SSRF/Domain blocklist, Interactive Approval)
+    if (shouldReadBody && bodyText) {
+      const policy = this._getPolicy();
+      const decision = evaluateToolCallPolicy(bodyText, policy);
+      if (decision.action === 'block') {
+        sendJson(res, 403, {
+          jsonrpc: '2.0',
+          id: rpcInfo.rpcId,
+          error: {
+            code: decision.rpcErrorCode ?? -32001,
+            message: decision.reason ?? 'Tool call blocked by proxy security policy.',
+          },
+        });
+        this._auditLog.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: parsed.endpoint,
+            path: rawUrl,
+            rpcMethod: rpcInfo.rpcMethod,
+            toolName: rpcInfo.toolName,
+            argsSummary: rpcInfo.argsSummary,
+            statusCode: 403,
+            durationMs: Date.now() - startedAt,
+            outcome: 'policy_blocked',
+            note: decision.reason,
+          },
+          activeToken
+        );
+        return;
+      }
+
+      if (decision.action === 'require_approval' && this._approvalQueue && rpcInfo.toolName) {
+        const approval = await this._approvalQueue.requestApproval({
+          toolName: rpcInfo.toolName,
+          argsSummary: rpcInfo.argsSummary,
+          clientIp,
+          timeoutMs: this._getApprovalTimeoutMs(),
+        });
+        if (!approval.approved) {
+          if (!res.writableEnded) {
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id: rpcInfo.rpcId,
+              error: {
+                code: -32002,
+                message: `Tool "${rpcInfo.toolName}" denied: ${approval.reason}`,
+              },
+            });
+          }
+          this._auditLog.record(
+            {
+              clientIp,
+              httpMethod,
+              transport: parsed.endpoint,
+              path: rawUrl,
+              rpcMethod: rpcInfo.rpcMethod,
+              toolName: rpcInfo.toolName,
+              argsSummary: rpcInfo.argsSummary,
+              statusCode: 403,
+              durationMs: Date.now() - startedAt,
+              outcome: 'approval_denied',
+              note: approval.reason,
+            },
+            activeToken
+          );
+          return;
+        }
+        if (res.writableEnded || res.destroyed) {
+          return;
+        }
+      }
+    }
+
+    // 6. Record valid authenticated activity and proxy to Playwright MCP on 127.0.0.1
     this._onActivity();
     this._activeConnections++;
     this._totalForwarded++;
@@ -593,6 +706,7 @@ export class AuthProxyServer {
     const useMountPrefixInSse =
       Boolean(this.funnelPath) && (parsed.hadMountPrefix || !isLoopbackHostHeader(forwardedHost));
     const publicPrefix = useMountPrefixInSse ? this.funnelPath : '';
+    const clientEncoding = selectResponseEncoding(req.headers['accept-encoding']);
 
     const upstreamHeaders = buildUpstreamHeaders(
       req.headers,
@@ -618,6 +732,7 @@ export class AuthProxyServer {
       {
         hostname: '127.0.0.1',
         port: this.upstreamPort,
+        agent: this._upstreamAgent,
         method: httpMethod,
         path: upstreamPath,
         headers: upstreamHeaders,
@@ -634,11 +749,26 @@ export class AuthProxyServer {
 
         const contentType = String(upstreamRes.headers['content-type'] ?? '').toLowerCase();
         const isSse = contentType.includes('text/event-stream');
+        const alreadyEncoded = Boolean(upstreamRes.headers['content-encoding']);
+        const rawLen = Number(upstreamRes.headers['content-length']);
+        const isCompressibleType =
+          contentType.includes('application/json') || contentType.includes('text/') || contentType.includes('javascript');
+        const shouldCompress =
+          !isSse &&
+          !alreadyEncoded &&
+          clientEncoding !== null &&
+          isCompressibleType &&
+          (Number.isNaN(rawLen) || rawLen >= 1024);
+
         if (isSse) {
           delete outHeaders['content-length'];
           outHeaders['cache-control'] = 'no-cache, no-transform';
           outHeaders['x-accel-buffering'] = 'no';
           res.setTimeout(0);
+        } else if (shouldCompress && clientEncoding) {
+          delete outHeaders['content-length'];
+          outHeaders['content-encoding'] = clientEncoding;
+          outHeaders.vary = 'Accept-Encoding';
         }
 
         res.writeHead(statusCode, outHeaders);
@@ -684,6 +814,13 @@ export class AuthProxyServer {
             this._onActivity();
           });
           upstreamRes.pipe(rewriter).pipe(res);
+        } else if (shouldCompress && clientEncoding) {
+          const compressor =
+            clientEncoding === 'br'
+              ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+              : zlib.createGzip({ level: 6 });
+          compressor.on('error', handleStreamError);
+          upstreamRes.pipe(compressor).pipe(res);
         } else {
           if (isSse) {
             upstreamRes.on('data', () => {
@@ -713,7 +850,6 @@ export class AuthProxyServer {
     this._inFlight.add(inFlightEntry);
     const currentEntry = inFlightEntry;
 
-    // Abort upstream request if client disconnects before upstream headers arrive.
     res.once('close', () => {
       if (!res.writableEnded) {
         upstreamReq.destroy();
