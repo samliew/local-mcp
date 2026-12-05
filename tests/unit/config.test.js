@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { formatHelpText, normalizeFunnelPath, parseConfig, parseDurationMs, parsePort } from '../../src/config.js';
@@ -8,14 +9,14 @@ import { buildPlaywrightArgs, PlaywrightManager, quoteWindowsCmdArg } from '../.
 
 describe('config parsing', () => {
   it('uses safe defaults matching Easy MCP coexistence and extension mode', () => {
-    const cfg = parseConfig([], {});
+    const cfg = parseConfig(['--data-dir', path.join(os.tmpdir(), 'lbm-nonexistent-defaults-check')], {});
     assert.equal(cfg.command, 'start');
     assert.equal(cfg.host, '127.0.0.1');
     assert.equal(cfg.playwrightPort, 8931);
     assert.equal(cfg.proxyPort, 8932);
     assert.equal(cfg.dashboardPort, 8933);
     assert.equal(cfg.funnelEnabled, true);
-    assert.equal(cfg.funnelHttpsPort, 443);
+    assert.equal(cfg.funnelHttpsPort, 8443);
     assert.equal(cfg.funnelPath, '/browser');
     assert.equal(cfg.browserMode, 'extension');
     assert.equal(cfg.idleTimeoutMs, 30 * 60_000);
@@ -28,7 +29,7 @@ describe('config parsing', () => {
         'start',
         '--no-funnel',
         '--funnel-port',
-        '8443',
+        '10000',
         '--funnel-path',
         '/',
         '--isolated',
@@ -45,7 +46,7 @@ describe('config parsing', () => {
       {}
     );
     assert.equal(cfg.funnelEnabled, false);
-    assert.equal(cfg.funnelHttpsPort, 8443);
+    assert.equal(cfg.funnelHttpsPort, 10000);
     assert.equal(cfg.funnelPath, '');
     assert.equal(cfg.browserMode, 'isolated');
     assert.equal(cfg.headless, true);

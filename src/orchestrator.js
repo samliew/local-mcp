@@ -265,6 +265,28 @@ export class LocalBrowserMcpOrchestrator {
             if (updated.idleTimeoutMs > 0) this.idleMonitor.arm();
             else this.idleMonitor.disarm();
           }
+          if (
+            updated.funnelHttpsPort !== this.tailscale.httpsPort ||
+            updated.funnelPath !== this.tailscale.funnelPath
+          ) {
+            const wasActive = this._funnelOwned || Boolean(this.tailscale.getLastSnapshot()?.active);
+            if (wasActive) {
+              await this.tailscale.disable();
+            }
+            this.tailscale.httpsPort = updated.funnelHttpsPort;
+            this.tailscale.funnelPath = updated.funnelPath;
+            this.proxy.funnelPath = updated.funnelPath;
+            this.config.funnelHttpsPort = updated.funnelHttpsPort;
+            this.config.funnelPath = updated.funnelPath;
+            if (wasActive) {
+              await this.tailscale.enable();
+              this._funnelOwned = true;
+              this._log(`[tailscale] Moved Funnel mount to :${updated.funnelHttpsPort}${updated.funnelPath || '/'}.`);
+            } else {
+              await this.tailscale.getStatus();
+            }
+            await this._writeStateFile();
+          }
           this.playwright.setAutoRestart(updated.autoRestartPlaywright);
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;

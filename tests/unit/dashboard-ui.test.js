@@ -37,6 +37,8 @@ describe('Dashboard UI markup and inline script contract', () => {
       'sec-security',
       'sec-agent',
       'sec-api-keys',
+      'set-funnel-port',
+      'set-funnel-path',
       'shots-strip',
       'approval-list',
       'audit-tbody',

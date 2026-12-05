@@ -733,7 +733,7 @@ export function formatHelpText() {
     '  --notify / --no-notify     Enable/disable desktop toast notifications (default: on)',
     '  --no-funnel                Run locally without enabling Tailscale Funnel',
     '  --funnel-path <path>       Tailscale Funnel sub-path (default: /browser)',
-    '  --funnel-port <port>       Tailscale Funnel HTTPS port: 443, 8443, or 10000 (default: 443)',
+    '  --funnel-port <port>       Tailscale Funnel HTTPS port: 443, 8443, or 10000 (default: 8443)',
     '  --extension                Attach to existing Chrome/Edge via extension (default)',
     '  --isolated                 Use ephemeral clean browser profile',
     '  --profile [dir]            Use dedicated persistent profile (~/.local-browser-mcp/chrome-profile)',

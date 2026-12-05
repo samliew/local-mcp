@@ -165,3 +165,9 @@
 - Verified:
   - `npm run ci` exited `0`: `build:app:check` passed, 0 lint errors, 100% Prettier-formatted, 52 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`), and **77/77** unit + security tests passing across 21 suites.
   - Live browser verification on `http://127.0.0.1:8933` confirmed all layout, toggle, drag-and-drop, Test LLM, and single-click Kill-Switch behaviors.
+
+## 2026-12-06 — Dedicated Funnel Port `8443` Default & Live Funnel Settings (`00015`)
+- Changed default `funnelHttpsPort` from `443` to `8443` (`src/settings-store.js`, `src/config.js`) so `local-browser-mcp` uses a separate origin (`https://<host>:8443/browser/...`) from EasyMCP (`https://<host>:443/`), preventing MCP client `/.well-known/oauth-*` discovery from hitting EasyMCP's OAuth endpoints.
+- Added **Funnel HTTPS Port** (`#set-funnel-port`: `8443`, `10000`, `443`) and **Funnel Path** (`#set-funnel-path`) to Security Guardrails in `src/dashboard-ui.js`, with live Funnel mount migration in `src/orchestrator.js` `updateSettings` and `state.json` sync.
+- Made `tests/unit/config.test.js` hermetic against user `config.json` and updated `tests/unit/dashboard-ui.test.js`.
+- Verified with `npm run ci` (**77/77** tests passing across 21 suites) and live browser check at `http://127.0.0.1:8933` (`sam-pc.pigeon-adelie.ts.net:8443/browser`).

@@ -105,7 +105,7 @@ export const VALID_TOGGLEABLE_PROVIDER_IDS = [...VALID_LOCAL_RUNNER_IDS, ...VALI
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
-  funnelHttpsPort: 443,
+  funnelHttpsPort: 8443,
   funnelPath: '/browser',
   browserMode: 'extension',
   headless: false,

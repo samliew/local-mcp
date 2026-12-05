@@ -425,6 +425,21 @@ export function renderDashboardHtml() {
             <input id="set-approval-tools" type="text" placeholder="browser_evaluate, browser_file_upload" />
             <label for="set-idle-min" style="margin-top:6px;">Idle Funnel Auto-Off (minutes, 0 = disabled)</label>
             <input id="set-idle-min" type="number" min="0" max="1440" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+              <div>
+                <label for="set-funnel-port">Funnel HTTPS Port</label>
+                <select id="set-funnel-port" style="width:100%;">
+                  <option value="8443">8443 (Recommended)</option>
+                  <option value="10000">10000</option>
+                  <option value="443">443</option>
+                </select>
+              </div>
+              <div>
+                <label for="set-funnel-path">Funnel Path</label>
+                <input id="set-funnel-path" type="text" placeholder="/browser or /" style="width:100%;" />
+              </div>
+            </div>
+            <div class="field-desc">Port 8443 avoids root (/) OAuth discovery conflicts with EasyMCP on port 443.</div>
           </div>
         </div>
         <div class="controls">
@@ -809,6 +824,8 @@ export function renderDashboardHtml() {
         $('set-shot-qual').value = String(s.screenshotQuality || 80);
         $('set-approval-tools').value = (s.approvalTools || []).join(', ');
         $('set-idle-min').value = String(Math.round((s.idleTimeoutMs || 0) / 60000));
+        $('set-funnel-port').value = String(s.funnelHttpsPort || 8443);
+        $('set-funnel-path').value = s.funnelPath || '/';
 
         $('set-agent-enabled').checked = s.agentEnabled !== false;
         $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
@@ -1496,6 +1513,8 @@ export function renderDashboardHtml() {
             allowedDomains: splitCsv($('set-allowed').value),
             approvalTools: splitCsv($('set-approval-tools').value),
             idleTimeoutMs: idleMin * 60000,
+            funnelHttpsPort: Number($('set-funnel-port').value || 8443),
+            funnelPath: $('set-funnel-path').value.trim(),
           });
           populateSettingsForm();
           showToast('Settings saved to config.json', { type: 'success' });
