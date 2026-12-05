@@ -1,0 +1,29 @@
+{
+  "name": "local-browser-mcp",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Expose a local private Playwright MCP server over Tailscale Funnel with path-token authentication, security guardrails, and a loopback-only audit dashboard.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "local-browser-mcp": "./bin/local-browser-mcp.js"
+  },
+  "scripts": {
+    "start": "node bin/local-browser-mcp.js start",
+    "start:local": "node bin/local-browser-mcp.js start --no-funnel",
+    "status": "node bin/local-browser-mcp.js status",
+    "token": "node bin/local-browser-mcp.js token",
+    "rotate-token": "node bin/local-browser-mcp.js rotate-token",
+    "stop": "node bin/local-browser-mcp.js stop",
+    "typecheck": "node scripts/typecheck.mjs && npx --no-install tsc --noEmit",
+    "test": "node --test tests/unit/*.test.js",
+    "ci": "npm run typecheck && npm test"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

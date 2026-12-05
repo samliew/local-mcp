@@ -1,0 +1,31 @@
+# Coding Standards & Permanent Guardrails
+
+## 1. Syntax & Modular Architecture
+- Use modern native ES Modules (`import`/`export`) targeting Node.js 22 LTS+.
+- Keep runtime dependencies strictly at zero unless approved with a full Dependency Analysis.
+- Avoid `var`, legacy callback pyramids, and shell string interpolation when spawning external commands.
+
+## 2. Type Safety & JSDoc
+- Include `// @ts-check` on line 1 (or line 2 directly after `#!/usr/bin/env node`) of every `.js` and `.mjs` file.
+- Document every exported function, class, parameter, return type, and complex payload with strict JSDoc tags (`@param`, `@returns`, `@type`, `@typedef`).
+- All code must pass both `node scripts/typecheck.mjs` and `tsc --noEmit` with `strict: true` and `noImplicitAny: true`.
+
+## 3. Security Guardrails (Non-Negotiable)
+- **Strict Loopback Binding**: Playwright MCP, the Auth Reverse Proxy, and the Local Dashboard MUST bind strictly to `127.0.0.1`. Never bind to `0.0.0.0` or pass `--allowed-hosts '*'` to Playwright MCP.
+- **Constant-Time Auth & Fail-Closed Routing**: Verify path tokens using `crypto.timingSafeEqual` over equal-length SHA-256 digests. Reject all unmatched paths and invalid tokens with `403 Forbidden`.
+- **Host Header Rewrite**: Always rewrite the upstream `Host` header to `127.0.0.1:<playwrightPort>` when proxying to Playwright MCP.
+- **Zero Secret Leakage**: Never log, print to audit feeds, or persist in `state.json` the secret access token (except explicit `token` / `rotate-token` CLI output or explicit reveal/copy in the loopback-only dashboard). Always pass error messages and URLs through `redactToken()`.
+- **Tailscale Coexistence Safety**: Never invoke `tailscale funnel reset`. Always inspect `tailscale funnel status --json` before enabling, refuse to clobber a different service on the same `(port, path)`, and tear down only our specific `(port, path)` with `off`.
+- **Dashboard Hardening**: Never expose the dashboard port via Funnel. Validate `Host` (`127.0.0.1:<port>` / `localhost:<port>`) on every request and validate `Origin` / `Sec-Fetch-Site` on every `POST` mutation to prevent DNS rebinding and CSRF.
+- **No Shell Injection**: Invoke `tailscale` via `child_process.execFile` with explicit argument arrays.
+
+## 4. Automated Version Control
+- All commits must use the 5-digit padded sequence format:
+  `git commit -m "XXXXX Commit title" -m "Details of changes"`
+- Scan prior commits for the highest 5-digit prefix and increment it (start at `00001`).
+- Sub-agents must never run git commands.
+- Commit and push verified changes (`npm run ci` exits `0`) to `origin main` unless explicitly told otherwise.
+
+## 5. Operational Boundaries & Context Logging
+- Append new completed phases and verification results to the end of `spec/context.md` in chronological order.
+- Update `spec/architecture.md` and `spec/task.md` whenever modules or requirements change.

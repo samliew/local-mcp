@@ -1,0 +1,212 @@
+// @ts-check
+
+/**
+ * @typedef {Object} RateLimitOptions
+ * @property {number} maxFailures - Number of failures within windowMs before lockout.
+ * @property {number} windowMs - Sliding window duration in milliseconds.
+ * @property {number} lockoutMs - Lockout duration in milliseconds once threshold is reached.
+ * @property {number} [maxTrackedIps] - Maximum IP buckets held in memory (default 2000).
+ * @property {() => number} [now] - Injectable clock for deterministic testing.
+ */
+
+/**
+ * @typedef {Object} RateLimitDecision
+ * @property {boolean} allowed
+ * @property {number} retryAfterSec
+ * @property {number} failuresInWindow
+ */
+
+/**
+ * @typedef {Object} LockedIpEntry
+ * @property {string} ip
+ * @property {number} lockedUntil
+ * @property {number} remainingSec
+ * @property {number} failures
+ */
+
+/**
+ * @typedef {Object} RateLimiterSummary
+ * @property {number} totalBlockedResponses
+ * @property {number} totalFailedAttempts
+ * @property {number} trackedIps
+ * @property {LockedIpEntry[]} lockedIps
+ */
+
+/**
+ * Checks if a socket remote address is loopback (e.g., local Tailscale daemon).
+ *
+ * @param {string} addr
+ * @returns {boolean}
+ */
+export function isLoopbackAddress(addr) {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+/**
+ * Extracts the best-effort client IP from an incoming HTTP request.
+ * Only trusts `X-Forwarded-For` when the direct socket peer is loopback (Tailscale Funnel daemon).
+ *
+ * @param {{ headers: import('node:http').IncomingHttpHeaders, socket?: { remoteAddress?: string } }} req
+ * @returns {string}
+ */
+export function extractClientIp(req) {
+  const peer = req.socket?.remoteAddress || 'unknown';
+  if (isLoopbackAddress(peer)) {
+    const xff = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(xff) ? xff[0] : xff;
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      const first = raw.split(',')[0]?.trim();
+      if (first && first.length <= 64) {
+        return first;
+      }
+    }
+  }
+  return peer.startsWith('::ffff:') ? peer.slice(7) : peer;
+}
+
+/**
+ * Sliding-window per-IP rate limiter & brute-force lockout for failed auth attempts.
+ */
+export class RateLimiter {
+  /**
+   * @param {RateLimitOptions} options
+   */
+  constructor(options) {
+    this.maxFailures = options.maxFailures;
+    this.windowMs = options.windowMs;
+    this.lockoutMs = options.lockoutMs;
+    this.maxTrackedIps = options.maxTrackedIps ?? 2000;
+    this._now = options.now ?? (() => Date.now());
+    /** @type {Map<string, { timestamps: number[], lockedUntil: number }>} */
+    this._buckets = new Map();
+    this._totalFailedAttempts = 0;
+    this._totalBlockedResponses = 0;
+  }
+
+  /**
+   * Evicts stale buckets and enforces memory ceiling.
+   *
+   * @param {number} now
+   */
+  _prune(now) {
+    const cutoff = now - this.windowMs;
+    for (const [ip, bucket] of this._buckets) {
+      bucket.timestamps = bucket.timestamps.filter((t) => t > cutoff);
+      if (bucket.timestamps.length === 0 && bucket.lockedUntil <= now) {
+        this._buckets.delete(ip);
+      }
+    }
+    if (this._buckets.size > this.maxTrackedIps) {
+      const excess = this._buckets.size - this.maxTrackedIps;
+      let removed = 0;
+      for (const key of this._buckets.keys()) {
+        this._buckets.delete(key);
+        removed++;
+        if (removed >= excess) break;
+      }
+    }
+  }
+
+  /**
+   * Checks whether the IP is currently allowed or locked out.
+   *
+   * @param {string} ip
+   * @returns {RateLimitDecision}
+   */
+  check(ip) {
+    const now = this._now();
+    const bucket = this._buckets.get(ip);
+    if (!bucket) {
+      return { allowed: true, retryAfterSec: 0, failuresInWindow: 0 };
+    }
+    const cutoff = now - this.windowMs;
+    bucket.timestamps = bucket.timestamps.filter((t) => t > cutoff);
+
+    if (bucket.lockedUntil > now) {
+      this._totalBlockedResponses++;
+      const retryAfterSec = Math.max(1, Math.ceil((bucket.lockedUntil - now) / 1000));
+      return { allowed: false, retryAfterSec, failuresInWindow: bucket.timestamps.length };
+    }
+
+    if (bucket.timestamps.length === 0) {
+      this._buckets.delete(ip);
+      return { allowed: true, retryAfterSec: 0, failuresInWindow: 0 };
+    }
+
+    return { allowed: true, retryAfterSec: 0, failuresInWindow: bucket.timestamps.length };
+  }
+
+  /**
+   * Records a failed auth attempt (`403`) for `ip` and triggers lockout if threshold is reached.
+   *
+   * @param {string} ip
+   * @returns {{ locked: boolean, retryAfterSec: number, failuresInWindow: number }}
+   */
+  recordFailure(ip) {
+    const now = this._now();
+    this._totalFailedAttempts++;
+    let bucket = this._buckets.get(ip);
+    if (!bucket) {
+      if (this._buckets.size >= this.maxTrackedIps) {
+        this._prune(now);
+      }
+      bucket = { timestamps: [], lockedUntil: 0 };
+      this._buckets.set(ip, bucket);
+    }
+    const cutoff = now - this.windowMs;
+    bucket.timestamps = bucket.timestamps.filter((t) => t > cutoff);
+    bucket.timestamps.push(now);
+
+    if (bucket.timestamps.length >= this.maxFailures) {
+      bucket.lockedUntil = now + this.lockoutMs;
+      const retryAfterSec = Math.max(1, Math.ceil(this.lockoutMs / 1000));
+      return { locked: true, retryAfterSec, failuresInWindow: bucket.timestamps.length };
+    }
+
+    return { locked: false, retryAfterSec: 0, failuresInWindow: bucket.timestamps.length };
+  }
+
+  /**
+   * Clears failure history for an IP after a valid authenticated request.
+   *
+   * @param {string} ip
+   */
+  recordSuccess(ip) {
+    this._buckets.delete(ip);
+  }
+
+  /**
+   * Clears all tracked IPs and active lockouts (dashboard operator control).
+   */
+  clearAll() {
+    this._buckets.clear();
+  }
+
+  /**
+   * Returns a snapshot of active lockouts and counters for the dashboard.
+   *
+   * @returns {RateLimiterSummary}
+   */
+  getSummary() {
+    const now = this._now();
+    this._prune(now);
+    /** @type {LockedIpEntry[]} */
+    const lockedIps = [];
+    for (const [ip, bucket] of this._buckets) {
+      if (bucket.lockedUntil > now) {
+        lockedIps.push({
+          ip,
+          lockedUntil: bucket.lockedUntil,
+          remainingSec: Math.max(1, Math.ceil((bucket.lockedUntil - now) / 1000)),
+          failures: bucket.timestamps.length,
+        });
+      }
+    }
+    return {
+      totalBlockedResponses: this._totalBlockedResponses,
+      totalFailedAttempts: this._totalFailedAttempts,
+      trackedIps: this._buckets.size,
+      lockedIps,
+    };
+  }
+}

@@ -1,0 +1,302 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { after, before, describe, it } from 'node:test';
+import { AuditLog } from '../../src/audit-log.js';
+import { AuthProxyServer, createSseEndpointRewriter, parseProxyPath } from '../../src/proxy-server.js';
+import { RateLimiter } from '../../src/rate-limiter.js';
+import { generateToken } from '../../src/token-store.js';
+
+/**
+ * Helper to issue raw HTTP requests against the loopback proxy (allowing custom Host/XFF headers).
+ *
+ * @param {number} port
+ * @param {string} method
+ * @param {string} reqPath
+ * @param {Record<string, string>} [headers]
+ * @param {string} [body]
+ * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string }>}
+ */
+function rawRequest(port, method, reqPath, headers = {}, body = '') {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers,
+      },
+      (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+describe('AuthProxyServer', () => {
+  /** @type {http.Server} */
+  let mockUpstream;
+  let upstreamPort = 0;
+  /** @type {AuthProxyServer} */
+  let proxy;
+  let proxyPort = 0;
+  /** @type {RateLimiter} */
+  let rateLimiter;
+  /** @type {AuditLog} */
+  let auditLog;
+  let activeToken = generateToken();
+  let activityCount = 0;
+
+  /** @type {{ method: string, url: string, host: string | undefined, sessionId: string | undefined, body: string }[]} */
+  const upstreamHits = [];
+
+  before(async () => {
+    mockUpstream = http.createServer(async (req, res) => {
+      /** @type {Buffer[]} */
+      const chunks = [];
+      for await (const c of req) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      const body = Buffer.concat(chunks).toString('utf8');
+      upstreamHits.push({
+        method: req.method || 'GET',
+        url: req.url || '/',
+        host: req.headers.host,
+        sessionId: typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : undefined,
+        body,
+      });
+
+      if (req.url === '/sse' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+        res.write('event: endpoint\n');
+        res.write('data: /messages?sessionId=sess-99\n\n');
+        res.write('event: message\n');
+        res.write('data: {"ok":true}\n\n');
+        res.end();
+        return;
+      }
+
+      if (req.url?.startsWith('/messages')) {
+        res.writeHead(202, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true, url: req.url, host: req.headers.host }));
+        return;
+      }
+
+      if (req.url === '/mcp') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'mcp-session-id': 'mock-session-1',
+        });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { hostSeen: req.headers.host } }));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise((resolve) => {
+      mockUpstream.listen(0, '127.0.0.1', () => resolve(undefined));
+    });
+    const upAddr = mockUpstream.address();
+    assert.ok(upAddr && typeof upAddr === 'object');
+    upstreamPort = upAddr.port;
+
+    rateLimiter = new RateLimiter({ maxFailures: 3, windowMs: 60_000, lockoutMs: 60_000 });
+    auditLog = new AuditLog(100);
+
+    proxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort,
+      funnelPath: '/browser',
+      getActiveToken: () => activeToken,
+      rateLimiter,
+      auditLog,
+      onActivity: () => {
+        activityCount++;
+      },
+    });
+    proxyPort = await proxy.start();
+  });
+
+  after(async () => {
+    await proxy.stop();
+    await new Promise((resolve) => mockUpstream.close(() => resolve(undefined)));
+  });
+
+  it('parseProxyPath enforces strict path-token grammar', () => {
+    assert.deepEqual(parseProxyPath('/browser/mcp/abc123', '/browser'), {
+      endpoint: 'mcp',
+      token: 'abc123',
+      search: '',
+      hadMountPrefix: true,
+    });
+    assert.deepEqual(parseProxyPath('/sse/abc123?foo=1', '/browser'), {
+      endpoint: 'sse',
+      token: 'abc123',
+      search: '?foo=1',
+      hadMountPrefix: false,
+    });
+    assert.equal(parseProxyPath('/', '/browser'), null);
+    assert.equal(parseProxyPath('/mcp', '/browser'), null);
+    assert.equal(parseProxyPath('/mcp/abc123/extra', '/browser'), null);
+    assert.equal(parseProxyPath('/browser/dashboard', '/browser'), null);
+  });
+
+  it('rejects missing/wrong tokens and unknown paths with 403 Forbidden', async () => {
+    const paths = ['/', '/mcp', '/browser/mcp', '/browser/mcp/wrong-token', `/mcp/${activeToken}/extra`, '/dashboard'];
+    for (const p of paths) {
+      const res = await rawRequest(proxyPort, 'GET', p, { 'x-forwarded-for': '203.0.113.10' });
+      assert.ok(res.statusCode === 403 || res.statusCode === 429, `Expected 403/429 for ${p}, got ${res.statusCode}`);
+    }
+    rateLimiter.clearAll();
+  });
+
+  it('forwards valid Streamable HTTP /browser/mcp/<TOKEN> with rewritten Host and records tool audit', async () => {
+    upstreamHits.length = 0;
+    const prevActivity = activityCount;
+
+    const rpcBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'browser_snapshot', arguments: { full: true } },
+    });
+
+    const res = await rawRequest(
+      proxyPort,
+      'POST',
+      `/browser/mcp/${activeToken}`,
+      {
+        host: 'sam-pc.pigeon-adelie.ts.net',
+        'content-type': 'application/json',
+        'mcp-session-id': 'client-sess-7',
+        'x-forwarded-for': '198.51.100.25',
+      },
+      rpcBody
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['mcp-session-id'], 'mock-session-1');
+    const json = JSON.parse(res.body);
+    assert.equal(json.result.hostSeen, `127.0.0.1:${upstreamPort}`);
+
+    assert.equal(upstreamHits.length, 1);
+    assert.equal(upstreamHits[0].url, '/mcp');
+    assert.equal(upstreamHits[0].host, `127.0.0.1:${upstreamPort}`);
+    assert.equal(upstreamHits[0].sessionId, 'client-sess-7');
+    assert.ok(activityCount > prevActivity);
+
+    const latest = auditLog.getRecent(1)[0];
+    assert.equal(latest.outcome, 'allowed');
+    assert.equal(latest.rpcMethod, 'tools/call');
+    assert.equal(latest.toolName, 'browser_snapshot');
+    assert.equal(latest.path.includes(activeToken), false);
+  });
+
+  it('rewrites legacy SSE endpoint URLs with public mount prefix + token and forwards /messages', async () => {
+    const sseRes = await rawRequest(proxyPort, 'GET', `/browser/sse/${activeToken}`, {
+      host: 'sam-pc.pigeon-adelie.ts.net',
+      'x-forwarded-for': '198.51.100.26',
+    });
+
+    assert.equal(sseRes.statusCode, 200);
+    assert.match(sseRes.body, new RegExp(`data: /browser/messages/${activeToken}\\?sessionId=sess-99`));
+    assert.match(sseRes.body, /data: \{"ok":true\}/);
+
+    // Follow-up POST to the rewritten messages URL reaches upstream /messages?sessionId=sess-99
+    const msgRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/browser/messages/${activeToken}?sessionId=sess-99`,
+      { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.26' },
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    );
+    assert.equal(msgRes.statusCode, 202);
+    const parsed = JSON.parse(msgRes.body);
+    assert.equal(parsed.url, '/messages?sessionId=sess-99');
+    assert.equal(parsed.host, `127.0.0.1:${upstreamPort}`);
+  });
+
+  it('rewrites SSE endpoint chunked across TCP boundaries cleanly', async () => {
+    const rewriter = createSseEndpointRewriter('/browser', 'TOK_ABC');
+    /** @type {string[]} */
+    const out = [];
+    rewriter.on('data', (c) => out.push(String(c)));
+    const done = new Promise((resolve) => rewriter.on('end', () => resolve(undefined)));
+
+    rewriter.write('event: end');
+    rewriter.write('point\nda');
+    rewriter.write('ta: /sse?sessionId=42\n\n');
+    rewriter.end();
+    await done;
+
+    assert.equal(out.join(''), 'event: endpoint\ndata: /browser/sse/TOK_ABC?sessionId=42\n\n');
+  });
+
+  it('enforces Pause Kill-Switch with 503 JSON-RPC error without touching upstream', async () => {
+    upstreamHits.length = 0;
+    proxy.setPaused(true);
+
+    const pausedRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'browser_click' } })
+    );
+
+    assert.equal(pausedRes.statusCode, 503);
+    const payload = JSON.parse(pausedRes.body);
+    assert.equal(payload.id, 9);
+    assert.equal(payload.error.code, -32000);
+    assert.equal(upstreamHits.length, 0);
+
+    proxy.setPaused(false);
+    const resumedRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list' })
+    );
+    assert.equal(resumedRes.statusCode, 200);
+    assert.equal(upstreamHits.length, 1);
+  });
+
+  it('enforces per-IP 429 lockout and live token rotation', async () => {
+    rateLimiter.clearAll();
+    const attackerIp = '203.0.113.99';
+    for (let i = 0; i < 3; i++) {
+      const r = await rawRequest(proxyPort, 'GET', '/mcp/wrong', { 'x-forwarded-for': attackerIp });
+      assert.equal(r.statusCode, 403);
+    }
+    const locked = await rawRequest(proxyPort, 'GET', `/mcp/${activeToken}`, { 'x-forwarded-for': attackerIp });
+    assert.equal(locked.statusCode, 429);
+    assert.ok(locked.headers['retry-after']);
+
+    rateLimiter.clearAll();
+    const oldToken = activeToken;
+    activeToken = generateToken();
+
+    const oldRes = await rawRequest(proxyPort, 'POST', `/mcp/${oldToken}`, { 'x-forwarded-for': '198.51.100.30' }, '{}');
+    assert.equal(oldRes.statusCode, 403);
+
+    const newRes = await rawRequest(proxyPort, 'POST', `/mcp/${activeToken}`, { 'x-forwarded-for': '198.51.100.30' }, '{}');
+    assert.equal(newRes.statusCode, 200);
+  });
+});

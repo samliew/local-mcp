@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "checkJs": true,
+    "allowJs": true,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitAny": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022"],
+    "types": ["node"]
+  },
+  "include": [
+    "bin/**/*.js",
+    "src/**/*.js",
+    "scripts/**/*.mjs",
+    "tests/**/*.js"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/coverage/**"
+  ]
+}

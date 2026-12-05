@@ -1,0 +1,38 @@
+# Operating System Files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+.localized
+.Spotlight-V100
+.Trashes
+
+# Editor/IDE Files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+
+# Build & Runtime Artifacts
+build/
+dist/
+coverage/
+*.log
+*.tmp
+*~
+*.bak
+*.orig
+
+# Dependencies
+/package-lock.json
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment & Local Secrets
+.env
+.env.local
+.env.*.local
+.local-browser-mcp/
