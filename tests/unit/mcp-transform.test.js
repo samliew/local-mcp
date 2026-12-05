@@ -167,4 +167,33 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('inlines saved .yml ARIA snapshot files into browser_navigate responses for remote callers', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-snap-file-'));
+    try {
+      const snapPath = path.join(tmpDir, 'page-test.yml');
+      await writeFile(snapPath, '- heading "Example Domain" [level=1] [ref=e2]\n- link "More info" [ref=e4]', 'utf8');
+      const rpc = {
+        jsonrpc: '2.0',
+        id: 10,
+        result: {
+          content: [{ type: 'text', text: `### Snapshot\n- [Snapshot](${snapPath})` }],
+        },
+      };
+      const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+        readOnlyMode: false,
+        rpcMethod: 'tools/call',
+        toolName: 'browser_navigate',
+        screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
+        gallery: null,
+      });
+      assert.equal(res.modified, true);
+      const parsed = JSON.parse(res.text);
+      const text = parsed.result.content[0].text;
+      assert.match(text, /```yaml/);
+      assert.match(text, /heading "Example Domain"/);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

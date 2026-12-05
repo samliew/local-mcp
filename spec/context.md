@@ -204,3 +204,7 @@
 ## 2026-12-06 — Hydrate Saved Screenshot Files for Remote Callers (`00023`)
 - Updated `transformRpcObject()` in `src/mcp-transform.js` so when `browser_take_screenshot` is called with a `filename` (causing `@playwright/mcp` to return only a markdown file link without an inline `image` block), `readSavedScreenshotFromText()` safely reads the file (strictly within `process.cwd()`, `~/.local-browser-mcp`, or `os.tmpdir()`), optimizes it with `sharp`, records it in `ScreenshotGallery`, and appends the inline base64 `{ type: 'image', data, mimeType }` block for remote callers.
 - Added unit test in `tests/unit/mcp-transform.test.js` and verified `npm run ci` (**80/80** passing) plus live `browser_take_screenshot` with `filename: 'test-shot.png'` returning `image/jpeg` (`106,296` bytes).
+
+## 2026-12-06 — Inline Saved `.yml` ARIA Snapshots on `browser_navigate` (`00024`)
+- Added `inlineSavedSnapshotsInText()` in `src/mcp-transform.js` so whenever `browser_navigate` (or any `tools/call`) returns a `- [Snapshot](...yml)` file link without inline YAML, the `.yml` ARIA snapshot (strictly within `process.cwd()`, `~/.local-browser-mcp`, or `os.tmpdir()`, capped at 60,000 chars) is inlined directly into the response `text` block.
+- Added unit test in `tests/unit/mcp-transform.test.js` and verified `npm run ci` (**81/81** passing) plus live `browser_navigate` to `https://samliew.com` returning the full inline `yaml` ARIA snapshot (`7,752` bytes).

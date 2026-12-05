@@ -33,6 +33,55 @@ function isWithinAllowedRoots(targetPath, allowedRoots) {
   return false;
 }
 
+const MAX_INLINE_SNAPSHOT_CHARS = 60_000;
+
+/**
+ * Replaces `- [Snapshot](path.yml)` markdown links in MCP `text` blocks with the inline YAML
+ * ARIA snapshot contents (strictly within allowed workspace/data/temp roots) so remote MCP
+ * clients receive page contents directly on `browser_navigate` and other actions.
+ *
+ * @param {string} text
+ * @returns {Promise<string | null>} Updated text, or `null` if unchanged.
+ */
+async function inlineSavedSnapshotsInText(text) {
+  if (!text.includes('[Snapshot](') || text.includes('```yaml')) {
+    return null;
+  }
+  const allowedRoots = [process.cwd(), path.join(os.homedir(), '.local-browser-mcp'), os.tmpdir()];
+  const re = /(- \[Snapshot\]\(([^)\r\n]+)\))/gi;
+  /** @type {Array<{ full: string, filePath: string }>} */
+  const matches = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    matches.push({ full: m[1], filePath: m[2].trim() });
+  }
+  if (matches.length === 0) return null;
+
+  let next = text;
+  let changed = false;
+  for (const item of matches) {
+    const candidatePath = path.resolve(process.cwd(), item.filePath);
+    const ext = path.extname(candidatePath).toLowerCase();
+    if ((ext !== '.yml' && ext !== '.yaml') || !isWithinAllowedRoots(candidatePath, allowedRoots)) {
+      continue;
+    }
+    try {
+      const info = await stat(candidatePath);
+      if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
+      let yaml = (await readFile(candidatePath, 'utf8')).trim();
+      if (!yaml) continue;
+      if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
+        yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
+      }
+      next = next.replace(item.full, `${item.full}\n\`\`\`yaml\n${yaml}\n\`\`\``);
+      changed = true;
+    } catch {
+      // Ignore missing or unreadable snapshot files.
+    }
+  }
+  return changed ? next : null;
+}
+
 /**
  * When `browser_take_screenshot` is called with a `filename` argument, `@playwright/mcp` saves the
  * file to disk and returns only a markdown link in a `text` block without an inline `image` block.
@@ -297,8 +346,21 @@ async function transformRpcObject(obj, ctx) {
     }
   }
 
-  // 2. Screenshot optimization + live gallery capture on MCP content blocks
+  // 2. Snapshot file inlining + Screenshot optimization + live gallery capture on MCP content blocks
   if (Array.isArray(resObj.content)) {
+    if (ctx.rpcMethod === 'tools/call') {
+      for (const block of resObj.content) {
+        if (!block || typeof block !== 'object') continue;
+        const item = /** @type {Record<string, unknown>} */ (block);
+        if (item.type !== 'text' || typeof item.text !== 'string') continue;
+        const inlined = await inlineSavedSnapshotsInText(item.text);
+        if (inlined !== null) {
+          item.text = inlined;
+          modified = true;
+        }
+      }
+    }
+
     const hasImageBlock = resObj.content.some(
       (b) => b && typeof b === 'object' && /** @type {Record<string, unknown>} */ (b).type === 'image'
     );
