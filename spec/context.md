@@ -272,3 +272,8 @@
 - Fixed `renderProviderCards()` in `src/dashboard-ui.js` so the `document.activeElement` focus guard only skips re-rendering for `<select>` and non-checkbox `<input>` elements (`activeEl.type !== 'checkbox'`), instead of blocking re-renders when a provider toggle checkbox (`data-toggle-provider`) is focused, and restored focus to the toggled checkbox after re-render.
 - Updated `toggleProviderEnabled()` in `src/dashboard-ui.js` to optimistically update `state.settings.agentDisabledProviders` and `item.enabled` and call `renderAgentSection()` immediately before awaiting `saveSettingPatch()`, so card opacity (`.disabled`), status text, and fallback order lists update instantly on click.
 - Added assertion in `tests/unit/dashboard-ui.test.js` and verified with `npm run format` + `npm run ci` (**85/85** passing).
+
+## 2026-12-06 — Track `package-lock.json` to Fix GitHub Actions CI (`00034`)
+- Diagnosed failing `.github/workflows/ci.yml` runs on GitHub Actions (`actions/setup-node@v4` with `cache: npm` and `npm ci` failed because `/package-lock.json` was listed in `.gitignore` and missing from `origin/main`).
+- Removed `/package-lock.json` from `.gitignore` so `package-lock.json` is tracked in git (already listed in `.prettierignore`).
+- Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing) plus `npm audit --audit-level=high` (0 vulnerabilities).
