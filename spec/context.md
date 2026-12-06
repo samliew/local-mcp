@@ -277,3 +277,8 @@
 - Diagnosed failing `.github/workflows/ci.yml` runs on GitHub Actions (`actions/setup-node@v4` with `cache: npm` and `npm ci` failed because `/package-lock.json` was listed in `.gitignore` and missing from `origin/main`).
 - Removed `/package-lock.json` from `.gitignore` so `package-lock.json` is tracked in git (already listed in `.prettierignore`).
 - Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing) plus `npm audit --audit-level=high` (0 vulnerabilities).
+
+## 2026-12-06 — Enforce LF Line Endings via `.gitattributes` for Windows CI (`00035`)
+- `Verify (ubuntu-latest, Node 22)` passed all steps on GitHub Actions, while `Verify (windows-latest, Node 22)` failed `npm run format:check` because `windows-latest` checked out files with CRLF against `.prettierrc`'s `"endOfLine": "lf"`.
+- Added `.gitattributes` (`* text=auto eol=lf`) so `windows-latest` checks out text files with LF line endings.
+- Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing).
