@@ -6,25 +6,67 @@ const TRAY_ICON_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWUlEQVR42mNgGAWjYBSMglEwCogD/6H4PwoG8f+h+D8KBrH/ofg/Cgax/6H4PwoGsf+h+D8KBrH/ofg/Cgax/6H4PwoGsf+h+D8KBrH/ofg/CgaxR8EoGB4AAO8yC0L4v2aJAAAAAElFTkSuQmCC';
 
 /**
- * Builds a minimal valid 16x16 Windows ICO wrapping the embedded PNG payload.
+ * Builds a standard uncompressed 16x16 32-bit BGRA Windows ICO (BITMAPINFOHEADER + XOR + AND mask)
+ * so Win32 `LoadImage` in `tray_windows_release.exe` renders it reliably on Windows 10/11.
  *
  * @returns {string}
  */
 function buildIcoBase64() {
-  const png = Buffer.from(TRAY_ICON_PNG_BASE64, 'base64');
-  const header = Buffer.alloc(22);
-  header.writeUInt16LE(0, 0); // Reserved
-  header.writeUInt16LE(1, 2); // Type: 1 = ICO
-  header.writeUInt16LE(1, 4); // Count: 1 image
-  header.writeUInt8(16, 6); // Width
-  header.writeUInt8(16, 7); // Height
-  header.writeUInt8(0, 8); // Color count
-  header.writeUInt8(0, 9); // Reserved
-  header.writeUInt16LE(1, 10); // Planes
-  header.writeUInt16LE(32, 12); // BitCount
-  header.writeUInt32LE(png.length, 14); // BytesInRes
-  header.writeUInt32LE(22, 18); // ImageOffset
-  return Buffer.concat([header, png]).toString('base64');
+  const w = 16;
+  const h = 16;
+  const xorSize = w * h * 4; // 1024 bytes (BGRA)
+  const andSize = h * 4; // 64 bytes (1-bit mask, 4-byte aligned per row)
+  const dibSize = 40 + xorSize + andSize;
+
+  const buf = Buffer.alloc(22 + dibSize);
+  // ICONDIR (6 bytes)
+  buf.writeUInt16LE(0, 0); // Reserved
+  buf.writeUInt16LE(1, 2); // Type: 1 = ICO
+  buf.writeUInt16LE(1, 4); // Count: 1 image
+  // ICONDIRENTRY (16 bytes)
+  buf.writeUInt8(w, 6);
+  buf.writeUInt8(h, 7);
+  buf.writeUInt8(0, 8);
+  buf.writeUInt8(0, 9);
+  buf.writeUInt16LE(1, 10); // Planes
+  buf.writeUInt16LE(32, 12); // BitCount
+  buf.writeUInt32LE(dibSize, 14);
+  buf.writeUInt32LE(22, 18); // ImageOffset
+
+  // BITMAPINFOHEADER (40 bytes)
+  buf.writeUInt32LE(40, 22);
+  buf.writeInt32LE(w, 26);
+  buf.writeInt32LE(h * 2, 30); // Height * 2 for XOR + AND masks
+  buf.writeUInt16LE(1, 34); // Planes
+  buf.writeUInt16LE(32, 36); // BitCount
+  buf.writeUInt32LE(0, 38); // BI_RGB (uncompressed)
+  buf.writeUInt32LE(xorSize + andSize, 42);
+
+  // Pixel data (bottom-up BGRA): bright cyan (#38BDF8) badge with white inner dot
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const off = 62 + (y * w + x) * 4;
+      const isCorner = (x === 0 || x === 15) && (y === 0 || y === 15);
+      const isInner = x >= 5 && x <= 10 && y >= 5 && y <= 10;
+      if (isCorner) {
+        buf[off] = 0;
+        buf[off + 1] = 0;
+        buf[off + 2] = 0;
+        buf[off + 3] = 0;
+      } else if (isInner) {
+        buf[off] = 255; // B
+        buf[off + 1] = 255; // G
+        buf[off + 2] = 255; // R
+        buf[off + 3] = 255; // A
+      } else {
+        buf[off] = 248; // B (#38BDF8)
+        buf[off + 1] = 189; // G
+        buf[off + 2] = 56; // R
+        buf[off + 3] = 255; // A
+      }
+    }
+  }
+  return buf.toString('base64');
 }
 
 /**

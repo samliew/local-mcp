@@ -234,3 +234,7 @@
   - **Import Settings JSON…** (`#btn-import-settings` + `#import-settings-file`): Parses uploaded `.json` files (supporting both raw `UserSettings` objects and `{ settings: ... }` wrappers), validates non-empty object shape, and applies them immediately via `saveSettingPatch()` (`POST /api/settings`).
 - Updated `tests/unit/dashboard-ui.test.js` to verify the new controls and confirm `href="#sec-settings-io"` is excluded from the header nav.
 - Verified with `npm run format`, `npm run ci` (**82/82** passing), and live browser verification on `http://127.0.0.1:8933`.
+
+## 2026-12-06 — Standard Uncompressed 32-bit BGRA Windows Tray ICO (`00028`)
+- Replaced PNG-compressed ICO wrapping in `buildIcoBase64()` (`src/desktop-tray.js`) with a standard uncompressed 16×16 32-bit BGRA BMP-in-ICO (`BITMAPINFOHEADER` + XOR pixels + AND mask) so Win32 `LoadImage` in `systray2`'s `tray_windows_release.exe` renders a bright cyan/white tray icon reliably on Windows 10/11.
+- Verified with `npm run format` and `npm run ci` (**82/82** passing).
