@@ -57,6 +57,7 @@ import path from 'node:path';
  * @property {number} agentTimeoutMs
  * @property {number} agentLlmTimeoutMs
  * @property {boolean} agentVisionFallback
+ * @property {import('./humanize.js').HumanizeMode} humanizeMode
  * @property {boolean} agentFallbackEnabled
  * @property {ToggleableProviderId[]} agentDisabledProviders
  * @property {Record<string, string>} agentLocalModels
@@ -166,6 +167,7 @@ export const DEFAULT_USER_SETTINGS = {
   agentTimeoutMs: 120_000,
   agentLlmTimeoutMs: 30_000,
   agentVisionFallback: true,
+  humanizeMode: 'careful',
   agentFallbackEnabled: true,
   agentDisabledProviders: [],
   agentLocalModels: {},
@@ -221,6 +223,7 @@ const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_CONSOLE_LEVELS = new Set(['error', 'warning', 'info', 'debug']);
 const VALID_PW_CAPS = new Set(['vision', 'pdf', 'devtools']);
 const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_TOGGLEABLE_PROVIDER_IDS]);
+const VALID_HUMANIZE_MODE_SET = new Set(['off', 'default', 'careful']);
 const VALID_CLOUD_SET = new Set(VALID_CLOUD_PROVIDER_IDS);
 const VALID_LOCAL_SET = new Set(VALID_LOCAL_RUNNER_IDS);
 const VALID_TOGGLEABLE_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
@@ -434,6 +437,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.agentLlmTimeoutMs = Math.round(patch.agentLlmTimeoutMs);
   }
   if (typeof patch.agentVisionFallback === 'boolean') next.agentVisionFallback = patch.agentVisionFallback;
+  if (typeof patch.humanizeMode === 'string') {
+    const mode = patch.humanizeMode.trim().toLowerCase();
+    if (VALID_HUMANIZE_MODE_SET.has(mode)) {
+      next.humanizeMode = /** @type {import('./humanize.js').HumanizeMode} */ (mode);
+    }
+  }
   if (typeof patch.agentFallbackEnabled === 'boolean') next.agentFallbackEnabled = patch.agentFallbackEnabled;
   if (patch.agentDisabledProviders !== undefined) {
     next.agentDisabledProviders = normalizeProviderIdList(

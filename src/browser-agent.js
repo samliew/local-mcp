@@ -1,5 +1,6 @@
 // @ts-check
 import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
+import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanConfig, sleepHuman } from './humanize.js';
 import { isVisionCapableModel } from './llm-providers.js';
 import { optimizeScreenshotBuffer } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
@@ -87,6 +88,11 @@ export const BROWSER_RUN_TASK_TOOL = {
       returnSnapshot: {
         type: 'boolean',
         description: 'When true, include the final page accessibility snapshot in the result.',
+      },
+      humanizeMode: {
+        type: 'string',
+        enum: ['off', 'default', 'careful'],
+        description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
       },
     },
     required: ['task'],
@@ -204,6 +210,11 @@ export const BROWSER_BATCH_STEPS_TOOL = {
         description:
           'Optional JS function string (e.g. "() => document.title") evaluated via browser_evaluate after all steps complete.',
       },
+      humanizeMode: {
+        type: 'string',
+        enum: ['off', 'default', 'careful'],
+        description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
+      },
     },
     required: ['steps'],
     additionalProperties: false,
@@ -311,6 +322,11 @@ export const BROWSER_SCROLL_CAPTURE_TOOL = {
       },
       fullPage: { type: 'boolean', description: 'Capture full-page screenshot (default: true).' },
       includeSnapshot: { type: 'boolean', description: 'Also return ARIA snapshot (default: true).' },
+      humanizeMode: {
+        type: 'string',
+        enum: ['off', 'default', 'careful'],
+        description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
+      },
     },
     additionalProperties: false,
   },
@@ -744,6 +760,180 @@ export class BrowserTaskAgent {
   }
 
   /**
+   * Resolves effective behavioral humanization config from per-call `args.humanizeMode`
+   * or `SettingsStore.humanizeMode`. Returns `null` when `'off'`.
+   *
+   * @param {Record<string, unknown>} [args]
+   * @returns {import('./humanize.js').HumanConfig | null}
+   */
+  _resolveHumanizeConfig(args) {
+    const rawOverride = args && typeof args.humanizeMode === 'string' ? args.humanizeMode.trim().toLowerCase() : '';
+    const mode =
+      rawOverride === 'off' || rawOverride === 'default' || rawOverride === 'careful'
+        ? rawOverride
+        : (this._getSettings().humanizeMode ?? 'careful');
+    return resolveHumanConfig(mode);
+  }
+
+  /**
+   * Executes a Playwright tool call with optional behavioral humanization (inter-step pacing,
+   * click aim delays, `slowly: true` typing, non-secret `NEARBY_KEYS` typo simulation, and
+   * sequential `browser_fill_form` field decomposition).
+   *
+   * @param {{
+   *   toolName: string,
+   *   rawArgs: Record<string, unknown>,
+   *   secrets: Record<string, string>,
+   *   clientIp: string,
+   *   activeToken: string,
+   *   upstreamCall: (rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>,
+   *   signal?: AbortSignal,
+   *   transportLabel?: string,
+   *   auditNote?: string,
+   * }} ctx
+   * @param {import('./humanize.js').HumanConfig | null} humanCfg
+   * @param {boolean} [isFirstInteractiveStep]
+   * @returns {Promise<{ ok: boolean, outcome: 'allowed' | 'policy_blocked' | 'approval_denied' | 'error', text: string, images: Array<{ data: string, mimeType: string }> }>}
+   */
+  async _executeHumanizedTool(ctx, humanCfg, isFirstInteractiveStep = true) {
+    if (!humanCfg) {
+      return this._executeGuardedTool(ctx);
+    }
+
+    const INTERACTIVE_TOOLS = new Set([
+      'browser_click',
+      'browser_type',
+      'browser_fill_form',
+      'browser_select_option',
+      'browser_press_key',
+      'browser_hover',
+    ]);
+
+    try {
+      if (!isFirstInteractiveStep && INTERACTIVE_TOOLS.has(ctx.toolName)) {
+        await sleepHuman(randLog(humanCfg.field_switch_delay), ctx.signal);
+      }
+
+      if (ctx.toolName === 'browser_click' || ctx.toolName === 'browser_hover') {
+        await sleepHuman(randLog(humanCfg.click_aim_delay_button), ctx.signal);
+        return this._executeGuardedTool(ctx);
+      }
+
+      if (ctx.toolName === 'browser_type') {
+        await sleepHuman(randLog(humanCfg.click_aim_delay_input), ctx.signal);
+        const text = typeof ctx.rawArgs.text === 'string' ? ctx.rawArgs.text : '';
+        const hasSecretPlaceholder = /\{\{[^}]+\}\}/.test(text);
+        if (!text || hasSecretPlaceholder || text.length > 120 || ctx.rawArgs.slowly === false) {
+          return this._executeGuardedTool({
+            ...ctx,
+            rawArgs: {
+              ...ctx.rawArgs,
+              slowly: ctx.rawArgs.slowly === false ? false : true,
+            },
+          });
+        }
+
+        const actions = planTypingSequence(text, humanCfg, true);
+        const hasTypos = actions.some((a) => a.kind === 'typo');
+        if (!hasTypos) {
+          return this._executeGuardedTool({
+            ...ctx,
+            rawArgs: { ...ctx.rawArgs, slowly: true },
+          });
+        }
+
+        // Chunk non-secret text around planned typos so ref targeting stays intact
+        // and final submit flag is sent only on the last chunk.
+        const submit = Boolean(ctx.rawArgs.submit);
+        let buffer = '';
+        /** @type {{ ok: boolean, outcome: 'allowed' | 'policy_blocked' | 'approval_denied' | 'error', text: string, images: Array<{ data: string, mimeType: string }> } | null} */
+        let lastRes = null;
+
+        for (let i = 0; i < actions.length; i++) {
+          const act = actions[i];
+          if (act.delayBeforeMs > 0) {
+            await sleepHuman(Math.min(act.delayBeforeMs, 600), ctx.signal);
+          }
+          if (act.kind === 'char') {
+            buffer += act.text;
+            continue;
+          }
+          if (buffer) {
+            lastRes = await this._executeGuardedTool({
+              ...ctx,
+              rawArgs: { ...ctx.rawArgs, text: buffer, slowly: true, submit: false },
+            });
+            buffer = '';
+            if (!lastRes.ok) return lastRes;
+          } else if (!lastRes) {
+            // Ensure target element is focused before sending typo key via browser_press_key
+            lastRes = await this._executeGuardedTool({
+              ...ctx,
+              rawArgs: { ...ctx.rawArgs, text: '', slowly: true, submit: false },
+            });
+            if (!lastRes.ok) return lastRes;
+          }
+
+          const typoRes = await this._executeGuardedTool({
+            ...ctx,
+            toolName: 'browser_press_key',
+            rawArgs: { key: act.wrongChar },
+          });
+          if (!typoRes.ok) return typoRes;
+          await sleepHuman(act.noticeDelayMs ?? 150, ctx.signal);
+          const bsRes = await this._executeGuardedTool({
+            ...ctx,
+            toolName: 'browser_press_key',
+            rawArgs: { key: 'Backspace' },
+          });
+          if (!bsRes.ok) return bsRes;
+          await sleepHuman(act.correctDelayMs ?? 80, ctx.signal);
+          buffer += act.text;
+        }
+
+        if (buffer || !lastRes) {
+          lastRes = await this._executeGuardedTool({
+            ...ctx,
+            rawArgs: { ...ctx.rawArgs, text: buffer, slowly: true, submit },
+          });
+        }
+        return lastRes;
+      }
+
+      if (ctx.toolName === 'browser_fill_form' && Array.isArray(ctx.rawArgs.fields) && ctx.rawArgs.fields.length > 1) {
+        /** @type {{ ok: boolean, outcome: 'allowed' | 'policy_blocked' | 'approval_denied' | 'error', text: string, images: Array<{ data: string, mimeType: string }> } | null} */
+        let lastRes = null;
+        const fields = ctx.rawArgs.fields;
+        for (let i = 0; i < fields.length; i++) {
+          if (i > 0) {
+            await sleepHuman(randLog(humanCfg.field_switch_delay), ctx.signal);
+          } else {
+            await sleepHuman(randLog(humanCfg.click_aim_delay_input), ctx.signal);
+          }
+          lastRes = await this._executeGuardedTool({
+            ...ctx,
+            rawArgs: { ...ctx.rawArgs, fields: [fields[i]] },
+          });
+          if (!lastRes.ok) return lastRes;
+        }
+        if (lastRes) return lastRes;
+      }
+
+      return this._executeGuardedTool(ctx);
+    } catch (err) {
+      if (ctx.signal?.aborted) {
+        return {
+          ok: false,
+          outcome: 'error',
+          text: err instanceof Error ? err.message : 'Aborted during humanized delay.',
+          images: [],
+        };
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Executes a single Playwright tool sub-step through full PolicyEngine, ApprovalQueue,
    * secret substitution, AuditLog, and Telemetry accounting.
    *
@@ -1038,6 +1228,7 @@ export class BrowserTaskAgent {
    *   upstreamCall: (rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>,
    *   signal?: AbortSignal,
    *   onProgress?: (info: { step: number, maxSteps: number, message: string }) => void,
+   *   humanCfg?: import('./humanize.js').HumanConfig | null,
    *   transportLabel: string,
    *   sourceLabel: string,
    * }} opts
@@ -1061,12 +1252,14 @@ export class BrowserTaskAgent {
       upstreamCall,
       signal,
       onProgress,
+      humanCfg = null,
       transportLabel,
       sourceLabel,
     } = opts;
 
     /** @type {Array<{ index: number, tool: string, parallel: boolean, ok: boolean, outcome: string, output: string, matchedRef?: string, latencyMs: number }>} */
     const results = [];
+    let interactiveStepCount = 0;
     let halted = false;
     /** @type {number | null} */
     let failedAtIndex = null;
@@ -1172,17 +1365,23 @@ export class BrowserTaskAgent {
         }
       }
 
-      const res = await this._executeGuardedTool({
-        toolName: step.tool,
-        rawArgs: stepArgs,
-        secrets,
-        clientIp,
-        activeToken,
-        upstreamCall,
-        signal,
-        transportLabel,
-        auditNote: `Step ${index + 1}/${steps.length} via ${sourceLabel}`,
-      });
+      const isFirstInteractive = interactiveStepCount === 0;
+      interactiveStepCount += 1;
+      const res = await this._executeHumanizedTool(
+        {
+          toolName: step.tool,
+          rawArgs: stepArgs,
+          secrets,
+          clientIp,
+          activeToken,
+          upstreamCall,
+          signal,
+          transportLabel,
+          auditNote: `Step ${index + 1}/${steps.length} via ${sourceLabel}`,
+        },
+        step.parallel ? null : humanCfg,
+        isFirstInteractive
+      );
       const embedded = res.ok ? extractEmbeddedSnapshot(res.text) : null;
       if (embedded) {
         latestSnapshot = compactAriaSnapshot(embedded, MAX_SNAPSHOT_CHARS);
@@ -1340,6 +1539,7 @@ export class BrowserTaskAgent {
       });
     }
 
+    const humanCfg = this._resolveHumanizeConfig(args);
     const planOut = await this._executeDeterministicPlan({
       steps,
       stopOnError,
@@ -1350,6 +1550,7 @@ export class BrowserTaskAgent {
       upstreamCall: ctx.upstreamCall,
       signal: ctx.signal,
       onProgress: ctx.onProgress,
+      humanCfg,
       transportLabel: 'batch',
       sourceLabel: 'browser_batch_steps',
     });
@@ -1745,7 +1946,10 @@ export class BrowserTaskAgent {
       }
     }
 
-    const scrollFn = `async () => {
+    const humanCfg = this._resolveHumanizeConfig(args);
+    const scrollFn = humanCfg
+      ? buildHumanScrollEvalScript(steps, waitBetweenMs, humanCfg)
+      : `async () => {
       for (let i = 0; i < ${steps}; i++) {
         window.scrollBy(0, Math.max(300, window.innerHeight * 0.85));
         await new Promise((r) => setTimeout(r, ${waitBetweenMs}));
@@ -1951,6 +2155,9 @@ export class BrowserTaskAgent {
     const priorDeterministicNotes = [];
     let navigatedStartUrlAlready = false;
 
+    const humanCfg = this._resolveHumanizeConfig(args);
+    let llmInteractiveCount = 0;
+
     // Stage A: Zero-LLM Self-Healing Recipe Replay (repeat workflows on same domain)
     if (!skipFastPath && this._recipeStore) {
       const cachedRecipe = this._recipeStore.find(startUrl, safeTask);
@@ -1966,6 +2173,7 @@ export class BrowserTaskAgent {
           upstreamCall: ctx.upstreamCall,
           signal: taskSignal,
           onProgress: ctx.onProgress,
+          humanCfg,
           transportLabel: 'recipe',
           sourceLabel: 'recipe_cache',
         });
@@ -2015,6 +2223,7 @@ export class BrowserTaskAgent {
           upstreamCall: ctx.upstreamCall,
           signal: taskSignal,
           onProgress: ctx.onProgress,
+          humanCfg,
           transportLabel: 'fast_path',
           sourceLabel: 'deterministic_fast_path',
         });
@@ -2375,15 +2584,21 @@ export class BrowserTaskAgent {
         emitProgress(step, `Step ${step}/${maxSteps}: Executing ${call.name} (${llmResp.providerId}/${llmResp.model})`);
         const snapshotBeforeAction = lastSnapshot;
         const execStart = Date.now();
-        const execRes = await this._executeGuardedTool({
-          toolName: call.name,
-          rawArgs: call.arguments,
-          secrets,
-          clientIp: ctx.clientIp,
-          activeToken: ctx.activeToken,
-          upstreamCall: ctx.upstreamCall,
-          signal: taskSignal,
-        });
+        const isFirstLlmInteractive = llmInteractiveCount === 0;
+        llmInteractiveCount += 1;
+        const execRes = await this._executeHumanizedTool(
+          {
+            toolName: call.name,
+            rawArgs: call.arguments,
+            secrets,
+            clientIp: ctx.clientIp,
+            activeToken: ctx.activeToken,
+            upstreamCall: ctx.upstreamCall,
+            signal: taskSignal,
+          },
+          humanCfg,
+          isFirstLlmInteractive
+        );
         const latencyMs = Date.now() - execStart;
         const obsSummary = truncateText(execRes.text, MAX_OBSERVATION_CHARS);
 

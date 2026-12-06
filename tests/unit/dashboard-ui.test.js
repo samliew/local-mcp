@@ -103,5 +103,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /activeEl\.type !== 'checkbox'/);
     assert.match(html, /item\.enabled = enabled;\s*\}\s*renderAgentSection\(\);/);
     assert.match(html, /<h2>Synthetic MCP Tools<\/h2>/);
+    assert.match(html, /id="set-humanize-mode"/);
+    assert.match(html, /value="careful"/);
   });
 });

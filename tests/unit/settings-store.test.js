@@ -127,6 +127,15 @@ describe('SettingsStore and config.json precedence', () => {
         openai: 'sk-openai-1234567890',
         anthropic: 'sk-ant-9876543210',
       });
+
+      // humanizeMode defaults to 'careful' and validates allowed enum values
+      assert.equal(store.get().humanizeMode, 'careful');
+      await store.update({ humanizeMode: 'default' });
+      assert.equal(store.get().humanizeMode, 'default');
+      await store.update({ humanizeMode: /** @type {any} */ ('invalid_mode') });
+      assert.equal(store.get().humanizeMode, 'default');
+      await store.update({ humanizeMode: 'off' });
+      assert.equal(store.get().humanizeMode, 'off');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

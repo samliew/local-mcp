@@ -205,6 +205,7 @@ export async function runDoctor(config, deps = {}) {
           agentTimeoutMs: config.agentTimeoutMs,
           agentLlmTimeoutMs: config.agentLlmTimeoutMs,
           agentVisionFallback: config.agentVisionFallback,
+          humanizeMode: config.humanizeMode,
           agentFallbackEnabled: config.agentFallbackEnabled,
           agentDisabledProviders: config.agentDisabledProviders,
           agentLocalModels: config.agentLocalModels,

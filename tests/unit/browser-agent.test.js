@@ -1156,4 +1156,106 @@ describe('BrowserTaskAgent', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('humanizeMode respects {{secret}} non-fragmentation, decomposes fill_form, and uses notch scroll', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-human-'));
+    const auditLog = new AuditLog({ logDir: path.join(tmpDir, 'logs'), retentionDays: 7 });
+    const policy = {
+      readOnlyMode: false,
+      blockInternalUrls: false,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+    const approvalQueue = new ApprovalQueue(() => 5000);
+    const settings = mergeUserSettings({ ...DEFAULT_USER_SETTINGS, humanizeMode: 'default' });
+
+    const agent = new BrowserTaskAgent({
+      llmRouter: /** @type {any} */ ({ hasAvailableProvider: async () => false }),
+      getSettings: () => settings,
+      getPolicy: () => policy,
+      getApprovalTimeoutMs: () => 5000,
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      approvalQueue,
+      auditLog,
+      screenshotGallery: new ScreenshotGallery(),
+      telemetry: new TelemetryTracker(),
+      isPaused: () => false,
+    });
+
+    /** @type {Array<{ name: string, args: Record<string, unknown> }>} */
+    const dispatched = [];
+    const upstreamCall = async (/** @type {any} */ rpc) => {
+      const name = rpc?.params?.name;
+      const args = rpc?.params?.arguments ?? {};
+      dispatched.push({ name, args });
+      return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: `OK:${name}` }] } };
+    };
+
+    try {
+      // 1. Secret browser_type must never be split into per-keystroke browser_press_key calls
+      const secretBatch = await agent.runBatchSteps({
+        args: {
+          humanizeMode: 'default',
+          secrets: { pw: 'SuperSecret123!' },
+          steps: [
+            {
+              tool: 'browser_type',
+              arguments: { ref: 'e1', element: 'Password', text: '{{pw}}' },
+            },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(secretBatch.isError, false);
+      assert.equal(dispatched.length, 1);
+      assert.equal(dispatched[0].name, 'browser_type');
+      assert.equal(dispatched[0].args.text, 'SuperSecret123!');
+      assert.equal(dispatched[0].args.slowly, true);
+
+      // 2. Multi-field browser_fill_form is decomposed into sequential 1-field calls when humanized
+      dispatched.length = 0;
+      const formBatch = await agent.runBatchSteps({
+        args: {
+          humanizeMode: 'default',
+          steps: [
+            {
+              tool: 'browser_fill_form',
+              arguments: {
+                fields: [
+                  { name: 'User', type: 'textbox', ref: 'e2', value: 'alice' },
+                  { name: 'Note', type: 'textbox', ref: 'e3', value: 'hi' },
+                ],
+              },
+            },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(formBatch.isError, false);
+      assert.equal(dispatched.length, 2);
+      assert.equal(dispatched[0].name, 'browser_fill_form');
+      assert.equal(/** @type {any[]} */ (dispatched[0].args.fields).length, 1);
+      assert.equal(/** @type {any[]} */ (dispatched[1].args.fields).length, 1);
+
+      // 3. browser_scroll_capture uses WheelEvent notch scroll script when humanized
+      dispatched.length = 0;
+      await agent.runScrollCapture({
+        args: { steps: 1, waitBetweenMs: 100, humanizeMode: 'default', includeSnapshot: false },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      const evalCall = dispatched.find((d) => d.name === 'browser_evaluate');
+      assert.ok(evalCall);
+      assert.match(String(evalCall.args.function), /WheelEvent/);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

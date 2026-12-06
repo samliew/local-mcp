@@ -80,6 +80,7 @@ export class LocalBrowserMcpOrchestrator {
       agentTimeoutMs: this.config.agentTimeoutMs,
       agentLlmTimeoutMs: this.config.agentLlmTimeoutMs,
       agentVisionFallback: this.config.agentVisionFallback,
+      humanizeMode: this.config.humanizeMode,
       agentFallbackEnabled: this.config.agentFallbackEnabled,
       agentDisabledProviders: this.config.agentDisabledProviders,
       agentLocalModels: this.config.agentLocalModels,

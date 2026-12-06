@@ -719,6 +719,15 @@ export function renderDashboardHtml() {
                   <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
                 </div>
               </div>
+              <div style="margin-top:8px;">
+                <label for="set-humanize-mode">Behavioral Humanize Mode</label>
+                <select id="set-humanize-mode">
+                  <option value="careful">Careful (Slower + Typo Simulation + Notch Scroll)</option>
+                  <option value="default">Default (Natural Cadence + Notch Scroll)</option>
+                  <option value="off">Off (Fastest, No Delays)</option>
+                </select>
+                <div class="field-desc">Applies human-like typing cadence, click aim delays, and notch-based wheel scrolling to browser_run_task, browser_batch_steps, and browser_scroll_capture.</div>
+              </div>
             </div>
           </div>
           <div class="controls">
@@ -1318,6 +1327,7 @@ export function renderDashboardHtml() {
         $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
         $('set-agent-vision').checked = s.agentVisionFallback !== false;
         setVal('set-agent-provider', s.agentProvider || 'auto');
+        setVal('set-humanize-mode', s.humanizeMode || 'careful');
         setVal('set-agent-steps', String(s.agentMaxSteps || 15));
         setVal('set-agent-timeout', String(Math.round((s.agentTimeoutMs || 120000) / 1000)));
         setVal('set-agent-llm-timeout', String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000)));
@@ -1363,6 +1373,7 @@ export function renderDashboardHtml() {
           agentFallbackEnabled: $('set-agent-fallback').checked,
           agentVisionFallback: $('set-agent-vision').checked,
           agentProvider: $('set-agent-provider').value,
+          humanizeMode: $('set-humanize-mode').value,
           agentMaxSteps: Number($('set-agent-steps').value || 15),
           agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
           agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,

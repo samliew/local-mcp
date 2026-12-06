@@ -300,3 +300,12 @@
 - `Verify (windows-latest, Node 22)` passed lint, format check, and 84/85 tests, failing only `tests/unit/mcp-app.test.js` (`ENOTEMPTY` on `fs.rm(tmpDir)` racing with `AuditLog`'s async `_writeQueue`).
 - Updated `tests/unit/mcp-app.test.js` to `await auditLog.flush()` and pass `{ maxRetries: 5, retryDelay: 50 }` to `fs.rm()`.
 - Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing).
+
+## 2026-12-06 — Behavioral Humanization Engine (`src/humanize.js`) & Agent Integration (`00037`)
+- Ported pure-JS MIT-licensed behavioral humanization primitives from `CloakHQ/CloakBrowser` into `src/humanize.js` (zero new dependencies):
+  - `default` and `careful` presets (`resolveHumanConfig`), Box-Muller `gauss()`, clipped log-normal `randLog()` / `randLognormal()`, `AbortSignal`-aware `sleepHuman()`, cubic-Bézier + minimum-jerk `planStroke()`, CHI-2018 keystroke cadence `gapFactor()` / `keyGap()` / `planTypingSequence()` with digit-safe `NEARBY_KEYS` typo simulation, and notch-based wheel scrolling (`planScrollNotches()`, `buildHumanScrollEvalScript()`).
+- Added `humanizeMode` (`'off' | 'default' | 'careful'`, defaulting to `'careful'`) across `src/settings-store.js`, `src/config.js` (`LBM_HUMANIZE_MODE`), `src/orchestrator.js`, `src/doctor.js`, and `src/dashboard-ui.js` (`#set-humanize-mode` in Task Agent `#sec-agent`).
+- Integrated `_resolveHumanizeConfig()` and `_executeHumanizedTool()` into `src/browser-agent.js` for `browser_batch_steps`, `browser_run_task` (Stage A/B/C), and `browser_scroll_capture` (notch-based `WheelEvent` scrolling), keeping `{{secret}}` inputs un-fragmented via `browser_type({ slowly: true })` and decomposing multi-field `browser_fill_form` calls with `field_switch_delay` pauses.
+- Added `tests/unit/humanize.test.js` and extended `settings-store.test.js`, `browser-agent.test.js`, and `dashboard-ui.test.js`; updated `spec/architecture.md`.
+- Verified with `npm run format` and `npm run ci` (55 files typechecked, **93/93** tests passing across 22 suites).
+

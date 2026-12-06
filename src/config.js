@@ -56,6 +56,7 @@ import {
  * @property {number} agentTimeoutMs
  * @property {number} agentLlmTimeoutMs
  * @property {boolean} agentVisionFallback
+ * @property {import('./humanize.js').HumanizeMode} humanizeMode
  * @property {boolean} agentFallbackEnabled
  * @property {import('./settings-store.js').ToggleableProviderId[]} agentDisabledProviders
  * @property {Record<string, string>} agentLocalModels
@@ -324,6 +325,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentTimeoutMs = persisted.agentTimeoutMs;
   const agentLlmTimeoutMs = persisted.agentLlmTimeoutMs;
   const agentVisionFallback = persisted.agentVisionFallback;
+  let humanizeMode = persisted.humanizeMode;
+  if (env.LBM_HUMANIZE_MODE !== undefined) {
+    const mode = env.LBM_HUMANIZE_MODE.trim().toLowerCase();
+    if (mode !== 'off' && mode !== 'default' && mode !== 'careful') {
+      throw new Error(`Invalid LBM_HUMANIZE_MODE "${env.LBM_HUMANIZE_MODE}". Must be off, default, or careful.`);
+    }
+    humanizeMode = mode;
+  }
   const agentFallbackEnabled = persisted.agentFallbackEnabled;
   const agentDisabledProviders = [...persisted.agentDisabledProviders];
   const agentLocalModels = { ...persisted.agentLocalModels };
@@ -698,6 +707,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     agentTimeoutMs,
     agentLlmTimeoutMs,
     agentVisionFallback,
+    humanizeMode,
     agentFallbackEnabled,
     agentDisabledProviders,
     agentLocalModels,
