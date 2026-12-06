@@ -267,3 +267,8 @@
 - Added `DEFAULT_MCP_SERVER_NAME = 'Local Browser'` in `src/mcp-transform.js` and updated `transformRpcObject()` on `initialize` responses to rewrite `result.serverInfo.name` (and `result.serverInfo.title` if present) to `ctx.serverName || DEFAULT_MCP_SERVER_NAME` instead of exposing `"Playwright"`.
 - Updated `tests/unit/mcp-app.test.js` and `tests/integration/playwright-mcp.test.js` to assert `serverInfo.name === 'Local Browser'`.
 - Verified with `npm run format` and `npm run ci` (53 files typechecked, **85/85** tests passing across 22 suites).
+
+## 2026-12-06 — Immediate Provider Card Update on Dashboard Toggle (`00033`)
+- Fixed `renderProviderCards()` in `src/dashboard-ui.js` so the `document.activeElement` focus guard only skips re-rendering for `<select>` and non-checkbox `<input>` elements (`activeEl.type !== 'checkbox'`), instead of blocking re-renders when a provider toggle checkbox (`data-toggle-provider`) is focused, and restored focus to the toggled checkbox after re-render.
+- Updated `toggleProviderEnabled()` in `src/dashboard-ui.js` to optimistically update `state.settings.agentDisabledProviders` and `item.enabled` and call `renderAgentSection()` immediately before awaiting `saveSettingPatch()`, so card opacity (`.disabled`), status text, and fallback order lists update instantly on click.
+- Added assertion in `tests/unit/dashboard-ui.test.js` and verified with `npm run format` + `npm run ci` (**85/85** passing).

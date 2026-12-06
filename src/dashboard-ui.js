@@ -1411,6 +1411,14 @@ export function renderDashboardHtml() {
         const nextDisabled = enabled
           ? current.filter((id) => id !== providerId)
           : (current.includes(providerId) ? current : [...current, providerId]);
+        if (state?.settings) {
+          state.settings.agentDisabledProviders = nextDisabled;
+        }
+        for (const list of [state?.agent?.localRunners, state?.agent?.cloudProviders]) {
+          const item = Array.isArray(list) ? list.find((p) => p.id === providerId) : null;
+          if (item) item.enabled = enabled;
+        }
+        renderAgentSection();
         await saveSettingPatch({ agentDisabledProviders: nextDisabled }, providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
       }
 
@@ -1556,10 +1564,15 @@ export function renderDashboardHtml() {
         const renderProviderCards = (items, containerId, isLocal) => {
           const el = $(containerId);
           if (!el) return;
+          const activeEl = document.activeElement;
+          const activeToggleId =
+            activeEl && el.contains(activeEl) && activeEl.tagName === 'INPUT' && activeEl.type === 'checkbox'
+              ? activeEl.getAttribute('data-toggle-provider')
+              : null;
           if (
-            document.activeElement &&
-            el.contains(document.activeElement) &&
-            (document.activeElement.tagName === 'SELECT' || document.activeElement.tagName === 'INPUT')
+            activeEl &&
+            el.contains(activeEl) &&
+            (activeEl.tagName === 'SELECT' || (activeEl.tagName === 'INPUT' && activeEl.type !== 'checkbox'))
           ) {
             return;
           }
@@ -1683,6 +1696,12 @@ export function renderDashboardHtml() {
               if (key) void saveSettingPatch({ [key]: inp.value.trim() }, null);
             });
           });
+          if (activeToggleId) {
+            const restored = el.querySelector('input[data-toggle-provider="' + activeToggleId + '"]');
+            if (restored && typeof restored.focus === 'function') {
+              restored.focus({ preventScroll: true });
+            }
+          }
         };
 
         renderProviderCards(agent.localRunners, 'local-runners-grid', true);

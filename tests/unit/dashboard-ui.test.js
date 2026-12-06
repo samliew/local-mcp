@@ -93,5 +93,9 @@ describe('Dashboard UI markup and inline script contract', () => {
     for (const m of fontMatches) {
       assert.ok(Number(m[1]) >= 14, `Expected font-size >= 14px, found ${m[0]}`);
     }
+
+    // Verify provider toggle does not get blocked by activeElement checkbox guard and updates optimistically
+    assert.match(html, /activeEl\.type !== 'checkbox'/);
+    assert.match(html, /item\.enabled = enabled;\s*\}\s*renderAgentSection\(\);/);
   });
 });
