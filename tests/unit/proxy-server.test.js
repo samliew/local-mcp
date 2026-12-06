@@ -868,6 +868,18 @@ describe('AuthProxyServer', () => {
         assert.equal(abortedRes.statusCode, 200);
         const abortedRpc = JSON.parse(abortedRes.body);
         assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
+
+        // Verify getSyntheticToolsStatus reports all 8 synthetic tools accurately
+        const statusAll = slowProxy.getSyntheticToolsStatus(true);
+        assert.equal(statusAll.length, 8);
+        assert.equal(
+          statusAll.every((t) => t.injected === true),
+          true
+        );
+        const statusNoLlm = slowProxy.getSyntheticToolsStatus(false);
+        const runTaskNoLlm = statusNoLlm.find((t) => t.name === 'browser_run_task');
+        assert.equal(runTaskNoLlm?.injected, false);
+        assert.equal(runTaskNoLlm?.reason, 'No enabled LLM runner or key');
       } finally {
         await slowProxy.stop();
         await new Promise((r) => slowServer.close(() => r(undefined)));

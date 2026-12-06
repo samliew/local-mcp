@@ -19,7 +19,7 @@ import {
   MCP_APP_INSPECTOR_URI,
 } from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
-import { evaluateToolCallPolicyAsync } from './policy-engine.js';
+import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 import { extractClientIp } from './rate-limiter.js';
 import { redactToken, verifyToken } from './token-store.js';
 
@@ -1877,7 +1877,56 @@ export class AuthProxyServer {
   }
 
   /**
-   * Intercepts `tools/call` for synthetic local tools (`browser_run_task`, `browser_batch_steps`,
+   * Returns all synthetic local MCP tools and whether each is currently injected or excluded
+   * from `tools/list` based on current proxy, agent, and policy state.
+   *
+   * @param {boolean} [agentAvailable] - Pre-computed LLM availability from `llmRouter.probeAll()`.
+   * @returns {Array<{ name: string, title: string, category: 'combo' | 'agent' | 'app', injected: boolean, reason: string }>}
+   */
+  getSyntheticToolsStatus(agentAvailable = false) {
+    const policy = this._getPolicy();
+    const readOnly = Boolean(policy.readOnlyMode);
+    const hasAgent = Boolean(this._browserAgent);
+    const agentEnabled = Boolean(this._isAgentEnabled());
+    const hasLlm = Boolean(this._llmRouter && agentAvailable);
+
+    /** @type {Array<{ tool: { name: string, title?: string }, category: 'combo' | 'agent' | 'app', ready: boolean, offReason: string }>} */
+    const defs = [
+      { tool: BROWSER_BATCH_STEPS_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
+      { tool: BROWSER_INSPECT_PAGE_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
+      { tool: BROWSER_EXTRACT_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
+      { tool: BROWSER_SCROLL_CAPTURE_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
+      {
+        tool: BROWSER_RUN_TASK_TOOL,
+        category: 'agent',
+        ready: hasAgent && agentEnabled && hasLlm,
+        offReason: !hasAgent
+          ? 'Browser agent unavailable'
+          : !agentEnabled
+            ? 'Task Agent disabled'
+            : 'No enabled LLM runner or key',
+      },
+      { tool: BROWSER_OPEN_MONITOR_TOOL, category: 'app', ready: true, offReason: '' },
+      { tool: BROWSER_APP_GET_STATE_TOOL, category: 'app', ready: true, offReason: '' },
+      { tool: BROWSER_APP_GET_SCREENSHOT_TOOL, category: 'app', ready: true, offReason: '' },
+    ];
+
+    return defs.map(({ tool, category, ready, offReason }) => {
+      const blockedByReadOnly = readOnly && !READ_ONLY_ALLOWED_TOOLS.has(tool.name);
+      const injected = ready && !blockedByReadOnly;
+      const reason = blockedByReadOnly ? 'Excluded in Read-Only Mode' : injected ? 'Injected' : offReason;
+      return {
+        name: tool.name,
+        title: tool.title || tool.name,
+        category,
+        injected,
+        reason,
+      };
+    });
+  }
+
+  /**
+   * Handles incoming MCP `tools/call` for synthetic local tools (`browser_run_task`, `browser_batch_steps`,
    * `browser_open_monitor`, `browser_app_get_state`, `browser_app_get_screenshot`),
    * sharing the caller's Playwright MCP session (with stale-session recovery) and streaming SSE
    * `notifications/progress` heartbeats when the client accepts `text/event-stream`.

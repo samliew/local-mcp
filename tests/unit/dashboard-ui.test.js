@@ -60,6 +60,9 @@ describe('Dashboard UI markup and inline script contract', () => {
       'btn-export-settings',
       'btn-import-settings',
       'import-settings-file',
+      'synthetic-tools-count',
+      'synthetic-tools-meta',
+      'synthetic-tools-list',
     ];
     for (const id of requiredIds) {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);
@@ -97,5 +100,6 @@ describe('Dashboard UI markup and inline script contract', () => {
     // Verify provider toggle does not get blocked by activeElement checkbox guard and updates optimistically
     assert.match(html, /activeEl\.type !== 'checkbox'/);
     assert.match(html, /item\.enabled = enabled;\s*\}\s*renderAgentSection\(\);/);
+    assert.match(html, /<h2>Synthetic MCP Tools<\/h2>/);
   });
 });

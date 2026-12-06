@@ -202,6 +202,10 @@ export function renderDashboardHtml() {
     .shot-meta { padding: 6px 8px; font-size: 14px; color: var(--muted); }
     .tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 14px; font-family: var(--mono); }
+    .synthetic-tools-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+    .synthetic-tool-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+    .synthetic-tool-row.excluded { opacity: .65; }
+    .synthetic-tool-name { display: inline-flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .lightbox { position: fixed; inset: 0; background: rgba(2,6,23,.88); display: none; align-items: center; justify-content: center; padding: 24px; z-index: 40; cursor: zoom-out; }
     .lightbox.show { display: flex; }
     .lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 10px; border: 1px solid var(--border); }
@@ -312,6 +316,12 @@ export function renderDashboardHtml() {
           <span id="agent-test-result-text"></span>
           <button id="btn-close-test-result" class="inline-test-close" aria-label="Dismiss test result">×</button>
         </div>
+      </div>
+      <div class="card">
+        <h2>Synthetic MCP Tools</h2>
+        <div class="metric" id="synthetic-tools-count">—</div>
+        <div class="meta" id="synthetic-tools-meta">Injected into tools/list</div>
+        <div id="synthetic-tools-list" class="synthetic-tools-list"></div>
       </div>
     </div>
 
@@ -832,6 +842,7 @@ export function renderDashboardHtml() {
       let lastLocalOrderKey = '';
       let lastCloudOrderKey = '';
       let lastSetupKey = '';
+      let lastSyntheticToolsKey = '';
       let pauseBusy = false;
       let autoSaveTimer = null;
 
@@ -1897,6 +1908,41 @@ export function renderDashboardHtml() {
           : '(no logs yet)';
 
         renderAgentSection();
+        renderSyntheticTools();
+      }
+
+      function renderSyntheticTools() {
+        const listEl = $('synthetic-tools-list');
+        const countEl = $('synthetic-tools-count');
+        const metaEl = $('synthetic-tools-meta');
+        if (!listEl || !countEl || !metaEl) return;
+        const items = Array.isArray(state?.syntheticTools) ? state.syntheticTools : [];
+        if (!items.length) {
+          countEl.textContent = '—';
+          metaEl.textContent = 'No synthetic tools reported';
+          if (lastSyntheticToolsKey !== 'empty') {
+            lastSyntheticToolsKey = 'empty';
+            listEl.innerHTML = '<div class="meta">Waiting for proxy status...</div>';
+          }
+          return;
+        }
+        const injectedCount = items.filter((t) => t.injected).length;
+        const excludedCount = items.length - injectedCount;
+        countEl.textContent = injectedCount + ' / ' + items.length + ' Injected';
+        metaEl.textContent = excludedCount > 0 ? excludedCount + ' excluded from tools/list' : 'All synthetic tools active in tools/list';
+        const sig = JSON.stringify(items.map((t) => [t.name, t.injected, t.reason]));
+        if (sig === lastSyntheticToolsKey) return;
+        lastSyntheticToolsKey = sig;
+        listEl.innerHTML = items.map((t) => {
+          const dotClass = t.injected ? 'dot ok' : 'dot';
+          const pillClass = t.injected ? 'pill allowed' : 'pill paused';
+          const label = t.injected ? 'Injected' : 'Excluded';
+          const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || label));
+          return '<div class="synthetic-tool-row' + (t.injected ? '' : ' excluded') + '" title="' + titleAttr + '">'
+            + '<span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span>'
+            + '<span class="' + pillClass + '">' + label + '</span>'
+            + '</div>';
+        }).join('');
       }
 
       function renderAudit() {

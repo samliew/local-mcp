@@ -607,6 +607,7 @@ export class LocalBrowserMcpOrchestrator {
       telemetry: this.telemetry.getSnapshot(),
       screenshots: this.screenshotGallery.list(),
       agent: agentSummary,
+      syntheticTools: this.proxy.getSyntheticToolsStatus(Boolean(agentSummary?.available)),
       urls: {
         dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
         publicBase: publicUrls.baseUrl,

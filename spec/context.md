@@ -273,6 +273,12 @@
 - Updated `toggleProviderEnabled()` in `src/dashboard-ui.js` to optimistically update `state.settings.agentDisabledProviders` and `item.enabled` and call `renderAgentSection()` immediately before awaiting `saveSettingPatch()`, so card opacity (`.disabled`), status text, and fallback order lists update instantly on click.
 - Added assertion in `tests/unit/dashboard-ui.test.js` and verified with `npm run format` + `npm run ci` (**85/85** passing).
 
+## 2026-12-06 — Overview Synthetic MCP Tools Card (`00034`)
+- Added `AuthProxyServer.getSyntheticToolsStatus(agentAvailable)` in `src/proxy-server.js` to report all 8 synthetic MCP tools (`browser_batch_steps`, `browser_inspect_page`, `browser_extract`, `browser_scroll_capture`, `browser_run_task`, `browser_open_monitor`, `browser_app_get_state`, `browser_app_get_screenshot`) with `injected` status and exclusion reason.
+- Included `syntheticTools` in `LocalBrowserMcpOrchestrator.getStatusSnapshot()` (`src/orchestrator.js`).
+- Added a **Synthetic MCP Tools** card (`#synthetic-tools-list`) inside `#sec-overview` in `src/dashboard-ui.js` showing each tool with a live status dot and `Injected` / `Excluded` badge (plus hover reason tooltip).
+- Added unit tests in `tests/unit/proxy-server.test.js` and `tests/unit/dashboard-ui.test.js`, and verified with `npm run format` + `npm run ci` (**85/85** passing).
+
 ## 2026-12-06 — Track `package-lock.json` to Fix GitHub Actions CI (`00034`)
 - Diagnosed failing `.github/workflows/ci.yml` runs on GitHub Actions (`actions/setup-node@v4` with `cache: npm` and `npm ci` failed because `/package-lock.json` was listed in `.gitignore` and missing from `origin/main`).
 - Removed `/package-lock.json` from `.gitignore` so `package-lock.json` is tracked in git (already listed in `.prettierignore`).
