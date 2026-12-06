@@ -42,6 +42,8 @@ describe('Dashboard UI markup and inline script contract', () => {
       'sec-api-keys',
       'set-funnel-port',
       'set-funnel-path',
+      'set-startup',
+      'set-startup-desc',
       'set-pw-ignore-roots',
       'set-pw-block-sw',
       'set-pw-background',

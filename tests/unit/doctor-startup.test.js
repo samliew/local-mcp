@@ -7,7 +7,12 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/config.js';
 import { formatDoctorReport, runDoctor } from '../../src/doctor.js';
-import { buildStartupVbsContent, installWindowsStartup, uninstallWindowsStartup } from '../../src/startup-installer.js';
+import {
+  buildStartupVbsContent,
+  getWindowsStartupStatus,
+  installWindowsStartup,
+  uninstallWindowsStartup,
+} from '../../src/startup-installer.js';
 import { TailscaleManager } from '../../src/tailscale-manager.js';
 
 describe('Doctor diagnostics and Windows startup installer', () => {
@@ -67,17 +72,29 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       assert.match(vbs, /start --daemon/);
       assert.match(vbs, /, 0, False/);
 
+      const beforeStatus = getWindowsStartupStatus({ startupDir: tmpDir });
+      assert.equal(beforeStatus.supported, true);
+      assert.equal(beforeStatus.enabled, false);
+
       const installed = await installWindowsStartup({
         cliScript: 'C:\\Projects\\local-browser-mcp\\bin\\local-browser-mcp.js',
         startupDir: tmpDir,
       });
       assert.equal(existsSync(installed.scriptPath), true);
+      assert.equal(getWindowsStartupStatus({ startupDir: tmpDir }).enabled, true);
       const content = await readFile(installed.scriptPath, 'utf8');
       assert.match(content, /LocalBrowserMCP|local-browser-mcp/);
 
       const removed = await uninstallWindowsStartup({ startupDir: tmpDir });
       assert.equal(removed.removed, true);
       assert.equal(existsSync(installed.scriptPath), false);
+      assert.equal(getWindowsStartupStatus({ startupDir: tmpDir }).enabled, false);
+
+      assert.deepEqual(getWindowsStartupStatus({ platform: 'linux' }), {
+        supported: false,
+        enabled: false,
+        scriptPath: '',
+      });
 
       assert.throws(
         () =>

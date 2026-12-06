@@ -16,6 +16,27 @@ export function getWindowsStartupDir(env = process.env) {
 }
 
 /**
+ * Returns whether Windows login autostart is supported on this platform and currently installed.
+ *
+ * @param {{ startupDir?: string, platform?: NodeJS.Platform }} [options]
+ * @returns {{ supported: boolean, enabled: boolean, scriptPath: string }}
+ */
+export function getWindowsStartupStatus(options = {}) {
+  const platform = options.platform ?? process.platform;
+  const supported = platform === 'win32' || Boolean(options.startupDir);
+  if (!supported) {
+    return { supported: false, enabled: false, scriptPath: '' };
+  }
+  const startupDir = options.startupDir ?? getWindowsStartupDir();
+  const scriptPath = path.join(startupDir, 'LocalBrowserMCP.vbs');
+  return {
+    supported: true,
+    enabled: existsSync(scriptPath),
+    scriptPath,
+  };
+}
+
+/**
  * Escapes a string for safe inclusion inside a VBScript double-quoted string literal.
  *
  * @param {string} val

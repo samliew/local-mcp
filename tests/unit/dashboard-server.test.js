@@ -56,6 +56,7 @@ describe('DashboardServer', () => {
 
   let paused = false;
   let funnelEnabled = false;
+  let startupEnabled = false;
   let readOnlyMode = false;
   let extendedMs = 0;
   let tokenVersion = 1;
@@ -67,6 +68,7 @@ describe('DashboardServer', () => {
     settings: { readOnlyMode, agentDisabledProviders: disabledProviders },
     proxy: { paused, running: true, port: 8932 },
     tailscale: { active: funnelEnabled, httpsPort: 443, funnelPath: '/browser' },
+    startup: { supported: true, enabled: startupEnabled, scriptPath: 'C:\\Startup\\LocalBrowserMCP.vbs' },
     urls: {
       publicMcp: 'https://sam-pc.pigeon-adelie.ts.net/browser/mcp/TEST_TOKEN_123456789012345678901234',
       localMcp: 'http://127.0.0.1:8932/mcp/TEST_TOKEN_123456789012345678901234',
@@ -123,6 +125,10 @@ describe('DashboardServer', () => {
         },
         setFunnelEnabled: async (enabled) => {
           funnelEnabled = enabled;
+          return makeSnapshot();
+        },
+        setStartupEnabled: async (enabled) => {
+          startupEnabled = enabled;
           return makeSnapshot();
         },
         rotateToken: async () => {
@@ -437,5 +443,48 @@ describe('DashboardServer', () => {
 
     assert.match(String(received), /event: entry/);
     assert.match(String(received), /browser_navigate/);
+  });
+
+  it('toggles Windows startup autostart via POST /api/startup and validates payload', async () => {
+    const bad = await rawReq(
+      port,
+      'POST',
+      '/api/startup',
+      {
+        host: `127.0.0.1:${port}`,
+        origin: `http://127.0.0.1:${port}`,
+        'content-type': 'application/json',
+      },
+      JSON.stringify({ enabled: 'yes' })
+    );
+    assert.equal(bad.statusCode, 400);
+
+    const enableRes = await rawReq(
+      port,
+      'POST',
+      '/api/startup',
+      {
+        host: `127.0.0.1:${port}`,
+        origin: `http://127.0.0.1:${port}`,
+        'content-type': 'application/json',
+      },
+      JSON.stringify({ enabled: true })
+    );
+    assert.equal(enableRes.statusCode, 200);
+    assert.equal(JSON.parse(enableRes.body).status.startup.enabled, true);
+
+    const disableRes = await rawReq(
+      port,
+      'POST',
+      '/api/startup',
+      {
+        host: `127.0.0.1:${port}`,
+        origin: `http://127.0.0.1:${port}`,
+        'content-type': 'application/json',
+      },
+      JSON.stringify({ enabled: false })
+    );
+    assert.equal(disableRes.statusCode, 200);
+    assert.equal(JSON.parse(disableRes.body).status.startup.enabled, false);
   });
 });

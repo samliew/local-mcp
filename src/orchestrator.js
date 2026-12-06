@@ -1,6 +1,7 @@
 // @ts-check
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import open from 'open';
 import { ApprovalQueue } from './approval-queue.js';
 import { AuditLog } from './audit-log.js';
@@ -17,9 +18,12 @@ import { AuthProxyServer } from './proxy-server.js';
 import { RateLimiter } from './rate-limiter.js';
 import { RecipeStore } from './recipe-store.js';
 import { SettingsStore } from './settings-store.js';
+import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TelemetryTracker } from './telemetry.js';
 import { TokenStore } from './token-store.js';
+
+const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'local-browser-mcp.js');
 
 /**
  * @typedef {Object} OrchestratorOptions
@@ -283,6 +287,20 @@ export class LocalBrowserMcpOrchestrator {
             this._log('[tailscale] Funnel disabled.');
           }
           this._syncTray();
+          return this.getStatusSnapshot(false);
+        },
+        setStartupEnabled: async (enabled) => {
+          if (enabled) {
+            const { scriptPath } = await installWindowsStartup({ cliScript: CLI_SCRIPT_PATH });
+            this._log(`[startup] Installed Windows login autostart launcher: ${scriptPath}`);
+          } else {
+            const { removed, scriptPath } = await uninstallWindowsStartup();
+            this._log(
+              removed
+                ? `[startup] Removed Windows login autostart launcher: ${scriptPath}`
+                : `[startup] Windows login autostart launcher already absent (${scriptPath}).`
+            );
+          }
           return this.getStatusSnapshot(false);
         },
         updateSettings: async (patch) => {
@@ -582,6 +600,7 @@ export class LocalBrowserMcpOrchestrator {
       playwright: this.playwright.getSnapshot(),
       proxy: this.proxy.getStats(),
       tailscale: tsSnapshot,
+      startup: getWindowsStartupStatus(),
       idle: this.idleMonitor.getSnapshot(),
       rateLimit: this.rateLimiter.getSummary(),
       approvals: this.approvalQueue.getPending(),

@@ -238,3 +238,10 @@
 ## 2026-12-06 — Standard Uncompressed 32-bit BGRA Windows Tray ICO (`00028`)
 - Replaced PNG-compressed ICO wrapping in `buildIcoBase64()` (`src/desktop-tray.js`) with a standard uncompressed 16×16 32-bit BGRA BMP-in-ICO (`BITMAPINFOHEADER` + XOR pixels + AND mask) so Win32 `LoadImage` in `systray2`'s `tray_windows_release.exe` renders a bright cyan/white tray icon reliably on Windows 10/11.
 - Verified with `npm run format` and `npm run ci` (**82/82** passing).
+
+## 2026-12-06 — Dashboard Windows Startup Autostart Toggle (`00029`)
+- Added `getWindowsStartupStatus()` in `src/startup-installer.js` to inspect `process.platform === 'win32'` and whether `LocalBrowserMCP.vbs` exists in the per-user Windows Startup folder.
+- Exposed `startup` status in `LocalBrowserMcpOrchestrator.getStatusSnapshot()` and added `setStartupEnabled` in `src/orchestrator.js` (installing/removing `LocalBrowserMCP.vbs` targeting `bin/local-browser-mcp.js` in `--daemon` mode with Funnel ON by default).
+- Added `POST /api/startup` in `src/dashboard-server.js` and a **Launch at Windows Startup** toggle (`#set-startup`) in the **Screenshots, Sessions & Desktop** sub-panel of `src/dashboard-ui.js` (skipped by `wireAutoSave()` via `data-no-autosave`, disabled with a platform note on non-Windows).
+- Added unit tests in `tests/unit/doctor-startup.test.js`, `tests/unit/dashboard-server.test.js`, and `tests/unit/dashboard-ui.test.js`.
+- Verified with `npm run format` and `npm run ci` (52 files typechecked, **83/83** tests passing across 21 suites).

@@ -11,6 +11,7 @@ const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
  * @property {() => Promise<Record<string, unknown>>} getStatusSnapshot
  * @property {(paused?: boolean) => Promise<Record<string, unknown>>} setPaused
  * @property {(enabled: boolean) => Promise<Record<string, unknown>>} setFunnelEnabled
+ * @property {(enabled: boolean) => Promise<Record<string, unknown>>} [setStartupEnabled]
  * @property {() => Promise<Record<string, unknown>>} rotateToken
  * @property {() => Promise<Record<string, unknown>>} restartPlaywright
  * @property {() => Promise<Record<string, unknown>>} clearRateLimits
@@ -525,6 +526,22 @@ export class DashboardServer {
           return;
         }
         const status = await this._controller.setFunnelEnabled(body.enabled);
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/startup') {
+        if (!this._controller.setStartupEnabled) {
+          sendJson(res, 501, { error: 'Windows startup configuration is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+          return;
+        }
+        const status = await this._controller.setStartupEnabled(body.enabled);
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
         return;
