@@ -17,6 +17,7 @@ const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
  * @property {() => Promise<Record<string, unknown>>} clearRateLimits
  * @property {() => Promise<Record<string, unknown>>} clearAuditLog
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSettings]
+ * @property {(includeSecrets?: boolean) => Record<string, unknown> | Promise<Record<string, unknown>>} [exportSettings]
  * @property {(force?: boolean) => Promise<import('./llm-providers.js').ProviderProbeSummary>} [getAgentStatus]
  * @property {() => Promise<Record<string, unknown>>} [probeAgent]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateLlmSecrets]
@@ -430,6 +431,25 @@ export class DashboardServer {
           'x-content-type-options': 'nosniff',
         });
         res.end(svg);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/settings/export') {
+        const includeSecrets = parsedUrl.searchParams.get('includeSecrets') !== '0';
+        const data = this._controller.exportSettings
+          ? await this._controller.exportSettings(includeSecrets)
+          : /** @type {Record<string, unknown>} */ ((await this._controller.getStatusSnapshot()).settings ?? {});
+        const body = `${JSON.stringify(data, null, 2)}\n`;
+        const date = new Date().toISOString().slice(0, 10);
+        const filename = `local-browser-mcp-settings-${date}.json`;
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-disposition': `attachment; filename="${filename}"`,
+          'content-length': String(Buffer.byteLength(body)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(body);
         return;
       }
 

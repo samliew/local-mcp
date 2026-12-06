@@ -17,6 +17,10 @@ import path from 'node:path';
  */
 
 /**
+ * @typedef {'openrouter' | 'openai' | 'google_ai_studio' | 'google_vertex' | 'anthropic' | 'custom_local' | 'custom_cloud'} SecretProviderId
+ */
+
+/**
  * @typedef {LocalRunnerId | CloudProviderId} ToggleableProviderId
  */
 
@@ -69,6 +73,7 @@ import path from 'node:path';
  * @property {string} agentVertexLocation
  * @property {string} agentVertexModel
  * @property {string} agentAnthropicModel
+ * @property {Partial<Record<SecretProviderId, string>>} agentSecrets
  * @property {boolean} playwrightIgnoreRoots
  * @property {number} playwrightNavigationTimeoutMs
  * @property {number} playwrightActionTimeoutMs
@@ -116,6 +121,17 @@ export const VALID_CLOUD_PROVIDER_IDS = [
 
 /** @type {readonly ToggleableProviderId[]} */
 export const VALID_TOGGLEABLE_PROVIDER_IDS = [...VALID_LOCAL_RUNNER_IDS, ...VALID_CLOUD_PROVIDER_IDS];
+
+/** @type {readonly SecretProviderId[]} */
+export const SECRET_PROVIDER_IDS = [
+  'openrouter',
+  'openai',
+  'google_ai_studio',
+  'google_vertex',
+  'anthropic',
+  'custom_local',
+  'custom_cloud',
+];
 
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
@@ -181,6 +197,7 @@ export const DEFAULT_USER_SETTINGS = {
   agentVertexLocation: 'us-central1',
   agentVertexModel: 'gemini-2.5-flash',
   agentAnthropicModel: 'claude-3-5-haiku-latest',
+  agentSecrets: {},
   playwrightIgnoreRoots: true,
   playwrightNavigationTimeoutMs: 30_000,
   playwrightActionTimeoutMs: 5_000,
@@ -207,6 +224,7 @@ const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_TOGGLEABLE_PROVIDER_IDS]
 const VALID_CLOUD_SET = new Set(VALID_CLOUD_PROVIDER_IDS);
 const VALID_LOCAL_SET = new Set(VALID_LOCAL_RUNNER_IDS);
 const VALID_TOGGLEABLE_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
+const VALID_SECRET_PROVIDER_SET = new Set(SECRET_PROVIDER_IDS);
 
 /**
  * Normalizes an optional HTTP/HTTPS endpoint URL (empty string clears).
@@ -298,6 +316,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     approvalTools: [...base.approvalTools],
     agentDisabledProviders: [...base.agentDisabledProviders],
     agentLocalModels: { ...base.agentLocalModels },
+    agentSecrets: { ...(base.agentSecrets ?? {}) },
     agentLocalFallbackOrder: [...base.agentLocalFallbackOrder],
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
     dashboardCollapsedSections: { ...base.dashboardCollapsedSections },
@@ -579,6 +598,26 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.dashboardSetupSteps = mergedSteps;
   }
 
+  if (patch.agentSecrets && typeof patch.agentSecrets === 'object' && !Array.isArray(patch.agentSecrets)) {
+    /** @type {Partial<Record<SecretProviderId, string>>} */
+    const mergedSecrets = { ...(next.agentSecrets ?? {}) };
+    for (const [k, rawVal] of Object.entries(/** @type {Record<string, unknown>} */ (patch.agentSecrets))) {
+      if (!VALID_SECRET_PROVIDER_SET.has(/** @type {SecretProviderId} */ (k))) continue;
+      const id = /** @type {SecretProviderId} */ (k);
+      if (rawVal === null || rawVal === '') {
+        delete mergedSecrets[id];
+      } else if (typeof rawVal === 'string') {
+        const trimmed = rawVal.trim();
+        if (trimmed) {
+          mergedSecrets[id] = trimmed;
+        } else {
+          delete mergedSecrets[id];
+        }
+      }
+    }
+    next.agentSecrets = mergedSecrets;
+  }
+
   return next;
 }
 
@@ -634,12 +673,35 @@ export class SettingsStore {
   }
 
   /**
-   * Returns a cloned snapshot of current settings.
+   * Returns a cloned snapshot of current settings (including `agentSecrets`).
    *
    * @returns {UserSettings}
    */
   get() {
     return mergeUserSettings({}, this._current);
+  }
+
+  /**
+   * Returns a cloned snapshot of current settings with `agentSecrets` omitted,
+   * safe for `/api/status` and SSE broadcasts.
+   *
+   * @returns {Omit<UserSettings, 'agentSecrets'>}
+   */
+  getPublic() {
+    const full = this.get();
+    const { agentSecrets: _omitted, ...rest } = full;
+    void _omitted;
+    return rest;
+  }
+
+  /**
+   * Returns a portable settings snapshot for export, optionally including plaintext `agentSecrets`.
+   *
+   * @param {boolean} [includeSecrets]
+   * @returns {UserSettings | Omit<UserSettings, 'agentSecrets'>}
+   */
+  exportSettings(includeSecrets = true) {
+    return includeSecrets ? this.get() : this.getPublic();
   }
 
   /**

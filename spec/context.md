@@ -279,6 +279,13 @@
 - Added a **Synthetic MCP Tools** card (`#synthetic-tools-list`) inside `#sec-overview` in `src/dashboard-ui.js` showing each tool with a live status dot and `Injected` / `Excluded` badge (plus hover reason tooltip).
 - Added unit tests in `tests/unit/proxy-server.test.js` and `tests/unit/dashboard-ui.test.js`, and verified with `npm run format` + `npm run ci` (**85/85** passing).
 
+## 2026-12-06 — Consolidate LLM API Secrets into `config.json` & Portable Settings Export/Import (`00035`)
+- Migrated local `~/.local-browser-mcp/llm-secrets.json` into `~/.local-browser-mcp/config.json` and removed `llm-secrets.json`.
+- Added `agentSecrets` (validated against `SECRET_PROVIDER_IDS`, merged per-key on update/import) plus `getPublic()` and `exportSettings(includeSecrets)` to `SettingsStore` (`src/settings-store.js`), and rewrote `LlmSecretsStore` (`src/llm-secrets-store.js`) to read/write `agentSecrets` via `SettingsStore` while preserving env-var precedence and masked summaries.
+- Removed `llmSecretsFile` from `src/config.js`, `src/doctor.js`, and `src/orchestrator.js`; kept `agentSecrets` stripped from `/api/status` & SSE (`this.settingsStore.getPublic()`), added `GET /api/settings/export?includeSecrets=1|0` in `src/dashboard-server.js`, and re-probed `llmRouter` when imported settings include `agentSecrets`.
+- Updated the dashboard **Export / Import Settings** section (`src/dashboard-ui.js`) with an **Include LLM API keys in export** checkbox (checked by default) using `/api/settings/export` and updated API Keys panel copy to reference `config.json`.
+- Updated unit tests (`settings-store`, `llm-secrets-store`, `dashboard-server`, `dashboard-ui`, `llm-providers`, `browser-agent`, `proxy-server`) and `spec/architecture.md`; verified with `npm run format && npm run ci` (**85/85** passing).
+
 ## 2026-12-06 — Track `package-lock.json` to Fix GitHub Actions CI (`00034`)
 - Diagnosed failing `.github/workflows/ci.yml` runs on GitHub Actions (`actions/setup-node@v4` with `cache: npm` and `npm ci` failed because `/package-lock.json` was listed in `.gitignore` and missing from `origin/main`).
 - Removed `/package-lock.json` from `.gitignore` so `package-lock.json` is tracked in git (already listed in `.prettierignore`).

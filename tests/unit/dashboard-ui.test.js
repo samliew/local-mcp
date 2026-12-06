@@ -60,6 +60,7 @@ describe('Dashboard UI markup and inline script contract', () => {
       'btn-export-settings',
       'btn-import-settings',
       'import-settings-file',
+      'export-include-secrets',
       'synthetic-tools-count',
       'synthetic-tools-meta',
       'synthetic-tools-list',
@@ -83,7 +84,8 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /data-cloud-model/);
     assert.match(html, /data-toggle-provider/);
     assert.match(html, /class="field-desc"/);
-    assert.match(html, /agent\.secrets/);
+    assert.match(html, /agentSecrets/);
+    assert.ok(!html.includes('llm-secrets.json'), 'llm-secrets.json should no longer appear in dashboard HTML');
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
     assert.ok(!html.includes('href="#sec-settings-io"'), 'sec-settings-io must be excluded from header nav');

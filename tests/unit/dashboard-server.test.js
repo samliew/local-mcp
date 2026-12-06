@@ -141,6 +141,10 @@ describe('DashboardServer', () => {
           auditLog.clear();
           return makeSnapshot();
         },
+        exportSettings: (includeSecrets = true) => ({
+          readOnlyMode,
+          ...(includeSecrets ? { agentSecrets: { openrouter: 'sk-or-export-secret-9999' } } : {}),
+        }),
         updateSettings: async (patch) => {
           if (typeof patch.readOnlyMode === 'boolean') readOnlyMode = patch.readOnlyMode;
           if (Array.isArray(patch.agentDisabledProviders)) {
@@ -249,6 +253,19 @@ describe('DashboardServer', () => {
     assert.equal(htmlRes.statusCode, 200);
     assert.match(htmlRes.body, /Local Browser MCP/);
     assert.match(htmlRes.body, /data-select-model/);
+
+    // Settings export endpoint respects includeSecrets query flag
+    const expWithSecrets = await rawReq(port, 'GET', '/api/settings/export?includeSecrets=1', {
+      host: `127.0.0.1:${port}`,
+    });
+    assert.equal(expWithSecrets.statusCode, 200);
+    assert.deepEqual(JSON.parse(expWithSecrets.body).agentSecrets, { openrouter: 'sk-or-export-secret-9999' });
+
+    const expNoSecrets = await rawReq(port, 'GET', '/api/settings/export?includeSecrets=0', {
+      host: `127.0.0.1:${port}`,
+    });
+    assert.equal(expNoSecrets.statusCode, 200);
+    assert.equal('agentSecrets' in JSON.parse(expNoSecrets.body), false);
 
     const pauseRes = await rawReq(
       port,

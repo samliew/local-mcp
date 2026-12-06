@@ -622,7 +622,7 @@ describe('AuthProxyServer', () => {
     let agentSettings = mergeUserSettings({ agentMaxSteps: 5 }, DEFAULT_USER_SETTINGS);
     let llmStep = 0;
 
-    const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+    const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
     await secretsStore.load();
 
     const router = new LlmProviderRouter({

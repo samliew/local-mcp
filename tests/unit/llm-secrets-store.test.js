@@ -17,14 +17,14 @@ describe('LlmSecretsStore', () => {
   it('persists secrets atomically, applies env precedence, and never exposes plaintext in summaries', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-secrets-'));
     try {
-      const secretsFile = path.join(tmpDir, 'llm-secrets.json');
+      const configFile = path.join(tmpDir, 'config.json');
       /** @type {NodeJS.ProcessEnv} */
       const env = {
         GEMINI_API_KEY: 'AIzaSyEnvKey1234567890',
         OPENAI_API_KEY: '',
       };
 
-      const store = new LlmSecretsStore(secretsFile, env);
+      const store = new LlmSecretsStore(configFile, env);
       await store.load();
 
       await store.update({
@@ -33,10 +33,11 @@ describe('LlmSecretsStore', () => {
         google_ai_studio: 'AIzaSyFileShouldLoseToEnv',
       });
 
-      const rawDisk = await readFile(secretsFile, 'utf8');
-      assert.match(rawDisk, /sk-or-file-secret-9999/);
+      const rawDisk = await readFile(configFile, 'utf8');
+      const parsedDisk = JSON.parse(rawDisk);
+      assert.equal(parsedDisk.agentSecrets.openrouter, 'sk-or-file-secret-9999');
 
-      const reloaded = new LlmSecretsStore(secretsFile, env);
+      const reloaded = new LlmSecretsStore(configFile, env);
       await reloaded.load();
 
       assert.deepEqual(reloaded.getSecret('google_ai_studio'), {

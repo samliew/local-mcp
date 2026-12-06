@@ -170,7 +170,7 @@ export async function runDoctor(config, deps = {}) {
   try {
     let router = deps.llmRouter;
     if (!router) {
-      const secretsStore = new LlmSecretsStore(config.llmSecretsFile);
+      const secretsStore = new LlmSecretsStore(config.configFile);
       await secretsStore.load();
       router = new LlmProviderRouter({
         getSettings: () => ({
@@ -221,6 +221,7 @@ export async function runDoctor(config, deps = {}) {
           agentVertexLocation: config.agentVertexLocation,
           agentVertexModel: config.agentVertexModel,
           agentAnthropicModel: config.agentAnthropicModel,
+          agentSecrets: config.agentSecrets,
           playwrightIgnoreRoots: config.playwrightIgnoreRoots,
           playwrightNavigationTimeoutMs: config.playwrightNavigationTimeoutMs,
           playwrightActionTimeoutMs: config.playwrightActionTimeoutMs,

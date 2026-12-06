@@ -45,7 +45,7 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
   it('auto-detects all local runners (LM Studio loaded models, Ollama /api/ps, custom local) and respects per-provider toggles', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-'));
     try {
-      const secrets = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         GEMINI_API_KEY: 'AIzaSyTestKey123456',
       });
       await secrets.load();
@@ -143,7 +143,7 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
   it('automatically fails over from failing local runner to Google AI Studio, OpenRouter, OpenAI, Vertex ADC, and Anthropic', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-failover-'));
     try {
-      const secrets = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         GEMINI_API_KEY: 'AIzaSyFailoverTest1234',
         OPENROUTER_API_KEY: 'sk-or-test-123456',
         OPENAI_API_KEY: 'sk-openai-test-123456',
@@ -281,7 +281,7 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
   it('sends Gemini keys via x-goog-api-key header, redacts errors, strips images for text-only fallback, deduplicates shared ports, and scopes agentModel', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-hardening-'));
     try {
-      const secrets = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         GEMINI_API_KEY: 'AIzaSySecretHeaderOnly99',
         OPENAI_API_KEY: 'sk-openai-secret-9999',
         LBM_CUSTOM_LOCAL_API_KEY: 'local-secret-xyz',

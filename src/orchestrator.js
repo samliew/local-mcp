@@ -96,6 +96,7 @@ export class LocalBrowserMcpOrchestrator {
       agentVertexLocation: this.config.agentVertexLocation,
       agentVertexModel: this.config.agentVertexModel,
       agentAnthropicModel: this.config.agentAnthropicModel,
+      agentSecrets: this.config.agentSecrets,
       playwrightIgnoreRoots: this.config.playwrightIgnoreRoots,
       playwrightNavigationTimeoutMs: this.config.playwrightNavigationTimeoutMs,
       playwrightActionTimeoutMs: this.config.playwrightActionTimeoutMs,
@@ -113,7 +114,7 @@ export class LocalBrowserMcpOrchestrator {
       dashboardSetupSteps: this.config.dashboardSetupSteps,
     });
 
-    this.llmSecretsStore = new LlmSecretsStore(this.config.llmSecretsFile);
+    this.llmSecretsStore = new LlmSecretsStore(this.settingsStore);
     this.recipeStore = new RecipeStore(this.config.recipesFile);
     this.tokenStore = new TokenStore(this.config.tokenFile);
     this.rateLimiter = new RateLimiter({
@@ -303,6 +304,7 @@ export class LocalBrowserMcpOrchestrator {
           }
           return this.getStatusSnapshot(false);
         },
+        exportSettings: (includeSecrets = true) => this.settingsStore.exportSettings(includeSecrets),
         updateSettings: async (patch) => {
           const updated = await this.settingsStore.update(patch);
           this.idleMonitor.timeoutMs = updated.idleTimeoutMs;
@@ -369,7 +371,8 @@ export class LocalBrowserMcpOrchestrator {
           const uiOnlyPatch = Object.keys(patch || {}).every((k) => k.startsWith('dashboard'));
           if (!uiOnlyPatch) {
             this.llmRouter.invalidateCache();
-            await this.llmRouter.probeAll({ force: false }).catch(() => {});
+            const hasSecretsPatch = Boolean(patch && typeof patch === 'object' && 'agentSecrets' in patch);
+            await this.llmRouter.probeAll({ force: hasSecretsPatch }).catch(() => {});
             this._syncTray();
             this._log('[settings] Updated guardrails/settings in config.json.');
           }
@@ -387,7 +390,7 @@ export class LocalBrowserMcpOrchestrator {
           await this.llmSecretsStore.update(patch);
           this.llmRouter.invalidateCache();
           await this.llmRouter.probeAll({ force: true }).catch(() => {});
-          this._log('[agent] Updated 0600 owner-only LLM provider API keys in llm-secrets.json.');
+          this._log('[agent] Updated LLM provider API keys in config.json.');
           return this.getStatusSnapshot(false);
         },
         testAgent: async (providerId) => {
@@ -596,7 +599,7 @@ export class LocalBrowserMcpOrchestrator {
     return {
       startedAt: this._startedAt,
       pid: process.pid,
-      settings: this.settingsStore.get(),
+      settings: this.settingsStore.getPublic(),
       playwright: this.playwright.getSnapshot(),
       proxy: this.proxy.getStats(),
       tailscale: tsSnapshot,
@@ -631,7 +634,6 @@ export class LocalBrowserMcpOrchestrator {
     this._startedAt = new Date().toISOString();
 
     await this.auditLog.init();
-    await this.llmSecretsStore.load();
     await this.recipeStore.load();
     const { created } = await this.tokenStore.ensure();
     this._log(

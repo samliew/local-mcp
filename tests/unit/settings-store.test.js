@@ -100,6 +100,33 @@ describe('SettingsStore and config.json precedence', () => {
         install_extension: 'done',
         verify_funnel: 'skipped',
       });
+
+      // agentSecrets merge semantics, getPublic() redaction, and exportSettings()
+      await store.update({
+        agentSecrets: {
+          openai: 'sk-openai-1234567890',
+          openrouter: 'sk-or-abcdef123456',
+          invalid_provider: 'ignored',
+        },
+      });
+      await store.update({
+        agentSecrets: {
+          anthropic: 'sk-ant-9876543210',
+          openrouter: '',
+        },
+      });
+      const reloadedSecrets = await new SettingsStore(configFile).load();
+      assert.deepEqual(reloadedSecrets.agentSecrets, {
+        openai: 'sk-openai-1234567890',
+        anthropic: 'sk-ant-9876543210',
+      });
+      const pub = store.getPublic();
+      assert.equal('agentSecrets' in pub, false);
+      assert.equal('agentSecrets' in store.exportSettings(false), false);
+      assert.deepEqual(/** @type {any} */ (store.exportSettings(true)).agentSecrets, {
+        openai: 'sk-openai-1234567890',
+        anthropic: 'sk-ant-9876543210',
+      });
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

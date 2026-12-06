@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+venv/
+.venv/
+__pycache__/
+vendor/
+
+# Build outputs & caches
+dist/
+build/
+.next/
+.nuxt/
+out/
+coverage/
+.cache/
+
+# Lockfiles & huge generated files
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+poetry.lock
+uv.lock
+*.min.js
+*.min.css
+*.map
+
+# Media, binaries, logs, and huge data files
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.svg
+*.pdf
+*.mp4
+*.zip
+*.log
+*.csv
+*.sqlite
+*.db

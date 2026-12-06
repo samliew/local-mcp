@@ -27,7 +27,7 @@ describe('BrowserTaskAgent', () => {
   it('substitutes {{secret}} placeholders only at Playwright dispatch while keeping secrets out of LLM & audit logs', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-'));
     try {
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       await secretsStore.load();
 
       const settings = mergeUserSettings({ agentMaxSteps: 8 }, DEFAULT_USER_SETTINGS);
@@ -241,7 +241,7 @@ describe('BrowserTaskAgent', () => {
   it('enforces PolicyEngine SSRF/domain checks, ApprovalQueue, and vision fallback for sparse pages', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-sec-'));
     try {
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       await secretsStore.load();
       const settings = mergeUserSettings({ agentVisionFallback: true }, DEFAULT_USER_SETTINGS);
 
@@ -367,7 +367,7 @@ describe('BrowserTaskAgent', () => {
   it('redacts secrets in extractedData, filters mutating tools in Read-Only mode, and enforces agentTimeoutMs budget', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-agent-ro-'));
     try {
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       await secretsStore.load();
 
       let hangLlm = false;
@@ -514,7 +514,7 @@ describe('BrowserTaskAgent', () => {
         ['browser_click']
       );
 
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       await secretsStore.load();
       const settings = mergeUserSettings({ agentMaxSteps: 5, agentVisionFallback: false }, DEFAULT_USER_SETTINGS);
 
@@ -633,7 +633,7 @@ describe('BrowserTaskAgent', () => {
   it('executes browser_batch_steps with zero LLM calls, parallel groups, secret substitution, and policy enforcement', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-batch-'));
     try {
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       const router = new LlmProviderRouter({
         getSettings: () => DEFAULT_USER_SETTINGS,
         secretsStore,
@@ -723,7 +723,7 @@ describe('BrowserTaskAgent', () => {
   it('resolves dynamic semantic matches, skips optional steps, polls waitMs, and escalates via fallbackToAgent', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-batch-sem-'));
     try {
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       let llmCalled = 0;
 
       const router = new LlmProviderRouter({
@@ -865,7 +865,7 @@ describe('BrowserTaskAgent', () => {
   it('runs browser_run_task via zero-LLM fast-path and self-healing semantic recipe cache', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-fast-recipe-'));
     try {
-      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'), {});
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       const recipeStore = new RecipeStore(path.join(tmpDir, 'recipes.json'));
       await recipeStore.load();
 
@@ -1052,7 +1052,7 @@ describe('BrowserTaskAgent', () => {
   it('executes browser_inspect_page, browser_extract, browser_scroll_capture, and batch final screenshot/extractJs', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-combo-tools-'));
     try {
-      const secrets = new LlmSecretsStore(path.join(tmpDir, 'llm-secrets.json'));
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'));
       await secrets.load();
       const settings = mergeUserSettings({}, DEFAULT_USER_SETTINGS);
       const router = new LlmProviderRouter({ getSettings: () => settings, secretsStore: secrets });

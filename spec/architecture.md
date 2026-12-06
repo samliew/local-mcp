@@ -49,7 +49,7 @@
 |   |-- policy-engine.js         # Read-Only Mode, SSRF/internal URL blocking, domain blocklist/allowlist
 |   |-- approval-queue.js        # Opt-in interactive human-in-the-loop approval queue for high-risk tools
 |   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter, inline cred redaction
-|   |-- llm-secrets-store.js     # Dedicated 0o600 ~/.local-browser-mcp/llm-secrets.json store + env var precedence
+|   |-- llm-secrets-store.js     # LLM provider secrets view backed by config.json (`agentSecrets`) + env var precedence
 |   |-- llm-providers.js         # Auto-detect across 14 local runners + 6 cloud fallback providers + per-provider toggles
 |   |-- aria-resolver.js         # <1ms ARIA tree parser, semantic ref matcher, and zero-LLM fast-path task compiler
 |   |-- recipe-store.js          # Owner-only 0o600 LRU cache for secret-free self-healing semantic browser recipes
@@ -108,7 +108,7 @@
 ## 4. Runtime Data Directory (`~/.local-browser-mcp/`)
 - `token`: Single persistent 43-char base64url 256-bit secret token (file mode `0o600`, dir mode `0o700`).
 - `config.json`: Persistent user settings & guardrail policies editable from the local dashboard.
-- `llm-secrets.json`: Dedicated owner-only (`0o600`) cloud/custom LLM API keys editable via write-only Dashboard controls (overridden by standard env vars).
+- `config.json`: Owner-only (`0o600`) persistent user settings and LLM provider API keys (`agentSecrets`, overridden by standard env vars; stripped from `/api/status` & SSE, optionally included via `GET /api/settings/export`).
 - `recipes.json`: Owner-only (`0o600`) LRU cache of secret-free semantic browser recipes for zero-LLM replay of repeat workflows.
 - `state.json`: Non-secret runtime metadata (`pid`, `startedAt`, ports, Funnel mount) used by `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl`: Daily-rotated redacted MCP audit logs (default 14-day retention).

@@ -72,6 +72,7 @@ import {
  * @property {string} agentVertexLocation
  * @property {string} agentVertexModel
  * @property {string} agentAnthropicModel
+ * @property {Partial<Record<import('./settings-store.js').SecretProviderId, string>>} agentSecrets
  * @property {boolean} playwrightIgnoreRoots
  * @property {number} playwrightNavigationTimeoutMs
  * @property {number} playwrightActionTimeoutMs
@@ -96,7 +97,6 @@ import {
  * @property {string} dataDir
  * @property {string} configFile
  * @property {string} tokenFile
- * @property {string} llmSecretsFile
  * @property {string} recipesFile
  * @property {string} stateFile
  * @property {string} logsDir
@@ -714,6 +714,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     agentVertexLocation,
     agentVertexModel,
     agentAnthropicModel,
+    agentSecrets: persisted.agentSecrets,
     playwrightIgnoreRoots,
     playwrightNavigationTimeoutMs,
     playwrightActionTimeoutMs,
@@ -738,7 +739,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     dataDir: resolvedDataDir,
     configFile,
     tokenFile: path.join(resolvedDataDir, 'token'),
-    llmSecretsFile: path.join(resolvedDataDir, 'llm-secrets.json'),
     recipesFile: path.join(resolvedDataDir, 'recipes.json'),
     stateFile: path.join(resolvedDataDir, 'state.json'),
     logsDir: path.join(resolvedDataDir, 'logs'),

@@ -1,10 +1,10 @@
 // @ts-check
-import crypto from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import { SECRET_PROVIDER_IDS, SettingsStore } from './settings-store.js';
+
+export { SECRET_PROVIDER_IDS };
 
 /**
- * @typedef {'openrouter' | 'openai' | 'google_ai_studio' | 'google_vertex' | 'anthropic' | 'custom_local' | 'custom_cloud'} SecretProviderId
+ * @typedef {import('./settings-store.js').SecretProviderId} SecretProviderId
  */
 
 /**
@@ -23,17 +23,6 @@ import path from 'node:path';
  * @property {SecretSource} source
  * @property {string | null} masked
  */
-
-/** @type {readonly SecretProviderId[]} */
-export const SECRET_PROVIDER_IDS = [
-  'openrouter',
-  'openai',
-  'google_ai_studio',
-  'google_vertex',
-  'anthropic',
-  'custom_local',
-  'custom_cloud',
-];
 
 const VALID_SECRET_PROVIDERS = new Set(SECRET_PROVIDER_IDS);
 
@@ -66,53 +55,32 @@ export function maskSecret(value) {
 }
 
 /**
- * Dedicated owner-only (`0o600`) atomic JSON secrets store (`~/.local-browser-mcp/llm-secrets.json`)
- * with environment-variable precedence and masked summary helpers.
+ * LLM provider secrets store backed by `SettingsStore` (`~/.local-browser-mcp/config.json`
+ * under `agentSecrets`, written atomically with mode `0o600`), with environment-variable
+ * precedence and masked summary helpers.
  */
 export class LlmSecretsStore {
   /**
-   * @param {string} secretsFile
+   * @param {SettingsStore | string} settingsStoreOrFile
    * @param {NodeJS.ProcessEnv} [env]
    */
-  constructor(secretsFile, env = process.env) {
-    this.secretsFile = secretsFile;
+  constructor(settingsStoreOrFile, env = process.env) {
+    this._settingsStore =
+      typeof settingsStoreOrFile === 'string' ? new SettingsStore(settingsStoreOrFile) : settingsStoreOrFile;
     this._env = env;
-    /** @type {Partial<Record<SecretProviderId, string>>} */
-    this._fileSecrets = {};
-    /** @type {Promise<void>} */
-    this._saveQueue = Promise.resolve();
   }
 
   /**
-   * Loads persisted secrets from `llm-secrets.json` if present (ignoring `ENOENT`).
+   * Loads persisted secrets from `config.json` via the underlying `SettingsStore`.
    *
    * @returns {Promise<void>}
    */
   async load() {
-    try {
-      const raw = await readFile(this.secretsFile, 'utf8');
-      const parsed = JSON.parse(raw);
-      /** @type {Partial<Record<SecretProviderId, string>>} */
-      const next = {};
-      if (parsed && typeof parsed === 'object') {
-        for (const id of SECRET_PROVIDER_IDS) {
-          const candidate = /** @type {Record<string, unknown>} */ (parsed)[id];
-          if (typeof candidate === 'string' && candidate.trim()) {
-            next[id] = candidate.trim();
-          }
-        }
-      }
-      this._fileSecrets = next;
-    } catch (err) {
-      const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
-      if (code !== 'ENOENT') {
-        // Keep in-memory state if unreadable/corrupt rather than crashing startup.
-      }
-    }
+    await this._settingsStore.load();
   }
 
   /**
-   * Resolves a provider secret with environment variable precedence over the file store.
+   * Resolves a provider secret with environment variable precedence over `config.json`.
    *
    * @param {string} providerId
    * @returns {SecretLookupResult}
@@ -129,7 +97,7 @@ export class LlmSecretsStore {
         return { value: envVal.trim(), source: 'env' };
       }
     }
-    const fileVal = this._fileSecrets[id];
+    const fileVal = this._settingsStore.get().agentSecrets?.[id];
     if (typeof fileVal === 'string' && fileVal.trim()) {
       return { value: fileVal.trim(), source: 'file' };
     }
@@ -137,50 +105,26 @@ export class LlmSecretsStore {
   }
 
   /**
-   * Updates or clears persisted file secrets (`null` or empty string deletes the key)
-   * and atomically writes `llm-secrets.json` with mode `0o600`.
+   * Updates or clears persisted secrets (`null` or empty string deletes the key)
+   * and atomically persists `config.json` with mode `0o600`.
    *
    * @param {Partial<Record<string, unknown>>} patch
    * @returns {Promise<Record<SecretProviderId, MaskedSecretEntry>>}
    */
   async update(patch) {
     if (patch && typeof patch === 'object') {
-      for (const [key, rawVal] of Object.entries(patch)) {
-        if (!VALID_SECRET_PROVIDERS.has(/** @type {SecretProviderId} */ (key))) continue;
-        const id = /** @type {SecretProviderId} */ (key);
-        if (rawVal === null || rawVal === '') {
-          delete this._fileSecrets[id];
-        } else if (typeof rawVal === 'string') {
-          const trimmed = rawVal.trim();
-          if (trimmed) {
-            this._fileSecrets[id] = trimmed;
-          } else {
-            delete this._fileSecrets[id];
-          }
-        }
-      }
+      await this._settingsStore.update({ agentSecrets: patch });
     }
-    await this.save();
     return this.getMaskedSummary();
   }
 
   /**
-   * Atomically persists file-stored secrets with `0o600` permissions, serialized to avoid NTFS races.
+   * Atomically persists `config.json` with `0o600` permissions.
    *
    * @returns {Promise<void>}
    */
   save() {
-    const snapshot = `${JSON.stringify(this._fileSecrets, null, 2)}\n`;
-    const run = async () => {
-      const dir = path.dirname(this.secretsFile);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const tmpFile = `${this.secretsFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
-      await rename(tmpFile, this.secretsFile);
-    };
-    const next = this._saveQueue.then(run, run);
-    this._saveQueue = next.catch(() => {});
-    return next;
+    return this._settingsStore.save();
   }
 
   /**
