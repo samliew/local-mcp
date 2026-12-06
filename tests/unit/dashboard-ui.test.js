@@ -91,7 +91,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     const fontMatches = [...html.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)];
     assert.ok(fontMatches.length > 0, 'Expected CSS font-size declarations');
     for (const m of fontMatches) {
-      assert.ok(Number(m[1]) >= 12, `Expected font-size >= 12px, found ${m[0]}`);
+      assert.ok(Number(m[1]) >= 14, `Expected font-size >= 14px, found ${m[0]}`);
     }
   });
 });

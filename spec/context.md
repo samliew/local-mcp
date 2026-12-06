@@ -253,3 +253,8 @@
   - Increased dashboard font sizes across `src/dashboard-ui.js` (body `15px`, headings/metrics `22px`/`20px`, buttons/inputs `14px`, secondary labels/tables `13px`, and smallest pills/hints/captions raised from `11px` to `12px` minimum).
 - Updated `tests/unit/dashboard-ui.test.js` to assert the new `Setup Tailscale Funnel` guide, `data-setup-action="enable-funnel"`, removal of `Verify Funnel`, and that every CSS `font-size` is `>= 12px`.
 - Verified with `npm run format` and `npm run ci` (0 lint errors, 100% Prettier-formatted, 52 files typechecked, **83/83** tests passing across 21 suites).
+
+## 2026-12-06 — Increase Dashboard Minimum Font Size to 14px (`00031`)
+- Raised all dashboard typography in `src/dashboard-ui.js` so the minimum font size is `14px` (body `16px`, headings/metrics `24px`/`22px`, buttons/inputs/titles `15px`, and all labels, descriptions, pills, chips, setup sub-steps, and table cells at least `14px`).
+- Updated `tests/unit/dashboard-ui.test.js` to assert every CSS `font-size` is `>= 14px`.
+- Verified with `npm run format` and `npm run ci` (0 lint errors, 100% Prettier-formatted, 52 files typechecked, **83/83** tests passing across 21 suites).
