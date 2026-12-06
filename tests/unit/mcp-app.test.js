@@ -72,6 +72,7 @@ test('transformMcpResponsePayload injects capabilities.resources on initialize',
   const parsed = JSON.parse(out.text);
   assert.deepEqual(parsed.result.capabilities.resources, { listChanged: false });
   assert.deepEqual(parsed.result.capabilities.tools, { listChanged: true });
+  assert.equal(parsed.result.serverInfo.name, 'Local Browser');
 });
 
 test('BrowserTaskAgent.runBatchSteps returns structuredContent with redacted summary', async () => {

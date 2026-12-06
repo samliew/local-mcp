@@ -318,13 +318,19 @@ export async function optimizeScreenshotBuffer(inputBuf, inputMime, options) {
 }
 
 /**
+ * Default MCP `serverInfo.name` advertised to external AI clients on `initialize`.
+ */
+export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
+
+/**
  * Transforms a single parsed JSON-RPC response object:
+ * - Rewrites `serverInfo.name` on `initialize` to `DEFAULT_MCP_SERVER_NAME` (or `ctx.serverName`) and advertises `resources`.
  * - Filters mutating tools out of `tools/list` when `readOnlyMode` is active.
  * - Appends any synthetic `extraTools` (such as `browser_run_task`) to `tools/list` when non-duplicate.
  * - Optimizes base64 `{ type: 'image', data, mimeType }` content blocks via `sharp` and captures them in `gallery`.
  *
  * @param {unknown} obj
- * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>> }} ctx
+ * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>>, serverName?: string }} ctx
  * @returns {Promise<{ modified: boolean, bytesSaved: number, toolsFiltered: number }>}
  */
 async function transformRpcObject(obj, ctx) {
@@ -341,12 +347,26 @@ async function transformRpcObject(obj, ctx) {
   let bytesSaved = 0;
   let toolsFiltered = 0;
 
-  // 0. Ensure `initialize` advertises `resources` capability for MCP Apps (`ui://`)
-  if (ctx.rpcMethod === 'initialize' && resObj.capabilities && typeof resObj.capabilities === 'object') {
-    const caps = /** @type {Record<string, unknown>} */ (resObj.capabilities);
-    if (!caps.resources || typeof caps.resources !== 'object') {
-      caps.resources = { listChanged: false };
-      modified = true;
+  // 0. Ensure `initialize` advertises `resources` capability for MCP Apps (`ui://`) and branded `serverInfo.name`
+  if (ctx.rpcMethod === 'initialize') {
+    if (resObj.capabilities && typeof resObj.capabilities === 'object') {
+      const caps = /** @type {Record<string, unknown>} */ (resObj.capabilities);
+      if (!caps.resources || typeof caps.resources !== 'object') {
+        caps.resources = { listChanged: false };
+        modified = true;
+      }
+    }
+    if (resObj.serverInfo && typeof resObj.serverInfo === 'object') {
+      const serverInfo = /** @type {Record<string, unknown>} */ (resObj.serverInfo);
+      const targetName = ctx.serverName || DEFAULT_MCP_SERVER_NAME;
+      if (serverInfo.name !== targetName) {
+        serverInfo.name = targetName;
+        modified = true;
+      }
+      if (typeof serverInfo.title === 'string' && serverInfo.title !== targetName) {
+        serverInfo.title = targetName;
+        modified = true;
+      }
     }
   }
 
@@ -469,7 +489,7 @@ async function transformRpcObject(obj, ctx) {
  *
  * @param {string} rawText
  * @param {string} contentType
- * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>> }} ctx
+ * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>>, serverName?: string }} ctx
  * @returns {Promise<{ text: string, modified: boolean, bytesSaved: number, toolsFiltered: number }>}
  */
 export async function transformMcpResponsePayload(rawText, contentType, ctx) {

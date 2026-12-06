@@ -130,7 +130,7 @@ describe('Real @playwright/mcp Headless Integration', () => {
       const initJson = await parseMcpHttpResponse(initRes);
       const initResult = /** @type {Record<string, unknown>} */ (initJson.result);
       const serverInfo = /** @type {Record<string, unknown>} */ (initResult.serverInfo);
-      assert.match(String(serverInfo.name), /playwright/i);
+      assert.equal(serverInfo.name, 'Local Browser');
 
       /** @type {Record<string, string>} */
       const sessionHeaders = {

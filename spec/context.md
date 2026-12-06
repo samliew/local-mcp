@@ -262,3 +262,8 @@
 ## 2026-12-06 — Windows Theme-Aware Tray Icon (`00029`)
 - Added `detectWindowsDarkTheme()` in `src/desktop-tray.js` (queries `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`) and updated `buildIcoBase64(lightIcon)` to render a crisp monochrome browser-window silhouette: white (`#FFFFFF`) on transparent background when Windows uses Dark theme (`SystemUsesLightTheme === 0`), or dark slate (`#1E293B`) when Windows uses Light theme (`1`).
 - Added unit tests in `tests/unit/desktop-tray.test.js` and verified `npm run format` + `npm run ci` (**85/85** passing).
+
+## 2026-12-06 — Default MCP `serverInfo.name` Rebranded to "Local Browser" (`00032`)
+- Added `DEFAULT_MCP_SERVER_NAME = 'Local Browser'` in `src/mcp-transform.js` and updated `transformRpcObject()` on `initialize` responses to rewrite `result.serverInfo.name` (and `result.serverInfo.title` if present) to `ctx.serverName || DEFAULT_MCP_SERVER_NAME` instead of exposing `"Playwright"`.
+- Updated `tests/unit/mcp-app.test.js` and `tests/integration/playwright-mcp.test.js` to assert `serverInfo.name === 'Local Browser'`.
+- Verified with `npm run format` and `npm run ci` (53 files typechecked, **85/85** tests passing across 22 suites).
