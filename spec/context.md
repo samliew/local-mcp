@@ -258,3 +258,7 @@
 - Raised all dashboard typography in `src/dashboard-ui.js` so the minimum font size is `14px` (body `16px`, headings/metrics `24px`/`22px`, buttons/inputs/titles `15px`, and all labels, descriptions, pills, chips, setup sub-steps, and table cells at least `14px`).
 - Updated `tests/unit/dashboard-ui.test.js` to assert every CSS `font-size` is `>= 14px`.
 - Verified with `npm run format` and `npm run ci` (0 lint errors, 100% Prettier-formatted, 52 files typechecked, **83/83** tests passing across 21 suites).
+
+## 2026-12-06 — Windows Theme-Aware Tray Icon (`00029`)
+- Added `detectWindowsDarkTheme()` in `src/desktop-tray.js` (queries `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme`) and updated `buildIcoBase64(lightIcon)` to render a crisp monochrome browser-window silhouette: white (`#FFFFFF`) on transparent background when Windows uses Dark theme (`SystemUsesLightTheme === 0`), or dark slate (`#1E293B`) when Windows uses Light theme (`1`).
+- Added unit tests in `tests/unit/desktop-tray.test.js` and verified `npm run format` + `npm run ci` (**85/85** passing).

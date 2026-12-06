@@ -1,17 +1,52 @@
 // @ts-check
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import SysTrayPkg from 'systray2';
 
-// Minimal valid 16x16 32-bit cyan/navy ICO (Windows) and PNG (macOS/Linux) icons.
+const execFileAsync = promisify(execFile);
+
+// Minimal valid 16x16 PNG icon (macOS/Linux fallback).
 const TRAY_ICON_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWUlEQVR42mNgGAWjYBSMglEwCogD/6H4PwoG8f+h+D8KBrH/ofg/Cgax/6H4PwoGsf+h+D8KBrH/ofg/Cgax/6H4PwoGsf+h+D8KBrH/ofg/CgaxR8EoGB4AAO8yC0L4v2aJAAAAAElFTkSuQmCC';
 
 /**
- * Builds a standard uncompressed 16x16 32-bit BGRA Windows ICO (BITMAPINFOHEADER + XOR + AND mask)
- * so Win32 `LoadImage` in `tray_windows_release.exe` renders it reliably on Windows 10/11.
+ * Queries the Windows registry (`SystemUsesLightTheme`) to determine whether
+ * the Windows taskbar/system is using Dark theme (`0` = dark, `1` = light).
+ * Defaults to `true` (light icon) if the check fails or is non-Windows.
  *
+ * @returns {Promise<boolean>}
+ */
+export async function detectWindowsDarkTheme() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const { stdout } = await execFileAsync(
+      'reg',
+      [
+        'query',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
+        '/v',
+        'SystemUsesLightTheme',
+      ],
+      { timeout: 500, windowsHide: true }
+    );
+    const match = /SystemUsesLightTheme\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(stdout);
+    if (!match) return true;
+    return Number.parseInt(match[1], 16) === 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Builds a standard uncompressed 16x16 32-bit BGRA Windows ICO (BITMAPINFOHEADER + XOR + AND mask)
+ * rendering a crisp monochrome browser-window silhouette:
+ * - `lightIcon = true` (Windows Dark theme): white (`#FFFFFF`) on transparent background.
+ * - `lightIcon = false` (Windows Light theme): dark slate (`#1E293B`) on transparent background.
+ *
+ * @param {boolean} [lightIcon=true]
  * @returns {string}
  */
-function buildIcoBase64() {
+export function buildIcoBase64(lightIcon = true) {
   const w = 16;
   const h = 16;
   const xorSize = w * h * 4; // 1024 bytes (BGRA)
@@ -42,27 +77,28 @@ function buildIcoBase64() {
   buf.writeUInt32LE(0, 38); // BI_RGB (uncompressed)
   buf.writeUInt32LE(xorSize + andSize, 42);
 
-  // Pixel data (bottom-up BGRA): bright cyan (#38BDF8) badge with white inner dot
+  // Foreground BGRA: crisp white (#FFFFFF) for dark taskbar, dark slate (#1E293B) for light taskbar
+  const fgB = lightIcon ? 255 : 59;
+  const fgG = lightIcon ? 255 : 41;
+  const fgR = lightIcon ? 255 : 30;
+
+  // Pixel data (bottom-up BGRA): 16x16 browser-window silhouette with top bar & inner globe square
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const off = 62 + (y * w + x) * 4;
-      const isCorner = (x === 0 || x === 15) && (y === 0 || y === 15);
-      const isInner = x >= 5 && x <= 10 && y >= 5 && y <= 10;
-      if (isCorner) {
-        buf[off] = 0;
-        buf[off + 1] = 0;
-        buf[off + 2] = 0;
-        buf[off + 3] = 0;
-      } else if (isInner) {
-        buf[off] = 255; // B
-        buf[off + 1] = 255; // G
-        buf[off + 2] = 255; // R
-        buf[off + 3] = 255; // A
-      } else {
-        buf[off] = 248; // B (#38BDF8)
-        buf[off + 1] = 189; // G
-        buf[off + 2] = 56; // R
-        buf[off + 3] = 255; // A
+      const inBounds = x >= 1 && x <= 14 && y >= 1 && y <= 14;
+      const isCorner = (x === 1 || x === 14) && (y === 1 || y === 14);
+      const isBorder =
+        inBounds &&
+        !isCorner &&
+        (x === 1 || x === 14 || y === 1 || y === 14 || x === 2 || x === 13 || y === 2 || y === 13);
+      const isTitleBar = x >= 2 && x <= 13 && y === 11;
+      const isCenter = x >= 6 && x <= 9 && y >= 5 && y <= 8;
+      if (isBorder || isTitleBar || isCenter) {
+        buf[off] = fgB;
+        buf[off + 1] = fgG;
+        buf[off + 2] = fgR;
+        buf[off + 3] = 255;
       }
     }
   }
@@ -164,7 +200,8 @@ export class DesktopTray {
           /** @type {{ default?: unknown }} */ (/** @type {unknown} */ (SysTrayPkg)).default ?? SysTrayPkg
         )
       );
-      const icon = process.platform === 'win32' ? buildIcoBase64() : TRAY_ICON_PNG_BASE64;
+      const isDarkTheme = process.platform === 'win32' ? await detectWindowsDarkTheme() : false;
+      const icon = process.platform === 'win32' ? buildIcoBase64(isDarkTheme) : TRAY_ICON_PNG_BASE64;
       const tray = new SysTrayCtor({
         menu: {
           icon,
