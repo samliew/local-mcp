@@ -245,3 +245,11 @@
 - Added `POST /api/startup` in `src/dashboard-server.js` and a **Launch at Windows Startup** toggle (`#set-startup`) in the **Screenshots, Sessions & Desktop** sub-panel of `src/dashboard-ui.js` (skipped by `wireAutoSave()` via `data-no-autosave`, disabled with a platform note on non-Windows).
 - Added unit tests in `tests/unit/doctor-startup.test.js`, `tests/unit/dashboard-server.test.js`, and `tests/unit/dashboard-ui.test.js`.
 - Verified with `npm run format` and `npm run ci` (52 files typechecked, **83/83** tests passing across 21 suites).
+
+## 2026-12-06 — Dashboard Detailed Getting Started, One-Click Funnel Setup & Minimum 12px Font Sizes (`00030`)
+- Updated `src/dashboard-ui.js`:
+  - Replaced `Verify Funnel (:8443)` in Getting Started (`#sec-setup`) with **Setup Tailscale Funnel** (`setup_funnel`), including step-by-step Tailscale + Admin Console HTTPS/Funnel instructions, the exact CLI command for the configured port/path, and a one-click **Enable Funnel Now (One-Click)** button (`POST /api/funnel { enabled: true }`).
+  - Expanded all 5 Getting Started steps into detailed numbered sub-steps with one-click action buttons (**Restart Playwright**, **Enable Funnel Now**, **Copy MCP URL**, **Re-scan Runners**) and widened `.setup-steps` grid (`minmax(340px, 1fr)`).
+  - Increased dashboard font sizes across `src/dashboard-ui.js` (body `15px`, headings/metrics `22px`/`20px`, buttons/inputs `14px`, secondary labels/tables `13px`, and smallest pills/hints/captions raised from `11px` to `12px` minimum).
+- Updated `tests/unit/dashboard-ui.test.js` to assert the new `Setup Tailscale Funnel` guide, `data-setup-action="enable-funnel"`, removal of `Verify Funnel`, and that every CSS `font-size` is `>= 12px`.
+- Verified with `npm run format` and `npm run ci` (0 lint errors, 100% Prettier-formatted, 52 files typechecked, **83/83** tests passing across 21 suites).

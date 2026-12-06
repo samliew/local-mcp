@@ -84,5 +84,14 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
     assert.ok(!html.includes('href="#sec-settings-io"'), 'sec-settings-io must be excluded from header nav');
+    assert.match(html, /Setup Tailscale Funnel/);
+    assert.match(html, /data-setup-action="enable-funnel"/);
+    assert.ok(!html.includes('Verify Funnel'), 'Verify Funnel should be replaced by Setup Tailscale Funnel');
+
+    const fontMatches = [...html.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)];
+    assert.ok(fontMatches.length > 0, 'Expected CSS font-size declarations');
+    for (const m of fontMatches) {
+      assert.ok(Number(m[1]) >= 12, `Expected font-size >= 12px, found ${m[0]}`);
+    }
   });
 });

@@ -30,7 +30,7 @@ export function renderDashboardHtml() {
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
-    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 15px; line-height: 1.5; }
     .sticky-header {
       position: sticky;
       top: 0;
@@ -47,7 +47,7 @@ export function renderDashboardHtml() {
       align-items: center;
       padding: 3px 10px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 600;
       color: var(--muted);
       background: rgba(23, 33, 59, 0.65);
@@ -58,10 +58,10 @@ export function renderDashboardHtml() {
     .nav-link:hover { color: #e0f2fe; border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
     .wrap { max-width: 1200px; margin: 0 auto; padding: 18px 20px 32px; }
     .section[id], #sec-overview, #sec-setup { scroll-margin-top: 122px; }
-    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .sub { color: var(--muted); font-size: 12px; }
-    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); }
-    .autosave-pill { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.35); color: #86efac; }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .sub { color: var(--muted); font-size: 13px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); }
+    .autosave-pill { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.35); color: #86efac; }
     .autosave-pill.saving { background: rgba(56,189,248,.14); border-color: rgba(56,189,248,.45); color: #bae6fd; }
     .autosave-pill.err { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.5); color: #fecaca; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
@@ -76,20 +76,23 @@ export function renderDashboardHtml() {
     .approval-item:first-of-type { border-top: 0; }
     .setup-card { background: linear-gradient(135deg, rgba(56,189,248,.10), rgba(18,26,47,.95)); border: 1px solid rgba(56,189,248,.45); border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; }
     .setup-card.hidden { display: none; }
-    .setup-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 10px; }
-    .setup-step { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; justify-content: space-between; }
+    .setup-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-top: 12px; }
+    .setup-step { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; justify-content: space-between; }
     .setup-step.done { border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.06); }
     .setup-step.skipped { opacity: .6; }
-    .setup-step-title { font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .setup-step-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .setup-step-list { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .setup-step-list li { margin-bottom: 4px; }
+    .setup-code { font-family: var(--mono); font-size: 12px; background: #121a2f; border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; color: #dbeafe; word-break: break-all; }
     .setup-step-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; align-items: center; }
-    .setup-step-actions button, .setup-step-actions a.btn { padding: 4px 8px; font-size: 11px; }
+    .setup-step-actions button, .setup-step-actions a.btn { padding: 5px 10px; font-size: 12px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-bottom: 18px; }
     .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-    .card h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-    .metric { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
-    .meta { color: var(--muted); font-size: 12px; }
+    .card h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .metric { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+    .meta { color: var(--muted); font-size: 13px; }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-    button, a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
+    button, a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 14px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
     button:hover, a.btn:hover { background: #1f2d52; border-color: #3a4f82; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     button.primary, a.btn.primary { background: rgba(56,189,248,.16); border-color: rgba(56,189,248,.5); color: #bae6fd; }
@@ -97,8 +100,8 @@ export function renderDashboardHtml() {
     button.danger { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.55); color: #fecaca; }
     button.success { background: rgba(34,197,94,.16); border-color: rgba(34,197,94,.5); color: #bbf7d0; }
     .url-row { display: grid; grid-template-columns: 150px 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
-    .url-label { font-size: 12px; color: var(--muted); font-weight: 600; }
-    .url-val { font-family: var(--mono); font-size: 12px; background: #090e1c; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; color: #dbeafe; }
+    .url-label { font-size: 13px; color: var(--muted); font-weight: 600; }
+    .url-val { font-family: var(--mono); font-size: 13px; background: #090e1c; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; color: #dbeafe; }
     .section { margin-bottom: 18px; }
     details.sec-details > summary.section-summary {
       list-style: none;
@@ -111,21 +114,21 @@ export function renderDashboardHtml() {
       user-select: none;
     }
     details.sec-details > summary.section-summary::-webkit-details-marker { display: none; }
-    .summary-left { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; color: var(--accent); text-transform: uppercase; font-size: 12px; letter-spacing: .06em; }
-    .chevron { display: inline-block; transition: transform .15s; font-size: 12px; color: var(--muted); }
+    .summary-left { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; color: var(--accent); text-transform: uppercase; font-size: 13px; letter-spacing: .06em; }
+    .chevron { display: inline-block; transition: transform .15s; font-size: 13px; color: var(--muted); }
     details.sec-details:not([open]) > summary.section-summary .chevron { transform: rotate(-90deg); }
     .sec-body { margin-top: 12px; }
     .subpanel { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; }
-    .subpanel-title { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 8px; text-transform: uppercase; letter-spacing: .04em; }
-    select, input[type="text"], input[type="number"], input[type="password"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+    .subpanel-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 8px; text-transform: uppercase; letter-spacing: .04em; }
+    select, input[type="text"], input[type="number"], input[type="password"] { background: #090e1c; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 14px; }
     .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 10px; margin: 10px 0 14px; }
     .provider-card { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     .provider-card.disabled { opacity: .55; }
     .provider-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .provider-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; min-width: 0; }
+    .provider-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14px; min-width: 0; }
     .card-field { display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
-    .card-field label { font-size: 11px; color: var(--muted); font-weight: 600; }
-    .card-field input, .card-field select { width: 100%; font-size: 12px; padding: 4px 8px; }
+    .card-field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .card-field input, .card-field select { width: 100%; font-size: 13px; padding: 4px 8px; }
     .switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; cursor: pointer; }
     .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
     .slider { position: absolute; inset: 0; background: #263456; border-radius: 999px; transition: background .15s; }
@@ -135,8 +138,8 @@ export function renderDashboardHtml() {
     .toggle-list { display: flex; flex-direction: column; gap: 10px; }
     .toggle-field { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; }
     .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; }
-    .toggle-title { font-size: 13px; font-weight: 600; color: var(--text); }
-    .field-desc { font-size: 11px; color: var(--muted); line-height: 1.35; }
+    .toggle-title { font-size: 14px; font-weight: 600; color: var(--text); }
+    .field-desc { font-size: 12px; color: var(--muted); line-height: 1.4; }
     .secret-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 8px 10px; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; }
     .secret-meta { display: flex; align-items: center; gap: 10px; min-width: 240px; flex: 0 1 280px; }
     .secret-input-group { display: flex; flex: 1 1 340px; gap: 6px; align-items: center; }
@@ -146,16 +149,16 @@ export function renderDashboardHtml() {
     .qr-box { background: #ffffff; border-radius: 10px; padding: 10px; text-align: center; }
     .qr-box img { width: 180px; height: 180px; display: block; margin: 0 auto; }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
-    .tab { padding: 5px 10px; font-size: 12px; }
+    .tab { padding: 5px 10px; font-size: 13px; }
     .tab.active { background: rgba(56,189,248,.22); border-color: var(--accent); color: #e0f2fe; }
-    pre.snippet, pre.logs { margin: 0; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; overflow: auto; }
+    pre.snippet, pre.logs { margin: 0; background: #090e1c; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 13px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; overflow: auto; }
     pre.logs { max-height: 220px; }
     .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 10px; }
     .field { display: flex; flex-direction: column; gap: 6px; }
-    .field > label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .field > label { font-size: 13px; color: var(--muted); font-weight: 600; }
     .fallback-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
     .fallback-box { background: #090e1c; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
-    .fallback-box-title { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+    .fallback-box-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
     .fallback-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; min-height: 36px; }
     .fallback-item {
       display: flex;
@@ -173,21 +176,21 @@ export function renderDashboardHtml() {
     .fallback-item:active { cursor: grabbing; }
     .fallback-item.dragging { opacity: .45; }
     .fallback-item.drag-over { border-color: var(--accent); background: rgba(56,189,248,.12); }
-    .fallback-item-left { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; font-weight: 600; }
-    .drag-handle { color: var(--muted); font-family: var(--mono); font-size: 13px; }
-    .rank-pill { font-family: var(--mono); font-size: 11px; color: var(--accent); background: rgba(56,189,248,.12); border-radius: 4px; padding: 1px 5px; }
+    .fallback-item-left { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 600; }
+    .drag-handle { color: var(--muted); font-family: var(--mono); font-size: 14px; }
+    .rank-pill { font-family: var(--mono); font-size: 12px; color: var(--accent); background: rgba(56,189,248,.12); border-radius: 4px; padding: 1px 5px; }
     .fallback-arrows { display: flex; gap: 4px; }
-    .fallback-arrows button { padding: 2px 6px; font-size: 11px; border-radius: 5px; }
-    .inline-test-result { display: none; margin-top: 8px; padding: 7px 9px; border-radius: 8px; font-size: 12px; line-height: 1.35; align-items: flex-start; justify-content: space-between; gap: 8px; word-break: break-word; }
+    .fallback-arrows button { padding: 2px 6px; font-size: 12px; border-radius: 5px; }
+    .inline-test-result { display: none; margin-top: 8px; padding: 7px 9px; border-radius: 8px; font-size: 13px; line-height: 1.35; align-items: flex-start; justify-content: space-between; gap: 8px; word-break: break-word; }
     .inline-test-result.show { display: flex; }
     .inline-test-result.ok { background: rgba(34,197,94,.14); border: 1px solid rgba(34,197,94,.45); color: #bbf7d0; }
     .inline-test-result.err { background: rgba(239,68,68,.16); border: 1px solid rgba(239,68,68,.55); color: #fecaca; }
-    .inline-test-close { padding: 0 5px; font-size: 13px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .inline-test-close { padding: 0 5px; font-size: 14px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
     .mono { font-family: var(--mono); }
-    .pill { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 700; }
     .pill.allowed { background: rgba(34,197,94,.18); color: #86efac; }
     .pill.denied, .pill.policy_blocked, .pill.approval_denied, .pill.error { background: rgba(239,68,68,.2); color: #fca5a5; }
     .pill.rate_limited, .pill.paused { background: rgba(245,158,11,.22); color: #fcd34d; }
@@ -196,17 +199,17 @@ export function renderDashboardHtml() {
     .shot-card { background: #090e1c; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; transition: border-color .12s; }
     .shot-card:hover { border-color: var(--accent); }
     .shot-card img { width: 100%; height: 110px; object-fit: cover; display: block; background: #000; }
-    .shot-meta { padding: 6px 8px; font-size: 11px; color: var(--muted); }
+    .shot-meta { padding: 6px 8px; font-size: 12px; color: var(--muted); }
     .tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-family: var(--mono); }
+    .chip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; font-family: var(--mono); }
     .lightbox { position: fixed; inset: 0; background: rgba(2,6,23,.88); display: none; align-items: center; justify-content: center; padding: 24px; z-index: 40; cursor: zoom-out; }
     .lightbox.show { display: flex; }
     .lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 10px; border: 1px solid var(--border); }
-    .toast { position: fixed; bottom: 18px; right: 18px; max-width: min(480px, calc(100vw - 36px)); background: #1e293b; border: 1px solid var(--accent); color: var(--text); padding: 9px 12px; border-radius: 8px; font-size: 13px; display: none; align-items: center; gap: 10px; z-index: 50; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+    .toast { position: fixed; bottom: 18px; right: 18px; max-width: min(480px, calc(100vw - 36px)); background: #1e293b; border: 1px solid var(--accent); color: var(--text); padding: 9px 12px; border-radius: 8px; font-size: 14px; display: none; align-items: center; gap: 10px; z-index: 50; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
     .toast.show { display: flex; }
     .toast.error { background: #3f151d; border-color: var(--red); color: #fecaca; }
     .toast.success { background: #122b22; border-color: var(--green); color: #bbf7d0; }
-    .toast-close { padding: 1px 6px; font-size: 14px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; margin-left: auto; }
+    .toast-close { padding: 1px 6px; font-size: 15px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; margin-left: auto; }
   </style>
 </head>
 <body>
@@ -257,7 +260,7 @@ export function renderDashboardHtml() {
     <section id="sec-setup" class="setup-card">
       <div class="header-top">
         <div>
-          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:12px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:13px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="badge" style="margin-left:8px;">0 / 5</span>
           <div class="sub" style="margin-top:2px;">Complete or skip these steps to get the best experience from Local Browser MCP.</div>
         </div>
@@ -394,10 +397,10 @@ export function renderDashboardHtml() {
             </div>
             <div class="qr-box">
               <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-              <div id="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:12px;font-weight:600;text-align:center;">
+              <div id="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:13px;font-weight:600;text-align:center;">
                 Hidden while token is masked.<br/>Click "Reveal Token" to display QR.
               </div>
-              <div style="color:#0f172a;font-size:11px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
+              <div style="color:#0f172a;font-size:12px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
             </div>
           </div>
         </div>
@@ -795,7 +798,7 @@ export function renderDashboardHtml() {
                 Download your current <code>config.json</code> settings as a portable JSON file, or upload a previously exported settings JSON file to validate and apply immediately.
                 API keys (<code>agent.secrets.json</code>) and auth tokens (<code>token.json</code>) are excluded for security.
               </div>
-              <div id="settings-io-status" class="muted" style="font-size:12px;margin-top:6px;"></div>
+              <div id="settings-io-status" class="muted" style="font-size:13px;margin-top:6px;"></div>
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap;">
               <button id="btn-export-settings" class="primary">Export Settings JSON</button>
@@ -836,38 +839,86 @@ export function renderDashboardHtml() {
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
       const BRIDGE_EXT_URL = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
 
-      const SETUP_STEPS = [
-        {
-          id: 'install_extension',
-          title: '1. Install Bridge Extension',
-          desc: 'Attach to your active Chrome/Edge logins. Without it, a managed chrome-profile window launches automatically.',
-          actionHtml: '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>',
-        },
-        {
-          id: 'verify_funnel',
-          title: '2. Verify Funnel (:8443)',
-          desc: 'Confirm Tailscale Funnel is PUBLIC on port 8443 so OAuth discovery avoids EasyMCP on :443.',
-          actionHtml: '<a class="btn" href="#sec-overview">Check Status</a>',
-        },
-        {
-          id: 'copy_connector',
-          title: '3. Copy Public MCP URL',
-          desc: 'Reveal and copy the Public MCP URL or snippet into Claude Web, ChatGPT, Antigravity, or Cursor.',
-          actionHtml: '<a class="btn" href="#sec-connector">Connector URLs</a>',
-        },
-        {
-          id: 'configure_guardrails',
-          title: '4. Review Guardrails',
-          desc: 'Set Read-Only Mode, domain block/allowlists, and Playwright options (auto-saved immediately).',
-          actionHtml: '<a class="btn" href="#sec-security">Guardrails</a>',
-        },
-        {
-          id: 'configure_agent',
-          title: '5. Optional: Task Agent',
-          desc: 'Enable local LM Studio / Ollama or add a cloud API key for browser_run_task.',
-          actionHtml: '<a class="btn" href="#sec-agent">Task Agent</a>',
-        },
-      ];
+      function getSetupSteps() {
+        const ts = state?.tailscale || {};
+        const pw = state?.playwright || {};
+        const port = ts.httpsPort || state?.settings?.funnelHttpsPort || 8443;
+        const mountPath = ts.funnelPath ?? state?.settings?.funnelPath ?? '/browser';
+        const proxyPort = state?.proxy?.port || 8932;
+        const funnelCmd = 'tailscale funnel --bg --yes --https=' + port + (mountPath ? ' --set-path=' + mountPath : '') + ' http://127.0.0.1:' + proxyPort;
+
+        let funnelActionHtml = '<button type="button" class="primary" data-setup-action="enable-funnel">Enable Funnel Now (One-Click)</button>';
+        if (ts.active) {
+          funnelActionHtml = '<span class="pill allowed">PUBLIC (ON)</span><a class="btn" href="#sec-overview">View Status</a>';
+        } else if (ts.conflict) {
+          funnelActionHtml = '<span class="pill denied">PORT CONFLICT</span><a class="btn" href="#sec-security">Change Port/Path</a>';
+        }
+
+        const pwModePill = pw.browserMode === 'extension'
+          ? '<span class="pill allowed">Extension Active</span>'
+          : '<span class="pill rate_limited">Profile Fallback</span>';
+
+        return [
+          {
+            id: 'install_extension',
+            title: '1. Install Bridge Extension',
+            steps: [
+              'Open the Chrome Web Store and install <strong>Playwright MCP Bridge</strong> (' + pwModePill + ').',
+              'Pin the extension in Chrome/Edge and keep a browser window open to reuse your active logins.',
+              'Click <strong>Restart Playwright</strong> below after installing so it switches to <span class="setup-code">extension</span> mode (or skip to use the managed chrome-profile window).',
+            ],
+            actionHtml:
+              '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>'
+              + '<button type="button" data-setup-action="restart-pw">Restart Playwright</button>',
+          },
+          {
+            id: 'setup_funnel',
+            title: '2. Setup Tailscale Funnel (:' + escapeHtml(port) + ')',
+            steps: [
+              'Install Tailscale and sign in (<span class="setup-code">tailscale up</span>) on this machine.',
+              'In the Tailscale Admin Console, enable <strong>HTTPS Certificates</strong> (DNS tab) and grant <span class="setup-code">funnel</span> in <strong>Access Controls</strong> (<span class="setup-code">nodeAttrs</span>).',
+              'Click <strong>Enable Funnel Now</strong> below for one-click setup, or run: <span class="setup-code">' + escapeHtml(funnelCmd) + '</span>',
+              'Port <span class="setup-code">' + escapeHtml(port) + '</span> keeps OAuth discovery isolated from EasyMCP on <span class="setup-code">:443</span>.'
+                + (ts.conflict ? ' <strong>Conflict:</strong> ' + escapeHtml(ts.conflict) : ''),
+            ],
+            actionHtml: funnelActionHtml,
+          },
+          {
+            id: 'copy_connector',
+            title: '3. Copy Public MCP URL',
+            steps: [
+              'Ensure Tailscale Funnel is <strong>PUBLIC (ON)</strong> (or use the Local MCP URL for local-only clients).',
+              'Click <strong>Copy MCP URL</strong> below, or open <strong>Connector URLs</strong> for the QR code and Claude Desktop / Cursor / cURL snippets.',
+              'Paste the URL into Claude Web (<em>Settings → Connectors</em>), ChatGPT, Antigravity, or Cursor.',
+            ],
+            actionHtml:
+              '<button type="button" class="primary" data-setup-action="copy-mcp-url">Copy MCP URL</button>'
+              + '<a class="btn" href="#sec-connector">Connector URLs</a>',
+          },
+          {
+            id: 'configure_guardrails',
+            title: '4. Review Security Guardrails',
+            steps: [
+              'Toggle <strong>Read-Only Mode</strong> ON if AI should only read/inspect without clicking or typing.',
+              'Keep <strong>Block Internal / SSRF URLs</strong> ON and configure <strong>Blocked</strong> or <strong>Allowed Domains</strong>.',
+              'Optionally enable <strong>Interactive Tool Approval</strong> for high-risk actions and <strong>Launch at Windows Startup</strong>.',
+            ],
+            actionHtml: '<a class="btn" href="#sec-security">Open Guardrails</a>',
+          },
+          {
+            id: 'configure_agent',
+            title: '5. Optional: Task Agent (LLM)',
+            steps: [
+              'Start a local runner (LM Studio / Ollama on <span class="setup-code">127.0.0.1</span>) or add a cloud key in <strong>API Keys</strong>.',
+              'Click <strong>Re-scan Runners</strong> below and use <strong>Test LLM</strong> to confirm connectivity.',
+              'Drag-and-drop your preferred fallback order in <strong>Task Agent</strong> for autonomous <span class="setup-code">browser_run_task</span>.',
+            ],
+            actionHtml:
+              '<button type="button" data-setup-action="probe-agent">Re-scan Runners</button>'
+              + '<a class="btn" href="#sec-agent">Task Agent</a>',
+          },
+        ];
+      }
 
       const CLOUD_MODEL_SETTING_KEY = {
         google_ai_studio: 'agentGoogleAiModel',
@@ -968,21 +1019,34 @@ export function renderDashboardHtml() {
         const setupCard = $('sec-setup');
         setupCard.classList.toggle('hidden', dismissed);
         const stepStates = s.dashboardSetupSteps || {};
-        const doneCount = SETUP_STEPS.filter((st) => stepStates[st.id] === 'done').length;
-        $('setup-progress').textContent = doneCount + ' / ' + SETUP_STEPS.length + ' done';
+        const steps = getSetupSteps();
+        const doneCount = steps.filter((st) => stepStates[st.id] === 'done').length;
+        $('setup-progress').textContent = doneCount + ' / ' + steps.length + ' done';
 
-        const sig = JSON.stringify({ dismissed, stepStates });
+        const ts = state?.tailscale || {};
+        const pw = state?.playwright || {};
+        const sig = JSON.stringify({
+          dismissed,
+          stepStates,
+          tsActive: Boolean(ts.active),
+          tsAvail: Boolean(ts.available),
+          tsConflict: ts.conflict || null,
+          tsPort: ts.httpsPort || s.funnelHttpsPort || 8443,
+          tsPath: ts.funnelPath ?? s.funnelPath ?? '/browser',
+          proxyPort: state?.proxy?.port || 8932,
+          pwMode: pw.browserMode || '',
+        });
         if (sig === lastSetupKey) return;
         lastSetupKey = sig;
 
         const host = $('setup-steps-list');
-        host.innerHTML = SETUP_STEPS.map((st) => {
+        host.innerHTML = steps.map((st) => {
           const status = stepStates[st.id] || 'pending';
           const badge = status === 'done' ? '✓ Done' : (status === 'skipped' ? 'Skipped' : 'Pending');
           return '<div class="setup-step ' + escapeHtml(status) + '">'
             + '<div>'
             + '<div class="setup-step-title"><span>' + escapeHtml(st.title) + '</span><span class="meta">' + badge + '</span></div>'
-            + '<div class="field-desc" style="margin-top:4px;">' + escapeHtml(st.desc) + '</div>'
+            + '<ol class="setup-step-list">' + st.steps.map((item) => '<li>' + item + '</li>').join('') + '</ol>'
             + '</div>'
             + '<div class="setup-step-actions">'
             + st.actionHtml
@@ -1003,6 +1067,60 @@ export function renderDashboardHtml() {
             if (!id || !val) return;
             const nextSteps = { ...(state?.settings?.dashboardSetupSteps || {}), [id]: val };
             void saveSettingPatch({ dashboardSetupSteps: nextSteps }, null);
+          });
+        });
+
+        host.querySelectorAll('button[data-setup-action]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const action = btn.getAttribute('data-setup-action');
+            if (action === 'enable-funnel') {
+              btn.disabled = true;
+              const prevText = btn.textContent;
+              btn.textContent = 'Enabling Funnel…';
+              try {
+                await apiPost('/api/funnel', { enabled: true });
+                showToast('Tailscale Funnel enabled!', { type: 'success' });
+              } catch (err) {
+                showToast('Funnel setup failed: ' + err.message, { type: 'error', durationMs: 12000 });
+              } finally {
+                btn.disabled = false;
+                if (btn.isConnected) btn.textContent = prevText;
+              }
+            } else if (action === 'restart-pw') {
+              btn.disabled = true;
+              try {
+                showToast('Restarting Playwright MCP...');
+                await apiPost('/api/playwright/restart');
+                showToast('Playwright MCP restarted', { type: 'success' });
+              } catch (err) {
+                showToast('Restart failed: ' + err.message, { type: 'error' });
+              } finally {
+                btn.disabled = false;
+              }
+            } else if (action === 'copy-mcp-url') {
+              const url = state?.urls?.publicMcp || state?.urls?.localMcp;
+              if (!url) {
+                showToast('MCP URL not available yet', { type: 'error' });
+                return;
+              }
+              try {
+                await navigator.clipboard.writeText(url);
+                showToast('Copied MCP URL to clipboard', { type: 'success' });
+              } catch {
+                showToast('Clipboard blocked; click Reveal Token in Connector URLs.', { type: 'error' });
+              }
+            } else if (action === 'probe-agent') {
+              btn.disabled = true;
+              try {
+                showToast('Scanning local & cloud LLM runners...');
+                await apiPost('/api/agent/probe');
+                showToast('Runner scan complete', { type: 'success' });
+              } catch (err) {
+                showToast('Probe error: ' + err.message, { type: 'error' });
+              } finally {
+                btn.disabled = false;
+              }
+            }
           });
         });
       }
@@ -1579,7 +1697,7 @@ export function renderDashboardHtml() {
           secretsHost.innerHTML = SECRET_PROVIDERS_UI.map((sp) =>
             '<div class="secret-row">'
             + '<div class="secret-meta">'
-            + '<div style="font-weight:600;font-size:13px;min-width:125px;">' + escapeHtml(sp.label) + '</div>'
+            + '<div style="font-weight:600;font-size:14px;min-width:125px;">' + escapeHtml(sp.label) + '</div>'
             + '<div id="sec-badge-' + escapeHtml(sp.id) + '" class="mono meta">NOT SET</div>'
             + '</div>'
             + '<div class="secret-input-group">'
