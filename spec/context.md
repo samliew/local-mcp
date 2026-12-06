@@ -282,3 +282,8 @@
 - `Verify (ubuntu-latest, Node 22)` passed all steps on GitHub Actions, while `Verify (windows-latest, Node 22)` failed `npm run format:check` because `windows-latest` checked out files with CRLF against `.prettierrc`'s `"endOfLine": "lf"`.
 - Added `.gitattributes` (`* text=auto eol=lf`) so `windows-latest` checks out text files with LF line endings.
 - Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing).
+
+## 2026-12-06 — Fix Windows `ENOTEMPTY` Cleanup Race in `mcp-app.test.js` (`00036`)
+- `Verify (windows-latest, Node 22)` passed lint, format check, and 84/85 tests, failing only `tests/unit/mcp-app.test.js` (`ENOTEMPTY` on `fs.rm(tmpDir)` racing with `AuditLog`'s async `_writeQueue`).
+- Updated `tests/unit/mcp-app.test.js` to `await auditLog.flush()` and pass `{ maxRetries: 5, retryDelay: 50 }` to `fs.rm()`.
+- Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing).

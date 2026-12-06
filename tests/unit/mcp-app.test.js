@@ -285,6 +285,7 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
   } finally {
     await proxy.stop();
     await new Promise((resolve) => upstream.close(() => resolve(undefined)));
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await auditLog.flush();
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
