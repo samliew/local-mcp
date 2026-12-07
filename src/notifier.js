@@ -45,23 +45,31 @@ export class DesktopNotifier {
     if (now - last < this.cooldownMs) {
       return;
     }
-    if (this._lastSentByKey.size > 64) {
+    if (this._lastSentByKey.size >= 64) {
       for (const [k, ts] of this._lastSentByKey) {
         if (now - ts >= this.cooldownMs) {
           this._lastSentByKey.delete(k);
         }
       }
+      while (this._lastSentByKey.size >= 64) {
+        const oldestKey = this._lastSentByKey.keys().next().value;
+        if (oldestKey === undefined) break;
+        this._lastSentByKey.delete(oldestKey);
+      }
     }
     this._lastSentByKey.set(eventKey, now);
 
     try {
-      notifier.notify({
-        title,
-        message,
-        appID: 'Local Browser MCP',
-        sound: false,
-        wait: false,
-      });
+      notifier.notify(
+        {
+          title,
+          message,
+          appID: 'Local Browser MCP',
+          sound: false,
+          wait: false,
+        },
+        () => {}
+      );
     } catch {
       // Never crash orchestrator if OS notification subsystem is unavailable.
     }

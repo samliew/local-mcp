@@ -151,4 +151,84 @@ describe('TailscaleManager', () => {
       false
     );
   });
+
+  it('normalizes uppercase/trailing-dot hostnames and trailing-slash mountPaths', () => {
+    const mixedCaseJson = JSON.stringify({
+      Web: {
+        'Sam-PC.Pigeon-Adelie.ts.net.:8443': {
+          Handlers: {
+            '/browser/': { Proxy: 'http://127.0.0.1:8932/' },
+            '': { Proxy: 'http://127.0.0.1:9494' },
+          },
+        },
+      },
+      AllowFunnel: {
+        'SAM-PC.pigeon-adelie.ts.net.:8443': true,
+      },
+    });
+
+    const snap = parseTailscaleFunnelJson(
+      mixedCaseJson,
+      'SAM-PC.pigeon-adelie.ts.net.',
+      8443,
+      '/browser/',
+      'http://127.0.0.1:8932'
+    );
+    assert.equal(snap.dnsName, 'sam-pc.pigeon-adelie.ts.net');
+    assert.equal(snap.active, true);
+    assert.equal(snap.conflict, null);
+    assert.equal(snap.existingMounts[0].hostPort, 'sam-pc.pigeon-adelie.ts.net:8443');
+    assert.equal(snap.existingMounts[0].mountPath, '/browser');
+    assert.equal(snap.existingMounts[1].mountPath, '/');
+  });
+
+  it('checks candidate conflicts via checkConflictFor without mutating manager state and rejects disable when CLI unavailable', async () => {
+    const mgr = new TailscaleManager({
+      httpsPort: 8443,
+      funnelPath: '/browser',
+      proxyPort: 8932,
+      execFileFn: async (_file, args) => {
+        if (args[0] === 'funnel' && args[1] === 'status') {
+          return { stdout: EASY_MCP_FUNNEL_JSON, stderr: '' };
+        }
+        if (args[0] === 'status') {
+          return { stdout: JSON.stringify({ Self: { DNSName: 'Sam-PC.pigeon-adelie.ts.net.' } }), stderr: '' };
+        }
+        throw new Error(`Unexpected command: ${args.join(' ')}`);
+      },
+    });
+
+    const rootConflict = await mgr.checkConflictFor(443, '/');
+    assert.ok(rootConflict.conflict);
+    assert.match(rootConflict.conflict, /127\.0\.0\.1:9494/);
+    assert.equal(mgr.httpsPort, 8443);
+    assert.equal(mgr.funnelPath, '/browser');
+    assert.equal(mgr.getLastSnapshot(), null);
+
+    const safeCheck = await mgr.checkConflictFor(8443, '/browser');
+    assert.equal(safeCheck.conflict, null);
+    assert.equal(safeCheck.dnsName, 'sam-pc.pigeon-adelie.ts.net');
+
+    /** @type {string[][]} */
+    const unavailableCalls = [];
+    const offlineMgr = new TailscaleManager({
+      httpsPort: 8443,
+      funnelPath: '/browser',
+      proxyPort: 8932,
+      execFileFn: async (_file, args) => {
+        unavailableCalls.push(args);
+        throw new Error('tailscale not found');
+      },
+    });
+
+    await assert.rejects(() => offlineMgr.checkConflictFor(443, '/'), /Tailscale CLI is unavailable/);
+    await assert.rejects(
+      () => offlineMgr.disable(),
+      /Cannot disable Tailscale Funnel safely while Tailscale CLI is unavailable/
+    );
+    assert.equal(
+      unavailableCalls.some((c) => c.includes('off')),
+      false
+    );
+  });
 });

@@ -10,7 +10,7 @@ import { formatDoctorReport, runDoctor } from '../src/doctor.js';
 import { LocalBrowserMcpOrchestrator } from '../src/orchestrator.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/startup-installer.js';
 import { TailscaleManager } from '../src/tailscale-manager.js';
-import { TokenStore } from '../src/token-store.js';
+import { redactToken, TokenStore } from '../src/token-store.js';
 
 /**
  * Reads runtime state metadata if an instance is running.
@@ -42,6 +42,7 @@ async function callDashboardApi(port, apiPath, method, body) {
       method,
       headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
       body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(5000),
     });
     const data = /** @type {Record<string, unknown> | null} */ (await res.json().catch(() => null));
     return { reachable: true, ok: res.ok, status: res.status, data };
@@ -55,19 +56,22 @@ async function callDashboardApi(port, apiPath, method, body) {
  *
  * @param {Record<string, unknown>} snap
  * @param {string | null} [daemonLogFile]
+ * @param {boolean} [redactSecrets]
  */
-function printReadyBanner(snap, daemonLogFile = null) {
+function printReadyBanner(snap, daemonLogFile = null, redactSecrets = false) {
   const urls = /** @type {Record<string, string | null>} */ (snap.urls ?? {});
   const agent = /** @type {Record<string, unknown>} */ (snap.agent ?? {});
+  /** @param {string | null | undefined} value */
+  const formatUrl = (value) => (redactSecrets && typeof value === 'string' ? redactToken(value) : value);
   console.log('');
   console.log('==============================================================');
   console.log(daemonLogFile ? ' Local Browser MCP is READY (Background Daemon)' : ' Local Browser MCP is READY');
   console.log('==============================================================');
   console.log(` Local Dashboard  : ${urls.dashboard}`);
-  console.log(` Local MCP URL    : ${urls.localMcp}`);
+  console.log(` Local MCP URL    : ${formatUrl(urls.localMcp)}`);
   if (urls.publicMcp) {
-    console.log(` Public MCP URL   : ${urls.publicMcp}`);
-    console.log(` Public SSE URL   : ${urls.publicSse}`);
+    console.log(` Public MCP URL   : ${formatUrl(urls.publicMcp)}`);
+    console.log(` Public SSE URL   : ${formatUrl(urls.publicSse)}`);
   }
   if (agent.agentEnabled === false) {
     console.log(' Task Agent LLM   : DISABLED');
@@ -104,12 +108,19 @@ async function launchDaemon(config, rawArgv) {
   await mkdir(config.logsDir, { recursive: true, mode: 0o700 });
   const logFile = path.join(config.logsDir, 'daemon.log');
   const scriptPath = fileURLToPath(import.meta.url);
-  const childArgs = [scriptPath, ...rawArgv.filter((a) => a !== '--daemon'), '--daemon-child'];
+  const passthroughIdx = rawArgv.indexOf('--');
+  const daemonMainArgs = (passthroughIdx === -1 ? rawArgv : rawArgv.slice(0, passthroughIdx)).filter(
+    (a) => a !== '--daemon'
+  );
+  const daemonExtraArgs = passthroughIdx === -1 ? [] : rawArgv.slice(passthroughIdx);
+  const childArgs = [scriptPath, ...daemonMainArgs, '--daemon-child', ...daemonExtraArgs];
 
-  const outFd = openSync(logFile, 'a');
+  const outFd = openSync(logFile, 'a', 0o600);
   let childExited = false;
   /** @type {number | null} */
   let childExitCode = null;
+  /** @type {Error | null} */
+  let childSpawnError = null;
   /** @type {import('node:child_process').ChildProcess} */
   let child;
   try {
@@ -117,6 +128,10 @@ async function launchDaemon(config, rawArgv) {
       detached: true,
       stdio: ['ignore', outFd, outFd],
       windowsHide: true,
+    });
+    child.once('error', (err) => {
+      childExited = true;
+      childSpawnError = err;
     });
     child.once('exit', (code) => {
       childExited = true;
@@ -136,8 +151,10 @@ async function launchDaemon(config, rawArgv) {
       } catch {
         // Ignore unreadable log.
       }
+      const spawnErr = /** @type {Error | null} */ (childSpawnError);
+      const errDetail = spawnErr ? `, error=${spawnErr.message}` : '';
       throw new Error(
-        `Background daemon exited immediately (code=${childExitCode ?? 'null'}).${tail ? `\n--- daemon.log ---\n${tail}` : ''}`
+        `Background daemon exited immediately (code=${childExitCode ?? 'null'}${errDetail}).${tail ? `\n--- daemon.log ---\n${tail}` : ''}`
       );
     }
     await new Promise((r) => setTimeout(r, 250));
@@ -298,7 +315,14 @@ async function main() {
       funnelPath: state?.funnelPath ?? config.funnelPath,
       proxyPort: state?.proxyPort ?? config.proxyPort,
     });
-    await ts.disable();
+    const tsSnap = await ts.getStatus();
+    if (!tsSnap.available) {
+      console.log('No running instance found; Tailscale CLI unavailable, skipping Funnel check.');
+      return;
+    }
+    if (tsSnap.active) {
+      await ts.disable();
+    }
     console.log('No running instance found; ensured our Tailscale Funnel mount is OFF.');
     return;
   }
@@ -340,7 +364,7 @@ async function main() {
   });
 
   const snap = await orchestrator.start();
-  printReadyBanner(snap);
+  printReadyBanner(snap, null, config.daemonChild);
 }
 
 main().catch((err) => {

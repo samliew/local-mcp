@@ -17,6 +17,7 @@ import net from 'node:net';
  * @property {string} toolName
  * @property {string[]} urls
  * @property {string | number | null} rpcId
+ * @property {string | null} [tabAction]
  */
 
 /**
@@ -71,11 +72,12 @@ const BLOCKED_SCHEMES = new Set([
 
 const DNS_CACHE_TTL_MS = 60_000;
 const DNS_CACHE_MAX_ENTRIES = 500;
+const DNS_LOOKUP_TIMEOUT_MS = 3_000;
 /** @type {Map<string, { addresses: Array<{ address: string, family: number }>, expiresAt: number }>} */
 const dnsLookupCache = new Map();
 
 /**
- * Default async DNS lookup with 60s TTL cache.
+ * Default async DNS lookup with 60s TTL cache and 3000ms timeout.
  *
  * @param {string} hostname
  * @returns {Promise<Array<{ address: string, family: number }>>}
@@ -84,15 +86,41 @@ async function cachedDnsLookup(hostname) {
   const key = hostname.toLowerCase();
   const now = Date.now();
   const hit = dnsLookupCache.get(key);
-  if (hit && hit.expiresAt > now) {
-    return hit.addresses;
+  if (hit) {
+    if (hit.expiresAt > now) {
+      return hit.addresses;
+    }
+    dnsLookupCache.delete(key);
   }
-  const results = await dns.lookup(key, { all: true, verbatim: true });
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {Promise<never>} */
+  const timeoutPromise = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`DNS lookup timed out after ${DNS_LOOKUP_TIMEOUT_MS}ms for "${key}"`));
+    }, DNS_LOOKUP_TIMEOUT_MS);
+    timer.unref();
+  });
+  /** @type {Array<{ address: string, family: number }>} */
+  let results;
+  try {
+    results = await Promise.race([dns.lookup(key, { all: true, verbatim: true }), timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  const afterNow = Date.now();
   if (dnsLookupCache.size >= DNS_CACHE_MAX_ENTRIES) {
-    const firstKey = dnsLookupCache.keys().next().value;
-    if (firstKey !== undefined) dnsLookupCache.delete(firstKey);
+    for (const [entryKey, entry] of dnsLookupCache) {
+      if (entry.expiresAt <= afterNow) {
+        dnsLookupCache.delete(entryKey);
+      }
+    }
+    if (dnsLookupCache.size >= DNS_CACHE_MAX_ENTRIES) {
+      const firstKey = dnsLookupCache.keys().next().value;
+      if (firstKey !== undefined) dnsLookupCache.delete(firstKey);
+    }
   }
-  dnsLookupCache.set(key, { addresses: results, expiresAt: now + DNS_CACHE_TTL_MS });
+  dnsLookupCache.set(key, { addresses: results, expiresAt: afterNow + DNS_CACHE_TTL_MS });
   return results;
 }
 
@@ -120,38 +148,104 @@ export function isPrivateIpv4(ip) {
 }
 
 /**
- * Checks if an IPv6 address is loopback, unspecified, link-local, unique-local, multicast,
- * or an IPv4-mapped IPv6 address (both dotted `::ffff:127.0.0.1` and hex `::ffff:7f00:1`).
+ * Extracts a dotted IPv4 address from either dotted IPv4 (`127.0.0.1`) or two 16-bit hex groups (`7f00:1`).
+ *
+ * @param {string} suffix
+ * @returns {string | null}
+ */
+function extractEmbeddedIpv4(suffix) {
+  if (net.isIPv4(suffix)) {
+    return suffix;
+  }
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(suffix);
+  if (hexMatch) {
+    const hi = Number.parseInt(hexMatch[1], 16);
+    const lo = Number.parseInt(hexMatch[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
+/**
+ * Checks if an IPv6 address is loopback, unspecified, link-local (`fe80::/10`), site-local (`fec0::/10`),
+ * unique-local (`fc00::/7`), multicast (`ff00::/8`), discard (`100::/64`), documentation (`2001:db8::/32`),
+ * or embeds a private IPv4 address (IPv4-mapped, IPv4-translated, IPv4-compatible, NAT64, or 6to4).
  *
  * @param {string} rawIp
  * @returns {boolean}
  */
 export function isPrivateIpv6(rawIp) {
-  const ip = rawIp.replace(/^\[|\]$/g, '').toLowerCase();
-  if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === '0:0:0:0:0:0:0:0') return true;
+  const ip = rawIp
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .toLowerCase();
   if (
-    ip.startsWith('fe80:') ||
-    ip.startsWith('fec0:') ||
-    ip.startsWith('fc') ||
-    ip.startsWith('fd') ||
-    ip.startsWith('ff')
+    ip === '::1' ||
+    ip === '::' ||
+    ip === '0:0:0:0:0:0:0:1' ||
+    ip === '0:0:0:0:0:0:0:0' ||
+    /^(?:0{1,4}:){7}0{0,3}[01]$/.test(ip)
   ) {
     return true;
   }
-  // IPv4-mapped IPv6 in dotted form (::ffff:127.0.0.1) or Node URL hex form (::ffff:7f00:1)
-  const mappedPrefix = ip.startsWith('::ffff:') ? ip.slice(7) : ip.startsWith('0:0:0:0:0:ffff:') ? ip.slice(15) : null;
-  if (mappedPrefix !== null) {
-    if (mappedPrefix.includes('.')) {
-      return isPrivateIpv4(mappedPrefix);
-    }
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mappedPrefix);
-    if (hexMatch) {
-      const hi = Number.parseInt(hexMatch[1], 16);
-      const lo = Number.parseInt(hexMatch[2], 16);
-      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      return isPrivateIpv4(ipv4);
-    }
-    return true; // Fail closed on malformed ::ffff: forms.
+  if (
+    /^fe[89ab][0-9a-f]:/.test(ip) ||
+    /^fe[cdef][0-9a-f]:/.test(ip) ||
+    /^f[cd][0-9a-f]{2}:/.test(ip) ||
+    ip.startsWith('ff') ||
+    /^100:/.test(ip) ||
+    /^2001:0?db8:/.test(ip)
+  ) {
+    return true;
+  }
+  // IPv4-translated ::ffff:0:<suffix> (must be checked before ::ffff:<suffix>)
+  const translatedMatch = /^::ffff:0:(.+)$/.exec(ip);
+  if (translatedMatch) {
+    const ipv4 = extractEmbeddedIpv4(translatedMatch[1]);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  // IPv4-mapped ::ffff:<suffix> or 0:0:0:0:0:ffff:<suffix> (fail closed if malformed)
+  const mappedMatch = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/.exec(ip);
+  if (mappedMatch) {
+    const ipv4 = extractEmbeddedIpv4(mappedMatch[1]);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  // IPv4-compatible ::<ipv4> or ::<hex1>:<hex2>
+  const compatDotted = /^::(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (compatDotted) {
+    const ipv4 = extractEmbeddedIpv4(compatDotted[1]);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  const compatHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (compatHex) {
+    const ipv4 = extractEmbeddedIpv4(`${compatHex[1]}:${compatHex[2]}`);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  // NAT64 local-use 64:ff9b:1::/48 and well-known 64:ff9b::/96 (fail closed if malformed)
+  if (/^64:ff9b:1:/.test(ip)) {
+    return true;
+  }
+  const nat64Match = /^64:ff9b::(.+)$/.exec(ip);
+  if (nat64Match) {
+    const ipv4 = extractEmbeddedIpv4(nat64Match[1]);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  if (ip === '64:ff9b::') {
+    return true;
+  }
+  // 6to4 2002::/16 (embeds IPv4 in the two 16-bit groups following 2002:)
+  const sixToFour = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/.exec(ip);
+  if (sixToFour) {
+    const ipv4 = extractEmbeddedIpv4(`${sixToFour[1]}:${sixToFour[2]}`);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  const sixToFourSingleZero = /^2002:([0-9a-f]{1,4})::/.exec(ip);
+  if (sixToFourSingleZero) {
+    const ipv4 = extractEmbeddedIpv4(`${sixToFourSingleZero[1]}:0`);
+    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  }
+  if (ip.startsWith('2002::')) {
+    return true;
   }
   return false;
 }
@@ -163,7 +257,7 @@ export function isPrivateIpv6(rawIp) {
  * @returns {boolean}
  */
 export function isPrivateIpAddress(address) {
-  const cleaned = address.replace(/^\[|\]$/g, '');
+  const cleaned = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
   const kind = net.isIP(cleaned);
   if (kind === 4) return isPrivateIpv4(cleaned);
   if (kind === 6) return isPrivateIpv6(cleaned);
@@ -330,15 +424,24 @@ export function extractToolCallItems(rawBody) {
 
       /** @type {string[]} */
       const urls = [];
-      if (params.arguments && typeof params.arguments === 'object') {
-        const args = /** @type {Record<string, unknown>} */ (params.arguments);
+      /** @type {string | null | undefined} */
+      let tabAction;
+      const args =
+        params.arguments && typeof params.arguments === 'object'
+          ? /** @type {Record<string, unknown>} */ (params.arguments)
+          : null;
+      if (args) {
         for (const key of ['url', 'href', 'uri', 'targetUrl', 'startUrl']) {
           if (typeof args[key] === 'string' && args[key].trim().length > 0) {
             urls.push(args[key].trim());
           }
         }
       }
-      out.push({ toolName, urls, rpcId });
+      if (toolName === 'browser_tabs') {
+        const rawAction = args?.action;
+        tabAction = typeof rawAction === 'string' ? rawAction.trim().toLowerCase() : null;
+      }
+      out.push(tabAction !== undefined ? { toolName, urls, rpcId, tabAction } : { toolName, urls, rpcId });
     }
     return out;
   } catch {
@@ -363,12 +466,21 @@ export function evaluateToolCallPolicy(bodyText, policy) {
   const needsApproval = [];
 
   for (const item of items) {
-    if (policy.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(item.toolName)) {
-      return {
-        action: 'block',
-        rpcErrorCode: -32001,
-        reason: `Tool "${item.toolName}" blocked: Read-Only Mode is active.`,
-      };
+    if (policy.readOnlyMode) {
+      if (!READ_ONLY_ALLOWED_TOOLS.has(item.toolName)) {
+        return {
+          action: 'block',
+          rpcErrorCode: -32001,
+          reason: `Tool "${item.toolName}" blocked: Read-Only Mode is active.`,
+        };
+      }
+      if (item.toolName === 'browser_tabs' && item.tabAction !== 'list' && item.tabAction !== 'select') {
+        return {
+          action: 'block',
+          rpcErrorCode: -32001,
+          reason: `Tool "browser_tabs" action "${item.tabAction ?? 'missing'}" blocked: Read-Only Mode only permits "list" and "select".`,
+        };
+      }
     }
 
     for (const url of item.urls) {

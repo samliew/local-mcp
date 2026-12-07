@@ -102,3 +102,12 @@ test('sleepHuman rejects immediately on aborted signal', async () => {
   ac.abort(new Error('cancelled'));
   await assert.rejects(() => sleepHuman(500, ac.signal), /cancelled/);
 });
+
+test('sleepHuman resolves immediately for 0, negative, NaN, and Infinity', async () => {
+  const start = Date.now();
+  await sleepHuman(0);
+  await sleepHuman(-5);
+  await sleepHuman(Number.NaN);
+  await sleepHuman(Number.POSITIVE_INFINITY);
+  assert.ok(Date.now() - start < 200);
+});

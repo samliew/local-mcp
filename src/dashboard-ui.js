@@ -472,7 +472,7 @@ export function renderDashboardHtml() {
                   </div>
                   <div>
                     <label for="set-funnel-path">Funnel Path</label>
-                    <input id="set-funnel-path" type="text" placeholder="/browser or /" style="width:100%;" />
+                    <input id="set-funnel-path" type="text" data-save-on-change-only="true" placeholder="/browser or /" style="width:100%;" />
                   </div>
                 </div>
                 <div class="field-desc">Port 8443 avoids root (/) OAuth discovery conflicts with EasyMCP on port 443.</div>
@@ -586,21 +586,21 @@ export function renderDashboardHtml() {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
                   <div>
                     <label for="set-pw-nav-ms">Nav Timeout (ms)</label>
-                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" style="width:100%;" />
+                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" data-save-on-change-only="true" style="width:100%;" />
                   </div>
                   <div>
                     <label for="set-pw-act-ms">Action (ms)</label>
-                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" style="width:100%;" />
+                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" data-save-on-change-only="true" style="width:100%;" />
                   </div>
                   <div>
                     <label for="set-pw-settle-ms">Settle (ms)</label>
-                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" style="width:100%;" />
+                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" data-save-on-change-only="true" style="width:100%;" />
                   </div>
                 </div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
                   <div>
                     <label for="set-pw-viewport">Viewport Size (WxH)</label>
-                    <input id="set-pw-viewport" type="text" placeholder="1280x800" style="width:100%;" />
+                    <input id="set-pw-viewport" type="text" data-save-on-change-only="true" placeholder="1280x800" style="width:100%;" />
                   </div>
                   <div>
                     <label for="set-pw-console">Console Level</label>
@@ -615,9 +615,9 @@ export function renderDashboardHtml() {
               </div>
               <div class="field">
                 <label for="set-pw-caps">Capabilities (comma-separated: vision, pdf, devtools)</label>
-                <input id="set-pw-caps" type="text" placeholder="vision,pdf" />
+                <input id="set-pw-caps" type="text" data-save-on-change-only="true" placeholder="vision,pdf" />
                 <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
-                <input id="set-pw-redact" type="text" placeholder="access_token,code,token,key,secret" />
+                <input id="set-pw-redact" type="text" data-save-on-change-only="true" placeholder="access_token,code,token,key,secret" />
               </div>
             </div>
           </div>
@@ -857,7 +857,7 @@ export function renderDashboardHtml() {
       let lastSetupKey = '';
       let lastSyntheticToolsKey = '';
       let pauseBusy = false;
-      let autoSaveTimer = null;
+      const autoSaveTimers = {};
 
       const $ = (id) => document.getElementById(id);
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
@@ -1396,17 +1396,20 @@ export function renderDashboardHtml() {
           await apiPost('/api/settings', patch);
           setAutoSaveStatus('ok', 'Saved & Applied');
           if (successMsg) showToast(successMsg, { type: 'success' });
+          return true;
         } catch (err) {
           setAutoSaveStatus('err', 'Save failed');
           showToast('Save failed: ' + err.message, { type: 'error' });
           renderState();
+          return false;
         }
       }
 
-      function scheduleAutoSave(patchFn) {
+      function scheduleAutoSave(containerId, patchFn) {
         setAutoSaveStatus('saving', 'Saving…');
-        clearTimeout(autoSaveTimer);
-        autoSaveTimer = setTimeout(() => {
+        clearTimeout(autoSaveTimers[containerId]);
+        autoSaveTimers[containerId] = setTimeout(() => {
+          delete autoSaveTimers[containerId];
           void saveSettingPatch(patchFn(), null);
         }, 700);
       }
@@ -1417,14 +1420,19 @@ export function renderDashboardHtml() {
         root.querySelectorAll('input[type="checkbox"], select').forEach((el) => {
           if (el.getAttribute('data-no-autosave')) return;
           el.addEventListener('change', () => {
-            clearTimeout(autoSaveTimer);
+            clearTimeout(autoSaveTimers[containerId]);
+            delete autoSaveTimers[containerId];
             void saveSettingPatch(patchFn(), null);
           });
         });
         root.querySelectorAll('input[type="text"], input[type="number"]').forEach((el) => {
-          el.addEventListener('input', () => scheduleAutoSave(patchFn));
+          if (el.getAttribute('data-no-autosave')) return;
+          if (el.getAttribute('data-save-on-change-only') !== 'true') {
+            el.addEventListener('input', () => scheduleAutoSave(containerId, patchFn));
+          }
           el.addEventListener('change', () => {
-            clearTimeout(autoSaveTimer);
+            clearTimeout(autoSaveTimers[containerId]);
+            delete autoSaveTimers[containerId];
             void saveSettingPatch(patchFn(), null);
           });
         });
@@ -2010,39 +2018,63 @@ export function renderDashboardHtml() {
 
       async function loadInitial() {
         const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         state = await res.json();
         auditEntries = state.audit || [];
         renderState();
         renderAudit();
       }
 
+      function safeParseEvent(raw) {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+
       function connectEvents() {
+        let hasConnectedOnce = false;
         const es = new EventSource('/api/events');
-        es.onopen = () => { $('sse-dot').className = 'dot ok'; $('sse-label').textContent = 'Live'; };
+        es.onopen = () => {
+          $('sse-dot').className = 'dot ok';
+          $('sse-label').textContent = 'Live';
+          if (hasConnectedOnce) {
+            void loadInitial().catch(() => {});
+          }
+          hasConnectedOnce = true;
+        };
         es.onerror = () => { $('sse-dot').className = 'dot warn'; $('sse-label').textContent = 'Reconnecting'; };
         es.addEventListener('entry', (ev) => {
-          auditEntries.unshift(JSON.parse(ev.data));
+          const entry = safeParseEvent(ev.data);
+          if (!entry || typeof entry !== 'object') return;
+          auditEntries.unshift(entry);
           if (auditEntries.length > 500) auditEntries.length = 500;
           renderAudit();
         });
         es.addEventListener('state', (ev) => {
-          state = JSON.parse(ev.data);
+          const nextState = safeParseEvent(ev.data);
+          if (!nextState || typeof nextState !== 'object') return;
+          state = nextState;
           renderState();
         });
         es.addEventListener('approval_requested', (ev) => {
-          const item = JSON.parse(ev.data);
+          const item = safeParseEvent(ev.data);
+          if (!item || typeof item !== 'object') return;
           pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
           pendingApprovals.unshift(item);
           renderApprovals();
           showToast('Approval requested: ' + item.toolName);
         });
         es.addEventListener('approval_resolved', (ev) => {
-          const item = JSON.parse(ev.data);
+          const item = safeParseEvent(ev.data);
+          if (!item || typeof item !== 'object') return;
           pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
           renderApprovals();
         });
         es.addEventListener('screenshot', (ev) => {
-          const meta = JSON.parse(ev.data);
+          const meta = safeParseEvent(ev.data);
+          if (!meta || typeof meta !== 'object') return;
           screenshots = [meta, ...screenshots.filter((s) => s.id !== meta.id)].slice(0, 10);
           renderScreenshots();
         });
@@ -2134,11 +2166,13 @@ export function renderDashboardHtml() {
       });
 
       $('btn-save-agent-settings').addEventListener('click', () => {
-        clearTimeout(autoSaveTimer);
+        clearTimeout(autoSaveTimers['sec-agent']);
+        delete autoSaveTimers['sec-agent'];
         void saveSettingPatch(collectAgentSettingsPatch(), 'Task Agent settings applied');
       });
       $('btn-save-settings').addEventListener('click', () => {
-        clearTimeout(autoSaveTimer);
+        clearTimeout(autoSaveTimers['sec-security']);
+        delete autoSaveTimers['sec-security'];
         void saveSettingPatch(collectSecuritySettingsPatch(), 'Settings applied to config.json');
       });
 
@@ -2205,6 +2239,9 @@ export function renderDashboardHtml() {
         if (!file) return;
         const statusEl = $('settings-io-status');
         try {
+          if (file.size > 64 * 1024) {
+            throw new Error('Settings file exceeds 64 KB limit.');
+          }
           const text = await file.text();
           const parsed = JSON.parse(text);
           const candidate =
@@ -2214,9 +2251,16 @@ export function renderDashboardHtml() {
           if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || Object.keys(candidate).length === 0) {
             throw new Error('File must contain a non-empty JSON settings object.');
           }
-          clearTimeout(autoSaveTimer);
-          await saveSettingPatch(candidate, 'Imported settings from ' + file.name);
-          if (statusEl) statusEl.textContent = 'Imported and applied settings from ' + file.name;
+          Object.keys(autoSaveTimers).forEach((k) => {
+            clearTimeout(autoSaveTimers[k]);
+            delete autoSaveTimers[k];
+          });
+          const ok = await saveSettingPatch(candidate, 'Imported settings from ' + file.name);
+          if (statusEl) {
+            statusEl.textContent = ok
+              ? 'Imported and applied settings from ' + file.name
+              : 'Import failed (see error toast).';
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (statusEl) statusEl.textContent = 'Import failed: ' + msg;

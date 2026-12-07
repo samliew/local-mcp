@@ -1,6 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
@@ -78,13 +78,18 @@ async function writeTokenAtomically(tokenFile, token) {
     // Windows ignores POSIX chmod bits; ignore safely.
   }
   const tmpFile = `${tokenFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  await writeFile(tmpFile, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
   try {
-    await chmod(tmpFile, 0o600);
-  } catch {
-    // Ignore on Windows.
+    await writeFile(tmpFile, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      await chmod(tmpFile, 0o600);
+    } catch {
+      // Ignore on Windows.
+    }
+    await rename(tmpFile, tokenFile);
+  } catch (err) {
+    await unlink(tmpFile).catch(() => {});
+    throw err;
   }
-  await rename(tmpFile, tokenFile);
   try {
     await chmod(tokenFile, 0o600);
   } catch {

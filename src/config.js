@@ -7,6 +7,7 @@ import {
   readSettingsFileSync,
   VALID_CLOUD_PROVIDER_IDS,
   VALID_LOCAL_RUNNER_IDS,
+  VALID_VERTEX_LOCATION_RE,
 } from './settings-store.js';
 
 /**
@@ -186,7 +187,7 @@ export function normalizeFunnelPath(raw) {
   if (!trimmed || trimmed === '/') {
     return '';
   }
-  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..')) {
+  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..') || trimmed.includes('//')) {
     throw new Error(`Invalid --funnel-path "${raw}". Must be a clean URL path prefix.`);
   }
   const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
@@ -383,7 +384,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentGoogleAiModel = persisted.agentGoogleAiModel;
   const agentVertexProject =
     env.LBM_VERTEX_PROJECT ?? env.GOOGLE_CLOUD_PROJECT ?? env.GCLOUD_PROJECT ?? persisted.agentVertexProject;
-  const agentVertexLocation = env.LBM_VERTEX_LOCATION ?? persisted.agentVertexLocation;
+  let agentVertexLocation = persisted.agentVertexLocation;
+  if (env.LBM_VERTEX_LOCATION !== undefined) {
+    const loc = env.LBM_VERTEX_LOCATION.trim().toLowerCase();
+    if (!VALID_VERTEX_LOCATION_RE.test(loc)) {
+      throw new Error(`Invalid LBM_VERTEX_LOCATION "${env.LBM_VERTEX_LOCATION}".`);
+    }
+    agentVertexLocation = loc;
+  }
   const agentVertexModel = persisted.agentVertexModel;
   const agentAnthropicModel = persisted.agentAnthropicModel;
   const playwrightIgnoreRoots = persisted.playwrightIgnoreRoots;
@@ -518,9 +526,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--require-approval':
         approvalEnabled = true;
         break;
-      case '--approval-timeout':
-        approvalTimeoutMs = parseDurationMs(nextValue(arg));
+      case '--approval-timeout': {
+        const ms = parseDurationMs(nextValue(arg));
+        if (ms < 5_000 || ms > 600_000) {
+          throw new Error(`Invalid --approval-timeout "${ms}ms". Must be between 5s and 10m (5000-600000ms).`);
+        }
+        approvalTimeoutMs = ms;
         break;
+      }
       case '--no-auto-restart':
         autoRestartPlaywright = false;
         break;

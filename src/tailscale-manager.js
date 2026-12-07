@@ -89,6 +89,41 @@ function normalizeLoopbackTarget(target) {
 }
 
 /**
+ * Normalizes a Tailscale `host:port` key (lowercases hostname and strips trailing dot).
+ *
+ * @param {string} rawHostPort
+ * @returns {{ hostPort: string, host: string }}
+ */
+function normalizeHostPort(rawHostPort) {
+  const trimmed = rawHostPort.trim();
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx === -1) {
+    const host = trimmed.toLowerCase().replace(/\.$/, '');
+    return { hostPort: host, host };
+  }
+  const host = trimmed.slice(0, colonIdx).toLowerCase().replace(/\.$/, '');
+  const port = trimmed.slice(colonIdx + 1);
+  return {
+    hostPort: `${host}:${port}`,
+    host,
+  };
+}
+
+/**
+ * Normalizes a Tailscale Serve/Funnel mount path (`''` or `'/'` -> `'/'`, else trims and strips trailing slashes).
+ *
+ * @param {string} rawPath
+ * @returns {string}
+ */
+function normalizeMountPath(rawPath) {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed === '/') {
+    return '/';
+  }
+  return trimmed.replace(/\/+$/, '') || '/';
+}
+
+/**
  * Parses `tailscale funnel status --json` output and checks whether our mount is active
  * or conflicts with another local service (such as Easy MCP on `/`).
  *
@@ -108,25 +143,30 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
   const allowFunnelMap = /** @type {Record<string, boolean>} */ (
     parsed.AllowFunnel && typeof parsed.AllowFunnel === 'object' ? parsed.AllowFunnel : {}
   );
+  /** @type {Record<string, boolean>} */
+  const normalizedAllowFunnel = {};
+  for (const [rawKey, allowed] of Object.entries(allowFunnelMap)) {
+    const { hostPort } = normalizeHostPort(rawKey);
+    normalizedAllowFunnel[hostPort] = Boolean(allowed) || Boolean(normalizedAllowFunnel[hostPort]);
+  }
 
   /** @type {string | null} */
-  let dnsName = fallbackDnsName ? fallbackDnsName.replace(/\.$/, '') : null;
+  let dnsName = fallbackDnsName ? fallbackDnsName.trim().toLowerCase().replace(/\.$/, '') : null;
   /** @type {FunnelMountInfo[]} */
   const existingMounts = [];
 
-  for (const [hostPort, config] of Object.entries(webMap)) {
-    const colonIdx = hostPort.lastIndexOf(':');
-    const host = colonIdx === -1 ? hostPort : hostPort.slice(0, colonIdx);
+  for (const [rawHostPort, config] of Object.entries(webMap)) {
+    const { hostPort, host } = normalizeHostPort(rawHostPort);
     if (!dnsName && host) {
       dnsName = host;
     }
-    const allowFunnel = Boolean(allowFunnelMap[hostPort]);
+    const allowFunnel = Boolean(normalizedAllowFunnel[hostPort]);
     const handlers = config?.Handlers ?? {};
-    for (const [mountPath, handler] of Object.entries(handlers)) {
+    for (const [rawMountPath, handler] of Object.entries(handlers)) {
       if (typeof handler?.Proxy === 'string') {
         existingMounts.push({
           hostPort,
-          mountPath,
+          mountPath: normalizeMountPath(rawMountPath),
           proxyTarget: handler.Proxy,
           allowFunnel,
         });
@@ -134,7 +174,7 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
     }
   }
 
-  const expectedMountKey = funnelPath || '/';
+  const expectedMountKey = normalizeMountPath(funnelPath);
   const expectedHostPort = dnsName ? `${dnsName}:${httpsPort}` : null;
 
   let active = false;
@@ -223,7 +263,7 @@ export class TailscaleManager {
       const parsed = JSON.parse(stdout);
       const raw = parsed?.Self?.DNSName;
       if (typeof raw === 'string' && raw.trim().length > 0) {
-        this._cachedDnsName = raw.trim().replace(/\.$/, '');
+        this._cachedDnsName = raw.trim().toLowerCase().replace(/\.$/, '');
         return this._cachedDnsName;
       }
     } catch {
@@ -273,6 +313,41 @@ export class TailscaleManager {
   }
 
   /**
+   * Inspects live Tailscale Funnel status for a candidate `(httpsPort, funnelPath)` without mutating
+   * `this.httpsPort`, `this.funnelPath`, or `this._lastSnapshot`. Throws if Tailscale CLI is unavailable.
+   *
+   * @param {443 | 8443 | 10000} httpsPort
+   * @param {string} funnelPath
+   * @returns {Promise<TailscaleFunnelSnapshot>}
+   */
+  async checkConflictFor(httpsPort, funnelPath) {
+    /** @type {string} */
+    let stdout;
+    try {
+      const res = await this._execFile(this.tailscaleBin, ['funnel', 'status', '--json']);
+      stdout = res.stdout;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Tailscale CLI is unavailable: ${message}`);
+    }
+
+    /** @type {string | null} */
+    let fallbackDns = this._cachedDnsName;
+    try {
+      const statusRes = await this._execFile(this.tailscaleBin, ['status', '--json']);
+      const parsed = JSON.parse(statusRes.stdout);
+      const raw = parsed?.Self?.DNSName;
+      if (typeof raw === 'string' && raw.trim().length > 0) {
+        fallbackDns = raw.trim().toLowerCase().replace(/\.$/, '');
+      }
+    } catch {
+      // Fallback handled by cached DNS name or funnel status JSON.
+    }
+
+    return parseTailscaleFunnelJson(stdout, fallbackDns, httpsPort, funnelPath, this.expectedTarget);
+  }
+
+  /**
    * Enables Tailscale Funnel strictly for our configured `(httpsPort, funnelPath)` after checking for conflicts.
    *
    * @returns {Promise<TailscaleFunnelSnapshot>}
@@ -312,10 +387,15 @@ export class TailscaleManager {
   disable() {
     return this._withLock(async () => {
       const before = await this.getStatus();
+      if (!before.available) {
+        throw new Error(
+          `Cannot disable Tailscale Funnel safely while Tailscale CLI is unavailable: ${before.error ?? 'unknown error'}`
+        );
+      }
       if (before.conflict) {
         throw new Error(`Refusing to disable foreign mount: ${before.conflict}`);
       }
-      if (before.available && !before.active) {
+      if (!before.active) {
         return before;
       }
 

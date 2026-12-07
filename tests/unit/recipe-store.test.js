@@ -23,6 +23,36 @@ describe('RecipeStore — secret-free self-healing semantic recipe cache', () =>
       );
       assert.equal(rejected, false);
 
+      // Refuses if taskText contains inline credentials
+      const rejectedInline = await store.saveRecipe(
+        'https://billing.example.com/login',
+        'Login with password=MyPlainPassword99',
+        [{ tool: 'browser_click', arguments: {} }]
+      );
+      assert.equal(rejectedInline, false);
+
+      // Deep clones nested step arguments on saveRecipe() and find()
+      const nestedInput = [
+        {
+          tool: 'browser_fill_form',
+          arguments: { fields: [{ name: 'Email', value: 'user@example.com' }] },
+        },
+      ];
+      const savedNested = await store.saveRecipe('https://nested.example', 'fill email form', nestedInput);
+      assert.equal(savedNested, true);
+      nestedInput[0].arguments.fields[0].value = 'mutated-caller';
+      const fetched = store.find('https://nested.example', 'fill email form');
+      assert.ok(fetched);
+      const fields = /** @type {Array<{ name: string, value: string }>} */ (fetched.steps[0].arguments.fields);
+      assert.equal(fields[0].value, 'user@example.com');
+      fields[0].value = 'mutated-returned';
+      const fetchedAgain = store.find('https://nested.example', 'fill email form');
+      assert.ok(fetchedAgain);
+      const fieldsAgain = /** @type {Array<{ name: string, value: string }>} */ (
+        fetchedAgain.steps[0].arguments.fields
+      );
+      assert.equal(fieldsAgain[0].value, 'user@example.com');
+
       // Saves cleanly when only {{placeholder}} is used
       const saved = await store.saveRecipe(
         'https://billing.example.com/login',
@@ -41,7 +71,7 @@ describe('RecipeStore — secret-free self-healing semantic recipe cache', () =>
       assert.ok(found);
       assert.equal(found.steps[0].match?.text, 'Password');
 
-      // LRU cap of 2 evicts oldest
+      // LRU cap of 2 evicts oldest entries (nested.example and billing.example.com)
       await reloaded.saveRecipe('https://a.example', 'task a', [{ tool: 'browser_click', arguments: {} }]);
       await reloaded.saveRecipe('https://b.example', 'task b', [{ tool: 'browser_click', arguments: {} }]);
       assert.equal(reloaded.list().length, 2);

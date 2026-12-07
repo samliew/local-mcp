@@ -1,6 +1,7 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { VALID_VERTEX_LOCATION_RE } from './settings-store.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -417,19 +418,25 @@ export class LlmProviderRouter {
     this._probeCache = null;
     /** @type {Promise<ProviderProbeSummary> | null} */
     this._probeInFlight = null;
+    this._probeGen = 0;
     /** @type {{ token: string | null, expiresAt: number } | null} */
     this._adcTokenCache = null;
   }
 
   /**
-   * Redacts all active provider secrets and `?key=...` query strings from error/log strings.
+   * Redacts all active provider secrets, cached ADC tokens, `?key=...` query strings,
+   * and `Bearer ...` headers from error/log strings.
    *
    * @param {unknown} raw
    * @returns {string}
    */
   _redactSecrets(raw) {
     let out = String(raw instanceof Error ? raw.message : (raw ?? ''));
-    for (const secret of this._secretsStore.getAllActiveSecrets()) {
+    const secretsToScrub = [...this._secretsStore.getAllActiveSecrets()];
+    if (this._adcTokenCache?.token) {
+      secretsToScrub.push(this._adcTokenCache.token);
+    }
+    for (const secret of secretsToScrub) {
       if (!secret) continue;
       out = out.split(secret).join('[REDACTED]');
       const encoded = encodeURIComponent(secret);
@@ -438,6 +445,7 @@ export class LlmProviderRouter {
       }
     }
     out = out.replace(/([?&]key=)[^&\s'"]+/gi, '$1[REDACTED]');
+    out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]');
     return out;
   }
 
@@ -454,7 +462,9 @@ export class LlmProviderRouter {
    * Clears cached local runner probes and ADC token cache (call whenever settings or LLM secrets change).
    */
   invalidateCache() {
+    this._probeGen += 1;
     this._probeCache = null;
+    this._probeInFlight = null;
     this._adcTokenCache = null;
   }
 
@@ -673,6 +683,10 @@ export class LlmProviderRouter {
     if (!options.force && this._probeInFlight) {
       return this._probeInFlight;
     }
+    if (options.force) {
+      this._probeGen += 1;
+    }
+    const gen = this._probeGen;
 
     const run = async () => {
       const settings = this._getSettings();
@@ -689,8 +703,11 @@ export class LlmProviderRouter {
         if (!baseUrl) {
           probeResult = { online: false, baseUrl: '', models: [], error: 'Not configured' };
         } else {
-          // Use distinct cache key for lmstudio / ollama since they use specialized endpoints
-          const probeKey = spec.id === 'lmstudio' || spec.id === 'ollama' ? `${spec.id}:${baseUrl}` : baseUrl;
+          // Use distinct cache key for lmstudio / ollama / custom_local (specialized endpoints or auth header)
+          const probeKey =
+            spec.id === 'lmstudio' || spec.id === 'ollama' || spec.id === 'custom_local'
+              ? `${spec.id}:${baseUrl}`
+              : baseUrl;
           let shared = endpointPromises.get(probeKey);
           if (!shared) {
             shared = this._probeSingleLocalEndpoint(spec, settings);
@@ -791,17 +808,23 @@ export class LlmProviderRouter {
         secrets: secretSummary,
       };
 
-      this._probeCache = {
-        expiresAt: Date.now() + this._probeCacheTtlMs,
-        data: summary,
-      };
+      if (gen === this._probeGen) {
+        this._probeCache = {
+          expiresAt: Date.now() + this._probeCacheTtlMs,
+          data: summary,
+        };
+      }
       return summary;
     };
 
-    this._probeInFlight = run().finally(() => {
-      this._probeInFlight = null;
+    /** @type {Promise<ProviderProbeSummary>} */
+    const currentPromise = run().finally(() => {
+      if (this._probeInFlight === currentPromise) {
+        this._probeInFlight = null;
+      }
     });
-    return this._probeInFlight;
+    this._probeInFlight = currentPromise;
+    return currentPromise;
   }
 
   /**
@@ -1039,7 +1062,24 @@ export class LlmProviderRouter {
     const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
     const first = /** @type {Record<string, unknown>} */ (choices[0] ?? {});
     const message = /** @type {Record<string, unknown>} */ (first.message ?? {});
-    const text = typeof message.content === 'string' ? message.content : '';
+    let text = '';
+    if (typeof message.content === 'string') {
+      text = message.content;
+    } else if (Array.isArray(message.content)) {
+      text = message.content
+        .map((part) => {
+          if (typeof part === 'string') return part;
+          if (
+            part &&
+            typeof part === 'object' &&
+            typeof (/** @type {Record<string, unknown>} */ (part).text) === 'string'
+          ) {
+            return /** @type {string} */ (/** @type {Record<string, unknown>} */ (part).text);
+          }
+          return '';
+        })
+        .join('');
+    }
 
     /** @type {LlmToolCall[]} */
     const toolCalls = [];
@@ -1091,7 +1131,7 @@ export class LlmProviderRouter {
    * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
    */
   async _callGeminiProtocol(candidate, request, signal) {
-    /** @type {Array<Record<string, unknown>>} */
+    /** @type {Array<{ role: string, parts: Array<Record<string, unknown>> }>} */
     const contents = [];
     for (const msg of request.messages) {
       const role = msg.role === 'assistant' ? 'model' : 'user';
@@ -1107,7 +1147,12 @@ export class LlmProviderRouter {
           },
         });
       }
-      contents.push({ role, parts });
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts.push(...parts);
+      } else {
+        contents.push({ role, parts });
+      }
     }
 
     /** @type {Record<string, unknown>} */
@@ -1145,7 +1190,10 @@ export class LlmProviderRouter {
       url = `${candidate.baseUrl}/models/${modelId}:generateContent`;
     } else {
       const project = candidate.vertexProject;
-      const loc = candidate.vertexLocation || 'us-central1';
+      const loc = (candidate.vertexLocation || 'us-central1').trim().toLowerCase();
+      if (!VALID_VERTEX_LOCATION_RE.test(loc)) {
+        throw new Error(`Invalid Google Cloud Vertex AI location "${loc}".`);
+      }
       if (!project) throw new Error('Missing Google Cloud Vertex AI project ID.');
       const host = loc === 'global' ? 'https://aiplatform.googleapis.com' : `https://${loc}-aiplatform.googleapis.com`;
       const modelId = encodeURIComponent(candidate.model);
@@ -1222,19 +1270,29 @@ export class LlmProviderRouter {
   async _callAnthropicProtocol(candidate, request, signal) {
     if (!candidate.apiKey) throw new Error('Missing Anthropic API key.');
 
-    /** @type {Array<Record<string, unknown>>} */
+    /**
+     * @param {unknown} content
+     * @returns {Array<Record<string, unknown>>}
+     */
+    const toBlocks = (content) => {
+      if (Array.isArray(content)) return /** @type {Array<Record<string, unknown>>} */ (content);
+      const str = String(content ?? '');
+      return str ? [{ type: 'text', text: str }] : [];
+    };
+
+    /** @type {Array<{ role: string, content: string | Array<Record<string, unknown>> }>} */
     const messages = [];
     for (const msg of request.messages) {
       if (msg.role === 'system') continue;
+      /** @type {{ role: string, content: string | Array<Record<string, unknown>> }} */
+      let nextMsg;
       if (msg.role === 'tool') {
-        messages.push({
+        nextMsg = {
           role: 'user',
           content: [{ type: 'tool_result', tool_use_id: msg.toolCallId || 'tool_1', content: msg.content }],
-        });
-        continue;
-      }
-      if (msg.imageBase64 && msg.role === 'user') {
-        messages.push({
+        };
+      } else if (msg.imageBase64 && msg.role === 'user') {
+        nextMsg = {
           role: 'user',
           content: [
             { type: 'text', text: msg.content },
@@ -1247,10 +1305,18 @@ export class LlmProviderRouter {
               },
             },
           ],
-        });
-        continue;
+        };
+      } else {
+        nextMsg = { role: msg.role, content: msg.content };
       }
-      messages.push({ role: msg.role, content: msg.content });
+
+      const prev = messages[messages.length - 1];
+      if (prev && prev.role === nextMsg.role) {
+        const merged = [...toBlocks(prev.content), ...toBlocks(nextMsg.content)];
+        prev.content = merged.length > 0 ? merged : [{ type: 'text', text: '' }];
+      } else {
+        messages.push(nextMsg);
+      }
     }
 
     /** @type {Record<string, unknown>} */

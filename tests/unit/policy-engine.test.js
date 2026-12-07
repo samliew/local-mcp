@@ -6,6 +6,8 @@ import {
   checkUrlPolicyAsync,
   evaluateToolCallPolicy,
   evaluateToolCallPolicyAsync,
+  isPrivateIpAddress,
+  isPrivateIpv6,
   matchesDomainPattern,
 } from '../../src/policy-engine.js';
 
@@ -56,6 +58,66 @@ describe('PolicyEngine', () => {
     assert.equal(unknownBlocked.action, 'block');
   });
 
+  it('enforces Read-Only Mode allowlist on browser_tabs actions', () => {
+    const policy = {
+      readOnlyMode: true,
+      blockInternalUrls: true,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+
+    for (const allowedAction of ['list', 'select', ' LIST ', 'Select']) {
+      const res = evaluateToolCallPolicy(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: allowedAction } },
+        }),
+        policy
+      );
+      assert.equal(res.action, 'allow', `Expected browser_tabs action "${allowedAction}" to be allowed`);
+    }
+
+    for (const args of [{ action: 'new' }, { action: 'close' }, { action: 'create' }, {}, undefined]) {
+      const res = evaluateToolCallPolicy(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', ...(args !== undefined ? { arguments: args } : {}) },
+        }),
+        policy
+      );
+      assert.equal(res.action, 'block');
+      assert.equal(res.rpcErrorCode, -32001);
+      assert.match(String(res.reason), /only permits "list" and "select"/);
+    }
+
+    // Batch containing mutating browser_tabs action must also be blocked
+    const batchRes = evaluateToolCallPolicy(
+      JSON.stringify([
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: 'list' } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: 'close' } },
+        },
+      ]),
+      policy
+    );
+    assert.equal(batchRes.action, 'block');
+    assert.equal(batchRes.rpcErrorCode, -32001);
+  });
+
   it('blocks SSRF internal IPs, localhost, tailnet hosts, and dangerous schemes when blockInternalUrls is enabled', () => {
     const policy = { blockInternalUrls: true, blockedDomains: ['*.bank.com'], allowedDomains: [] };
     const blockedUrls = [
@@ -77,6 +139,84 @@ describe('PolicyEngine', () => {
       assert.ok(checkUrlPolicy(u, policy), `Expected "${u}" to be blocked`);
     }
     assert.equal(checkUrlPolicy('https://example.com/docs', policy), null);
+  });
+
+  it('blocks extended IPv6 private ranges, zone IDs, and embedded IPv4 transition addresses', async () => {
+    const privateIpv6Addresses = [
+      'fe80::1%eth0',
+      '[fe80::1%25eth0]',
+      '::1%lo0',
+      'fe90::1',
+      'febf::1',
+      'fec0::1',
+      'feff::1',
+      'fc00::1',
+      'fd12:3456:789a::1',
+      'ff02::1',
+      '100::1',
+      '2001:db8::1',
+      '2001:0db8:85a3::1',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '0:0:0:0:0:ffff:127.0.0.1',
+      '0:0:0:0:0:ffff:7f00:1',
+      '::ffff:bad',
+      '::ffff:0:127.0.0.1',
+      '::ffff:0:7f00:1',
+      '::127.0.0.1',
+      '::7f00:1',
+      '64:ff9b::127.0.0.1',
+      '64:ff9b::7f00:1',
+      '64:ff9b::1',
+      '64:ff9b:1::8.8.8.8',
+      '2002:7f00:1::1',
+      '2002:0a00:0001::1',
+      '2002:c0a8:0101::1',
+      '2002:7f00::1',
+      '2002::1',
+    ];
+    for (const addr of privateIpv6Addresses) {
+      assert.equal(isPrivateIpv6(addr), true, `Expected isPrivateIpv6("${addr}") to be true`);
+      assert.equal(isPrivateIpAddress(addr), true, `Expected isPrivateIpAddress("${addr}") to be true`);
+    }
+
+    const publicIpv6Addresses = [
+      '2001:4860:4860::8888',
+      '2606:4700:4700::1111',
+      '::ffff:8.8.8.8',
+      '::ffff:808:808',
+      '::ffff:0:8.8.8.8',
+      '::8.8.8.8',
+      '::808:808',
+      '64:ff9b::8.8.8.8',
+      '64:ff9b::808:808',
+      '2002:0808:0808::1',
+    ];
+    for (const addr of publicIpv6Addresses) {
+      assert.equal(isPrivateIpv6(addr), false, `Expected isPrivateIpv6("${addr}") to be false`);
+    }
+
+    const policy = { blockInternalUrls: true, blockedDomains: [], allowedDomains: [] };
+    for (const u of [
+      'http://[fe90::1]/',
+      'http://[fec0::1]/',
+      'http://[100::1]/',
+      'http://[2001:db8::1]/',
+      'http://[::ffff:0:127.0.0.1]/',
+      'http://[::127.0.0.1]/',
+      'http://[64:ff9b::7f00:1]/',
+      'http://[64:ff9b:1::8.8.8.8]/',
+      'http://[2002:7f00:1::1]/',
+    ]) {
+      assert.ok(checkUrlPolicy(u, policy), `Expected "${u}" to be blocked`);
+    }
+
+    // DNS lookup returning link-local IPv6 with zone ID must be blocked
+    const zoneDnsBlock = await checkUrlPolicyAsync('https://zone-rebind.example/', policy, async () => [
+      { address: 'fe80::1%eth0', family: 6 },
+    ]);
+    assert.ok(zoneDnsBlock);
+    assert.match(zoneDnsBlock, /DNS SSRF/);
   });
 
   it('supports allowedDomains allowlist and wildcard matching', () => {

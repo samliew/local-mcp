@@ -1,7 +1,8 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { redactInlineCredentials } from './audit-log.js';
 
 /**
  * @typedef {Object} RecordedRecipeStep
@@ -148,17 +149,13 @@ export class RecipeStore {
     this._recipes.set(key, hit);
     return {
       ...hit,
-      steps: hit.steps.map((s) => ({
-        ...s,
-        arguments: { ...s.arguments },
-        ...(s.match ? { match: { ...s.match } } : {}),
-      })),
+      steps: structuredClone(hit.steps),
     };
   }
 
   /**
    * Records or updates a secret-free semantic recipe and persists atomically (`0o600`).
-   * Refuses to store if any raw secret value is detected in `steps` or `taskText`.
+   * Refuses to store if any raw secret value or inline credential is detected in `steps` or `taskText`.
    *
    * @param {string | null | undefined} urlOrDomain
    * @param {string} taskText
@@ -168,6 +165,9 @@ export class RecipeStore {
    */
   async saveRecipe(urlOrDomain, taskText, steps, secrets = {}) {
     if (!Array.isArray(steps) || steps.length === 0 || steps.length > 30) return false;
+    if (redactInlineCredentials(taskText) !== taskText) {
+      return false;
+    }
     const secretValues = Object.values(secrets).filter((v) => typeof v === 'string' && v.length >= 2);
     if (containsRawSecret(taskText, secretValues) || containsRawSecret(steps, secretValues)) {
       return false;
@@ -184,8 +184,8 @@ export class RecipeStore {
       taskNormalized,
       steps: steps.map((s) => ({
         tool: s.tool,
-        arguments: { ...s.arguments },
-        ...(s.match ? { match: { ...s.match } } : {}),
+        arguments: structuredClone(s.arguments ?? {}),
+        ...(s.match ? { match: structuredClone(s.match) } : {}),
         ...(s.optional ? { optional: true } : {}),
         ...(typeof s.waitMs === 'number' && s.waitMs > 0 ? { waitMs: s.waitMs } : {}),
       })),
@@ -260,9 +260,17 @@ export class RecipeStore {
     const run = async () => {
       const dir = path.dirname(this.recipesFile);
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700).catch(() => {});
       const tmpFile = `${this.recipesFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
-      await rename(tmpFile, this.recipesFile);
+      try {
+        await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
+        await chmod(tmpFile, 0o600).catch(() => {});
+        await rename(tmpFile, this.recipesFile);
+      } catch (err) {
+        await unlink(tmpFile).catch(() => {});
+        throw err;
+      }
+      await chmod(this.recipesFile, 0o600).catch(() => {});
     };
     const next = this._saveQueue.then(run, run);
     this._saveQueue = next.catch(() => {});

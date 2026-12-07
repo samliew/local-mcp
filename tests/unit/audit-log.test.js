@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { AuditLog, parseMcpRpcSummary } from '../../src/audit-log.js';
+import { AuditLog, parseMcpRpcSummary, redactInlineCredentials } from '../../src/audit-log.js';
 
 describe('AuditLog and MCP JSON-RPC parser', () => {
   it('extracts tool calls and redacts sensitive fields and active tokens', () => {
@@ -34,7 +34,7 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     assert.equal(parsed.argsSummary.includes('sid=abc'), false);
     assert.match(parsed.argsSummary, /\[REDACTED\]/);
 
-    // Inline credentials inside plain-language task strings are also redacted
+    // Inline credentials inside plain-language task strings are also redacted (quoted, unquoted, and provider prefixes)
     const taskRpc = JSON.stringify({
       jsonrpc: '2.0',
       id: 43,
@@ -50,6 +50,43 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     assert.ok(parsedTask.argsSummary);
     assert.equal(parsedTask.argsSummary.includes('MyPlainPassword99'), false);
     assert.equal(parsedTask.argsSummary.includes('eyJhbGciOiJIUzI1NiJ9'), false);
+
+    const redactedQuoted = redactInlineCredentials(
+      'password="my secret pass" api_key: \'abc 123\' secret=`tok 456` token1=ghp_1234567890abcdef token2=github_pat_1234567890abcdef token3=xoxb-1234567890abcdef'
+    );
+    assert.equal(redactedQuoted.includes('my secret pass'), false);
+    assert.equal(redactedQuoted.includes('abc 123'), false);
+    assert.equal(redactedQuoted.includes('tok 456'), false);
+    assert.equal(redactedQuoted.includes('ghp_1234567890abcdef'), false);
+    assert.equal(redactedQuoted.includes('github_pat_1234567890abcdef'), false);
+    assert.equal(redactedQuoted.includes('xoxb-1234567890abcdef'), false);
+  });
+
+  it('summarizes JSON-RPC batches by prioritizing tools/call items', () => {
+    const batchWithPingFirst = JSON.stringify([
+      { jsonrpc: '2.0', id: 1, method: 'ping' },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { ref: 'e1' } },
+      },
+    ]);
+    const parsedSingleTool = parseMcpRpcSummary(batchWithPingFirst);
+    assert.equal(parsedSingleTool.rpcMethod, 'tools/call');
+    assert.equal(parsedSingleTool.toolName, 'browser_click');
+    assert.equal(parsedSingleTool.rpcId, 2);
+    assert.equal(parsedSingleTool.argsSummary, '{"ref":"e1"}');
+
+    const batchMultiTool = JSON.stringify([
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'browser_snapshot', arguments: {} } },
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'browser_click', arguments: { ref: 'e2' } } },
+      { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'browser_type', arguments: { text: 'hi' } } },
+    ]);
+    const parsedMultiTool = parseMcpRpcSummary(batchMultiTool);
+    assert.equal(parsedMultiTool.rpcMethod, 'tools/call');
+    assert.equal(parsedMultiTool.toolName, 'browser_snapshot (+2)');
+    assert.equal(parsedMultiTool.rpcId, 10);
   });
 
   it('handles malformed JSON safely and maintains bounded ring buffer', () => {
@@ -58,6 +95,11 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     assert.equal(empty.toolName, null);
 
     const log = new AuditLog(3);
+    assert.equal(
+      log.exportEntries('csv'),
+      'id,timestamp,outcome,statusCode,clientIp,httpMethod,transport,path,rpcMethod,toolName,argsSummary,durationMs,note\n'
+    );
+
     /** @type {number[]} */
     const emitted = [];
     log.on('entry', (e) => emitted.push(e.id));
@@ -82,6 +124,8 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     }
 
     assert.equal(emitted.length, 5);
+    assert.deepEqual(log.getRecent(0), []);
+    assert.deepEqual(log.getRecent(-5), []);
     const recent = log.getRecent(10);
     assert.equal(recent.length, 3);
     assert.equal(recent[0].id, 5);

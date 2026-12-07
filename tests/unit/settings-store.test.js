@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { parseConfig } from '../../src/config.js';
-import { SettingsStore } from '../../src/settings-store.js';
+import { normalizeFunnelPath, parseConfig } from '../../src/config.js';
+import { SettingsStore, VALID_VERTEX_LOCATION_RE } from '../../src/settings-store.js';
 
 describe('SettingsStore and config.json precedence', () => {
   it('persists settings atomically and applies CLI > env > config.json > defaults precedence', async () => {
@@ -136,6 +136,49 @@ describe('SettingsStore and config.json precedence', () => {
       assert.equal(store.get().humanizeMode, 'default');
       await store.update({ humanizeMode: 'off' });
       assert.equal(store.get().humanizeMode, 'off');
+
+      // agentVertexLocation validates against VALID_VERTEX_LOCATION_RE and normalizes case
+      assert.equal(VALID_VERTEX_LOCATION_RE.test('global'), true);
+      assert.equal(VALID_VERTEX_LOCATION_RE.test('us-central1'), true);
+      assert.equal(VALID_VERTEX_LOCATION_RE.test('europe-west4'), true);
+      assert.equal(VALID_VERTEX_LOCATION_RE.test('us-central1/../evil'), false);
+
+      await store.update({ agentVertexLocation: '  EUROPE-WEST4  ' });
+      assert.equal(store.get().agentVertexLocation, 'europe-west4');
+      await store.update({ agentVertexLocation: 'invalid/location' });
+      assert.equal(store.get().agentVertexLocation, 'europe-west4');
+      await store.update({ agentVertexLocation: 'global' });
+      assert.equal(store.get().agentVertexLocation, 'global');
+
+      // funnelPath rejects '//', '..', and malformed values
+      await store.update({ funnelPath: 'custom-path/' });
+      assert.equal(store.get().funnelPath, '/custom-path');
+      await store.update({ funnelPath: '//evil.com' });
+      assert.equal(store.get().funnelPath, '/custom-path');
+      await store.update({ funnelPath: '/browser//sub' });
+      assert.equal(store.get().funnelPath, '/custom-path');
+      await store.update({ funnelPath: '///' });
+      assert.equal(store.get().funnelPath, '/custom-path');
+      await store.update({ funnelPath: '/' });
+      assert.equal(store.get().funnelPath, '');
+
+      // config.js rejects invalid funnelPath '//', invalid LBM_VERTEX_LOCATION, and out-of-range --approval-timeout
+      assert.throws(() => normalizeFunnelPath('//evil'), /Invalid --funnel-path/);
+      assert.throws(() => normalizeFunnelPath('/browser//admin'), /Invalid --funnel-path/);
+      assert.throws(() => normalizeFunnelPath('///'), /Invalid --funnel-path/);
+      assert.equal(
+        parseConfig(['--data-dir', tmpDir], { LBM_VERTEX_LOCATION: '  US-East4 ' }).agentVertexLocation,
+        'us-east4'
+      );
+      assert.throws(
+        () => parseConfig(['--data-dir', tmpDir], { LBM_VERTEX_LOCATION: 'bad/loc' }),
+        /LBM_VERTEX_LOCATION/
+      );
+      assert.throws(() => parseConfig(['--data-dir', tmpDir], { LBM_VERTEX_LOCATION: '' }), /LBM_VERTEX_LOCATION/);
+      assert.equal(parseConfig(['--data-dir', tmpDir, '--approval-timeout', '5s'], {}).approvalTimeoutMs, 5_000);
+      assert.equal(parseConfig(['--data-dir', tmpDir, '--approval-timeout', '10m'], {}).approvalTimeoutMs, 600_000);
+      assert.throws(() => parseConfig(['--data-dir', tmpDir, '--approval-timeout', '4s'], {}), /--approval-timeout/);
+      assert.throws(() => parseConfig(['--data-dir', tmpDir, '--approval-timeout', '11m'], {}), /--approval-timeout/);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

@@ -289,6 +289,7 @@ export function randLognormal(median, sigma) {
  * @returns {Promise<void>}
  */
 export function sleepHuman(ms, signal) {
+  if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
   const duration = Math.max(0, Math.round(ms));
   if (duration === 0) return Promise.resolve();
   if (signal?.aborted) {

@@ -504,4 +504,247 @@ describe('DashboardServer', () => {
     assert.equal(disableRes.statusCode, 200);
     assert.equal(JSON.parse(disableRes.body).status.startup.enabled, false);
   });
+
+  it('normalizes sec-fetch-site, rejects non-object JSON bodies, handles malformed URLs, and enforces CSP/MIME headers', async () => {
+    assert.equal(
+      isAllowedMutationOrigin({ 'sec-fetch-site': ' SAME-ORIGIN ', 'content-type': 'application/json' }, port, true),
+      true
+    );
+    assert.equal(
+      isAllowedMutationOrigin({ 'sec-fetch-site': ' None ', 'content-type': 'application/json' }, port, false),
+      true
+    );
+    assert.equal(
+      isAllowedMutationOrigin({ 'sec-fetch-site': ' Cross-Site ', 'content-type': 'application/json' }, port, false),
+      false
+    );
+
+    const mixedCaseAllowed = await rawReq(port, 'GET', '/api/status', {
+      host: `127.0.0.1:${port}`,
+      'sec-fetch-site': ' Same-Origin ',
+    });
+    assert.equal(mixedCaseAllowed.statusCode, 200);
+
+    for (const payload of ['[1, 2, 3]', '"hello"', '42', 'null', 'true']) {
+      const nonObjRes = await rawReq(
+        port,
+        'POST',
+        '/api/settings',
+        { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+        payload
+      );
+      assert.equal(nonObjRes.statusCode, 400, `Expected 400 for non-object JSON body: ${payload}`);
+      assert.match(JSON.parse(nonObjRes.body).error, /expected a JSON object/);
+    }
+
+    // Malformed URL hitting _handleRequest directly must convert TypeError to 400 instead of unhandledRejection
+    let unhandled = false;
+    const onUnhandled = () => {
+      unhandled = true;
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const fakeReq = /** @type {http.IncomingMessage} */ (
+        /** @type {unknown} */ ({
+          method: 'GET',
+          url: 'http://[::bad',
+          headers: { host: `127.0.0.1:${port}` },
+        })
+      );
+      let statusSent = 0;
+      let bodySent = '';
+      const resStub = {
+        writableEnded: false,
+        destroyed: false,
+        headersSent: false,
+        /** @param {number} code */
+        writeHead(code) {
+          statusSent = code;
+          resStub.headersSent = true;
+        },
+        /** @param {string} data */
+        end(data) {
+          bodySent = data;
+          resStub.writableEnded = true;
+        },
+      };
+      await dashboard._handleRequest(fakeReq, /** @type {http.ServerResponse} */ (/** @type {unknown} */ (resStub)));
+      assert.equal(statusSent, 400);
+      assert.equal(JSON.parse(bodySent).error, 'Invalid request URL');
+
+      // sendJson guard must skip writing if headersSent/writableEnded/destroyed is already true
+      const alreadySentRes = /** @type {http.ServerResponse} */ (
+        /** @type {unknown} */ ({
+          writableEnded: false,
+          destroyed: false,
+          headersSent: true,
+          writeHead() {
+            throw new Error('Should not writeHead after headersSent');
+          },
+          end() {
+            throw new Error('Should not end after headersSent');
+          },
+        })
+      );
+      await dashboard._handleRequest(fakeReq, alreadySentRes);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    assert.equal(unhandled, false);
+
+    // Also test malformed URL over real loopback HTTP socket
+    const badUrlHttp = await rawReq(port, 'GET', '//[::bad', { host: `127.0.0.1:${port}` });
+    assert.equal(badUrlHttp.statusCode, 400);
+    assert.equal(JSON.parse(badUrlHttp.body).error, 'Invalid request URL');
+
+    // QR endpoint sets default-src 'none' CSP
+    const qrRes = await rawReq(port, 'GET', '/api/qr?target=publicMcp', { host: `127.0.0.1:${port}` });
+    assert.equal(qrRes.statusCode, 200);
+    assert.equal(qrRes.headers['content-security-policy'], "default-src 'none'");
+
+    // Screenshot endpoint sets sandboxed CSP and blocks disallowed MIME types with 415
+    const validShot = gallery.add({
+      toolName: 'browser_take_screenshot',
+      mimeType: 'image/png',
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      originalBytes: 100,
+      optimizedBytes: 4,
+    });
+    const validShotRes = await rawReq(port, 'GET', `/api/screenshots/${validShot.id}`, {
+      host: `127.0.0.1:${port}`,
+    });
+    assert.equal(validShotRes.statusCode, 200);
+    assert.equal(validShotRes.headers['content-security-policy'], "default-src 'none'; sandbox");
+
+    const svgShot = gallery.add({
+      toolName: 'browser_take_screenshot',
+      mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+      originalBytes: 45,
+      optimizedBytes: 45,
+    });
+    const svgShotRes = await rawReq(port, 'GET', `/api/screenshots/${svgShot.id}`, {
+      host: `127.0.0.1:${port}`,
+    });
+    assert.equal(svgShotRes.statusCode, 415);
+    assert.match(JSON.parse(svgShotRes.body).error, /Unsupported screenshot media type/);
+  });
+
+  it('caps SSE clients at MAX_SSE_CLIENTS (50), cleans up closed clients, and ignores dead clients on broadcast', async () => {
+    /** @type {http.ClientRequest[]} */
+    const openReqs = [];
+    /** @returns {Promise<{ req: http.ClientRequest, statusCode: number }>} */
+    const openSse = () =>
+      new Promise((resolve, reject) => {
+        const req = http.get(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/events',
+            agent: false,
+            headers: { host: `127.0.0.1:${port}` },
+          },
+          (res) => {
+            resolve({ req, statusCode: res.statusCode ?? 0 });
+          }
+        );
+        req.on('error', (err) => {
+          if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ECONNRESET') {
+            reject(err);
+          }
+        });
+      });
+
+    try {
+      for (let i = 0; i < 50; i++) {
+        const conn = await openSse();
+        assert.equal(conn.statusCode, 200);
+        openReqs.push(conn.req);
+      }
+
+      const rejected = await rawReq(port, 'GET', '/api/events', { host: `127.0.0.1:${port}` });
+      assert.equal(rejected.statusCode, 503);
+      assert.match(JSON.parse(rejected.body).error, /Too many SSE clients/);
+
+      // Inject an ended fake SSE client into _sseClients after releasing one real client
+      const released = openReqs.pop();
+      released?.destroy();
+      for (let i = 0; i < 20 && dashboard._sseClients.size >= 50; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(dashboard._sseClients.size < 50, 'Closed SSE client should be cleaned up');
+
+      const deadClient = /** @type {http.ServerResponse} */ (
+        /** @type {unknown} */ ({
+          writableEnded: true,
+          destroyed: false,
+          write() {
+            throw new Error('Should not write to ended client');
+          },
+          end() {},
+        })
+      );
+      dashboard._sseClients.add(deadClient);
+      dashboard.broadcastState({ ok: true });
+      assert.equal(dashboard._sseClients.has(deadClient), false);
+
+      const replacement = await openSse();
+      assert.equal(replacement.statusCode, 200);
+      openReqs.push(replacement.req);
+    } finally {
+      for (const req of openReqs) {
+        req.destroy();
+      }
+      for (let i = 0; i < 20 && dashboard._sseClients.size > 0; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+  });
+
+  it('catches rejected and thrown errors from requestShutdown on POST /api/shutdown', async () => {
+    for (const failingShutdown of [
+      () => Promise.reject(new Error('async shutdown error')),
+      () => {
+        throw new Error('sync shutdown error');
+      },
+    ]) {
+      const localAudit = new AuditLog(10);
+      const localDashboard = new DashboardServer({
+        host: '127.0.0.1',
+        listenPort: 0,
+        auditLog: localAudit,
+        controller: {
+          getStatusSnapshot: async () => ({}),
+          setPaused: async () => ({}),
+          setFunnelEnabled: async () => ({}),
+          rotateToken: async () => ({}),
+          restartPlaywright: async () => ({}),
+          clearRateLimits: async () => ({}),
+          clearAuditLog: async () => ({}),
+          requestShutdown: failingShutdown,
+        },
+      });
+      const localPort = await localDashboard.start();
+      let unhandled = false;
+      const onUnhandled = () => {
+        unhandled = true;
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const res = await rawReq(
+          localPort,
+          'POST',
+          '/api/shutdown',
+          { host: `127.0.0.1:${localPort}`, 'content-type': 'application/json' },
+          '{}'
+        );
+        assert.equal(res.statusCode, 200);
+        await new Promise((r) => setTimeout(r, 100));
+        assert.equal(unhandled, false);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        await localDashboard.stop();
+      }
+    }
+  });
 });

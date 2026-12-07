@@ -43,7 +43,7 @@ import { redactToken } from './token-store.js';
 const SENSITIVE_KEY_PATTERN = /(?:pass|secret|token|auth|cookie|key|credential|bearer|session)/i;
 const INLINE_CREDENTIAL_PATTERNS = [
   {
-    re: /\b(password|passwd|pass|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token)\b(\s*(?:is|=|:)\s*)([^\s,;'"`]+)/gi,
+    re: /\b(password|passwd|pass|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token)\b(\s*(?:is|=|:)\s*)(?:"[^"\r\n]+"|'[^'\r\n]+'|`[^`\r\n]+`|[^\s,;'"`]+)/gi,
     replace: '$1$2[REDACTED]',
   },
   {
@@ -51,7 +51,7 @@ const INLINE_CREDENTIAL_PATTERNS = [
     replace: '$1[REDACTED]',
   },
   {
-    re: /\b((?:sk|rk|pk|AIza|ya29)[-_A-Za-z0-9]{12,})\b/g,
+    re: /\b((?:sk|rk|pk|AIza|ya29|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|github_pat)[-_A-Za-z0-9]{12,})\b/g,
     replace: '[REDACTED]',
   },
 ];
@@ -117,11 +117,16 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
   }
   try {
     const parsed = JSON.parse(bodyText);
-    const item = Array.isArray(parsed) ? parsed[0] : parsed;
-    if (!item || typeof item !== 'object') {
+    const items = (Array.isArray(parsed) ? parsed : [parsed]).filter(
+      (entry) => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+    );
+    if (items.length === 0) {
       return { rpcMethod: null, toolName: null, argsSummary: null, rpcId: null };
     }
-    const record = /** @type {Record<string, unknown>} */ (item);
+    const records = /** @type {Array<Record<string, unknown>>} */ (items);
+    const toolCallRecords = records.filter((rec) => rec.method === 'tools/call');
+    const record = toolCallRecords[0] ?? records[0];
+
     const rpcMethod = typeof record.method === 'string' ? record.method : null;
     const rawId = record.id;
     const rpcId = typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null;
@@ -141,6 +146,24 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
         const serialized = JSON.stringify(sanitizeValue(argsSource, activeToken));
         argsSummary =
           serialized.length > MAX_ARGS_SUMMARY_LEN ? `${serialized.slice(0, MAX_ARGS_SUMMARY_LEN - 3)}...` : serialized;
+      }
+    }
+
+    if (toolCallRecords.length > 0) {
+      /** @type {string[]} */
+      const toolNames = [];
+      for (const tc of toolCallRecords) {
+        if (tc.params && typeof tc.params === 'object') {
+          const name = /** @type {Record<string, unknown>} */ (tc.params).name;
+          if (typeof name === 'string' && name) {
+            toolNames.push(name);
+          }
+        }
+      }
+      if (toolNames.length > 1) {
+        toolName = `${toolNames[0]} (+${toolNames.length - 1})`;
+      } else if (toolNames.length === 1) {
+        toolName = toolNames[0];
       }
     }
 
@@ -329,6 +352,9 @@ export class AuditLog extends EventEmitter {
    * @returns {AuditEntry[]}
    */
   getRecent(limit = 100) {
+    if (!Number.isFinite(limit) || limit <= 0) {
+      return [];
+    }
     return this._entries.slice(-limit).reverse();
   }
 
@@ -361,7 +387,7 @@ export class AuditLog extends EventEmitter {
           .map(csvCell)
           .join(',')
       );
-      return `${header}\n${rows.join('\n')}\n`;
+      return rows.length ? `${header}\n${rows.join('\n')}\n` : `${header}\n`;
     }
     return `${this._entries.map((e) => JSON.stringify(e)).join('\n')}${this._entries.length ? '\n' : ''}`;
   }

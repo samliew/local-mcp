@@ -70,7 +70,16 @@ describe('config parsing', () => {
       /Ports must be distinct/
     );
     assert.throws(() => normalizeFunnelPath('/browser/../admin'), /Invalid --funnel-path/);
+    assert.throws(() => normalizeFunnelPath('/browser//evil'), /Invalid --funnel-path/);
     assert.throws(() => parsePort('70000', 'port'), /Invalid port/);
+  });
+
+  it('validates approval-timeout range and LBM_VERTEX_LOCATION host injection rejection', () => {
+    assert.throws(() => parseConfig(['--approval-timeout', '4999ms'], {}), /5000-600000ms/);
+    assert.throws(() => parseConfig(['--approval-timeout', '600001ms'], {}), /5000-600000ms/);
+    assert.equal(parseConfig(['--approval-timeout', '5000ms'], {}).approvalTimeoutMs, 5000);
+    assert.throws(() => parseConfig([], { LBM_VERTEX_LOCATION: 'evil.com/x#' }), Error);
+    assert.equal(parseConfig([], { LBM_VERTEX_LOCATION: 'us-east1' }).agentVertexLocation, 'us-east1');
   });
 
   it('parses human durations and 0/off disables', () => {

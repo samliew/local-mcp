@@ -1,13 +1,23 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AuditLog } from '../../src/audit-log.js';
 import { redactSecretsInValue } from '../../src/browser-agent.js';
 import { isAllowedDashboardHost, isAllowedMutationOrigin } from '../../src/dashboard-server.js';
+import { inlineSavedSnapshotsInText, ScreenshotGallery, transformMcpResponsePayload } from '../../src/mcp-transform.js';
 import { buildPlaywrightArgs, quoteWindowsCmdArg } from '../../src/playwright-manager.js';
-import { checkUrlPolicy, checkUrlPolicyAsync, evaluateToolCallPolicy } from '../../src/policy-engine.js';
+import {
+  checkUrlPolicy,
+  checkUrlPolicyAsync,
+  evaluateToolCallPolicy,
+  isPrivateIpAddress,
+} from '../../src/policy-engine.js';
 import { parseProxyPath } from '../../src/proxy-server.js';
 import { extractClientIp } from '../../src/rate-limiter.js';
+import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/settings-store.js';
 import { buildStartupVbsContent } from '../../src/startup-installer.js';
 import { generateToken, redactToken, verifyToken } from '../../src/token-store.js';
 
@@ -184,5 +194,154 @@ describe('Adversarial Security Suite', () => {
         }),
       /forbidden/i
     );
+  });
+
+  it('blocks extended IPv6 SSRF vectors, zone IDs, Read-Only tab mutations, Vertex host injection, quoted/token leaks, and unsafe transform paths/MIMEs', async () => {
+    const policy = {
+      readOnlyMode: true,
+      blockInternalUrls: true,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+
+    for (const url of ['http://[fe90::1]/', 'http://[::7f00:1]/', 'http://[64:ff9b::127.0.0.1]/']) {
+      assert.ok(checkUrlPolicy(url, policy), `Expected IPv6 SSRF vector "${url}" to be blocked`);
+    }
+    assert.equal(isPrivateIpAddress('fe80::1%eth0'), true);
+
+    assert.equal(
+      evaluateToolCallPolicy(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: 'close' } },
+        }),
+        policy
+      ).action,
+      'block'
+    );
+    assert.equal(
+      evaluateToolCallPolicy(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: 'new' } },
+        }),
+        policy
+      ).action,
+      'block'
+    );
+    assert.equal(
+      evaluateToolCallPolicy(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: 'list' } },
+        }),
+        policy
+      ).action,
+      'allow'
+    );
+    assert.equal(
+      evaluateToolCallPolicy(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action: 'select', index: 0 } },
+        }),
+        policy
+      ).action,
+      'allow'
+    );
+
+    const sanitizedSettings = mergeUserSettings({ agentVertexLocation: 'evil.com/x#' }, DEFAULT_USER_SETTINGS);
+    assert.equal(sanitizedSettings.agentVertexLocation, 'us-central1');
+
+    const log = new AuditLog(10);
+    log.record({
+      clientIp: '198.51.100.2',
+      httpMethod: 'POST',
+      transport: 'mcp',
+      path: '/browser/mcp',
+      rpcMethod: 'tools/call',
+      toolName: 'browser_run_task',
+      argsSummary: 'password: "MyQuotedSecret99"',
+      statusCode: 200,
+      durationMs: 1,
+      outcome: 'allowed',
+      note: 'token=ghp_abcdefghijklmnopqrstuvwxyz123456',
+    });
+    const recent = log.getRecent(5);
+    assert.ok(recent[0].argsSummary);
+    assert.equal(recent[0].argsSummary.includes('MyQuotedSecret99'), false);
+    assert.match(recent[0].argsSummary, /\[REDACTED\]/);
+    assert.ok(recent[0].note);
+    assert.equal(recent[0].note.includes('ghp_abcdefghijklmnopqrstuvwxyz123456'), false);
+    assert.match(recent[0].note, /\[REDACTED\]/);
+
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lbm-sec-transform-'));
+    try {
+      const allowedRoot = path.join(tmpRoot, 'output');
+      const outsideDir = path.join(tmpRoot, 'outside');
+      await mkdir(allowedRoot, { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+      const insideFile = path.join(allowedRoot, 'ok.yml');
+      await writeFile(insideFile, '- heading "INSIDE_OK"\n', 'utf8');
+      const outsideFile = path.join(outsideDir, 'page.yml');
+      await writeFile(outsideFile, '- heading "OUTSIDE_SECRET_SNAPSHOT"\n', 'utf8');
+
+      // Positive control: file inside explicit allowedRoot IS inlined
+      const insideInlined = await inlineSavedSnapshotsInText(`- [Snapshot](${insideFile})`, [allowedRoot]);
+      assert.equal(insideInlined?.includes('INSIDE_OK'), true);
+
+      // Default allowed roots reject arbitrary os.tmpdir() files and ~/.local-browser-mcp/daemon.log paths
+      const defaultRejectedTmp = await inlineSavedSnapshotsInText(`- [Snapshot](${outsideFile})`);
+      assert.equal(defaultRejectedTmp, null);
+      const daemonLogPath = path.join(os.homedir(), '.local-browser-mcp', 'daemon.log');
+      const defaultRejectedDaemon = await inlineSavedSnapshotsInText(`- New console entries: ${daemonLogPath}`);
+      assert.equal(defaultRejectedDaemon, null);
+
+      // Symlink / junction escape inside explicit allowedRoot is rejected via realpath check
+      const escapeLink = path.join(allowedRoot, 'escape-dir');
+      await symlink(outsideDir, escapeLink, process.platform === 'win32' ? 'junction' : 'dir');
+      const escapedSnapPath = path.join(escapeLink, 'page.yml');
+      const symlinkBlocked = await inlineSavedSnapshotsInText(`- [Snapshot](${escapedSnapPath})`, [allowedRoot]);
+      assert.equal(symlinkBlocked, null);
+
+      // Non-raster image/svg+xml blocks must be skipped without entering ScreenshotGallery
+      const gallery = new ScreenshotGallery(5);
+      const svgPayload = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          content: [
+            {
+              type: 'image',
+              mimeType: 'image/svg+xml',
+              data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString(
+                'base64'
+              ),
+            },
+          ],
+        },
+      });
+      const transformed = await transformMcpResponsePayload(svgPayload, 'application/json', {
+        rpcMethod: 'tools/call',
+        toolName: 'browser_take_screenshot',
+        readOnlyMode: false,
+        screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 75 },
+        gallery,
+      });
+      assert.equal(transformed.modified, false);
+      assert.equal(gallery.list().length, 0);
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

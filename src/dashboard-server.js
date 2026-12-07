@@ -5,6 +5,8 @@ import { renderDashboardHtml } from './dashboard-ui.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 
 const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
+const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_SSE_CLIENTS = 50;
 
 /**
  * @typedef {Object} DashboardController
@@ -63,8 +65,11 @@ export function isAllowedDashboardHost(hostHeader, boundPort) {
  */
 export function isAllowedMutationOrigin(headers, boundPort, isMutation = true) {
   const fetchSite = headers['sec-fetch-site'];
-  if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-    return false;
+  if (typeof fetchSite === 'string') {
+    const normalizedFetchSite = fetchSite.trim().toLowerCase();
+    if (normalizedFetchSite !== 'same-origin' && normalizedFetchSite !== 'none') {
+      return false;
+    }
   }
   const origin = headers.origin;
   if (typeof origin === 'string' && origin.length > 0) {
@@ -104,14 +109,21 @@ async function readJsonBody(req) {
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};
+  /** @type {unknown} */
+  let parsed;
   try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? /** @type {Record<string, unknown>} */ (parsed) : {};
+    parsed = JSON.parse(text);
   } catch {
     const err = new Error('Invalid JSON body');
     /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
     throw err;
   }
+  if (Array.isArray(parsed) || !parsed || typeof parsed !== 'object') {
+    const err = new Error('Invalid JSON body: expected a JSON object');
+    /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+    throw err;
+  }
+  return /** @type {Record<string, unknown>} */ (parsed);
 }
 
 /**
@@ -122,6 +134,7 @@ async function readJsonBody(req) {
  * @param {unknown} data
  */
 function sendJson(res, statusCode, data) {
+  if (res.writableEnded || res.destroyed || res.headersSent) return;
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
@@ -183,6 +196,10 @@ export class DashboardServer {
     if (this._sseClients.size === 0) return;
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const client of this._sseClients) {
+      if (client.writableEnded || client.destroyed) {
+        this._sseClients.delete(client);
+        continue;
+      }
       try {
         client.write(frame);
       } catch {
@@ -236,6 +253,10 @@ export class DashboardServer {
 
     this._keepaliveTimer = setInterval(() => {
       for (const client of this._sseClients) {
+        if (client.writableEnded || client.destroyed) {
+          this._sseClients.delete(client);
+          continue;
+        }
         try {
           client.write(': keepalive\n\n');
         } catch {
@@ -319,18 +340,29 @@ export class DashboardServer {
     }
 
     const method = req.method || 'GET';
-    const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
-    const pathname = parsedUrl.pathname;
-
-    if (pathname.startsWith('/api/')) {
-      const isMutation = method !== 'GET' && method !== 'HEAD';
-      if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation)) {
-        sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
-        return;
-      }
-    }
 
     try {
+      /** @type {URL} */
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
+      } catch (urlErr) {
+        if (urlErr instanceof TypeError) {
+          const err = new Error('Invalid request URL');
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        throw urlErr;
+      }
+      const pathname = parsedUrl.pathname;
+
+      if (pathname.startsWith('/api/')) {
+        const isMutation = method !== 'GET' && method !== 'HEAD';
+        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation)) {
+          sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
+          return;
+        }
+      }
       if (method === 'GET' && pathname === '/') {
         const html = renderDashboardHtml();
         res.writeHead(200, {
@@ -429,6 +461,7 @@ export class DashboardServer {
           'content-length': String(Buffer.byteLength(svg)),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'",
         });
         res.end(svg);
         return;
@@ -475,11 +508,17 @@ export class DashboardServer {
           sendJson(res, 404, { error: 'Screenshot not found.' });
           return;
         }
+        const mimeType = String(stored.mimeType || '').toLowerCase();
+        if (!ALLOWED_SCREENSHOT_MIMES.has(mimeType)) {
+          sendJson(res, 415, { error: 'Unsupported screenshot media type.' });
+          return;
+        }
         res.writeHead(200, {
-          'content-type': stored.mimeType,
+          'content-type': mimeType,
           'content-length': String(stored.buffer.length),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
         });
         res.end(stored.buffer);
         return;
@@ -514,6 +553,16 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/events') {
+        if (this._sseClients.size >= MAX_SSE_CLIENTS) {
+          sendJson(res, 503, { error: 'Too many SSE clients connected.' });
+          return;
+        }
+        const cleanup = () => {
+          this._sseClients.delete(res);
+        };
+        req.once('close', cleanup);
+        res.once('close', cleanup);
+        res.once('error', cleanup);
         res.setTimeout(0);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -523,10 +572,9 @@ export class DashboardServer {
         });
         res.flushHeaders();
         res.write(': connected\n\n');
-        this._sseClients.add(res);
-        req.on('close', () => {
-          this._sseClients.delete(res);
-        });
+        if (!req.destroyed && !res.writableEnded && !res.destroyed) {
+          this._sseClients.add(res);
+        }
         return;
       }
 
@@ -632,7 +680,9 @@ export class DashboardServer {
       if (method === 'POST' && pathname === '/api/shutdown') {
         sendJson(res, 200, { ok: true, message: 'Shutting down gracefully.' });
         setTimeout(() => {
-          void this._controller.requestShutdown();
+          void Promise.resolve()
+            .then(() => this._controller.requestShutdown())
+            .catch(() => {});
         }, 50).unref();
         return;
       }

@@ -16,6 +16,8 @@
  * @property {number | null} remainingMs
  */
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * Tracks authenticated MCP traffic and triggers an automatic Tailscale Funnel shutoff
  * after the configured inactivity period, with support for quick `+Nm` deadline extensions.
@@ -103,13 +105,19 @@ export class IdleMonitor {
     }
     if (!this._armed || this._deadlineAt === null) return;
 
-    const delay = Math.max(1, this._deadlineAt - this._now());
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, this._deadlineAt - this._now()));
     this._timer = setTimeout(() => {
       this._timer = null;
-      if (!this._armed) return;
+      if (!this._armed || this._deadlineAt === null) return;
+      if (this._deadlineAt - this._now() > 0) {
+        this._reschedule();
+        return;
+      }
       this._armed = false;
       this._deadlineAt = null;
-      void this._onIdleTimeout();
+      void Promise.resolve()
+        .then(() => this._onIdleTimeout())
+        .catch(() => {});
     }, delay);
     if (typeof this._timer.unref === 'function') {
       this._timer.unref();

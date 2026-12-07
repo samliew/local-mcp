@@ -183,6 +183,7 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
     upstreamPort,
     funnelPath: '/browser',
     getActiveToken: () => TOKEN,
+    getDashboardPort: () => 18933,
     rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 }),
     auditLog,
     screenshotGallery: gallery,
@@ -256,6 +257,7 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
     assert.equal(monitorRes.result.isError, false);
     assert.equal(monitorRes.result.structuredContent.kind, 'monitor_state');
     assert.equal(monitorRes.result.structuredContent.readOnlyMode, true);
+    assert.equal(monitorRes.result.structuredContent.dashboardUrl, 'http://127.0.0.1:18933/');
 
     const stateRes = await rpc({
       jsonrpc: '2.0',
