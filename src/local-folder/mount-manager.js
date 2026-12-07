@@ -1,0 +1,223 @@
+// @ts-check
+import { realpathSync, statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * @typedef {Object} FolderMount
+ * @property {string} name - Workspace alias (folder basename, unique case-insensitively on Windows).
+ * @property {string} rootPath - Canonical real absolute path to the mounted directory.
+ * @property {boolean} readOnly - Optional per-mount read-only override.
+ * @property {string} addedAt - ISO-8601 timestamp.
+ */
+
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+/**
+ * Multi-mount workspace jail for `local-folder`.
+ *
+ * - Starts empty (`[]`) with **no default mount**.
+ * - Rejects mounts with duplicate folder names (case-insensitive on Windows).
+ * - Resolves `<mountName>/<subpath>` or `(mount, subpath)` with strict traversal,
+ *   symlink escape, NUL byte, NTFS ADS, and reserved device name protection.
+ */
+export class MountManager {
+  /**
+   * @param {FolderMount[]} [initialMounts]
+   */
+  constructor(initialMounts = []) {
+    /** @type {FolderMount[]} */
+    this._mounts = [];
+    for (const m of initialMounts) {
+      this._mounts.push({ ...m });
+    }
+  }
+
+  /**
+   * Lists all currently mounted folders.
+   *
+   * @returns {FolderMount[]}
+   */
+  listMounts() {
+    return this._mounts.map((m) => ({ ...m }));
+  }
+
+  /**
+   * Normalizes a mount name for duplicate checking.
+   *
+   * @param {string} name
+   * @returns {string}
+   */
+  _normKey(name) {
+    return process.platform === 'win32' ? name.toLowerCase() : name;
+  }
+
+  /**
+   * Adds a folder mount using its directory basename as the workspace alias.
+   * Throws if the directory does not exist, is not a directory, or if a mount
+   * with the same folder name already exists.
+   *
+   * @param {string} folderPath
+   * @param {{ readOnly?: boolean }} [options]
+   * @returns {FolderMount}
+   */
+  addMount(folderPath, options = {}) {
+    if (typeof folderPath !== 'string' || !folderPath.trim()) {
+      throw new Error('Folder path is required.');
+    }
+    const resolved = path.resolve(folderPath.trim());
+    let st;
+    try {
+      st = statSync(resolved);
+    } catch {
+      throw new Error(`Folder does not exist: ${resolved}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`Path is not a directory: ${resolved}`);
+    }
+    const canonical = realpathSync(resolved);
+    const name = path.basename(canonical);
+    if (!name || name === '.' || name === '..') {
+      throw new Error(`Cannot mount root directory without a folder name: ${canonical}`);
+    }
+
+    const key = this._normKey(name);
+    if (this._mounts.some((m) => this._normKey(m.name) === key)) {
+      throw new Error(`A folder named "${name}" is already mounted. Duplicate mount names are not allowed.`);
+    }
+
+    /** @type {FolderMount} */
+    const mount = {
+      name,
+      rootPath: canonical,
+      readOnly: Boolean(options.readOnly),
+      addedAt: new Date().toISOString(),
+    };
+    this._mounts.push(mount);
+    return { ...mount };
+  }
+
+  /**
+   * Removes a mount by its folder name.
+   *
+   * @param {string} name
+   * @returns {boolean}
+   */
+  removeMount(name) {
+    const key = this._normKey(name);
+    const idx = this._mounts.findIndex((m) => this._normKey(m.name) === key);
+    if (idx === -1) return false;
+    this._mounts.splice(idx, 1);
+    return true;
+  }
+
+  /**
+   * Finds a mount by name.
+   *
+   * @param {string} name
+   * @returns {FolderMount | null}
+   */
+  getMount(name) {
+    const key = this._normKey(name);
+    return this._mounts.find((m) => this._normKey(m.name) === key) ?? null;
+  }
+
+  /**
+   * Resolves a caller-supplied path into a canonical absolute path strictly inside a mount.
+   * Accepts either `{ mount: 'my-app', path: 'src/index.js' }` or `{ path: 'my-app/src/index.js' }`.
+   *
+   * @param {{ mount?: string, path?: string, mustExist?: boolean }} input
+   * @returns {Promise<{ mount: FolderMount, absPath: string, relPath: string }>}
+   */
+  async resolvePath(input) {
+    if (this._mounts.length === 0) {
+      throw new Error('No folders are currently mounted. Add a folder in the Local Folder dashboard first.');
+    }
+
+    let mountName = typeof input.mount === 'string' ? input.mount.trim() : '';
+    let subPath = typeof input.path === 'string' ? input.path.trim() : '';
+
+    if (subPath.includes('\0') || mountName.includes('\0')) {
+      throw new Error('Path contains illegal NUL byte.');
+    }
+
+    // Normalize slashes
+    const normalizedSub = subPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!mountName) {
+      const slashIdx = normalizedSub.indexOf('/');
+      if (slashIdx === -1) {
+        mountName = normalizedSub;
+        subPath = '';
+      } else {
+        mountName = normalizedSub.slice(0, slashIdx);
+        subPath = normalizedSub.slice(slashIdx + 1);
+      }
+    } else {
+      subPath = normalizedSub;
+    }
+
+    if (!mountName) {
+      throw new Error('A mount name is required. Call list_mounts to discover available mounted folders.');
+    }
+
+    const mount = this.getMount(mountName);
+    if (!mount) {
+      throw new Error(`Unknown mount "${mountName}". Call list_mounts to see mounted folders.`);
+    }
+
+    // Check segments for Windows NTFS ADS and reserved device names
+    const segments = subPath.split('/').filter(Boolean);
+    for (const seg of segments) {
+      if (seg === '..') {
+        throw new Error('Path traversal ("..") is not allowed.');
+      }
+      if (process.platform === 'win32') {
+        if (seg.includes(':')) {
+          throw new Error(`Blocked NTFS alternate data stream syntax in "${seg}".`);
+        }
+        if (WINDOWS_RESERVED_RE.test(seg)) {
+          throw new Error(`Blocked Windows reserved device name "${seg}".`);
+        }
+      }
+    }
+
+    const candidate = path.resolve(mount.rootPath, ...segments);
+    this._assertWithinRoot(mount.rootPath, candidate);
+
+    // Check symlink escape on the target or nearest existing ancestor
+    let probe = candidate;
+    while (true) {
+      try {
+        const real = await realpath(probe);
+        this._assertWithinRoot(mount.rootPath, real);
+        break;
+      } catch (err) {
+        const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+        if (code === 'ENOENT') {
+          if (input.mustExist && probe === candidate) {
+            throw new Error(`Path does not exist: ${mount.name}/${subPath}`);
+          }
+          const parent = path.dirname(probe);
+          if (parent === probe) break;
+          probe = parent;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const relPath = path.relative(mount.rootPath, candidate).split(path.sep).join('/');
+    return { mount, absPath: candidate, relPath };
+  }
+
+  /**
+   * @param {string} rootPath
+   * @param {string} targetPath
+   */
+  _assertWithinRoot(rootPath, targetPath) {
+    const rel = path.relative(rootPath, targetPath);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error('Path escapes mounted workspace root.');
+    }
+  }
+}

@@ -5,9 +5,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { parseConfig } from '../../src/config.js';
-import { LocalBrowserMcpOrchestrator } from '../../src/orchestrator.js';
-import { TailscaleManager } from '../../src/tailscale-manager.js';
+import { parseConfig } from '../../src/shared/config.js';
+import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
+import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 
 /**
  * Allocates an ephemeral free loopback TCP port.

@@ -300,3 +300,13 @@
 - `Verify (windows-latest, Node 22)` passed lint, format check, and 84/85 tests, failing only `tests/unit/mcp-app.test.js` (`ENOTEMPTY` on `fs.rm(tmpDir)` racing with `AuditLog`'s async `_writeQueue`).
 - Updated `tests/unit/mcp-app.test.js` to `await auditLog.flush()` and pass `{ maxRetries: 5, retryDelay: 50 }` to `fs.rm()`.
 - Verified locally with `npm run format` and `npm run ci` (**85/85** tests passing).
+
+---
+
+## Session 2026-12-07 — Multi-Service `local-mcp` Platform, Root OAuth 2.1, `local-folder`, & Unified Dashboard
+
+- **Project Rename & Restructure:** Renamed package and CLI to `local-mcp` (`v0.5.0`, `bin/local-mcp.js`, runtime dir `~/.local-mcp/`, Windows Startup `LocalMCP.vbs`). Reorganized `src/` and `tests/` into `shared/`, `local-browser/`, and `local-folder/`. Added `sass` (`devDependencies`) and unified `scripts/build-assets.mjs` compiling `src/shared/css/common.scss` (all `font-size >= 14px`) alongside `src/local-browser/mcp-app/inspector.html`.
+- **Root OAuth 2.1, Master Keyring & Multi-Tunnel Gateway:** Implemented `src/shared/service-plugin.js` (`ServiceRegistry`), `src/shared/keyring-store.js` (`~/.local-mcp/keys.json` named keys with optional service/scope restrictions), `src/shared/oauth-server.js` (RFC 8414/9728 metadata at `/`, RFC 7591 DCR, PKCE `S256`, 6-char dashboard consent + Master Token fallback, `lmcp_at_*`/`lmcp_rt_*`), `src/shared/cloudflare-manager.js`, `src/shared/tunnel-manager.js`, and `src/shared/gateway-server.js` (strict `/<service>/(mcp|sse|messages)[/<token>]` routing, no bare `/mcp`, unauthenticated `401` discovery without brute-force strikes).
+- **Clean-Room `local-folder` Service:** Implemented `src/local-folder/mount-manager.js` (multi-mount workspace jail, starts empty, rejects duplicate basenames, traversal/symlink/NTFS ADS protection), `secret-guard.js`, `snapshot-store.js` (conflict-checked 1-click Undo), `folder-picker.js`, `tools/fs-tools.js`, `tools/git-tools.js`, `tools/preset-shell-tools.js` (Shell OFF by default), `tools/web-tools.js` (DNS-pinned SSRF guard via `src/shared/ssrf-guard.js`), and `service.js` (`LocalFolderService`).
+- **Unified Dashboard & Per-Service Trays:** Implemented `src/shared/dashboard-shell.js` (clickable top-left `<h1>` service-selector dropdown), `src/shared/shared-dashboard-view.js`, `src/local-folder/dashboard-view.js`, and `src/shared/tray-manager.js` (one independent tray icon per active service, individually toggleable).
+- **Verification:** `npm run build`, `npm run format`, and `npm run ci` (`build:check` + `eslint` + `prettier --check` + `typecheck` across 79 files + `node --test`) passed with **94/94 tests passing** and 0 failures.

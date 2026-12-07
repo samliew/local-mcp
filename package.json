@@ -1,36 +1,38 @@
 {
-  "name": "local-browser-mcp",
+  "name": "local-mcp",
   "private": true,
-  "version": "0.4.0",
-  "description": "Expose a local private Playwright MCP server over Tailscale Funnel with path-token authentication, tool guardrails, screenshot optimization, session recovery, desktop tray/notifications, and a loopback-only audit dashboard.",
+  "version": "0.5.0",
+  "description": "Extensible multi-service local MCP gateway (local-browser, local-folder, and future services) with root OAuth 2.1, Master Keyring, Tailscale/Cloudflare tunnels, per-service trays, and a unified loopback dashboard.",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
   },
   "bin": {
-    "local-browser-mcp": "./bin/local-browser-mcp.js"
+    "local-mcp": "./bin/local-mcp.js"
   },
   "scripts": {
-    "start": "node bin/local-browser-mcp.js start",
-    "start:local": "node bin/local-browser-mcp.js start --no-funnel",
-    "start:daemon": "node bin/local-browser-mcp.js start --daemon",
-    "status": "node bin/local-browser-mcp.js status",
-    "doctor": "node bin/local-browser-mcp.js doctor",
-    "token": "node bin/local-browser-mcp.js token",
-    "rotate-token": "node bin/local-browser-mcp.js rotate-token",
-    "stop": "node bin/local-browser-mcp.js stop",
-    "install-startup": "node bin/local-browser-mcp.js install-startup",
-    "uninstall-startup": "node bin/local-browser-mcp.js uninstall-startup",
-    "build:app": "node scripts/build-mcp-app.mjs",
-    "build:app:check": "node scripts/build-mcp-app.mjs --check",
+    "start": "node bin/local-mcp.js start",
+    "start:local": "node bin/local-mcp.js start --no-funnel",
+    "start:daemon": "node bin/local-mcp.js start --daemon",
+    "status": "node bin/local-mcp.js status",
+    "doctor": "node bin/local-mcp.js doctor",
+    "token": "node bin/local-mcp.js token",
+    "rotate-token": "node bin/local-mcp.js rotate-token",
+    "stop": "node bin/local-mcp.js stop",
+    "install-startup": "node bin/local-mcp.js install-startup",
+    "uninstall-startup": "node bin/local-mcp.js uninstall-startup",
+    "build": "node scripts/build-assets.mjs",
+    "build:check": "node scripts/build-assets.mjs --check",
+    "build:app": "node scripts/build-assets.mjs",
+    "build:app:check": "node scripts/build-assets.mjs --check",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "node scripts/typecheck.mjs && npx --no-install tsc --noEmit",
-    "test": "node --test tests/unit/*.test.js tests/security/*.test.js",
-    "test:coverage": "node --test --experimental-test-coverage tests/unit/*.test.js tests/security/*.test.js",
+    "test": "node --test tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/security/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/security/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js",
-    "ci": "npm run build:app:check && npm run lint && npm run format:check && npm run typecheck && npm test"
+    "ci": "npm run build:check && npm run lint && npm run format:check && npm run typecheck && npm test"
   },
   "dependencies": {
     "@playwright/mcp": "^0.0.86",
@@ -48,6 +50,7 @@
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",
+    "sass": "^1.108.2",
     "typescript": "^5.8.3"
   }
 }

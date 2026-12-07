@@ -1,0 +1,751 @@
+// @ts-check
+import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * @typedef {Object} OAuthClientRecord
+ * @property {string} clientId
+ * @property {string} clientName
+ * @property {string[]} redirectUris
+ * @property {string} createdAt
+ */
+
+/**
+ * @typedef {Object} OAuthAccessTokenRecord
+ * @property {string} token
+ * @property {string} clientId
+ * @property {string[]} scopes
+ * @property {string | null} resource
+ * @property {number} expiresAt
+ * @property {string} createdAt
+ */
+
+/**
+ * @typedef {Object} OAuthRefreshTokenRecord
+ * @property {string} token
+ * @property {string} clientId
+ * @property {string[]} scopes
+ * @property {string | null} resource
+ * @property {number} expiresAt
+ * @property {string} createdAt
+ */
+
+/**
+ * @typedef {Object} PendingAuthorization
+ * @property {string} requestId
+ * @property {string} userCode - 6-character uppercase verification code (e.g. 'A7K9M2').
+ * @property {string} clientId
+ * @property {string} clientName
+ * @property {string} redirectUri
+ * @property {string} state
+ * @property {string} codeChallenge
+ * @property {'S256'} codeChallengeMethod
+ * @property {string[]} requestedScopes
+ * @property {string | null} resource
+ * @property {'pending' | 'approved' | 'denied'} status
+ * @property {string[]} grantedScopes
+ * @property {string | null} authCode
+ * @property {number} expiresAt
+ * @property {string} createdAt
+ */
+
+/**
+ * @typedef {Object} AuthCodeRecord
+ * @property {string} code
+ * @property {string} clientId
+ * @property {string} redirectUri
+ * @property {string} codeChallenge
+ * @property {string[]} scopes
+ * @property {string | null} resource
+ * @property {number} expiresAt
+ */
+
+const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const PENDING_AUTH_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Generates a 6-character human-readable verification code (no ambiguous 0/O/1/I).
+ *
+ * @returns {string}
+ */
+function generateUserCode() {
+  const bytes = crypto.randomBytes(6);
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += USER_CODE_ALPHABET[bytes[i] % USER_CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+/**
+ * Computes RFC 7636 S256 code challenge from a PKCE code_verifier.
+ *
+ * @param {string} verifier
+ * @returns {string}
+ */
+export function computePkceS256(verifier) {
+  return crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+}
+
+/**
+ * Escapes HTML special characters for safe server-side rendering.
+ *
+ * @param {string} str
+ * @returns {string}
+ */
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Reads an HTTP request body up to `maxBytes`.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} [maxBytes]
+ * @returns {Promise<string>}
+ */
+async function readBody(req, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Root OAuth 2.1 Authorization Server for `local-mcp`.
+ * Serves RFC 8414/9728 metadata, RFC 7591 dynamic client registration,
+ * PKCE S256 authorization with 6-char dashboard consent + Master Token fallback,
+ * and service-scoped `lmcp_at_*` / `lmcp_rt_*` tokens.
+ */
+export class OAuthServer {
+  /**
+   * @param {{
+   *   oauthFile: string,
+   *   keyring: import('./keyring-store.js').KeyringStore,
+   *   getAvailableScopes?: () => string[],
+   *   onPendingAuthCreated?: (pending: PendingAuthorization) => void,
+   * }} options
+   */
+  constructor(options) {
+    this.oauthFile = options.oauthFile;
+    this.keyring = options.keyring;
+    this._getAvailableScopes =
+      options.getAvailableScopes ??
+      (() => ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell']);
+    this._onPendingAuthCreated = options.onPendingAuthCreated ?? null;
+
+    /** @type {Map<string, OAuthClientRecord>} */
+    this.clients = new Map();
+    /** @type {Map<string, OAuthAccessTokenRecord>} */
+    this.accessTokens = new Map();
+    /** @type {Map<string, OAuthRefreshTokenRecord>} */
+    this.refreshTokens = new Map();
+    /** @type {Map<string, PendingAuthorization>} */
+    this.pendingAuths = new Map();
+    /** @type {Map<string, AuthCodeRecord>} */
+    this.authCodes = new Map();
+  }
+
+  /**
+   * Loads persisted OAuth clients and tokens from disk.
+   *
+   * @returns {Promise<void>}
+   */
+  async load() {
+    if (!existsSync(this.oauthFile)) return;
+    try {
+      const raw = await readFile(this.oauthFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      if (Array.isArray(parsed.clients)) {
+        for (const c of parsed.clients) {
+          if (c && typeof c.clientId === 'string') this.clients.set(c.clientId, c);
+        }
+      }
+      if (Array.isArray(parsed.accessTokens)) {
+        for (const t of parsed.accessTokens) {
+          if (t && typeof t.token === 'string' && t.expiresAt > now) this.accessTokens.set(t.token, t);
+        }
+      }
+      if (Array.isArray(parsed.refreshTokens)) {
+        for (const r of parsed.refreshTokens) {
+          if (r && typeof r.token === 'string' && r.expiresAt > now) this.refreshTokens.set(r.token, r);
+        }
+      }
+    } catch {
+      // Ignore corrupt state file and start clean.
+    }
+  }
+
+  /**
+   * Atomically persists clients and non-expired tokens to `oauth.json` (`0o600`).
+   *
+   * @returns {Promise<void>}
+   */
+  async persist() {
+    const dir = path.dirname(this.oauthFile);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const payload = {
+      version: 1,
+      clients: Array.from(this.clients.values()),
+      accessTokens: Array.from(this.accessTokens.values()).filter((t) => t.expiresAt > now),
+      refreshTokens: Array.from(this.refreshTokens.values()).filter((r) => r.expiresAt > now),
+    };
+    const tmpPath = `${this.oauthFile}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    await rename(tmpPath, this.oauthFile);
+    try {
+      await chmod(this.oauthFile, 0o600);
+    } catch {
+      // Best-effort on Windows.
+    }
+  }
+
+  /**
+   * Verifies a Bearer OAuth access token (`lmcp_at_*`).
+   *
+   * @param {string} token
+   * @param {{ requiredScope?: string }} [context]
+   * @returns {{ valid: true, record: OAuthAccessTokenRecord } | { valid: false, reason: string }}
+   */
+  verifyAccessToken(token, context = {}) {
+    if (typeof token !== 'string' || !token.startsWith('lmcp_at_')) {
+      return { valid: false, reason: 'Invalid OAuth access token format' };
+    }
+    const rec = this.accessTokens.get(token);
+    if (!rec) {
+      return { valid: false, reason: 'Unknown OAuth access token' };
+    }
+    if (rec.expiresAt <= Date.now()) {
+      this.accessTokens.delete(token);
+      return { valid: false, reason: 'OAuth access token expired' };
+    }
+    if (context.requiredScope && !rec.scopes.includes(context.requiredScope)) {
+      return { valid: false, reason: `Token missing required scope "${context.requiredScope}"` };
+    }
+    return { valid: true, record: rec };
+  }
+
+  /**
+   * Lists non-expired pending dashboard consent requests.
+   *
+   * @returns {PendingAuthorization[]}
+   */
+  listPendingAuthorizations() {
+    const now = Date.now();
+    /** @type {PendingAuthorization[]} */
+    const list = [];
+    for (const [id, p] of this.pendingAuths.entries()) {
+      if (p.expiresAt <= now) {
+        this.pendingAuths.delete(id);
+      } else if (p.status === 'pending') {
+        list.push(p);
+      }
+    }
+    return list;
+  }
+
+  /**
+   * Approves a pending OAuth authorization request (from loopback dashboard).
+   *
+   * @param {string} requestId
+   * @param {string[]} [grantedScopes]
+   * @returns {PendingAuthorization}
+   */
+  approvePendingAuthorization(requestId, grantedScopes) {
+    const pending = this.pendingAuths.get(requestId);
+    if (!pending || pending.expiresAt <= Date.now()) {
+      throw new Error('Authorization request not found or expired.');
+    }
+    const scopes =
+      Array.isArray(grantedScopes) && grantedScopes.length > 0 ? grantedScopes : [...pending.requestedScopes];
+    const code = `lmcp_code_${crypto.randomBytes(24).toString('base64url')}`;
+    this.authCodes.set(code, {
+      code,
+      clientId: pending.clientId,
+      redirectUri: pending.redirectUri,
+      codeChallenge: pending.codeChallenge,
+      scopes,
+      resource: pending.resource,
+      expiresAt: Date.now() + AUTH_CODE_TTL_MS,
+    });
+    pending.status = 'approved';
+    pending.grantedScopes = scopes;
+    pending.authCode = code;
+    return pending;
+  }
+
+  /**
+   * Denies a pending OAuth authorization request.
+   *
+   * @param {string} requestId
+   * @returns {PendingAuthorization}
+   */
+  denyPendingAuthorization(requestId) {
+    const pending = this.pendingAuths.get(requestId);
+    if (!pending) {
+      throw new Error('Authorization request not found.');
+    }
+    pending.status = 'denied';
+    return pending;
+  }
+
+  /**
+   * Lists registered OAuth clients and their active token counts.
+   *
+   * @returns {Array<OAuthClientRecord & { activeTokens: number }>}
+   */
+  listClients() {
+    const now = Date.now();
+    return Array.from(this.clients.values()).map((c) => {
+      let activeTokens = 0;
+      for (const t of this.accessTokens.values()) {
+        if (t.clientId === c.clientId && t.expiresAt > now) activeTokens++;
+      }
+      return { ...c, activeTokens };
+    });
+  }
+
+  /**
+   * Revokes a client and all its issued access/refresh tokens.
+   *
+   * @param {string} clientId
+   * @returns {Promise<void>}
+   */
+  async revokeClient(clientId) {
+    this.clients.delete(clientId);
+    for (const [tok, rec] of this.accessTokens.entries()) {
+      if (rec.clientId === clientId) this.accessTokens.delete(tok);
+    }
+    for (const [tok, rec] of this.refreshTokens.entries()) {
+      if (rec.clientId === clientId) this.refreshTokens.delete(tok);
+    }
+    await this.persist();
+  }
+
+  /**
+   * Revokes all active OAuth access and refresh tokens (e.g. on Master Key rotation).
+   *
+   * @returns {Promise<void>}
+   */
+  async revokeAllSessions() {
+    this.accessTokens.clear();
+    this.refreshTokens.clear();
+    this.authCodes.clear();
+    await this.persist();
+  }
+
+  /**
+   * Resolves the public origin (`https://...` or `http://...`) for metadata URLs.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {string | null} [publicBaseUrl]
+   * @returns {string}
+   */
+  _resolveOrigin(req, publicBaseUrl = null) {
+    if (publicBaseUrl) {
+      return publicBaseUrl.replace(/\/+$/, '');
+    }
+    const proto = String(req.headers['x-forwarded-proto'] || 'http')
+      .split(',')[0]
+      .trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:8932')
+      .split(',')[0]
+      .trim();
+    return `${proto}://${host}`;
+  }
+
+  /**
+   * Handles root `/.well-known/*` and `/oauth/*` HTTP requests.
+   * Returns `true` if the request was handled, `false` otherwise.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {URL} url
+   * @param {{ publicBaseUrl?: string | null }} [opts]
+   * @returns {Promise<boolean>}
+   */
+  async handleRequest(req, res, url, opts = {}) {
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+    const origin = this._resolveOrigin(req, opts.publicBaseUrl ?? null);
+
+    // 1. RFC 8414 Authorization Server Metadata (+ OIDC alias)
+    if (
+      method === 'GET' &&
+      (pathname === '/.well-known/oauth-authorization-server' || pathname === '/.well-known/openid-configuration')
+    ) {
+      this._sendJson(res, 200, {
+        issuer: origin,
+        authorization_endpoint: `${origin}/oauth/authorize`,
+        token_endpoint: `${origin}/oauth/token`,
+        registration_endpoint: `${origin}/oauth/register`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none'],
+        scopes_supported: this._getAvailableScopes(),
+      });
+      return true;
+    }
+
+    // 2. RFC 9728 Protected Resource Metadata (root or per-service /<service>/mcp)
+    if (method === 'GET' && pathname.startsWith('/.well-known/oauth-protected-resource')) {
+      const suffix = pathname.slice('/.well-known/oauth-protected-resource'.length);
+      const resourcePath = suffix && suffix !== '/' ? suffix : '';
+      const serviceMatch = /^\/([a-z0-9-]+)\b/.exec(resourcePath);
+      const serviceId = serviceMatch?.[1] ?? null;
+      const allScopes = this._getAvailableScopes();
+      const scopes = serviceId ? allScopes.filter((s) => s.startsWith(`${serviceId}:`)) : allScopes;
+      this._sendJson(res, 200, {
+        resource: `${origin}${resourcePath}`,
+        authorization_servers: [origin],
+        bearer_methods_supported: ['header'],
+        scopes_supported: scopes.length > 0 ? scopes : allScopes,
+      });
+      return true;
+    }
+
+    // 3. RFC 7591 Dynamic Client Registration
+    if (method === 'POST' && pathname === '/oauth/register') {
+      try {
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        const redirectUris = Array.isArray(body.redirect_uris)
+          ? body.redirect_uris.filter((/** @type {unknown} */ u) => typeof u === 'string' && /^https?:\/\//i.test(u))
+          : [];
+        if (redirectUris.length === 0) {
+          this._sendJson(res, 400, { error: 'invalid_client_metadata', error_description: 'redirect_uris required' });
+          return true;
+        }
+        const clientId = `lmcp_client_${crypto.randomBytes(12).toString('hex')}`;
+        const clientName =
+          typeof body.client_name === 'string' && body.client_name.trim()
+            ? body.client_name.trim().slice(0, 80)
+            : 'MCP Client';
+        /** @type {OAuthClientRecord} */
+        const rec = {
+          clientId,
+          clientName,
+          redirectUris,
+          createdAt: new Date().toISOString(),
+        };
+        this.clients.set(clientId, rec);
+        await this.persist();
+        this._sendJson(res, 201, {
+          client_id: rec.clientId,
+          client_name: rec.clientName,
+          redirect_uris: rec.redirectUris,
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none',
+        });
+      } catch (err) {
+        this._sendJson(res, 400, {
+          error: 'invalid_client_metadata',
+          error_description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return true;
+    }
+
+    // 4. GET /oauth/authorize — Interactive consent page (6-char code + Master Token fallback)
+    if (method === 'GET' && pathname === '/oauth/authorize') {
+      const clientId = url.searchParams.get('client_id') || '';
+      const redirectUri = url.searchParams.get('redirect_uri') || '';
+      const state = url.searchParams.get('state') || '';
+      const codeChallenge = url.searchParams.get('code_challenge') || '';
+      const codeChallengeMethod = url.searchParams.get('code_challenge_method') || 'S256';
+      const resource = url.searchParams.get('resource');
+      const scopeParam = url.searchParams.get('scope') || '';
+
+      const client = this.clients.get(clientId);
+      if (!client || !client.redirectUris.includes(redirectUri)) {
+        this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Unknown client_id or redirect_uri' });
+        return true;
+      }
+      if (!codeChallenge || codeChallengeMethod !== 'S256') {
+        this._sendJson(res, 400, { error: 'invalid_request', error_description: 'PKCE S256 code_challenge required' });
+        return true;
+      }
+
+      const available = this._getAvailableScopes();
+      const requestedScopes = scopeParam
+        ? scopeParam
+            .split(/\s+/)
+            .map((s) => s.trim())
+            .filter((s) => available.includes(s))
+        : available;
+
+      const requestId = `req_${crypto.randomBytes(12).toString('hex')}`;
+      /** @type {PendingAuthorization} */
+      const pending = {
+        requestId,
+        userCode: generateUserCode(),
+        clientId: client.clientId,
+        clientName: client.clientName,
+        redirectUri,
+        state,
+        codeChallenge,
+        codeChallengeMethod: 'S256',
+        requestedScopes: requestedScopes.length > 0 ? requestedScopes : available,
+        resource,
+        status: 'pending',
+        grantedScopes: [],
+        authCode: null,
+        expiresAt: Date.now() + PENDING_AUTH_TTL_MS,
+        createdAt: new Date().toISOString(),
+      };
+      this.pendingAuths.set(requestId, pending);
+      if (this._onPendingAuthCreated) {
+        this._onPendingAuthCreated(pending);
+      }
+
+      const html = this._renderConsentHtml(pending);
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      res.end(html);
+      return true;
+    }
+
+    // 5. GET /oauth/authorize/status — Poll for dashboard approval
+    if (method === 'GET' && pathname === '/oauth/authorize/status') {
+      const requestId = url.searchParams.get('request_id') || '';
+      const pending = this.pendingAuths.get(requestId);
+      if (!pending || pending.expiresAt <= Date.now()) {
+        this._sendJson(res, 404, { status: 'expired' });
+        return true;
+      }
+      if (pending.status === 'approved' && pending.authCode) {
+        const redirect = new URL(pending.redirectUri);
+        redirect.searchParams.set('code', pending.authCode);
+        if (pending.state) redirect.searchParams.set('state', pending.state);
+        this._sendJson(res, 200, { status: 'approved', redirectUrl: redirect.toString() });
+        return true;
+      }
+      this._sendJson(res, 200, { status: pending.status });
+      return true;
+    }
+
+    // 6. POST /oauth/authorize/complete — Master Token fallback approval
+    if (method === 'POST' && pathname === '/oauth/authorize/complete') {
+      const raw = await readBody(req);
+      const params = new URLSearchParams(raw);
+      const requestId = params.get('request_id') || '';
+      const masterToken = params.get('master_token') || '';
+      const pending = this.pendingAuths.get(requestId);
+      if (!pending || pending.expiresAt <= Date.now()) {
+        this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Authorization request expired' });
+        return true;
+      }
+      const verified = this.keyring.verify(masterToken);
+      if (!verified.valid) {
+        this._sendJson(res, 403, { error: 'access_denied', error_description: 'Invalid Master Token' });
+        return true;
+      }
+      const approved = this.approvePendingAuthorization(requestId, pending.requestedScopes);
+      const redirect = new URL(approved.redirectUri);
+      redirect.searchParams.set('code', approved.authCode || '');
+      if (approved.state) redirect.searchParams.set('state', approved.state);
+      res.writeHead(302, { location: redirect.toString(), 'cache-control': 'no-store' });
+      res.end();
+      return true;
+    }
+
+    // 7. POST /oauth/token — Token exchange (authorization_code + refresh_token)
+    if (method === 'POST' && pathname === '/oauth/token') {
+      const raw = await readBody(req);
+      const contentType = String(req.headers['content-type'] || '');
+      /** @type {Record<string, string>} */
+      let params;
+      if (contentType.includes('application/json')) {
+        try {
+          params = JSON.parse(raw);
+        } catch {
+          this._sendJson(res, 400, { error: 'invalid_request' });
+          return true;
+        }
+      } else {
+        params = Object.fromEntries(new URLSearchParams(raw).entries());
+      }
+
+      const grantType = params.grant_type;
+      if (grantType === 'authorization_code') {
+        const code = params.code || '';
+        const verifier = params.code_verifier || '';
+        const clientId = params.client_id || '';
+        const redirectUri = params.redirect_uri || '';
+
+        const rec = this.authCodes.get(code);
+        this.authCodes.delete(code); // single-use
+        if (!rec || rec.expiresAt <= Date.now()) {
+          this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired code' });
+          return true;
+        }
+        if (rec.clientId !== clientId || rec.redirectUri !== redirectUri) {
+          this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Client or redirect_uri mismatch' });
+          return true;
+        }
+        if (computePkceS256(verifier) !== rec.codeChallenge) {
+          this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
+          return true;
+        }
+
+        const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource);
+        this._sendJson(res, 200, issued);
+        return true;
+      }
+
+      if (grantType === 'refresh_token') {
+        const refreshToken = params.refresh_token || '';
+        const rec = this.refreshTokens.get(refreshToken);
+        if (!rec || rec.expiresAt <= Date.now()) {
+          this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' });
+          return true;
+        }
+        this.refreshTokens.delete(refreshToken);
+        const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource);
+        this._sendJson(res, 200, issued);
+        return true;
+      }
+
+      this._sendJson(res, 400, { error: 'unsupported_grant_type' });
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * @param {string} clientId
+   * @param {string[]} scopes
+   * @param {string | null} resource
+   */
+  async _issueTokenPair(clientId, scopes, resource) {
+    const now = Date.now();
+    const accessToken = `lmcp_at_${crypto.randomBytes(32).toString('base64url')}`;
+    const refreshToken = `lmcp_rt_${crypto.randomBytes(32).toString('base64url')}`;
+    this.accessTokens.set(accessToken, {
+      token: accessToken,
+      clientId,
+      scopes,
+      resource,
+      expiresAt: now + ACCESS_TOKEN_TTL_MS,
+      createdAt: new Date(now).toISOString(),
+    });
+    this.refreshTokens.set(refreshToken, {
+      token: refreshToken,
+      clientId,
+      scopes,
+      resource,
+      expiresAt: now + REFRESH_TOKEN_TTL_MS,
+      createdAt: new Date(now).toISOString(),
+    });
+    await this.persist();
+    return {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
+      refresh_token: refreshToken,
+      scope: scopes.join(' '),
+    };
+  }
+
+  /**
+   * @param {PendingAuthorization} pending
+   * @returns {string}
+   */
+  _renderConsentHtml(pending) {
+    const scopesHtml = pending.requestedScopes.map((s) => `<span class="scope">${escapeHtml(s)}</span>`).join(' ');
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Authorize Local MCP</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0b0e14; color: #e6ecf5; display: grid; place-items: center; min-height: 100vh; font-size: 15px; }
+  .box { background: #131924; border: 1px solid #253045; border-radius: 14px; padding: 28px; max-width: 460px; width: 92%; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  .code { font-family: ui-monospace, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 700; text-align: center; background: #0b0e14; border: 1px solid #38bdf8; border-radius: 10px; padding: 14px; margin: 18px 0; color: #7dd3fc; }
+  .scope { display: inline-block; background: #192130; border: 1px solid #253045; border-radius: 999px; padding: 3px 10px; margin: 3px; font-size: 14px; }
+  details { margin-top: 18px; border-top: 1px solid #253045; padding-top: 12px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; background: #0b0e14; color: #e6ecf5; border: 1px solid #253045; border-radius: 8px; font-size: 14px; }
+  button { width: 100%; padding: 10px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1>Authorize ${escapeHtml(pending.clientName)}</h1>
+    <p>Confirm this 6-character code in your Local MCP Dashboard to approve access:</p>
+    <div class="code">${escapeHtml(pending.userCode)}</div>
+    <div><strong>Requested scopes:</strong><br/>${scopesHtml}</div>
+    <p id="status" style="color:#93a3ba;margin-top:14px;">Waiting for approval in Local MCP Dashboard...</p>
+    <details>
+      <summary style="cursor:pointer;color:#93a3ba;">Or authorize with Master Token</summary>
+      <form method="POST" action="/oauth/authorize/complete">
+        <input type="hidden" name="request_id" value="${escapeHtml(pending.requestId)}" />
+        <input type="password" name="master_token" placeholder="Paste Master Token" required />
+        <button type="submit">Approve with Master Token</button>
+      </form>
+    </details>
+  </div>
+  <script>
+    const reqId = ${JSON.stringify(pending.requestId)};
+    setInterval(async () => {
+      try {
+        const res = await fetch('/oauth/authorize/status?request_id=' + encodeURIComponent(reqId));
+        const data = await res.json();
+        if (data.status === 'approved' && data.redirectUrl) {
+          window.location.href = data.redirectUrl;
+        } else if (data.status === 'denied') {
+          document.getElementById('status').textContent = 'Authorization was denied.';
+        } else if (data.status === 'expired') {
+          document.getElementById('status').textContent = 'Authorization request expired.';
+        }
+      } catch {}
+    }, 1500);
+  </script>
+</body>
+</html>`;
+  }
+
+  /**
+   * @param {import('node:http').ServerResponse} res
+   * @param {number} status
+   * @param {Record<string, unknown>} data
+   */
+  _sendJson(res, status, data) {
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    res.end(JSON.stringify(data));
+  }
+}

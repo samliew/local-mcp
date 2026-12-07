@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// @ts-check
+import { spawn } from 'node:child_process';
+import { closeSync, openSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { formatHelpText, parseConfig } from '../src/shared/config.js';
+import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
+import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
+import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
+import { TailscaleManager } from '../src/shared/tailscale-manager.js';
+import { TokenStore } from '../src/shared/token-store.js';
+
+/**
+ * Reads runtime state metadata if an instance is running.
+ *
+ * @param {string} stateFile
+ * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number } | null>}
+ */
+async function readStateFile(stateFile) {
+  try {
+    const raw = await readFile(stateFile, 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calls the running local loopback dashboard API, distinguishing unreachable vs HTTP errors.
+ *
+ * @param {number} port
+ * @param {string} apiPath
+ * @param {'GET' | 'POST'} method
+ * @param {Record<string, unknown>} [body]
+ * @returns {Promise<{ reachable: boolean, ok: boolean, status: number, data: Record<string, unknown> | null }>}
+ */
+async function callDashboardApi(port, apiPath, method, body) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, {
+      method,
+      headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+    });
+    const data = /** @type {Record<string, unknown> | null} */ (await res.json().catch(() => null));
+    return { reachable: true, ok: res.ok, status: res.status, data };
+  } catch {
+    return { reachable: false, ok: false, status: 0, data: null };
+  }
+}
+
+/**
+ * Prints the startup ready banner with Dashboard & Connector URLs.
+ *
+ * @param {Record<string, unknown>} snap
+ * @param {string | null} [daemonLogFile]
+ */
+function printReadyBanner(snap, daemonLogFile = null) {
+  const urls = /** @type {Record<string, string | null>} */ (snap.urls ?? {});
+  const agent = /** @type {Record<string, unknown>} */ (snap.agent ?? {});
+  console.log('');
+  console.log('==============================================================');
+  console.log(daemonLogFile ? ' Local Browser MCP is READY (Background Daemon)' : ' Local Browser MCP is READY');
+  console.log('==============================================================');
+  console.log(` Local Dashboard  : ${urls.dashboard}`);
+  console.log(` Local MCP URL    : ${urls.localMcp}`);
+  if (urls.publicMcp) {
+    console.log(` Public MCP URL   : ${urls.publicMcp}`);
+    console.log(` Public SSE URL   : ${urls.publicSse}`);
+  }
+  if (agent.agentEnabled === false) {
+    console.log(' Task Agent LLM   : DISABLED');
+  } else if (agent.available && agent.activeProvider) {
+    console.log(` Task Agent LLM   : ${agent.activeProvider} (${agent.activeModel || 'default'})`);
+  } else {
+    console.log(' Task Agent LLM   : STANDBY (auto-detecting local runners / cloud keys)');
+  }
+  if (daemonLogFile) {
+    console.log(` Daemon Log       : ${daemonLogFile}`);
+    console.log('--------------------------------------------------------------');
+    console.log(' Run "npm run stop" (or use the system tray) to stop cleanly.');
+  } else {
+    console.log('--------------------------------------------------------------');
+    console.log(' Press Ctrl+C to stop and disable the Tailscale Funnel mount.');
+  }
+  console.log('==============================================================');
+  console.log('');
+}
+
+/**
+ * Spawns a detached background daemon and waits until its loopback dashboard reports ready.
+ *
+ * @param {import('../src/shared/config.js').AppConfig} config
+ * @param {string[]} rawArgv
+ * @returns {Promise<void>}
+ */
+async function launchDaemon(config, rawArgv) {
+  const existing = await callDashboardApi(config.dashboardPort, '/api/status', 'GET');
+  if (existing.reachable && existing.ok) {
+    throw new Error(`Local Browser MCP is already running on http://127.0.0.1:${config.dashboardPort}.`);
+  }
+
+  await mkdir(config.logsDir, { recursive: true, mode: 0o700 });
+  const logFile = path.join(config.logsDir, 'daemon.log');
+  const scriptPath = fileURLToPath(import.meta.url);
+  const childArgs = [scriptPath, ...rawArgv.filter((a) => a !== '--daemon'), '--daemon-child'];
+
+  const outFd = openSync(logFile, 'a');
+  let childExited = false;
+  /** @type {number | null} */
+  let childExitCode = null;
+  /** @type {import('node:child_process').ChildProcess} */
+  let child;
+  try {
+    child = spawn(process.execPath, childArgs, {
+      detached: true,
+      stdio: ['ignore', outFd, outFd],
+      windowsHide: true,
+    });
+    child.once('exit', (code) => {
+      childExited = true;
+      childExitCode = code;
+    });
+  } finally {
+    closeSync(outFd);
+  }
+
+  const deadline = Date.now() + Math.max(15_000, config.playwrightStartupTimeoutMs);
+  while (Date.now() < deadline) {
+    if (childExited) {
+      let tail = '';
+      try {
+        const logText = await readFile(logFile, 'utf8');
+        tail = logText.trim().split(/\r?\n/).slice(-8).join('\n');
+      } catch {
+        // Ignore unreadable log.
+      }
+      throw new Error(
+        `Background daemon exited immediately (code=${childExitCode ?? 'null'}).${tail ? `\n--- daemon.log ---\n${tail}` : ''}`
+      );
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    const res = await callDashboardApi(config.dashboardPort, '/api/status', 'GET');
+    if (res.reachable && res.ok && res.data) {
+      child.unref();
+      printReadyBanner(res.data, logFile);
+      return;
+    }
+  }
+
+  child.unref();
+  throw new Error(`Timed out waiting for background daemon to become ready. Inspect ${logFile} for details.`);
+}
+
+/**
+ * Main CLI entrypoint.
+ *
+ * @returns {Promise<void>}
+ */
+async function main() {
+  const rawArgv = process.argv.slice(2);
+  const config = parseConfig(rawArgv, process.env);
+
+  if (config.command === 'help') {
+    console.log(formatHelpText());
+    return;
+  }
+
+  if (config.command === 'doctor') {
+    const report = await runDoctor(config);
+    console.log(formatDoctorReport(report));
+    if (!report.ok) {
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (config.command === 'install-startup') {
+    const cliScript = fileURLToPath(import.meta.url);
+    const extraArgs = rawArgv.filter((a) => a !== 'install-startup');
+    const { scriptPath } = await installWindowsStartup({ cliScript, extraArgs });
+    console.log(`Installed Windows login autostart launcher: ${scriptPath}`);
+    console.log('Mode: background --daemon (Tailscale Funnel ON by default; pass --no-funnel to keep local-only).');
+    return;
+  }
+
+  if (config.command === 'uninstall-startup') {
+    const { removed, scriptPath } = await uninstallWindowsStartup();
+    console.log(
+      removed
+        ? `Removed Windows login autostart launcher: ${scriptPath}`
+        : `No Windows login autostart launcher found at: ${scriptPath}`
+    );
+    return;
+  }
+
+  if (config.command === 'token') {
+    const store = new TokenStore(config.tokenFile);
+    const { token } = await store.ensure();
+    console.log(token);
+    return;
+  }
+
+  if (config.command === 'rotate-token') {
+    const state = await readStateFile(config.stateFile);
+    const dashPort = state?.dashboardPort ?? config.dashboardPort;
+    const live = await callDashboardApi(dashPort, '/api/token/rotate', 'POST');
+    if (live.reachable) {
+      if (!live.ok) {
+        const errMsg = typeof live.data?.error === 'string' ? live.data.error : `HTTP ${live.status}`;
+        throw new Error(`Running instance rejected token rotation: ${errMsg}`);
+      }
+      const statusObj = /** @type {Record<string, unknown> | undefined} */ (live.data?.status);
+      const urlsObj = /** @type {Record<string, string | null> | undefined} */ (statusObj?.urls);
+      const match = typeof urlsObj?.localMcp === 'string' ? /\/mcp\/([A-Za-z0-9_-]+)$/.exec(urlsObj.localMcp) : null;
+      const rotatedToken = match?.[1] ?? (await new TokenStore(config.tokenFile).ensure()).token;
+      console.log('Secret token rotated live on running instance:');
+      console.log(rotatedToken);
+      return;
+    }
+    const store = new TokenStore(config.tokenFile);
+    const token = await store.rotate();
+    console.log('Secret token rotated on disk:');
+    console.log(token);
+    return;
+  }
+
+  if (config.command === 'status') {
+    const state = await readStateFile(config.stateFile);
+    const dashPort = state?.dashboardPort ?? config.dashboardPort;
+    const live = await callDashboardApi(dashPort, '/api/status', 'GET');
+    if (live.reachable && live.ok && live.data) {
+      const urls = /** @type {Record<string, string | null>} */ (live.data.urls ?? {});
+      const ts = /** @type {Record<string, unknown>} */ (live.data.tailscale ?? {});
+      const proxy = /** @type {Record<string, unknown>} */ (live.data.proxy ?? {});
+      const pw = /** @type {Record<string, unknown>} */ (live.data.playwright ?? {});
+      const settings = /** @type {Record<string, unknown>} */ (live.data.settings ?? {});
+      const agent = /** @type {Record<string, unknown>} */ (live.data.agent ?? {});
+      console.log('Local Browser MCP: RUNNING');
+      console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
+      console.log(
+        `  Auth Proxy     : ${proxy.paused ? 'PAUSED' : settings.readOnlyMode ? 'READ-ONLY' : 'LISTENING'} (127.0.0.1:${proxy.port}, forwarded=${proxy.totalForwarded})`
+      );
+      console.log(
+        `  Task Agent LLM : ${agent.agentEnabled === false ? 'DISABLED' : agent.available ? `${agent.activeProvider} (${agent.activeModel || 'default'})` : 'STANDBY'}`
+      );
+      console.log(`  Dashboard      : ${urls.dashboard}`);
+      console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);
+      if (urls.publicMcp) {
+        console.log(`  Public MCP URL : ${urls.publicMcp}`);
+      }
+      return;
+    }
+
+    const ts = new TailscaleManager({
+      tailscaleBin: config.tailscaleBin,
+      httpsPort: config.funnelHttpsPort,
+      funnelPath: config.funnelPath,
+      proxyPort: config.proxyPort,
+    });
+    const tsSnap = await ts.getStatus();
+    console.log('Local Browser MCP: STOPPED');
+    console.log(
+      `  Tailscale Funnel (:${tsSnap.httpsPort}${tsSnap.funnelPath || '/'}) : ${tsSnap.active ? 'ACTIVE (orphaned mount)' : 'OFF'}`
+    );
+    if (tsSnap.existingMounts.length > 0) {
+      console.log('  Other active Tailscale mounts:');
+      for (const m of tsSnap.existingMounts) {
+        console.log(`    - https://${m.hostPort}${m.mountPath} -> ${m.proxyTarget}`);
+      }
+    }
+    return;
+  }
+
+  if (config.command === 'stop') {
+    const state = await readStateFile(config.stateFile);
+    const dashPort = state?.dashboardPort ?? config.dashboardPort;
+    const stopped = await callDashboardApi(dashPort, '/api/shutdown', 'POST');
+    if (stopped.reachable) {
+      if (!stopped.ok) {
+        const errMsg = typeof stopped.data?.error === 'string' ? stopped.data.error : `HTTP ${stopped.status}`;
+        throw new Error(`Failed to shut down running instance: ${errMsg}`);
+      }
+      const stopDeadline = Date.now() + 5_000;
+      while (Date.now() < stopDeadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        const probe = await callDashboardApi(dashPort, '/api/status', 'GET');
+        if (!probe.reachable) break;
+      }
+      console.log('Shutdown signal delivered to running Local Browser MCP instance.');
+      return;
+    }
+
+    const ts = new TailscaleManager({
+      tailscaleBin: config.tailscaleBin,
+      httpsPort: state?.funnelHttpsPort ?? config.funnelHttpsPort,
+      funnelPath: state?.funnelPath ?? config.funnelPath,
+      proxyPort: state?.proxyPort ?? config.proxyPort,
+    });
+    await ts.disable();
+    console.log('No running instance found; ensured our Tailscale Funnel mount is OFF.');
+    return;
+  }
+
+  // Handle detached background daemon mode
+  if (config.daemon && !config.daemonChild) {
+    await launchDaemon(config, rawArgv);
+    return;
+  }
+
+  // Default: start
+  const orchestrator = new LocalBrowserMcpOrchestrator({ config });
+
+  let exiting = false;
+  /**
+   * @param {string} reason
+   * @param {number} [exitCode]
+   */
+  const handleShutdown = (reason, exitCode = 0) => {
+    if (exiting) return;
+    exiting = true;
+    console.log(`\nReceived ${reason} — shutting down cleanly...`);
+    void orchestrator.stop().finally(() => process.exit(exitCode));
+  };
+
+  process.on('SIGINT', () => handleShutdown('SIGINT', 0));
+  process.on('SIGTERM', () => handleShutdown('SIGTERM', 0));
+  process.on('SIGHUP', () => handleShutdown('SIGHUP', 0));
+  if (process.platform === 'win32') {
+    process.on('SIGBREAK', () => handleShutdown('SIGBREAK', 0));
+  }
+  process.on('uncaughtException', (err) => {
+    console.error(`Uncaught exception: ${err.stack || err.message}`);
+    handleShutdown('uncaughtException', 1);
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error(`Unhandled rejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`);
+    handleShutdown('unhandledRejection', 1);
+  });
+
+  const snap = await orchestrator.start();
+  printReadyBanner(snap);
+}
+
+main().catch((err) => {
+  console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

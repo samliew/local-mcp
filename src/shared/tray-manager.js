@@ -1,0 +1,110 @@
+// @ts-check
+import { DesktopTray } from './desktop-tray.js';
+
+/**
+ * @typedef {Object} ServiceTrayConfig
+ * @property {string} id - Service ID ('browser', 'folder', etc.).
+ * @property {string} name - Display name ('Local Browser', 'Local Folder').
+ * @property {string} dashboardUrl - Direct loopback URL (e.g. 'http://127.0.0.1:8933/browser').
+ * @property {boolean} enabled - Whether this service's tray icon is enabled.
+ */
+
+/**
+ * Manages one independent desktop system tray icon per active service.
+ * Each service's tray icon can be individually enabled or disabled in Shared Settings.
+ */
+export class TrayManager {
+  /**
+   * @param {{
+   *   trayFactory?: (config: ServiceTrayConfig) => { start: () => Promise<boolean>, stop: () => Promise<void> },
+   * }} [options]
+   */
+  constructor(options = {}) {
+    this._trayFactory =
+      options.trayFactory ??
+      ((cfg) => {
+        const dt = new DesktopTray({
+          enabled: cfg.enabled,
+          callbacks: {
+            onOpenDashboard: () => {},
+            onToggleFunnel: () => {},
+            onTogglePause: () => {},
+            onToggleReadOnly: () => {},
+            onQuit: () => {},
+          },
+        });
+        return {
+          start: async () => {
+            await dt.start({
+              funnelActive: false,
+              paused: false,
+              readOnlyMode: false,
+            });
+            return true;
+          },
+          stop: () => dt.stop(),
+        };
+      });
+
+    /** @type {Map<string, { config: ServiceTrayConfig, tray: { start: () => Promise<boolean>, stop: () => Promise<void> } }>} */
+    this._trays = new Map();
+  }
+
+  /**
+   * Registers and optionally starts a tray icon for a service.
+   *
+   * @param {ServiceTrayConfig} config
+   * @returns {Promise<boolean>}
+   */
+  async registerService(config) {
+    await this.setServiceTrayEnabled(config.id, config.enabled, config);
+    return this._trays.has(config.id);
+  }
+
+  /**
+   * Individually enables or disables a service's tray icon at runtime.
+   *
+   * @param {string} serviceId
+   * @param {boolean} enabled
+   * @param {ServiceTrayConfig} [config]
+   * @returns {Promise<void>}
+   */
+  async setServiceTrayEnabled(serviceId, enabled, config) {
+    const existing = this._trays.get(serviceId);
+    if (!enabled) {
+      if (existing) {
+        await existing.tray.stop();
+        this._trays.delete(serviceId);
+      }
+      return;
+    }
+
+    if (existing) return;
+    if (!config) {
+      throw new Error(`Cannot enable tray for "${serviceId}" without ServiceTrayConfig.`);
+    }
+    const tray = this._trayFactory({ ...config, enabled: true });
+    await tray.start();
+    this._trays.set(serviceId, { config: { ...config, enabled: true }, tray });
+  }
+
+  /**
+   * Returns active tray service IDs.
+   *
+   * @returns {string[]}
+   */
+  listActiveTrayServiceIds() {
+    return Array.from(this._trays.keys());
+  }
+
+  /**
+   * Stops all active service tray icons cleanly.
+   *
+   * @returns {Promise<void>}
+   */
+  async stopAll() {
+    const entries = Array.from(this._trays.values());
+    this._trays.clear();
+    await Promise.all(entries.map((e) => e.tray.stop()));
+  }
+}

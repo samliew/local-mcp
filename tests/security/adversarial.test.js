@@ -1,15 +1,15 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { AuditLog } from '../../src/audit-log.js';
-import { redactSecretsInValue } from '../../src/browser-agent.js';
-import { isAllowedDashboardHost, isAllowedMutationOrigin } from '../../src/dashboard-server.js';
-import { buildPlaywrightArgs, quoteWindowsCmdArg } from '../../src/playwright-manager.js';
-import { checkUrlPolicy, checkUrlPolicyAsync, evaluateToolCallPolicy } from '../../src/policy-engine.js';
-import { parseProxyPath } from '../../src/proxy-server.js';
-import { extractClientIp } from '../../src/rate-limiter.js';
-import { buildStartupVbsContent } from '../../src/startup-installer.js';
-import { generateToken, redactToken, verifyToken } from '../../src/token-store.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { redactSecretsInValue } from '../../src/local-browser/browser-agent.js';
+import { isAllowedDashboardHost, isAllowedMutationOrigin } from '../../src/shared/dashboard-server.js';
+import { buildPlaywrightArgs, quoteWindowsCmdArg } from '../../src/local-browser/playwright-manager.js';
+import { checkUrlPolicy, checkUrlPolicyAsync, evaluateToolCallPolicy } from '../../src/local-browser/policy-engine.js';
+import { parseProxyPath } from '../../src/local-browser/browser-proxy.js';
+import { extractClientIp } from '../../src/shared/rate-limiter.js';
+import { buildStartupVbsContent } from '../../src/shared/startup-installer.js';
+import { generateToken, redactToken, verifyToken } from '../../src/shared/token-store.js';
 
 describe('Adversarial Security Suite', () => {
   it('blocks SSRF bypass vectors including protocol-relative, hex IPv6-mapped IPv4, trailing dot, multicast, and DNS SSRF', async () => {

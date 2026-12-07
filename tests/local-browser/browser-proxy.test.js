@@ -1,0 +1,892 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { after, before, describe, it } from 'node:test';
+import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
+import { LlmProviderRouter } from '../../src/local-browser/llm-providers.js';
+import { LlmSecretsStore } from '../../src/local-browser/llm-secrets-store.js';
+import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
+import {
+  AuthProxyServer,
+  createSseEndpointRewriter,
+  parseProxyPath,
+  selectResponseEncoding,
+  stripUnsupportedClientCapabilities,
+} from '../../src/local-browser/browser-proxy.js';
+import { RateLimiter } from '../../src/shared/rate-limiter.js';
+import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
+import { TelemetryTracker } from '../../src/shared/telemetry.js';
+import { generateToken } from '../../src/shared/token-store.js';
+
+/**
+ * Helper to issue raw HTTP requests against the loopback proxy (allowing custom Host/XFF headers).
+ *
+ * @param {number} port
+ * @param {string} method
+ * @param {string} reqPath
+ * @param {Record<string, string>} [headers]
+ * @param {string} [body]
+ * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string, rawBody: Buffer }>}
+ */
+function rawRequest(port, method, reqPath, headers = {}, body = '') {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers,
+      },
+      (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+            rawBody: Buffer.concat(chunks),
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+describe('AuthProxyServer', () => {
+  /** @type {http.Server} */
+  let mockUpstream;
+  let upstreamPort = 0;
+  /** @type {AuthProxyServer} */
+  let proxy;
+  let proxyPort = 0;
+  /** @type {RateLimiter} */
+  let rateLimiter;
+  /** @type {AuditLog} */
+  let auditLog;
+  /** @type {ApprovalQueue} */
+  let approvalQueue;
+  /** @type {TelemetryTracker} */
+  let telemetry;
+  /** @type {ScreenshotGallery} */
+  let gallery;
+  let activeToken = generateToken();
+  let currentValidSession = 'mock-session-1';
+  let activityCount = 0;
+  /** @type {import('../../src/local-browser/policy-engine.js').ToolPolicyConfig} */
+  const activePolicy = {
+    readOnlyMode: false,
+    blockInternalUrls: true,
+    blockedDomains: ['*.blocked.test'],
+    allowedDomains: [],
+    approvalEnabled: false,
+    approvalTools: ['browser_evaluate'],
+  };
+
+  /** @type {{ method: string, url: string, host: string | undefined, cookie: string | undefined, sessionId: string | undefined, body: string }[]} */
+  const upstreamHits = [];
+
+  before(async () => {
+    mockUpstream = http.createServer(async (req, res) => {
+      /** @type {Buffer[]} */
+      const chunks = [];
+      for await (const c of req) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      const body = Buffer.concat(chunks).toString('utf8');
+      upstreamHits.push({
+        method: req.method || 'GET',
+        url: req.url || '/',
+        host: req.headers.host,
+        cookie: req.headers.cookie,
+        sessionId: typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : undefined,
+        body,
+      });
+
+      if (req.url === '/mcp?slow=1') {
+        const t = setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{"slow":true}');
+          }
+        }, 5000);
+        res.on('close', () => clearTimeout(t));
+        return;
+      }
+
+      if (req.url === '/sse' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+        res.write('event: endpoint\n');
+        res.write('data: /messages?sessionId=sess-99\n\n');
+        res.write('event: message\n');
+        res.write('data: {"ok":true}\n\n');
+        res.end();
+        return;
+      }
+
+      if (req.url?.startsWith('/messages')) {
+        res.writeHead(202, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ accepted: true, url: req.url, host: req.headers.host }));
+        return;
+      }
+
+      if (req.url === '/mcp?nocontent=1') {
+        res.writeHead(204, { 'content-type': 'application/json' });
+        res.end();
+        return;
+      }
+
+      if (req.url === '/mcp?large=1') {
+        const bigPayload = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tree: 'A'.repeat(4000) } });
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(bigPayload)),
+        });
+        res.end(bigPayload);
+        return;
+      }
+
+      if (req.url === '/mcp') {
+        /** @type {Record<string, unknown>} */
+        let rpc = {};
+        try {
+          rpc = JSON.parse(body || '{}');
+        } catch {
+          // ignore
+        }
+
+        if (rpc.method === 'initialize') {
+          currentValidSession = `mock-session-${upstreamHits.length}`;
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'mcp-session-id': currentValidSession,
+          });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: { protocolVersion: '2025-03-26' } }));
+          return;
+        }
+
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202, { 'content-type': 'application/json' });
+          res.end('{}');
+          return;
+        }
+
+        if (req.headers['mcp-session-id'] === 'stale-session-id') {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Session not found' }));
+          return;
+        }
+
+        if (rpc.method === 'tools/list') {
+          res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'mock-session-1' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id ?? 1,
+              result: {
+                tools: [{ name: 'browser_snapshot' }, { name: 'browser_click' }, { name: 'browser_evaluate' }],
+              },
+            })
+          );
+          return;
+        }
+
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'mcp-session-id': 'mock-session-1',
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id ?? 1,
+            result: { hostSeen: req.headers.host, sessionUsed: req.headers['mcp-session-id'] },
+          })
+        );
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise((resolve) => {
+      mockUpstream.listen(0, '127.0.0.1', () => resolve(undefined));
+    });
+    const upAddr = mockUpstream.address();
+    assert.ok(upAddr && typeof upAddr === 'object');
+    upstreamPort = upAddr.port;
+
+    rateLimiter = new RateLimiter({ maxFailures: 3, windowMs: 60_000, lockoutMs: 60_000 });
+    auditLog = new AuditLog(100);
+    approvalQueue = new ApprovalQueue();
+    telemetry = new TelemetryTracker(100);
+    gallery = new ScreenshotGallery(5);
+
+    proxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort,
+      funnelPath: '/browser',
+      getActiveToken: () => activeToken,
+      rateLimiter,
+      auditLog,
+      approvalQueue,
+      screenshotGallery: gallery,
+      telemetry,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5_000,
+      onActivity: () => {
+        activityCount++;
+      },
+    });
+    proxyPort = await proxy.start();
+  });
+
+  after(async () => {
+    await proxy.stop();
+    await new Promise((resolve) => mockUpstream.close(() => resolve(undefined)));
+  });
+
+  it('parseProxyPath enforces strict path-token grammar', () => {
+    assert.deepEqual(parseProxyPath('/browser/mcp/abc123', '/browser'), {
+      endpoint: 'mcp',
+      token: 'abc123',
+      search: '',
+      hadMountPrefix: true,
+    });
+    assert.deepEqual(parseProxyPath('/sse/abc123?foo=1', '/browser'), {
+      endpoint: 'sse',
+      token: 'abc123',
+      search: '?foo=1',
+      hadMountPrefix: false,
+    });
+    assert.equal(parseProxyPath('/', '/browser'), null);
+    assert.equal(parseProxyPath('/mcp', '/browser'), null);
+    assert.equal(parseProxyPath('/mcp/abc123/extra', '/browser'), null);
+    assert.equal(parseProxyPath('/browser/dashboard', '/browser'), null);
+  });
+
+  it('rejects missing/wrong tokens and unknown paths with 403 Forbidden', async () => {
+    const paths = ['/', '/mcp', '/browser/mcp', '/browser/mcp/wrong-token', `/mcp/${activeToken}/extra`, '/dashboard'];
+    for (const p of paths) {
+      const res = await rawRequest(proxyPort, 'GET', p, { 'x-forwarded-for': '203.0.113.10' });
+      assert.ok(res.statusCode === 403 || res.statusCode === 429, `Expected 403/429 for ${p}, got ${res.statusCode}`);
+    }
+    rateLimiter.clearAll();
+  });
+
+  it('forwards valid Streamable HTTP /browser/mcp/<TOKEN> with rewritten Host and records tool audit', async () => {
+    upstreamHits.length = 0;
+    const prevActivity = activityCount;
+
+    const rpcBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'browser_snapshot', arguments: { full: true } },
+    });
+
+    const res = await rawRequest(
+      proxyPort,
+      'POST',
+      `/browser/mcp/${activeToken}`,
+      {
+        host: 'sam-pc.pigeon-adelie.ts.net',
+        cookie: 'easy_mcp_cookie=should_be_stripped',
+        'content-type': 'application/json',
+        'mcp-session-id': 'client-sess-7',
+        'x-forwarded-for': '198.51.100.25',
+      },
+      rpcBody
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['mcp-session-id'], 'mock-session-1');
+    const json = JSON.parse(res.body);
+    assert.equal(json.result.hostSeen, `127.0.0.1:${upstreamPort}`);
+
+    assert.equal(upstreamHits.length, 1);
+    assert.equal(upstreamHits[0].url, '/mcp');
+    assert.equal(upstreamHits[0].host, `127.0.0.1:${upstreamPort}`);
+    assert.equal(upstreamHits[0].cookie, undefined);
+    assert.equal(upstreamHits[0].sessionId, 'client-sess-7');
+    assert.ok(activityCount > prevActivity);
+
+    const latest = auditLog.getRecent(1)[0];
+    assert.equal(latest.outcome, 'allowed');
+    assert.equal(latest.rpcMethod, 'tools/call');
+    assert.equal(latest.toolName, 'browser_snapshot');
+    assert.equal(latest.path.includes(activeToken), false);
+  });
+
+  it('rewrites legacy SSE endpoint URLs with public mount prefix + token and forwards /messages', async () => {
+    const sseRes = await rawRequest(proxyPort, 'GET', `/browser/sse/${activeToken}`, {
+      host: 'sam-pc.pigeon-adelie.ts.net',
+      'x-forwarded-for': '198.51.100.26',
+    });
+
+    assert.equal(sseRes.statusCode, 200);
+    assert.match(sseRes.body, new RegExp(`data: /browser/messages/${activeToken}\\?sessionId=sess-99`));
+    assert.match(sseRes.body, /data: \{"ok":true\}/);
+
+    // Follow-up POST to the rewritten messages URL reaches upstream /messages?sessionId=sess-99
+    const msgRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/browser/messages/${activeToken}?sessionId=sess-99`,
+      { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.26' },
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    );
+    assert.equal(msgRes.statusCode, 202);
+    const parsed = JSON.parse(msgRes.body);
+    assert.equal(parsed.url, '/messages?sessionId=sess-99');
+    assert.equal(parsed.host, `127.0.0.1:${upstreamPort}`);
+  });
+
+  it('rewrites SSE endpoint chunked across TCP boundaries cleanly', async () => {
+    const rewriter = createSseEndpointRewriter('/browser', 'TOK_ABC');
+    /** @type {string[]} */
+    const out = [];
+    rewriter.on('data', (c) => out.push(String(c)));
+    const done = new Promise((resolve) => rewriter.on('end', () => resolve(undefined)));
+
+    rewriter.write('event: end');
+    rewriter.write('point\nda');
+    rewriter.write('ta: http://127.0.0.1:8931/sse?sessionId=42\n\n');
+    rewriter.end();
+    await done;
+
+    assert.equal(out.join(''), 'event: endpoint\ndata: /browser/sse/TOK_ABC?sessionId=42\n\n');
+  });
+
+  it('strips capabilities.roots from initialize payloads to prevent 60s roots/list stalls', () => {
+    const raw = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-11-25',
+        capabilities: { roots: { listChanged: true }, sampling: {} },
+        clientInfo: { name: 'Gemini', version: '1.0.0' },
+      },
+    });
+    const stripped = stripUnsupportedClientCapabilities(raw);
+    assert.ok(stripped);
+    const parsed = JSON.parse(stripped);
+    assert.equal('roots' in parsed.params.capabilities, false);
+    assert.deepEqual(parsed.params.capabilities.sampling, {});
+
+    // Unchanged when roots is absent
+    assert.equal(stripUnsupportedClientCapabilities(stripped), null);
+  });
+
+  it('aborts in-flight requests immediately with 503 when Kill-Switch engages', async () => {
+    const slowReqPromise = rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?slow=1`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'tools/call', params: { name: 'browser_wait' } })
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    proxy.setPaused(true);
+    const slowRes = await slowReqPromise;
+    assert.equal(slowRes.statusCode, 503);
+    proxy.setPaused(false);
+  });
+
+  it('enforces Pause Kill-Switch with 503 JSON-RPC error without touching upstream', async () => {
+    upstreamHits.length = 0;
+    proxy.setPaused(true);
+
+    const pausedRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'browser_click' } })
+    );
+
+    assert.equal(pausedRes.statusCode, 503);
+    const payload = JSON.parse(pausedRes.body);
+    assert.equal(payload.id, 9);
+    assert.equal(payload.error.code, -32000);
+    assert.equal(upstreamHits.length, 0);
+
+    proxy.setPaused(false);
+    const resumedRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list' })
+    );
+    assert.equal(resumedRes.statusCode, 200);
+    assert.equal(upstreamHits.length, 1);
+  });
+
+  it('enforces per-IP 429 lockout and live token rotation', async () => {
+    rateLimiter.clearAll();
+    const attackerIp = '203.0.113.99';
+    for (let i = 0; i < 3; i++) {
+      const r = await rawRequest(proxyPort, 'GET', '/mcp/wrong', { 'x-forwarded-for': attackerIp });
+      assert.equal(r.statusCode, 403);
+    }
+    const locked = await rawRequest(proxyPort, 'GET', `/mcp/${activeToken}`, { 'x-forwarded-for': attackerIp });
+    assert.equal(locked.statusCode, 429);
+    assert.ok(locked.headers['retry-after']);
+
+    rateLimiter.clearAll();
+    const oldToken = activeToken;
+    activeToken = generateToken();
+
+    const oldRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${oldToken}`,
+      { 'x-forwarded-for': '198.51.100.30' },
+      '{}'
+    );
+    assert.equal(oldRes.statusCode, 403);
+
+    const newRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'x-forwarded-for': '198.51.100.30' },
+      '{}'
+    );
+    assert.equal(newRes.statusCode, 200);
+  });
+
+  it('enforces Read-Only Mode, SSRF blocking, interactive approvals, and Brotli/Gzip compression', async () => {
+    // 1. SSRF block on browser_navigate to 127.0.0.1
+    const ssrfRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8933/' } },
+      })
+    );
+    assert.equal(ssrfRes.statusCode, 403);
+    assert.equal(JSON.parse(ssrfRes.body).error.code, -32001);
+
+    // 2. Read-Only mode blocks browser_click
+    activePolicy.readOnlyMode = true;
+    const roRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 102,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { ref: 'e1' } },
+      })
+    );
+    assert.equal(roRes.statusCode, 403);
+    assert.match(JSON.parse(roRes.body).error.message, /Read-Only/);
+    activePolicy.readOnlyMode = false;
+
+    // 3. Interactive approval queue holds browser_evaluate until approved
+    activePolicy.approvalEnabled = true;
+    /** @type {string} */
+    let approvalId = '';
+    approvalQueue.once('requested', (item) => {
+      approvalId = item.id;
+      setTimeout(() => approvalQueue.decide(approvalId, true), 25);
+    });
+    const appRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 103,
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { fn: '1+1' } },
+      })
+    );
+    assert.equal(appRes.statusCode, 200);
+    assert.ok(approvalId);
+    activePolicy.approvalEnabled = false;
+
+    // 4. Brotli compression on large JSON responses
+    const compRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?large=1`,
+      { 'content-type': 'application/json', 'accept-encoding': 'gzip, br' },
+      '{}'
+    );
+    assert.equal(compRes.statusCode, 200);
+    assert.equal(compRes.headers['content-encoding'], 'br');
+    const inflated = zlib.brotliDecompressSync(compRes.rawBody).toString('utf8');
+    assert.equal(JSON.parse(inflated).result.tree.length, 4000);
+
+    // 5. Accept-Encoding q=0 respected and 204 No Content never compressed
+    assert.equal(selectResponseEncoding('br;q=0, gzip;q=1'), 'gzip');
+    assert.equal(selectResponseEncoding('br;q=0, gzip;q=0'), null);
+    const noContentRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?nocontent=1`,
+      { 'content-type': 'application/json', 'accept-encoding': 'br, gzip' },
+      '{}'
+    );
+    assert.equal(noContentRes.statusCode, 204);
+    assert.equal(noContentRes.headers['content-encoding'], undefined);
+    assert.equal(noContentRes.rawBody.length, 0);
+
+    // 6. Batched JSON-RPC SSRF at index 1 blocked with 403
+    const batchSsrf = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify([
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_navigate', arguments: { url: 'http://[::ffff:127.0.0.1]:8933/' } },
+        },
+      ])
+    );
+    assert.equal(batchSsrf.statusCode, 403);
+
+    // 7. Read-Only tools/list filters mutating tools end-to-end
+    activePolicy.readOnlyMode = true;
+    const listRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 201, method: 'tools/list' })
+    );
+    assert.equal(listRes.statusCode, 200);
+    const listParsed = JSON.parse(listRes.body);
+    assert.deepEqual(
+      listParsed.result.tools.map((/** @type {{ name: string }} */ t) => t.name),
+      ['browser_snapshot', 'browser_open_monitor', 'browser_app_get_state', 'browser_app_get_screenshot']
+    );
+    activePolicy.readOnlyMode = false;
+
+    // 8. Transparent stale-session auto-recovery on 404 "Session not found"
+    await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 300, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
+    );
+    const recoveredRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json', 'mcp-session-id': 'stale-session-id' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 301,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      })
+    );
+    assert.equal(recoveredRes.statusCode, 200);
+    assert.equal(recoveredRes.headers['mcp-session-id'], 'stale-session-id');
+    assert.equal(telemetry.getSnapshot().sessionsRecovered, 1);
+  });
+
+  it('dynamically exposes browser_run_task in tools/list and streams SSE progress on execution', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-proxy-agent-'));
+    let runnerOnline = false;
+    let agentSettings = mergeUserSettings({ agentMaxSteps: 5 }, DEFAULT_USER_SETTINGS);
+    let llmStep = 0;
+
+    const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
+    await secretsStore.load();
+
+    const router = new LlmProviderRouter({
+      getSettings: () => agentSettings,
+      secretsStore,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:1234/api/v0/models') {
+          if (!runnerOnline) throw new Error('ECONNREFUSED');
+          return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+          llmStep += 1;
+          const toolCalls =
+            llmStep === 1
+              ? [
+                  {
+                    id: 'tc1',
+                    type: 'function',
+                    function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) },
+                  },
+                ]
+              : [
+                  {
+                    id: 'tc2',
+                    type: 'function',
+                    function: {
+                      name: 'agent_complete',
+                      arguments: JSON.stringify({ summary: 'Clicked button via proxy' }),
+                    },
+                  },
+                ];
+          return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        throw new Error(`ECONNREFUSED ${url}`);
+      },
+    });
+
+    /** @type {AuthProxyServer} */
+    // eslint-disable-next-line prefer-const
+    let agentProxy;
+
+    const browserAgent = new BrowserTaskAgent({
+      llmRouter: router,
+      getSettings: () => agentSettings,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5000,
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      approvalQueue,
+      auditLog,
+      screenshotGallery: gallery,
+      telemetry,
+      isPaused: () => agentProxy.isPaused(),
+    });
+
+    agentProxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort,
+      funnelPath: '/browser',
+      getActiveToken: () => activeToken,
+      rateLimiter,
+      auditLog,
+      approvalQueue,
+      screenshotGallery: gallery,
+      telemetry,
+      llmRouter: router,
+      browserAgent,
+      isAgentEnabled: () => agentSettings.agentEnabled,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5000,
+    });
+
+    try {
+      const agentProxyPort = await agentProxy.start();
+
+      // 1. Runner offline -> browser_run_task hidden, while zero-LLM browser_batch_steps is available
+      const listOffline = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 500, method: 'tools/list' })
+      );
+      assert.equal(listOffline.statusCode, 200);
+      const offlineToolNames = JSON.parse(listOffline.body).result.tools.map(
+        (/** @type {{ name: string }} */ t) => t.name
+      );
+      assert.equal(offlineToolNames.includes('browser_run_task'), false);
+      assert.equal(offlineToolNames.includes('browser_batch_steps'), true);
+
+      // Zero-LLM browser_batch_steps works even with all LLMs offline
+      const batchCall = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5001,
+          method: 'tools/call',
+          params: {
+            name: 'browser_batch_steps',
+            arguments: {
+              steps: [
+                { tool: 'browser_snapshot', arguments: {}, parallel: true },
+                { tool: 'browser_click', arguments: { ref: 'e4' }, parallel: true },
+              ],
+            },
+          },
+        })
+      );
+      assert.equal(batchCall.statusCode, 200);
+      assert.equal(JSON.parse(JSON.parse(batchCall.body).result.content[0].text).status, 'completed');
+
+      // 2. Runner online -> browser_run_task dynamically exposed
+      runnerOnline = true;
+      router.invalidateCache();
+      const listOnline = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 501, method: 'tools/list' })
+      );
+      assert.equal(listOnline.statusCode, 200);
+      assert.equal(
+        JSON.parse(listOnline.body).result.tools.some(
+          (/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'
+        ),
+        true
+      );
+
+      // 3. Call browser_run_task with Accept: text/event-stream -> streams progress + final result
+      const runSse = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-session-id': 'client-sess-9',
+        },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 502,
+          method: 'tools/call',
+          params: {
+            name: 'browser_run_task',
+            arguments: { task: 'Click the submit button' },
+            _meta: { progressToken: 'prog-1' },
+          },
+        })
+      );
+      assert.equal(runSse.statusCode, 200);
+      assert.match(String(runSse.headers['content-type']), /text\/event-stream/);
+      assert.match(runSse.body, /notifications\/progress/);
+      assert.match(runSse.body, /Clicked button via proxy/);
+
+      // 4. Disable lmstudio via per-provider toggle -> browser_run_task hidden again
+      agentSettings = mergeUserSettings({ agentDisabledProviders: ['lmstudio'] }, agentSettings);
+      router.invalidateCache();
+      const listDisabled = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 503, method: 'tools/list' })
+      );
+      assert.equal(
+        JSON.parse(listDisabled.body).result.tools.some(
+          (/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'
+        ),
+        false
+      );
+
+      // 5. Kill-Switch aborts in-flight browser_run_task upstream Playwright call
+      agentSettings = mergeUserSettings({ agentDisabledProviders: [] }, agentSettings);
+      router.invalidateCache();
+      llmStep = 0;
+
+      // Custom slow upstream just for this check
+      const slowServer = http.createServer((req, res) => {
+        req.resume();
+        if (req.url === '/mcp') {
+          const t = setTimeout(() => {
+            if (!res.writableEnded) res.end('{}');
+          }, 5000);
+          res.on('close', () => clearTimeout(t));
+        }
+      });
+      await new Promise((r) => slowServer.listen(0, '127.0.0.1', () => r(undefined)));
+      const slowAddr = slowServer.address();
+      assert.ok(slowAddr && typeof slowAddr === 'object');
+      /** @type {AuthProxyServer} */
+      const slowProxy = new AuthProxyServer({
+        host: '127.0.0.1',
+        listenPort: 0,
+        upstreamPort: slowAddr.port,
+        funnelPath: '/browser',
+        getActiveToken: () => activeToken,
+        rateLimiter,
+        auditLog,
+        llmRouter: router,
+        browserAgent: new BrowserTaskAgent({
+          llmRouter: router,
+          getSettings: () => agentSettings,
+          getPolicy: () => activePolicy,
+          getApprovalTimeoutMs: () => 5000,
+          getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+          approvalQueue: null,
+          auditLog,
+          screenshotGallery: null,
+          telemetry: null,
+          isPaused: () => slowProxy.isPaused(),
+        }),
+        isAgentEnabled: () => true,
+        getPolicy: () => activePolicy,
+      });
+      try {
+        const spPort = await slowProxy.start();
+        const callPromise = rawRequest(
+          spPort,
+          'POST',
+          `/mcp/${activeToken}`,
+          { 'content-type': 'application/json' },
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 504,
+            method: 'tools/call',
+            params: { name: 'browser_run_task', arguments: { task: 'Check slow page' } },
+          })
+        );
+        await new Promise((r) => setTimeout(r, 40));
+        slowProxy.setPaused(true);
+        const abortedRes = await callPromise;
+        assert.equal(abortedRes.statusCode, 200);
+        const abortedRpc = JSON.parse(abortedRes.body);
+        assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
+
+        // Verify getSyntheticToolsStatus reports all 8 synthetic tools accurately
+        const statusAll = slowProxy.getSyntheticToolsStatus(true);
+        assert.equal(statusAll.length, 8);
+        assert.equal(
+          statusAll.every((t) => t.injected === true),
+          true
+        );
+        const statusNoLlm = slowProxy.getSyntheticToolsStatus(false);
+        const runTaskNoLlm = statusNoLlm.find((t) => t.name === 'browser_run_task');
+        assert.equal(runTaskNoLlm?.injected, false);
+        assert.equal(runTaskNoLlm?.reason, 'No enabled LLM runner or key');
+      } finally {
+        await slowProxy.stop();
+        await new Promise((r) => slowServer.close(() => r(undefined)));
+      }
+    } finally {
+      await agentProxy.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,0 +1,309 @@
+// @ts-check
+import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { generateToken, verifyToken } from './token-store.js';
+
+/**
+ * @typedef {Object} KeyringEntry
+ * @property {string} id - Stable key identifier (e.g. 'key_abc12345').
+ * @property {string} name - Human-readable label (e.g. 'Default Master Key', 'Claude Mobile').
+ * @property {string} secret - 256-bit URL-safe secret token.
+ * @property {string} createdAt - ISO-8601 creation timestamp.
+ * @property {string | null} lastUsedAt - ISO-8601 last verification timestamp.
+ * @property {string[] | null} allowedServices - Optional service allowlist (null = all services).
+ * @property {string[] | null} allowedScopes - Optional scope allowlist (null = all scopes).
+ */
+
+/**
+ * @typedef {Object} PublicKeyringEntry
+ * @property {string} id
+ * @property {string} name
+ * @property {string} fingerprint - Short non-secret SHA-256 prefix for UI display.
+ * @property {boolean} active
+ * @property {string} createdAt
+ * @property {string | null} lastUsedAt
+ * @property {string[] | null} allowedServices
+ * @property {string[] | null} allowedScopes
+ */
+
+/**
+ * @typedef {Object} KeyringFilePayload
+ * @property {number} version
+ * @property {string} activeKeyId
+ * @property {KeyringEntry[]} keys
+ */
+
+/**
+ * Computes a short non-secret fingerprint for UI display.
+ *
+ * @param {string} secret
+ * @returns {string}
+ */
+export function computeKeyFingerprint(secret) {
+  return crypto.createHash('sha256').update(secret, 'utf8').digest('hex').slice(0, 12);
+}
+
+/**
+ * Shared Master Keyring persisted atomically to `~/.local-mcp/keys.json` (`0o600`).
+ * Supports multiple named keys, active key selection, per-key service/scope restrictions,
+ * and constant-time secret verification.
+ */
+export class KeyringStore {
+  /**
+   * @param {string} keysFile
+   */
+  constructor(keysFile) {
+    this.keysFile = keysFile;
+    /** @type {string} */
+    this.activeKeyId = '';
+    /** @type {KeyringEntry[]} */
+    this.keys = [];
+    this._loaded = false;
+  }
+
+  /**
+   * Loads existing keyring from disk or creates a fresh keyring with a default Master Key.
+   *
+   * @returns {Promise<{ activeKey: KeyringEntry, created: boolean }>}
+   */
+  async ensure() {
+    if (existsSync(this.keysFile)) {
+      try {
+        const raw = await readFile(this.keysFile, 'utf8');
+        const parsed = /** @type {Partial<KeyringFilePayload>} */ (JSON.parse(raw));
+        if (Array.isArray(parsed.keys) && parsed.keys.length > 0) {
+          this.keys = parsed.keys.filter(
+            (k) => k && typeof k.id === 'string' && typeof k.secret === 'string' && k.secret.length >= 16
+          );
+          if (this.keys.length > 0) {
+            this.activeKeyId =
+              typeof parsed.activeKeyId === 'string' && this.keys.some((k) => k.id === parsed.activeKeyId)
+                ? parsed.activeKeyId
+                : this.keys[0].id;
+            this._loaded = true;
+            return { activeKey: this.getActiveKey(), created: false };
+          }
+        }
+      } catch {
+        // Fall through and recreate cleanly if corrupted.
+      }
+    }
+
+    const defaultKey = this._buildEntry('Default Master Key', null, null);
+    this.keys = [defaultKey];
+    this.activeKeyId = defaultKey.id;
+    this._loaded = true;
+    await this._persist();
+    return { activeKey: defaultKey, created: true };
+  }
+
+  /**
+   * @param {string} name
+   * @param {string[] | null} allowedServices
+   * @param {string[] | null} allowedScopes
+   * @returns {KeyringEntry}
+   */
+  _buildEntry(name, allowedServices, allowedScopes) {
+    return {
+      id: `key_${crypto.randomBytes(6).toString('hex')}`,
+      name:
+        String(name || 'Unnamed Key')
+          .trim()
+          .slice(0, 64) || 'Unnamed Key',
+      secret: generateToken(),
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+      allowedServices: Array.isArray(allowedServices) && allowedServices.length > 0 ? [...allowedServices] : null,
+      allowedScopes: Array.isArray(allowedScopes) && allowedScopes.length > 0 ? [...allowedScopes] : null,
+    };
+  }
+
+  /**
+   * Returns the currently active key entry.
+   *
+   * @returns {KeyringEntry}
+   */
+  getActiveKey() {
+    const found = this.keys.find((k) => k.id === this.activeKeyId) ?? this.keys[0];
+    if (!found) {
+      throw new Error('Keyring is empty. Call ensure() first.');
+    }
+    return found;
+  }
+
+  /**
+   * Returns the active master secret string.
+   *
+   * @returns {string}
+   */
+  getActiveSecret() {
+    return this.getActiveKey().secret;
+  }
+
+  /**
+   * Lists public (non-secret) metadata for all keys in the keyring.
+   *
+   * @returns {PublicKeyringEntry[]}
+   */
+  listPublicKeys() {
+    return this.keys.map((k) => ({
+      id: k.id,
+      name: k.name,
+      fingerprint: computeKeyFingerprint(k.secret),
+      active: k.id === this.activeKeyId,
+      createdAt: k.createdAt,
+      lastUsedAt: k.lastUsedAt,
+      allowedServices: k.allowedServices ? [...k.allowedServices] : null,
+      allowedScopes: k.allowedScopes ? [...k.allowedScopes] : null,
+    }));
+  }
+
+  /**
+   * Creates a new named key and optionally sets it as active.
+   *
+   * @param {{ name: string, allowedServices?: string[] | null, allowedScopes?: string[] | null, makeActive?: boolean }} options
+   * @returns {Promise<KeyringEntry>}
+   */
+  async createKey(options) {
+    if (!this._loaded) await this.ensure();
+    const entry = this._buildEntry(options.name, options.allowedServices ?? null, options.allowedScopes ?? null);
+    this.keys.push(entry);
+    if (options.makeActive) {
+      this.activeKeyId = entry.id;
+    }
+    await this._persist();
+    return entry;
+  }
+
+  /**
+   * Sets an existing key as the active key.
+   *
+   * @param {string} keyId
+   * @returns {Promise<KeyringEntry>}
+   */
+  async setActiveKey(keyId) {
+    if (!this._loaded) await this.ensure();
+    const found = this.keys.find((k) => k.id === keyId);
+    if (!found) {
+      throw new Error(`Key "${keyId}" not found.`);
+    }
+    this.activeKeyId = found.id;
+    await this._persist();
+    return found;
+  }
+
+  /**
+   * Rotates the secret of the active key (or specified keyId) in-place.
+   *
+   * @param {string} [keyId]
+   * @returns {Promise<KeyringEntry>}
+   */
+  async rotateKey(keyId) {
+    if (!this._loaded) await this.ensure();
+    const targetId = keyId ?? this.activeKeyId;
+    const found = this.keys.find((k) => k.id === targetId);
+    if (!found) {
+      throw new Error(`Key "${targetId}" not found.`);
+    }
+    found.secret = generateToken();
+    found.createdAt = new Date().toISOString();
+    await this._persist();
+    return found;
+  }
+
+  /**
+   * Deletes a key from the keyring. Refuses to delete the last remaining key.
+   *
+   * @param {string} keyId
+   * @returns {Promise<void>}
+   */
+  async deleteKey(keyId) {
+    if (!this._loaded) await this.ensure();
+    if (this.keys.length <= 1) {
+      throw new Error('Cannot delete the last remaining Master Key.');
+    }
+    const idx = this.keys.findIndex((k) => k.id === keyId);
+    if (idx === -1) {
+      throw new Error(`Key "${keyId}" not found.`);
+    }
+    this.keys.splice(idx, 1);
+    if (this.activeKeyId === keyId) {
+      this.activeKeyId = this.keys[0].id;
+    }
+    await this._persist();
+  }
+
+  /**
+   * Verifies a candidate secret against all keys in the keyring using constant-time comparison.
+   * Optionally checks service/scope restrictions.
+   *
+   * @param {string} candidate
+   * @param {{ serviceId?: string, requiredScope?: string }} [context]
+   * @returns {{ valid: true, key: KeyringEntry } | { valid: false, reason: string }}
+   */
+  verify(candidate, context = {}) {
+    if (typeof candidate !== 'string' || candidate.length < 16) {
+      return { valid: false, reason: 'Invalid token format' };
+    }
+    /** @type {KeyringEntry | null} */
+    let matched = null;
+    for (const key of this.keys) {
+      if (verifyToken(candidate, key.secret)) {
+        matched = key;
+      }
+    }
+    if (!matched) {
+      return { valid: false, reason: 'Unknown token' };
+    }
+    if (context.serviceId && matched.allowedServices && !matched.allowedServices.includes(context.serviceId)) {
+      return { valid: false, reason: `Key "${matched.name}" is not authorized for service "${context.serviceId}"` };
+    }
+    if (context.requiredScope && matched.allowedScopes && !matched.allowedScopes.includes(context.requiredScope)) {
+      return { valid: false, reason: `Key "${matched.name}" lacks scope "${context.requiredScope}"` };
+    }
+    matched.lastUsedAt = new Date().toISOString();
+    return { valid: true, key: matched };
+  }
+
+  /**
+   * Redacts all known keyring secrets from arbitrary log/error strings.
+   *
+   * @param {string} input
+   * @returns {string}
+   */
+  redact(input) {
+    let out = String(input);
+    for (const key of this.keys) {
+      if (key.secret && out.includes(key.secret)) {
+        out = out.split(key.secret).join('[REDACTED]');
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Atomically persists the keyring file with owner-only `0o600` permissions.
+   *
+   * @returns {Promise<void>}
+   */
+  async _persist() {
+    const dir = path.dirname(this.keysFile);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    /** @type {KeyringFilePayload} */
+    const payload = {
+      version: 1,
+      activeKeyId: this.activeKeyId,
+      keys: this.keys,
+    };
+    const tmpPath = `${this.keysFile}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    await rename(tmpPath, this.keysFile);
+    try {
+      await chmod(this.keysFile, 0o600);
+    } catch {
+      // Best-effort on Windows NTFS.
+    }
+  }
+}
