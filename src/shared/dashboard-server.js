@@ -1,10 +1,21 @@
 // @ts-check
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { renderSVG } from 'uqr';
+import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
+import { renderSharedDashboardView } from './shared-dashboard-view.js';
+
+const COMMON_CSS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'css', 'dist', 'common.css');
+const DASHBOARD_HTML_CSP =
+  "default-src 'self'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
 
 const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
+const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_SSE_CLIENTS = 50;
 
 /**
  * @typedef {Object} DashboardController
@@ -25,6 +36,22 @@ const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
  * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
  * @property {(extraMs: number) => Promise<Record<string, unknown>>} [extendIdle]
  * @property {() => Promise<Record<string, unknown>>} [clearScreenshots]
+ * @property {() => Promise<{ services: import('./service-plugin.js').ServiceHealthStatus[], tunnel: import('./tunnel-manager.js').TunnelStatusSnapshot, linkMode: 'oauth' | 'token', keys: import('./keyring-store.js').PublicKeyringEntry[], pendingOAuth: import('./oauth-server.js').PendingAuthorization[], oauthClients: Array<import('./oauth-server.js').OAuthClientRecord & { activeTokens: number }> }>} [getSharedDashboardState]
+ * @property {() => Promise<{ services: import('./service-plugin.js').ServiceHealthStatus[], mounts: import('../local-folder/mount-manager.js').FolderMount[], snapshots: import('../local-folder/snapshot-store.js').FileSnapshotRecord[], presets: import('../local-folder/tools/preset-shell-tools.js').CommandPreset[], readOnly: boolean, shellEnabled: boolean }>} [getFolderDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
+ * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
+ * @property {(mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartAllServices]
+ * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceTrayEnabled]
+ * @property {(provider: import('./tunnel-manager.js').TunnelProvider) => Promise<Record<string, unknown>>} [setTunnelProvider]
+ * @property {(requestId: string, approve: boolean) => Promise<Record<string, unknown>>} [decideOAuth]
+ * @property {(clientId: string) => Promise<Record<string, unknown>>} [revokeOAuthClient]
+ * @property {(keyId?: string) => Promise<Record<string, unknown>>} [rotateKeyringKey]
+ * @property {(name: string, allowedServices?: string[] | null) => Promise<Record<string, unknown>>} [addKeyringKey]
+ * @property {() => Promise<Record<string, unknown>>} [pickFolderMount]
+ * @property {(dirPath: string, readOnly?: boolean) => Promise<Record<string, unknown>>} [addFolderMount]
+ * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
+ * @property {(patch: { readOnly?: boolean, shellEnabled?: boolean }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
  * @property {() => Promise<void>} requestShutdown
  */
 
@@ -63,8 +90,11 @@ export function isAllowedDashboardHost(hostHeader, boundPort) {
  */
 export function isAllowedMutationOrigin(headers, boundPort, isMutation = true) {
   const fetchSite = headers['sec-fetch-site'];
-  if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-    return false;
+  if (typeof fetchSite === 'string') {
+    const normalizedFetchSite = fetchSite.trim().toLowerCase();
+    if (normalizedFetchSite !== 'same-origin' && normalizedFetchSite !== 'none') {
+      return false;
+    }
   }
   const origin = headers.origin;
   if (typeof origin === 'string' && origin.length > 0) {
@@ -104,14 +134,21 @@ async function readJsonBody(req) {
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};
+  /** @type {unknown} */
+  let parsed;
   try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? /** @type {Record<string, unknown>} */ (parsed) : {};
+    parsed = JSON.parse(text);
   } catch {
     const err = new Error('Invalid JSON body');
     /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
     throw err;
   }
+  if (Array.isArray(parsed) || !parsed || typeof parsed !== 'object') {
+    const err = new Error('Invalid JSON body: expected a JSON object');
+    /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+    throw err;
+  }
+  return /** @type {Record<string, unknown>} */ (parsed);
 }
 
 /**
@@ -122,6 +159,7 @@ async function readJsonBody(req) {
  * @param {unknown} data
  */
 function sendJson(res, statusCode, data) {
+  if (res.writableEnded || res.destroyed || res.headersSent) return;
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
@@ -183,6 +221,10 @@ export class DashboardServer {
     if (this._sseClients.size === 0) return;
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const client of this._sseClients) {
+      if (client.writableEnded || client.destroyed) {
+        this._sseClients.delete(client);
+        continue;
+      }
       try {
         client.write(frame);
       } catch {
@@ -236,6 +278,10 @@ export class DashboardServer {
 
     this._keepaliveTimer = setInterval(() => {
       for (const client of this._sseClients) {
+        if (client.writableEnded || client.destroyed) {
+          this._sseClients.delete(client);
+          continue;
+        }
         try {
           client.write(': keepalive\n\n');
         } catch {
@@ -319,19 +365,58 @@ export class DashboardServer {
     }
 
     const method = req.method || 'GET';
-    const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
-    const pathname = parsedUrl.pathname;
-
-    if (pathname.startsWith('/api/')) {
-      const isMutation = method !== 'GET' && method !== 'HEAD';
-      if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation)) {
-        sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
-        return;
-      }
-    }
 
     try {
+      /** @type {URL} */
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
+      } catch (urlErr) {
+        if (urlErr instanceof TypeError) {
+          const err = new Error('Invalid request URL');
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        throw urlErr;
+      }
+      const pathname = parsedUrl.pathname;
+
+      if (pathname.startsWith('/api/')) {
+        const isMutation = method !== 'GET' && method !== 'HEAD';
+        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation)) {
+          sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
+          return;
+        }
+      }
+      if (method === 'GET' && pathname === '/assets/common.css') {
+        const css = await readFile(COMMON_CSS_PATH, 'utf8');
+        res.writeHead(200, {
+          'content-type': 'text/css; charset=utf-8',
+          'content-length': String(Buffer.byteLength(css)),
+          'cache-control': 'no-cache',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(css);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/') {
+        const html = this._controller.getSharedDashboardState
+          ? renderSharedDashboardView(await this._controller.getSharedDashboardState())
+          : renderDashboardHtml();
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/browser') {
         const html = renderDashboardHtml();
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
@@ -339,8 +424,25 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
-          'content-security-policy':
-            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/folder') {
+        if (!this._controller.getFolderDashboardState) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const html = renderFolderDashboardView(await this._controller.getFolderDashboardState());
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
         return;
@@ -429,6 +531,7 @@ export class DashboardServer {
           'content-length': String(Buffer.byteLength(svg)),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'",
         });
         res.end(svg);
         return;
@@ -475,11 +578,17 @@ export class DashboardServer {
           sendJson(res, 404, { error: 'Screenshot not found.' });
           return;
         }
+        const mimeType = String(stored.mimeType || '').toLowerCase();
+        if (!ALLOWED_SCREENSHOT_MIMES.has(mimeType)) {
+          sendJson(res, 415, { error: 'Unsupported screenshot media type.' });
+          return;
+        }
         res.writeHead(200, {
-          'content-type': stored.mimeType,
+          'content-type': mimeType,
           'content-length': String(stored.buffer.length),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
         });
         res.end(stored.buffer);
         return;
@@ -514,6 +623,16 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/events') {
+        if (this._sseClients.size >= MAX_SSE_CLIENTS) {
+          sendJson(res, 503, { error: 'Too many SSE clients connected.' });
+          return;
+        }
+        const cleanup = () => {
+          this._sseClients.delete(res);
+        };
+        req.once('close', cleanup);
+        res.once('close', cleanup);
+        res.once('error', cleanup);
         res.setTimeout(0);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -523,10 +642,9 @@ export class DashboardServer {
         });
         res.flushHeaders();
         res.write(': connected\n\n');
-        this._sseClients.add(res);
-        req.on('close', () => {
-          this._sseClients.delete(res);
-        });
+        if (!req.destroyed && !res.writableEnded && !res.destroyed) {
+          this._sseClients.add(res);
+        }
         return;
       }
 
@@ -629,10 +747,209 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/shared/status') {
+        if (!this._controller.getSharedDashboardState) {
+          sendJson(res, 501, { error: 'Shared multi-service status is not enabled.' });
+          return;
+        }
+        sendJson(res, 200, await this._controller.getSharedDashboardState());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/shared/settings') {
+        if (!this._controller.updateSharedSettings) {
+          sendJson(res, 501, { error: 'Shared settings updates are not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, result: await this._controller.updateSharedSettings(body) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/services/restart-all') {
+        if (!this._controller.restartAllServices) {
+          sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const mode = body.mode === 'full' ? 'full' : 'quick';
+        sendJson(res, 200, { ok: true, result: await this._controller.restartAllServices(mode) });
+        return;
+      }
+
+      const svcRestartMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/restart$/.exec(pathname) : null;
+      if (svcRestartMatch) {
+        if (!this._controller.restartService) {
+          sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const mode = body.mode === 'full' ? 'full' : 'quick';
+        sendJson(res, 200, { ok: true, result: await this._controller.restartService(svcRestartMatch[1], mode) });
+        return;
+      }
+
+      const svcTrayMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/tray$/.exec(pathname) : null;
+      if (svcTrayMatch) {
+        if (!this._controller.setServiceTrayEnabled) {
+          sendJson(res, 501, { error: 'Per-service tray management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          result: await this._controller.setServiceTrayEnabled(svcTrayMatch[1], body.enabled),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/tunnel/provider') {
+        if (!this._controller.setTunnelProvider) {
+          sendJson(res, 501, { error: 'Tunnel provider switching is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const provider = String(body.provider ?? '');
+        if (
+          provider !== 'tailscale' &&
+          provider !== 'cloudflare-quick' &&
+          provider !== 'cloudflare-named' &&
+          provider !== 'none'
+        ) {
+          sendJson(res, 400, { error: 'Invalid tunnel provider.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, result: await this._controller.setTunnelProvider(provider) });
+        return;
+      }
+
+      const oauthDecideMatch = method === 'POST' ? /^\/api\/oauth\/pending\/([A-Za-z0-9_-]+)$/.exec(pathname) : null;
+      if (oauthDecideMatch) {
+        if (!this._controller.decideOAuth) {
+          sendJson(res, 501, { error: 'OAuth server is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.approve !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing boolean "approve" field.' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          result: await this._controller.decideOAuth(oauthDecideMatch[1], body.approve),
+        });
+        return;
+      }
+
+      const oauthRevokeMatch =
+        method === 'POST' ? /^\/api\/oauth\/clients\/([A-Za-z0-9_-]+)\/revoke$/.exec(pathname) : null;
+      if (oauthRevokeMatch) {
+        if (!this._controller.revokeOAuthClient) {
+          sendJson(res, 501, { error: 'OAuth server is not enabled.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, result: await this._controller.revokeOAuthClient(oauthRevokeMatch[1]) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/keyring/rotate') {
+        if (!this._controller.rotateKeyringKey) {
+          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const keyId = typeof body.keyId === 'string' ? body.keyId : undefined;
+        sendJson(res, 200, { ok: true, result: await this._controller.rotateKeyringKey(keyId) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/keyring/add') {
+        if (!this._controller.addKeyringKey) {
+          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Master Key';
+        const allowedServices = Array.isArray(body.allowedServices) ? body.allowedServices.map((s) => String(s)) : null;
+        sendJson(res, 200, { ok: true, result: await this._controller.addKeyringKey(name, allowedServices) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/mounts/pick') {
+        if (!this._controller.pickFolderMount) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, result: await this._controller.pickFolderMount() });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/mounts/add') {
+        if (!this._controller.addFolderMount) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.path !== 'string' || !body.path.trim()) {
+          sendJson(res, 400, { error: 'Missing "path" field.' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          result: await this._controller.addFolderMount(body.path.trim(), Boolean(body.readOnly)),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/mounts/remove') {
+        if (!this._controller.removeFolderMount) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.name !== 'string' || !body.name.trim()) {
+          sendJson(res, 400, { error: 'Missing "name" field.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, result: await this._controller.removeFolderMount(body.name.trim()) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/security') {
+        if (!this._controller.updateFolderSecurity) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        /** @type {{ readOnly?: boolean, shellEnabled?: boolean }} */
+        const patch = {};
+        if (typeof body.readOnly === 'boolean') patch.readOnly = body.readOnly;
+        if (typeof body.shellEnabled === 'boolean') patch.shellEnabled = body.shellEnabled;
+        sendJson(res, 200, { ok: true, result: await this._controller.updateFolderSecurity(patch) });
+        return;
+      }
+
+      const folderSnapMatch =
+        method === 'POST' ? /^\/api\/folder\/snapshots\/([A-Za-z0-9_-]+)\/revert$/.exec(pathname) : null;
+      if (folderSnapMatch) {
+        if (!this._controller.revertFolderSnapshot) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, result: await this._controller.revertFolderSnapshot(folderSnapMatch[1]) });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/shutdown') {
         sendJson(res, 200, { ok: true, message: 'Shutting down gracefully.' });
         setTimeout(() => {
-          void this._controller.requestShutdown();
+          void Promise.resolve()
+            .then(() => this._controller.requestShutdown())
+            .catch(() => {});
         }, 50).unref();
         return;
       }

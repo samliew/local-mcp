@@ -53,6 +53,7 @@
 |   |-- llm-providers.js         # Auto-detect across 14 local runners + 6 cloud fallback providers + per-provider toggles
 |   |-- aria-resolver.js         # <1ms ARIA tree parser, semantic ref matcher, and zero-LLM fast-path task compiler
 |   |-- recipe-store.js          # Owner-only 0o600 LRU cache for secret-free self-healing semantic browser recipes
+|   |-- humanize.js              # Behavioral humanization (log-normal timing, Bezier mouse, CHI-2018 typing, notch scroll)
 |   |-- browser-agent.js         # Deterministic-first + local/cloud LLM browser_run_task & browser_batch_steps with {{secret}} substitution, snapshot reuse & vision fallback
 |   |-- mcp-app/
 |   |   |-- app.js               # SEP-1865 MCP App UI (@modelcontextprotocol/ext-apps) for live traces, screenshots & status

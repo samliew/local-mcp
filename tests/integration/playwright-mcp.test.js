@@ -99,13 +99,13 @@ describe('Real @playwright/mcp Headless Integration', () => {
       const urls = /** @type {Record<string, string>} */ (snap.urls);
       assert.ok(urls.localMcp);
 
-      // 1. Unauthenticated request must fail closed with 403
+      // 1. Bare /mcp must fail closed with 404 (strict /<service>/mcp routing)
       const unauth = await fetch(`http://127.0.0.1:${proxyPort}/mcp`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
       });
-      assert.equal(unauth.status, 403);
+      assert.equal(unauth.status, 404);
 
       // 2. Authenticated MCP initialize against real @playwright/mcp
       const initRes = await fetch(urls.localMcp, {

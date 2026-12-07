@@ -214,6 +214,13 @@ export function renderDashboardHtml() {
     .toast.error { background: #3f151d; border-color: var(--red); color: #fecaca; }
     .toast.success { background: #122b22; border-color: var(--green); color: #bbf7d0; }
     .toast-close { padding: 1px 6px; font-size: 16px; line-height: 1.2; background: transparent; border-color: transparent; color: inherit; margin-left: auto; }
+    .brand-switcher { position: relative; display: inline-flex; align-items: center; gap: 10px; }
+    .brand-h1-btn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 0; background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--text); font-size: 20px; font-weight: 700; cursor: pointer; }
+    .brand-h1-btn:hover { background: var(--panel-2); border-color: var(--border); padding-left: 8px; }
+    .brand-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: 240px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.45); display: none; z-index: 60; }
+    .brand-menu.open { display: flex; flex-direction: column; gap: 4px; }
+    .brand-menu-item { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 7px; color: var(--text); text-decoration: none; font-size: 14px; font-weight: 600; }
+    .brand-menu-item:hover, .brand-menu-item.active { background: rgba(56,189,248,.16); color: #e0f2fe; }
   </style>
 </head>
 <body>
@@ -221,11 +228,19 @@ export function renderDashboardHtml() {
     <div class="sticky-inner">
       <div class="header-top">
         <div>
-          <h1>
-            Local Browser MCP
+          <div class="brand-switcher">
+            <button type="button" id="brand-switcher-btn" class="brand-h1-btn" aria-haspopup="menu" aria-expanded="false">
+              <h1 style="margin:0;font-size:inherit;font-weight:inherit;">Local Browser MCP</h1>
+              <span aria-hidden="true" style="font-size:14px;color:var(--muted);">▼</span>
+            </button>
+            <div id="brand-switcher-menu" class="brand-menu" role="menu">
+              <a class="brand-menu-item" href="/" role="menuitem"><span>Local MCP (Shared)</span></a>
+              <a class="brand-menu-item active" href="/browser" role="menuitem"><span>Local Browser</span></a>
+              <a class="brand-menu-item" href="/folder" role="menuitem"><span>Local Folder</span></a>
+            </div>
             <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Connecting</span></span>
             <span id="autosave-pill" class="autosave-pill">Auto-save ON</span>
-          </h1>
+          </div>
           <div class="sub">Loopback-only operator console — never exposed via Tailscale Funnel</div>
         </div>
         <div class="controls" style="margin-top:0;">
@@ -472,7 +487,7 @@ export function renderDashboardHtml() {
                   </div>
                   <div>
                     <label for="set-funnel-path">Funnel Path</label>
-                    <input id="set-funnel-path" type="text" placeholder="/browser or /" style="width:100%;" />
+                    <input id="set-funnel-path" type="text" data-save-on-change-only="true" placeholder="/browser or /" style="width:100%;" />
                   </div>
                 </div>
                 <div class="field-desc">Port 8443 avoids root (/) OAuth discovery conflicts with EasyMCP on port 443.</div>
@@ -586,21 +601,21 @@ export function renderDashboardHtml() {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
                   <div>
                     <label for="set-pw-nav-ms">Nav Timeout (ms)</label>
-                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" style="width:100%;" />
+                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" data-save-on-change-only="true" style="width:100%;" />
                   </div>
                   <div>
                     <label for="set-pw-act-ms">Action (ms)</label>
-                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" style="width:100%;" />
+                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" data-save-on-change-only="true" style="width:100%;" />
                   </div>
                   <div>
                     <label for="set-pw-settle-ms">Settle (ms)</label>
-                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" style="width:100%;" />
+                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" data-save-on-change-only="true" style="width:100%;" />
                   </div>
                 </div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
                   <div>
                     <label for="set-pw-viewport">Viewport Size (WxH)</label>
-                    <input id="set-pw-viewport" type="text" placeholder="1280x800" style="width:100%;" />
+                    <input id="set-pw-viewport" type="text" data-save-on-change-only="true" placeholder="1280x800" style="width:100%;" />
                   </div>
                   <div>
                     <label for="set-pw-console">Console Level</label>
@@ -615,9 +630,9 @@ export function renderDashboardHtml() {
               </div>
               <div class="field">
                 <label for="set-pw-caps">Capabilities (comma-separated: vision, pdf, devtools)</label>
-                <input id="set-pw-caps" type="text" placeholder="vision,pdf" />
+                <input id="set-pw-caps" type="text" data-save-on-change-only="true" placeholder="vision,pdf" />
                 <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
-                <input id="set-pw-redact" type="text" placeholder="access_token,code,token,key,secret" />
+                <input id="set-pw-redact" type="text" data-save-on-change-only="true" placeholder="access_token,code,token,key,secret" />
               </div>
             </div>
           </div>
@@ -718,6 +733,15 @@ export function renderDashboardHtml() {
                   <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
                   <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
                 </div>
+              </div>
+              <div style="margin-top:8px;">
+                <label for="set-humanize-mode">Behavioral Humanize Mode</label>
+                <select id="set-humanize-mode">
+                  <option value="careful">Careful (Slower + Typo Simulation + Notch Scroll)</option>
+                  <option value="default">Default (Natural Cadence + Notch Scroll)</option>
+                  <option value="off">Off (Fastest, No Delays)</option>
+                </select>
+                <div class="field-desc">Applies human-like typing cadence, click aim delays, and notch-based wheel scrolling to browser_run_task, browser_batch_steps, and browser_scroll_capture.</div>
               </div>
             </div>
           </div>
@@ -848,7 +872,7 @@ export function renderDashboardHtml() {
       let lastSetupKey = '';
       let lastSyntheticToolsKey = '';
       let pauseBusy = false;
-      let autoSaveTimer = null;
+      const autoSaveTimers = {};
 
       const $ = (id) => document.getElementById(id);
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
@@ -1318,6 +1342,7 @@ export function renderDashboardHtml() {
         $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
         $('set-agent-vision').checked = s.agentVisionFallback !== false;
         setVal('set-agent-provider', s.agentProvider || 'auto');
+        setVal('set-humanize-mode', s.humanizeMode || 'careful');
         setVal('set-agent-steps', String(s.agentMaxSteps || 15));
         setVal('set-agent-timeout', String(Math.round((s.agentTimeoutMs || 120000) / 1000)));
         setVal('set-agent-llm-timeout', String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000)));
@@ -1363,6 +1388,7 @@ export function renderDashboardHtml() {
           agentFallbackEnabled: $('set-agent-fallback').checked,
           agentVisionFallback: $('set-agent-vision').checked,
           agentProvider: $('set-agent-provider').value,
+          humanizeMode: $('set-humanize-mode').value,
           agentMaxSteps: Number($('set-agent-steps').value || 15),
           agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
           agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
@@ -1385,17 +1411,20 @@ export function renderDashboardHtml() {
           await apiPost('/api/settings', patch);
           setAutoSaveStatus('ok', 'Saved & Applied');
           if (successMsg) showToast(successMsg, { type: 'success' });
+          return true;
         } catch (err) {
           setAutoSaveStatus('err', 'Save failed');
           showToast('Save failed: ' + err.message, { type: 'error' });
           renderState();
+          return false;
         }
       }
 
-      function scheduleAutoSave(patchFn) {
+      function scheduleAutoSave(containerId, patchFn) {
         setAutoSaveStatus('saving', 'Saving…');
-        clearTimeout(autoSaveTimer);
-        autoSaveTimer = setTimeout(() => {
+        clearTimeout(autoSaveTimers[containerId]);
+        autoSaveTimers[containerId] = setTimeout(() => {
+          delete autoSaveTimers[containerId];
           void saveSettingPatch(patchFn(), null);
         }, 700);
       }
@@ -1406,14 +1435,19 @@ export function renderDashboardHtml() {
         root.querySelectorAll('input[type="checkbox"], select').forEach((el) => {
           if (el.getAttribute('data-no-autosave')) return;
           el.addEventListener('change', () => {
-            clearTimeout(autoSaveTimer);
+            clearTimeout(autoSaveTimers[containerId]);
+            delete autoSaveTimers[containerId];
             void saveSettingPatch(patchFn(), null);
           });
         });
         root.querySelectorAll('input[type="text"], input[type="number"]').forEach((el) => {
-          el.addEventListener('input', () => scheduleAutoSave(patchFn));
+          if (el.getAttribute('data-no-autosave')) return;
+          if (el.getAttribute('data-save-on-change-only') !== 'true') {
+            el.addEventListener('input', () => scheduleAutoSave(containerId, patchFn));
+          }
           el.addEventListener('change', () => {
-            clearTimeout(autoSaveTimer);
+            clearTimeout(autoSaveTimers[containerId]);
+            delete autoSaveTimers[containerId];
             void saveSettingPatch(patchFn(), null);
           });
         });
@@ -1999,39 +2033,63 @@ export function renderDashboardHtml() {
 
       async function loadInitial() {
         const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         state = await res.json();
         auditEntries = state.audit || [];
         renderState();
         renderAudit();
       }
 
+      function safeParseEvent(raw) {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+
       function connectEvents() {
+        let hasConnectedOnce = false;
         const es = new EventSource('/api/events');
-        es.onopen = () => { $('sse-dot').className = 'dot ok'; $('sse-label').textContent = 'Live'; };
+        es.onopen = () => {
+          $('sse-dot').className = 'dot ok';
+          $('sse-label').textContent = 'Live';
+          if (hasConnectedOnce) {
+            void loadInitial().catch(() => {});
+          }
+          hasConnectedOnce = true;
+        };
         es.onerror = () => { $('sse-dot').className = 'dot warn'; $('sse-label').textContent = 'Reconnecting'; };
         es.addEventListener('entry', (ev) => {
-          auditEntries.unshift(JSON.parse(ev.data));
+          const entry = safeParseEvent(ev.data);
+          if (!entry || typeof entry !== 'object') return;
+          auditEntries.unshift(entry);
           if (auditEntries.length > 500) auditEntries.length = 500;
           renderAudit();
         });
         es.addEventListener('state', (ev) => {
-          state = JSON.parse(ev.data);
+          const nextState = safeParseEvent(ev.data);
+          if (!nextState || typeof nextState !== 'object') return;
+          state = nextState;
           renderState();
         });
         es.addEventListener('approval_requested', (ev) => {
-          const item = JSON.parse(ev.data);
+          const item = safeParseEvent(ev.data);
+          if (!item || typeof item !== 'object') return;
           pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
           pendingApprovals.unshift(item);
           renderApprovals();
           showToast('Approval requested: ' + item.toolName);
         });
         es.addEventListener('approval_resolved', (ev) => {
-          const item = JSON.parse(ev.data);
+          const item = safeParseEvent(ev.data);
+          if (!item || typeof item !== 'object') return;
           pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
           renderApprovals();
         });
         es.addEventListener('screenshot', (ev) => {
-          const meta = JSON.parse(ev.data);
+          const meta = safeParseEvent(ev.data);
+          if (!meta || typeof meta !== 'object') return;
           screenshots = [meta, ...screenshots.filter((s) => s.id !== meta.id)].slice(0, 10);
           renderScreenshots();
         });
@@ -2123,11 +2181,13 @@ export function renderDashboardHtml() {
       });
 
       $('btn-save-agent-settings').addEventListener('click', () => {
-        clearTimeout(autoSaveTimer);
+        clearTimeout(autoSaveTimers['sec-agent']);
+        delete autoSaveTimers['sec-agent'];
         void saveSettingPatch(collectAgentSettingsPatch(), 'Task Agent settings applied');
       });
       $('btn-save-settings').addEventListener('click', () => {
-        clearTimeout(autoSaveTimer);
+        clearTimeout(autoSaveTimers['sec-security']);
+        delete autoSaveTimers['sec-security'];
         void saveSettingPatch(collectSecuritySettingsPatch(), 'Settings applied to config.json');
       });
 
@@ -2194,6 +2254,9 @@ export function renderDashboardHtml() {
         if (!file) return;
         const statusEl = $('settings-io-status');
         try {
+          if (file.size > 64 * 1024) {
+            throw new Error('Settings file exceeds 64 KB limit.');
+          }
           const text = await file.text();
           const parsed = JSON.parse(text);
           const candidate =
@@ -2203,9 +2266,16 @@ export function renderDashboardHtml() {
           if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || Object.keys(candidate).length === 0) {
             throw new Error('File must contain a non-empty JSON settings object.');
           }
-          clearTimeout(autoSaveTimer);
-          await saveSettingPatch(candidate, 'Imported settings from ' + file.name);
-          if (statusEl) statusEl.textContent = 'Imported and applied settings from ' + file.name;
+          Object.keys(autoSaveTimers).forEach((k) => {
+            clearTimeout(autoSaveTimers[k]);
+            delete autoSaveTimers[k];
+          });
+          const ok = await saveSettingPatch(candidate, 'Imported settings from ' + file.name);
+          if (statusEl) {
+            statusEl.textContent = ok
+              ? 'Imported and applied settings from ' + file.name
+              : 'Import failed (see error toast).';
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (statusEl) statusEl.textContent = 'Import failed: ' + msg;
@@ -2275,6 +2345,22 @@ export function renderDashboardHtml() {
           });
         }
       }, 1000);
+
+      const brandBtn = $('brand-switcher-btn');
+      const brandMenu = $('brand-switcher-menu');
+      if (brandBtn && brandMenu) {
+        brandBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const open = brandMenu.classList.toggle('open');
+          brandBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        if (typeof document.addEventListener === 'function') {
+          document.addEventListener('click', () => {
+            brandMenu.classList.remove('open');
+            brandBtn.setAttribute('aria-expanded', 'false');
+          });
+        }
+      }
 
       loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
     })();

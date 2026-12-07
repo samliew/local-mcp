@@ -1,29 +1,40 @@
 // @ts-check
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import crypto from 'node:crypto';
+import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import open from 'open';
 import { ApprovalQueue } from './approval-queue.js';
 import { AuditLog } from './audit-log.js';
 import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
+import { CloudflareManager } from './cloudflare-manager.js';
 import { DashboardServer } from './dashboard-server.js';
 import { DesktopTray } from './desktop-tray.js';
+import { GatewayServer } from './gateway-server.js';
 import { IdleMonitor } from './idle-monitor.js';
+import { KeyringStore } from './keyring-store.js';
 import { LlmProviderRouter } from '../local-browser/llm-providers.js';
 import { LlmSecretsStore } from '../local-browser/llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
+import { LocalBrowserService } from '../local-browser/service.js';
+import { pickFolderNative } from '../local-folder/folder-picker.js';
+import { LocalFolderService } from '../local-folder/service.js';
 import { DesktopNotifier } from './notifier.js';
+import { OAuthServer } from './oauth-server.js';
 import { PlaywrightManager } from '../local-browser/playwright-manager.js';
 import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
-import { SettingsStore } from './settings-store.js';
+import { ServiceRegistry } from './service-plugin.js';
+import { mergeUserSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TelemetryTracker } from './telemetry.js';
 import { TokenStore } from './token-store.js';
+import { TrayManager } from './tray-manager.js';
+import { TunnelManager } from './tunnel-manager.js';
 
-const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'local-browser-mcp.js');
+const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'local-mcp.js');
 
 /**
  * @typedef {Object} OrchestratorOptions
@@ -80,6 +91,7 @@ export class LocalBrowserMcpOrchestrator {
       agentTimeoutMs: this.config.agentTimeoutMs,
       agentLlmTimeoutMs: this.config.agentLlmTimeoutMs,
       agentVisionFallback: this.config.agentVisionFallback,
+      humanizeMode: this.config.humanizeMode,
       agentFallbackEnabled: this.config.agentFallbackEnabled,
       agentDisabledProviders: this.config.agentDisabledProviders,
       agentLocalModels: this.config.agentLocalModels,
@@ -117,6 +129,15 @@ export class LocalBrowserMcpOrchestrator {
     this.llmSecretsStore = new LlmSecretsStore(this.settingsStore);
     this.recipeStore = new RecipeStore(this.config.recipesFile);
     this.tokenStore = new TokenStore(this.config.tokenFile);
+    this.keyringStore = new KeyringStore(this.config.keysFile);
+    this.oauthServer = new OAuthServer({
+      oauthFile: this.config.oauthFile,
+      keyring: this.keyringStore,
+    });
+    this.registry = new ServiceRegistry();
+    this.trayManager = new TrayManager();
+    /** @type {'oauth' | 'token'} */
+    this._linkMode = 'oauth';
     this.rateLimiter = new RateLimiter({
       maxFailures: this.config.rateLimitMaxFailures,
       windowMs: this.config.rateLimitWindowMs,
@@ -166,6 +187,7 @@ export class LocalBrowserMcpOrchestrator {
       getPolicy,
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
       getScreenshotOptions,
+      getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
       approvalQueue: this.approvalQueue,
       auditLog: this.auditLog,
       screenshotGallery: this.screenshotGallery,
@@ -210,6 +232,17 @@ export class LocalBrowserMcpOrchestrator {
         proxyPort: this.config.proxyPort,
       });
 
+    this.cloudflare = new CloudflareManager({
+      proxyPort: this.config.proxyPort,
+      binDir: this.config.binDir,
+    });
+
+    this.tunnelManager = new TunnelManager({
+      tailscale: this.tailscale,
+      cloudflare: this.cloudflare,
+      initialProvider: this.config.funnelEnabled ? 'tailscale' : 'none',
+    });
+
     this.idleMonitor = new IdleMonitor({
       timeoutMs: this.config.idleTimeoutMs,
       onIdleTimeout: async () => {
@@ -228,10 +261,13 @@ export class LocalBrowserMcpOrchestrator {
 
     this.proxy = new AuthProxyServer({
       host: '127.0.0.1',
-      listenPort: this.config.proxyPort,
+      listenPort: 0,
       upstreamPort: this.config.playwrightPort,
       funnelPath: this.config.funnelPath,
       getActiveToken: () => this.tokenStore.getCurrent(),
+      getDashboardPort: () => this.dashboard.getPort(),
+      getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
+      getNavigationTimeoutMs: () => this.settingsStore.get().playwrightNavigationTimeoutMs,
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
@@ -257,6 +293,39 @@ export class LocalBrowserMcpOrchestrator {
           'IP Rate-Limited',
           `Locked out ${ip} for ${retryAfterSec}s after failed auths.`
         );
+      },
+    });
+
+    this.browserService = new LocalBrowserService({
+      playwright: this.playwright,
+      proxy: this.proxy,
+      getActiveToken: () => this.tokenStore.getCurrent(),
+      enabled: true,
+      trayEnabled: this.config.trayEnabled,
+      onQuickRestart: () => {
+        this.rateLimiter.clearAll();
+        this.approvalQueue.rejectAll('Service quick restart.');
+      },
+      onFullRestart: () => this.playwright.restart(),
+    });
+    this.folderService = new LocalFolderService({
+      enabled: true,
+      trayEnabled: this.config.trayEnabled,
+      auditLog: this.auditLog,
+    });
+    this.registry.register(this.browserService);
+    this.registry.register(this.folderService);
+
+    this.gateway = new GatewayServer({
+      host: '127.0.0.1',
+      port: this.config.proxyPort,
+      registry: this.registry,
+      keyring: this.keyringStore,
+      oauth: this.oauthServer,
+      rateLimiter: this.rateLimiter,
+      getPublicBaseUrl: () => this._getPublicBaseUrl(),
+      onActivity: () => {
+        this.idleMonitor.touch();
       },
     });
 
@@ -306,17 +375,36 @@ export class LocalBrowserMcpOrchestrator {
         },
         exportSettings: (includeSecrets = true) => this.settingsStore.exportSettings(includeSecrets),
         updateSettings: async (patch) => {
+          const candidate = mergeUserSettings(patch, this.settingsStore.get());
+          const prevPort = this.tailscale.httpsPort;
+          const prevPath = this.tailscale.funnelPath;
+          const wasActive = this._funnelOwned || Boolean(this.tailscale.getLastSnapshot()?.active);
+          const funnelPatchRequested = Boolean(
+            patch && typeof patch === 'object' && ('funnelHttpsPort' in patch || 'funnelPath' in patch)
+          );
+          const funnelMountChanging =
+            funnelPatchRequested && (candidate.funnelHttpsPort !== prevPort || candidate.funnelPath !== prevPath);
+          if (funnelMountChanging) {
+            try {
+              const check = await this.tailscale.checkConflictFor(candidate.funnelHttpsPort, candidate.funnelPath);
+              if (check.conflict) {
+                throw new Error(check.conflict);
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (wasActive || !/Tailscale CLI is unavailable/i.test(msg)) {
+                throw err;
+              }
+            }
+          }
+
           const updated = await this.settingsStore.update(patch);
           this.idleMonitor.timeoutMs = updated.idleTimeoutMs;
           if (this._funnelOwned) {
             if (updated.idleTimeoutMs > 0) this.idleMonitor.arm();
             else this.idleMonitor.disarm();
           }
-          if (
-            updated.funnelHttpsPort !== this.tailscale.httpsPort ||
-            updated.funnelPath !== this.tailscale.funnelPath
-          ) {
-            const wasActive = this._funnelOwned || Boolean(this.tailscale.getLastSnapshot()?.active);
+          if (funnelMountChanging) {
             if (wasActive) {
               await this.tailscale.disable();
             }
@@ -326,9 +414,20 @@ export class LocalBrowserMcpOrchestrator {
             this.config.funnelHttpsPort = updated.funnelHttpsPort;
             this.config.funnelPath = updated.funnelPath;
             if (wasActive) {
-              await this.tailscale.enable();
-              this._funnelOwned = true;
-              this._log(`[tailscale] Moved Funnel mount to :${updated.funnelHttpsPort}${updated.funnelPath || '/'}.`);
+              try {
+                await this.tailscale.enable();
+                this._funnelOwned = true;
+                this._log(`[tailscale] Moved Funnel mount to :${updated.funnelHttpsPort}${updated.funnelPath || '/'}.`);
+              } catch (enableErr) {
+                this.tailscale.httpsPort = prevPort;
+                this.tailscale.funnelPath = prevPath;
+                this.proxy.funnelPath = prevPath;
+                this.config.funnelHttpsPort = prevPort;
+                this.config.funnelPath = prevPath;
+                await this.tailscale.enable().catch(() => {});
+                await this.settingsStore.update({ funnelHttpsPort: prevPort, funnelPath: prevPath }).catch(() => {});
+                throw enableErr;
+              }
             } else {
               await this.tailscale.getStatus();
             }
@@ -336,6 +435,9 @@ export class LocalBrowserMcpOrchestrator {
           }
           this.playwright.setAutoRestart(updated.autoRestartPlaywright);
           const pwOptsChanged =
+            this.playwright.options.browserMode !== updated.browserMode ||
+            this.playwright.options.headless !== updated.headless ||
+            this.playwright.options.sharedBrowserContext !== updated.sharedBrowserContext ||
             this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
             this.playwright.options.playwrightNavigationTimeoutMs !== updated.playwrightNavigationTimeoutMs ||
             this.playwright.options.playwrightActionTimeoutMs !== updated.playwrightActionTimeoutMs ||
@@ -350,6 +452,9 @@ export class LocalBrowserMcpOrchestrator {
             (updated.playwrightOutputDir || this.config.playwrightOutputDir) !==
               this.playwright.options.playwrightOutputDir;
           if (pwOptsChanged) {
+            this.playwright.options.browserMode = updated.browserMode;
+            this.playwright.options.headless = updated.headless;
+            this.playwright.options.sharedBrowserContext = updated.sharedBrowserContext;
             this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;
             this.playwright.options.playwrightNavigationTimeoutMs = updated.playwrightNavigationTimeoutMs;
             this.playwright.options.playwrightActionTimeoutMs = updated.playwrightActionTimeoutMs;
@@ -368,11 +473,15 @@ export class LocalBrowserMcpOrchestrator {
           }
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
-          const uiOnlyPatch = Object.keys(patch || {}).every((k) => k.startsWith('dashboard'));
-          if (!uiOnlyPatch) {
+          const patchKeys = Object.keys(patch || {});
+          const uiOnlyPatch = patchKeys.every((k) => k.startsWith('dashboard'));
+          const agentChanged = patchKeys.some((k) => k.startsWith('agent'));
+          if (agentChanged) {
             this.llmRouter.invalidateCache();
             const hasSecretsPatch = Boolean(patch && typeof patch === 'object' && 'agentSecrets' in patch);
             await this.llmRouter.probeAll({ force: hasSecretsPatch }).catch(() => {});
+          }
+          if (!uiOnlyPatch) {
             this._syncTray();
             this._log('[settings] Updated guardrails/settings in config.json.');
           }
@@ -433,6 +542,128 @@ export class LocalBrowserMcpOrchestrator {
         clearAuditLog: async () => {
           this.auditLog.clear();
           return this.getStatusSnapshot(false);
+        },
+        getSharedDashboardState: async () => ({
+          services: this.registry.list().map((s) => s.getStatus()),
+          tunnel: this.tunnelManager.getStatus(),
+          linkMode: this._linkMode,
+          keys: this.keyringStore.listPublicKeys(),
+          pendingOAuth: this.oauthServer.listPendingAuthorizations(),
+          oauthClients: this.oauthServer.listClients(),
+        }),
+        getFolderDashboardState: async () => ({
+          services: this.registry.list().map((s) => s.getStatus()),
+          mounts: this.folderService.mounts.listMounts(),
+          snapshots: this.folderService.snapshots.list(),
+          presets: this.folderService.presets,
+          readOnly: this.folderService.readOnly,
+          shellEnabled: this.folderService.shellEnabled,
+        }),
+        updateSharedSettings: async (patch) => {
+          if (patch.linkMode === 'oauth' || patch.linkMode === 'token') {
+            this._linkMode = patch.linkMode;
+          }
+          return { linkMode: this._linkMode };
+        },
+        restartService: async (serviceId, mode) => {
+          const svc = this.registry.get(serviceId);
+          if (!svc) {
+            const err = new Error(`Unknown service "${serviceId}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
+          if (mode === 'full') {
+            await svc.fullRestart();
+          } else {
+            await svc.quickRestart();
+          }
+          return { id: serviceId, mode, status: svc.getStatus() };
+        },
+        restartAllServices: async (mode) => {
+          const results = [];
+          for (const svc of this.registry.list()) {
+            if (mode === 'full') {
+              await svc.fullRestart();
+            } else {
+              await svc.quickRestart();
+            }
+            results.push(svc.getStatus());
+          }
+          return { mode, services: results };
+        },
+        setServiceTrayEnabled: async (serviceId, enabled) => {
+          const svc = this.registry.get(serviceId);
+          if (!svc) {
+            const err = new Error(`Unknown service "${serviceId}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
+          if (svc === this.browserService) {
+            this.browserService.trayEnabled = enabled;
+          } else if (svc === this.folderService) {
+            this.folderService.trayEnabled = enabled;
+          }
+          await this.trayManager.setServiceTrayEnabled(serviceId, enabled, {
+            id: svc.id,
+            name: svc.name,
+            dashboardUrl: `http://127.0.0.1:${this.dashboard.getPort()}${svc.dashboardPath}`,
+            enabled,
+          });
+          return { id: serviceId, trayEnabled: enabled };
+        },
+        setTunnelProvider: async (provider) => {
+          const snap = await this.tunnelManager.enable(provider);
+          this._funnelOwned = provider === 'tailscale' && snap.active;
+          return snap;
+        },
+        decideOAuth: async (requestId, approve) => {
+          if (approve) {
+            const res = this.oauthServer.approvePendingAuthorization(requestId);
+            return { ok: Boolean(res), approved: true };
+          }
+          const denied = this.oauthServer.denyPendingAuthorization(requestId);
+          return { ok: denied, approved: false };
+        },
+        revokeOAuthClient: async (clientId) => {
+          const revoked = await this.oauthServer.revokeClient(clientId);
+          return { revoked };
+        },
+        rotateKeyringKey: async (keyId) => {
+          const targetId = keyId || this.keyringStore.getActiveKey().id;
+          const rotated = await this.keyringStore.rotateKey(targetId);
+          return { id: rotated.id, name: rotated.name };
+        },
+        addKeyringKey: async (name, allowedServices) => {
+          const entry = await this.keyringStore.createKey({
+            name,
+            allowedServices: allowedServices ?? null,
+          });
+          return { id: entry.id, name: entry.name };
+        },
+        pickFolderMount: async () => {
+          const chosen = await pickFolderNative();
+          if (!chosen) return { cancelled: true };
+          const mount = await this.folderService.mounts.addMount(chosen);
+          return { cancelled: false, mount };
+        },
+        addFolderMount: async (dirPath, readOnly = false) => {
+          const mount = await this.folderService.mounts.addMount(dirPath, { readOnly });
+          return { mount };
+        },
+        removeFolderMount: async (name) => {
+          const removed = this.folderService.mounts.removeMount(name);
+          return { removed };
+        },
+        updateFolderSecurity: async (patch) => {
+          if (typeof patch.readOnly === 'boolean') this.folderService.readOnly = patch.readOnly;
+          if (typeof patch.shellEnabled === 'boolean') this.folderService.shellEnabled = patch.shellEnabled;
+          return {
+            readOnly: this.folderService.readOnly,
+            shellEnabled: this.folderService.shellEnabled,
+          };
+        },
+        revertFolderSnapshot: async (id) => {
+          return this.folderService.snapshots.revert(id);
         },
         requestShutdown: async () => {
           try {
@@ -579,6 +810,22 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
+   * Resolves the current public base URL from the active tunnel (or Tailscale snapshot).
+   *
+   * @returns {string | null}
+   */
+  _getPublicBaseUrl() {
+    const tunnelUrl = this.tunnelManager.getStatus().publicBaseUrl;
+    if (tunnelUrl) return tunnelUrl;
+    const ts = this.tailscale.getLastSnapshot();
+    if (ts?.dnsName) {
+      const portSuffix = ts.httpsPort && ts.httpsPort !== 443 ? `:${ts.httpsPort}` : '';
+      return `https://${ts.dnsName}${portSuffix}`;
+    }
+    return null;
+  }
+
+  /**
    * Builds the full dashboard & CLI status snapshot.
    *
    * @param {boolean} [refreshTailscale]
@@ -589,10 +836,11 @@ export class LocalBrowserMcpOrchestrator {
     const tsSnapshot = refreshTailscale
       ? await this.tailscale.getStatus()
       : (this.tailscale.getLastSnapshot() ?? (await this.tailscale.getStatus()));
-    const token = this.tokenStore.getCurrent();
-    const publicUrls = this.tailscale.buildPublicUrls(token);
-    const proxyPort = this.proxy.getPort();
-    const localBase = `http://127.0.0.1:${proxyPort}`;
+    const activeSecret =
+      this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : this.tokenStore.getCurrent();
+    const publicUrls = this.tailscale.buildPublicUrls(activeSecret);
+    const gatewayPort = this.gateway.port || this.proxy.getPort();
+    const localBase = `http://127.0.0.1:${gatewayPort}`;
     const cachedAgent = !refreshAgent ? this.llmRouter.getLastProbeSummary() : null;
     const agentSummary = cachedAgent ?? (await this.llmRouter.probeAll({ force: false }));
 
@@ -600,6 +848,8 @@ export class LocalBrowserMcpOrchestrator {
       startedAt: this._startedAt,
       pid: process.pid,
       settings: this.settingsStore.getPublic(),
+      services: this.registry.list().map((s) => s.getStatus()),
+      tunnel: this.tunnelManager.getStatus(),
       playwright: this.playwright.getSnapshot(),
       proxy: this.proxy.getStats(),
       tailscale: tsSnapshot,
@@ -616,8 +866,9 @@ export class LocalBrowserMcpOrchestrator {
         publicBase: publicUrls.baseUrl,
         publicMcp: publicUrls.mcpUrl,
         publicSse: publicUrls.sseUrl,
-        localMcp: `${localBase}/mcp/${token}`,
-        localSse: `${localBase}/sse/${token}`,
+        localMcp: `${localBase}/browser/mcp/${activeSecret}`,
+        localSse: `${localBase}/browser/sse/${activeSecret}`,
+        localFolderMcp: `${localBase}/folder/mcp/${activeSecret}`,
       },
       audit: this.auditLog.getRecent(150),
     };
@@ -635,7 +886,9 @@ export class LocalBrowserMcpOrchestrator {
 
     await this.auditLog.init();
     await this.recipeStore.load();
-    const { created } = await this.tokenStore.ensure();
+    const { token: primaryToken, created } = await this.tokenStore.ensure();
+    await this.keyringStore.ensure(primaryToken);
+    await this.oauthServer.load();
     this._log(
       created
         ? `[auth] Generated new 256-bit secret token in ${this.config.tokenFile}`
@@ -656,12 +909,17 @@ export class LocalBrowserMcpOrchestrator {
         this._log(`[playwright] Bridge extension not detected; launched managed ${pwSnap.browserMode} browser window.`);
       }
 
-      const proxyPort = await this.proxy.start();
-      this._log(`[proxy] Authenticating reverse proxy listening on http://127.0.0.1:${proxyPort}`);
+      const internalProxyPort = await this.proxy.start();
+      await this.browserService.start();
+      await this.folderService.start();
+      const gatewayPort = await this.gateway.start();
+      this._log(
+        `[gateway] Multi-service gateway listening on http://127.0.0.1:${gatewayPort} (browser proxy internal :${internalProxyPort})`
+      );
       assertNotStopping();
 
       const dashPort = await this.dashboard.start();
-      this._log(`[dashboard] Local-only audit dashboard listening on http://127.0.0.1:${dashPort}`);
+      this._log(`[dashboard] Unified loopback dashboard listening on http://127.0.0.1:${dashPort}`);
       assertNotStopping();
 
       if (this.config.funnelEnabled) {
@@ -670,7 +928,7 @@ export class LocalBrowserMcpOrchestrator {
         assertNotStopping();
         this.idleMonitor.arm();
         const mountDesc = `${tsSnap.dnsName ?? '<tailnet-host>'}:${this.config.funnelHttpsPort}${this.config.funnelPath || '/'}`;
-        this._log(`[tailscale] Funnel active at https://${mountDesc} -> http://127.0.0.1:${proxyPort}`);
+        this._log(`[tailscale] Funnel active at https://${mountDesc} -> http://127.0.0.1:${gatewayPort}`);
       } else {
         await this.tailscale.getStatus();
         assertNotStopping();
@@ -682,6 +940,7 @@ export class LocalBrowserMcpOrchestrator {
         readOnlyMode: this.settingsStore.get().readOnlyMode,
         funnelActive: Boolean(this.tailscale.getLastSnapshot()?.active),
       });
+      assertNotStopping();
 
       await this._writeStateFile();
 
@@ -726,17 +985,27 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<void>}
    */
   async _writeStateFile() {
-    await mkdir(path.dirname(this.config.stateFile), { recursive: true, mode: 0o700 });
+    const stateDir = path.dirname(this.config.stateFile);
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    await chmod(stateDir, 0o700).catch(() => {});
     const payload = {
       pid: process.pid,
       startedAt: this._startedAt,
       playwrightPort: this.config.playwrightPort,
-      proxyPort: this.proxy.getPort(),
+      proxyPort: this.gateway.port || this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
       funnelHttpsPort: this.config.funnelHttpsPort,
       funnelPath: this.config.funnelPath,
     };
-    await writeFile(this.config.stateFile, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmpFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await rename(tmpFile, this.config.stateFile);
+      await chmod(this.config.stateFile, 0o600).catch(() => {});
+    } catch (err) {
+      await unlink(tmpFile).catch(() => {});
+      throw err;
+    }
   }
 
   /**
@@ -766,6 +1035,7 @@ export class LocalBrowserMcpOrchestrator {
       this._stateBroadcastTimer = null;
     }
 
+    await this.trayManager.stopAll();
     await this.tray.stop();
 
     if (this._funnelOwned) {
@@ -778,6 +1048,9 @@ export class LocalBrowserMcpOrchestrator {
       }
     }
 
+    await this.gateway.stop();
+    await this.folderService.stop();
+    await this.browserService.stop();
     await this.dashboard.stop();
     await this.proxy.stop();
     await this.playwright.stop();
@@ -790,3 +1063,5 @@ export class LocalBrowserMcpOrchestrator {
     }
   }
 }
+
+export const LocalMcpOrchestrator = LocalBrowserMcpOrchestrator;

@@ -1,8 +1,10 @@
 // @ts-check
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { Transform } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
@@ -87,6 +89,9 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {() => number} [getApprovalTimeoutMs]
  * @property {() => import('./mcp-transform.js').ScreenshotOptimizeOptions} [getScreenshotOptions]
  * @property {() => boolean} [isSessionRecoveryEnabled]
+ * @property {() => number} [getDashboardPort]
+ * @property {() => string} [getPlaywrightOutputDir]
+ * @property {() => number} [getNavigationTimeoutMs]
  * @property {import('./policy-engine.js').DnsLookupFn} [dnsLookupFn]
  * @property {import('../shared/approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {import('./mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
@@ -231,6 +236,42 @@ export function selectResponseEncoding(acceptEncoding) {
 }
 
 /**
+ * Inspects a JSON-RPC payload (single object or batch array) for intercepted MCP methods.
+ *
+ * @param {string} bodyText
+ * @returns {{ hasInitialize: boolean, hasToolsList: boolean, hasToolsCall: boolean, hasResourceMethod: boolean, isBatch: boolean }}
+ */
+export function inspectRpcBatch(bodyText) {
+  const out = {
+    hasInitialize: false,
+    hasToolsList: false,
+    hasToolsCall: false,
+    hasResourceMethod: false,
+    isBatch: false,
+  };
+  if (!bodyText || !bodyText.trim()) return out;
+  try {
+    const parsed = JSON.parse(bodyText);
+    const isBatch = Array.isArray(parsed);
+    out.isBatch = isBatch;
+    const list = isBatch ? parsed : [parsed];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const method = /** @type {Record<string, unknown>} */ (item).method;
+      if (method === 'initialize') out.hasInitialize = true;
+      else if (method === 'tools/list') out.hasToolsList = true;
+      else if (method === 'tools/call') out.hasToolsCall = true;
+      else if (method === 'resources/list' || method === 'resources/read' || method === 'resources/templates/list') {
+        out.hasResourceMethod = true;
+      }
+    }
+  } catch {
+    // Ignore malformed JSON.
+  }
+  return out;
+}
+
+/**
  * Creates a streaming line-preserving Transform that rewrites MCP legacy SSE
  * `event: endpoint` `data:` URLs so clients post back with the public mount prefix and token.
  *
@@ -239,6 +280,7 @@ export function selectResponseEncoding(acceptEncoding) {
  * @returns {Transform}
  */
 export function createSseEndpointRewriter(publicPrefix, token) {
+  const decoder = new StringDecoder('utf8');
   let remainder = '';
   let inEndpointEvent = false;
 
@@ -259,7 +301,7 @@ export function createSseEndpointRewriter(publicPrefix, token) {
     }
     if (inEndpointEvent && trimmed.startsWith('data:')) {
       const payload = trimmed.slice(5).trim();
-      const match = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?(\/(?:messages|sse|mcp))(\?.*)?$/.exec(
+      const match = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)?(\/(?:messages|sse|mcp))(\?.*)?$/.exec(
         payload
       );
       if (match) {
@@ -274,7 +316,8 @@ export function createSseEndpointRewriter(publicPrefix, token) {
   return new Transform({
     decodeStrings: false,
     transform(chunk, _encoding, callback) {
-      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      const text =
+        typeof chunk === 'string' ? chunk : decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       const combined = remainder + text;
       const parts = combined.split('\n');
       remainder = parts.pop() ?? '';
@@ -291,10 +334,25 @@ export function createSseEndpointRewriter(publicPrefix, token) {
       callback();
     },
     flush(callback) {
-      if (remainder.length > 0) {
-        const hasCr = remainder.endsWith('\r');
-        const line = hasCr ? remainder.slice(0, -1) : remainder;
-        this.push(`${transformLine(line)}${hasCr ? '\r' : ''}`, 'utf8');
+      const tail = decoder.end();
+      const finalText = remainder + tail;
+      if (finalText.length > 0) {
+        const parts = finalText.split('\n');
+        const last = parts.pop() ?? '';
+        let out = '';
+        for (const rawLine of parts) {
+          const hasCr = rawLine.endsWith('\r');
+          const line = hasCr ? rawLine.slice(0, -1) : rawLine;
+          out += `${transformLine(line)}${hasCr ? '\r\n' : '\n'}`;
+        }
+        if (last.length > 0) {
+          const hasCr = last.endsWith('\r');
+          const line = hasCr ? last.slice(0, -1) : last;
+          out += `${transformLine(line)}${hasCr ? '\r' : ''}`;
+        }
+        if (out.length > 0) {
+          this.push(out, 'utf8');
+        }
         remainder = '';
       }
       callback();
@@ -316,31 +374,56 @@ function readStreamBuffer(stream, maxBytes) {
     let total = 0;
     let settled = false;
 
-    stream.on('data', (chunk) => {
+    const cleanup = () => {
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('error', onError);
+      stream.off('close', onClose);
+    };
+
+    /** @param {Buffer | string} chunk */
+    const onData = (chunk) => {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
         settled = true;
+        cleanup();
+        stream.destroy?.();
         const err = new Error('Payload too large');
         /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
         reject(err);
         return;
       }
       chunks.push(buf);
-    });
+    };
 
-    stream.on('end', () => {
+    const onEnd = () => {
       if (settled) return;
       settled = true;
+      cleanup();
       resolve(Buffer.concat(chunks));
-    });
+    };
 
-    stream.on('error', (err) => {
+    /** @param {Error} err */
+    const onError = (err) => {
       if (settled) return;
       settled = true;
+      cleanup();
       reject(err);
-    });
+    };
+
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Stream closed prematurely'));
+    };
+
+    stream.on('data', onData);
+    stream.on('end', onEnd);
+    stream.on('error', onError);
+    stream.on('close', onClose);
   });
 }
 
@@ -426,6 +509,10 @@ export class AuthProxyServer {
     this._getApprovalTimeoutMs = options.getApprovalTimeoutMs ?? (() => 60_000);
     this._getScreenshotOptions = options.getScreenshotOptions ?? (() => DEFAULT_SCREENSHOT_OPTIONS);
     this._isSessionRecoveryEnabled = options.isSessionRecoveryEnabled ?? (() => true);
+    this._getDashboardPort = options.getDashboardPort ?? (() => 8933);
+    this._getPlaywrightOutputDir =
+      options.getPlaywrightOutputDir ?? (() => path.join(os.homedir(), '.local-mcp', 'output'));
+    this._getNavigationTimeoutMs = options.getNavigationTimeoutMs ?? (() => 30_000);
     this._dnsLookupFn = options.dnsLookupFn;
     this._approvalQueue = options.approvalQueue ?? null;
     this._screenshotGallery = options.screenshotGallery ?? null;
@@ -791,13 +878,38 @@ export class AuthProxyServer {
   }
 
   /**
-   * Handles a single incoming HTTP request.
+   * Handles a single incoming HTTP request with a top-level safety wrapper.
    *
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
    * @returns {Promise<void>}
    */
   async _handleRequest(req, res) {
+    try {
+      await this._handleRequestInner(req, res);
+    } catch (err) {
+      const activeToken = this._getActiveToken();
+      const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      if (!res.headersSent && !res.destroyed) {
+        sendJson(res, 500, { error: 'Internal proxy error', detail: msg });
+      } else if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // Ignore already closed response.
+        }
+      }
+    }
+  }
+
+  /**
+   * Inner request lifecycle handler.
+   *
+   * @param {http.IncomingMessage} req
+   * @param {http.ServerResponse} res
+   * @returns {Promise<void>}
+   */
+  async _handleRequestInner(req, res) {
     const startedAt = Date.now();
     const clientIp = extractClientIp(req);
     const httpMethod = req.method || 'GET';
@@ -870,6 +982,7 @@ export class AuthProxyServer {
     let bodyText = '';
     /** @type {import('../shared/audit-log.js').ParsedRpcInfo} */
     let rpcInfo = { rpcMethod: null, toolName: null, argsSummary: null, rpcId: null };
+    let batchInfo = inspectRpcBatch('');
 
     if (shouldReadBody) {
       try {
@@ -877,6 +990,7 @@ export class AuthProxyServer {
         if (bodyBuf.length > 0) {
           bodyText = bodyBuf.toString('utf8');
           rpcInfo = parseMcpRpcSummary(bodyText, activeToken);
+          batchInfo = inspectRpcBatch(bodyText);
         }
       } catch (err) {
         const status = /** @type {Error & { statusCode?: number }} */ (err).statusCode ?? 400;
@@ -1028,20 +1142,83 @@ export class AuthProxyServer {
         if (res.writableEnded || res.destroyed) {
           return;
         }
+
+        if (this._paused) {
+          sendJson(res, 503, {
+            jsonrpc: '2.0',
+            id: rpcInfo.rpcId,
+            error: {
+              code: -32000,
+              message: 'Local Browser MCP proxy is paused by operator.',
+            },
+          });
+          this._auditLog.record(
+            {
+              clientIp,
+              httpMethod,
+              transport: parsed.endpoint,
+              path: rawUrl,
+              rpcMethod: rpcInfo.rpcMethod,
+              toolName: rpcInfo.toolName,
+              argsSummary: rpcInfo.argsSummary,
+              statusCode: 503,
+              durationMs: Date.now() - startedAt,
+              outcome: 'paused',
+              note: 'Blocked by operator Pause Kill-Switch while awaiting approval',
+            },
+            activeToken
+          );
+          return;
+        }
+
+        if (!verifyToken(parsed.token, this._getActiveToken())) {
+          sendJson(res, 403, { error: 'Forbidden' });
+          this._auditLog.record(
+            {
+              clientIp,
+              httpMethod,
+              transport: parsed.endpoint,
+              path: rawUrl,
+              rpcMethod: rpcInfo.rpcMethod,
+              toolName: rpcInfo.toolName,
+              argsSummary: rpcInfo.argsSummary,
+              statusCode: 403,
+              durationMs: Date.now() - startedAt,
+              outcome: 'denied',
+              note: 'Secret token rotated while awaiting approval',
+            },
+            activeToken
+          );
+          return;
+        }
       }
     }
 
     // Strip capabilities.roots on initialize so @playwright/mcp does not stall 60s on roots/list,
     // and cache initialize payload for transparent stale-session auto-recovery.
-    if (httpMethod === 'POST' && rpcInfo.rpcMethod === 'initialize' && bodyBuf && bodyText) {
+    if (httpMethod === 'POST' && batchInfo.hasInitialize && bodyBuf && bodyText) {
       const stripped = stripUnsupportedClientCapabilities(bodyText);
       if (stripped !== null) {
         bodyText = stripped;
         bodyBuf = Buffer.from(bodyText, 'utf8');
       }
     }
-    if (parsed.endpoint === 'mcp' && httpMethod === 'POST' && rpcInfo.rpcMethod === 'initialize' && bodyBuf) {
-      this._lastInitBody = Buffer.from(bodyBuf);
+    if (parsed.endpoint === 'mcp' && httpMethod === 'POST' && batchInfo.hasInitialize && bodyBuf) {
+      if (!batchInfo.isBatch) {
+        this._lastInitBody = Buffer.from(bodyBuf);
+      } else {
+        try {
+          const arr = JSON.parse(bodyText);
+          const initItem = Array.isArray(arr)
+            ? arr.find((item) => item && typeof item === 'object' && item.method === 'initialize')
+            : null;
+          if (initItem) {
+            this._lastInitBody = Buffer.from(JSON.stringify(initItem), 'utf8');
+          }
+        } catch {
+          // Ignore malformed JSON.
+        }
+      }
       const acceptHdr = req.headers.accept;
       this._lastInitAccept =
         typeof acceptHdr === 'string' && acceptHdr ? acceptHdr : 'application/json, text/event-stream';
@@ -1069,12 +1246,10 @@ export class AuthProxyServer {
       parsed.endpoint === 'mcp' &&
       httpMethod === 'POST' &&
       bodyBuf !== null &&
-      (rpcInfo.rpcMethod === 'initialize' ||
-        rpcInfo.rpcMethod === 'tools/list' ||
-        rpcInfo.rpcMethod === 'tools/call' ||
-        rpcInfo.rpcMethod === 'resources/list' ||
-        rpcInfo.rpcMethod === 'resources/read' ||
-        rpcInfo.rpcMethod === 'resources/templates/list' ||
+      (batchInfo.hasInitialize ||
+        batchInfo.hasToolsList ||
+        batchInfo.hasToolsCall ||
+        batchInfo.hasResourceMethod ||
         (Boolean(clientSessionId) && this._isSessionRecoveryEnabled()));
 
     let finished = false;
@@ -1089,6 +1264,7 @@ export class AuthProxyServer {
       try {
         if (
           parsed.endpoint === 'mcp' &&
+          !batchInfo.isBatch &&
           (rpcInfo.rpcMethod === 'resources/list' ||
             rpcInfo.rpcMethod === 'resources/read' ||
             rpcInfo.rpcMethod === 'resources/templates/list')
@@ -1103,11 +1279,12 @@ export class AuthProxyServer {
             singleRpc = null;
           }
           if (singleRpc) {
-            const handled = this._handleMcpResourceRpc({
+            const handled = await this._handleMcpResourceRpc({
               res,
               rpcReq: singleRpc,
               rpcMethod: rpcInfo.rpcMethod,
               clientSessionId,
+              clientEncoding,
               clientIp,
               httpMethod,
               rawUrl,
@@ -1122,6 +1299,7 @@ export class AuthProxyServer {
 
         if (
           parsed.endpoint === 'mcp' &&
+          !batchInfo.isBatch &&
           rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
             ((rpcInfo.toolName === 'browser_run_task' ||
@@ -1167,6 +1345,7 @@ export class AuthProxyServer {
           clientEncoding,
           policy,
           rpcInfo,
+          batchInfo,
           clientIp,
           httpMethod,
           rawUrl,
@@ -1330,7 +1509,9 @@ export class AuthProxyServer {
           recordAudit(isSse ? 'SSE stream' : null);
         });
         res.once('close', () => {
-          upstreamRes.destroy();
+          if (!res.writableEnded) {
+            upstreamRes.destroy();
+          }
           cleanupInFlight();
           recordAudit(isSse ? 'SSE stream closed' : null);
         });
@@ -1382,6 +1563,10 @@ export class AuthProxyServer {
     } else if (req.readableEnded) {
       upstreamReq.end();
     } else {
+      req.on('error', () => {
+        upstreamReq.destroy();
+        cleanupInFlight();
+      });
       req.pipe(upstreamReq);
     }
   }
@@ -1403,6 +1588,7 @@ export class AuthProxyServer {
    *   clientEncoding: 'br' | 'gzip' | null,
    *   policy: import('./policy-engine.js').ToolPolicyConfig,
    *   rpcInfo: import('../shared/audit-log.js').ParsedRpcInfo,
+   *   batchInfo?: { hasInitialize: boolean, hasToolsList: boolean, hasToolsCall: boolean, hasResourceMethod: boolean, isBatch: boolean },
    *   clientIp: string,
    *   httpMethod: string,
    *   rawUrl: string,
@@ -1422,6 +1608,7 @@ export class AuthProxyServer {
       clientEncoding,
       policy,
       rpcInfo,
+      batchInfo,
       clientIp,
       httpMethod,
       rawUrl,
@@ -1546,10 +1733,13 @@ export class AuthProxyServer {
     let finalBuf = upstream.body;
     let extraNote = recoveredSession ? 'Session auto-recovered' : null;
 
-    /** @type {http.OutgoingHttpHeaders} */
     /** @type {Array<Record<string, unknown>> | undefined} */
     let extraTools;
-    if (upstream.statusCode >= 200 && upstream.statusCode < 300 && rpcInfo.rpcMethod === 'tools/list') {
+    if (
+      upstream.statusCode >= 200 &&
+      upstream.statusCode < 300 &&
+      (batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list')
+    ) {
       /** @type {Array<Record<string, unknown>>} */
       const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
       if (this._browserAgent) {
@@ -1570,6 +1760,7 @@ export class AuthProxyServer {
     }
 
     if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
+      const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, {
         readOnlyMode: policy.readOnlyMode,
         rpcMethod: rpcInfo.rpcMethod,
@@ -1577,6 +1768,8 @@ export class AuthProxyServer {
         screenshotOptions: this._getScreenshotOptions(),
         gallery: this._screenshotGallery,
         extraTools,
+        allowedRoots: [outputDir],
+        isBatch: batchInfo?.isBatch ?? false,
       });
       if (transformed.modified) {
         finalBuf = Buffer.from(transformed.text, 'utf8');
@@ -1693,16 +1886,28 @@ export class AuthProxyServer {
    *   rpcReq: Record<string, unknown>,
    *   rpcMethod: string,
    *   clientSessionId: string | null,
+   *   clientEncoding: 'br' | 'gzip' | null,
    *   clientIp: string,
    *   httpMethod: string,
    *   rawUrl: string,
    *   activeToken: string,
    *   startedAt: number
    * }} ctx
-   * @returns {boolean} True if handled locally.
+   * @returns {Promise<boolean>} True if handled locally.
    */
-  _handleMcpResourceRpc(ctx) {
-    const { res, rpcReq, rpcMethod, clientSessionId, clientIp, httpMethod, rawUrl, activeToken, startedAt } = ctx;
+  async _handleMcpResourceRpc(ctx) {
+    const {
+      res,
+      rpcReq,
+      rpcMethod,
+      clientSessionId,
+      clientEncoding,
+      clientIp,
+      httpMethod,
+      rawUrl,
+      activeToken,
+      startedAt,
+    } = ctx;
     const params =
       rpcReq.params && typeof rpcReq.params === 'object' ? /** @type {Record<string, unknown>} */ (rpcReq.params) : {};
 
@@ -1768,10 +1973,31 @@ export class AuthProxyServer {
 
     if (!rpcResponse) return false;
 
+    let outBuf = Buffer.from(JSON.stringify(rpcResponse), 'utf8');
+    /** @type {http.OutgoingHttpHeaders} */
+    const outHeaders = {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    };
     if (clientSessionId) {
-      res.setHeader('mcp-session-id', clientSessionId);
+      outHeaders['mcp-session-id'] = clientSessionId;
     }
-    sendJson(res, 200, rpcResponse);
+    if (clientEncoding && outBuf.length >= 1024) {
+      const beforeBytes = outBuf.length;
+      outBuf =
+        clientEncoding === 'br'
+          ? await brotliCompressAsync(outBuf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+          : await gzipAsync(outBuf, { level: 6 });
+      outHeaders['content-encoding'] = clientEncoding;
+      outHeaders.vary = 'Accept-Encoding';
+      this._telemetry?.recordHttpCompression(beforeBytes, outBuf.length);
+    }
+    outHeaders['content-length'] = String(outBuf.length);
+    if (!res.writableEnded && !res.destroyed) {
+      res.writeHead(200, outHeaders);
+      res.end(outBuf);
+    }
 
     const durationMs = Date.now() - startedAt;
     this._telemetry?.recordRequest(durationMs, null);
@@ -1819,7 +2045,7 @@ export class AuthProxyServer {
 
     const statePayload = {
       readOnlyMode: Boolean(policy.readOnlyMode),
-      dashboardUrl: 'http://127.0.0.1:41520/',
+      dashboardUrl: `http://127.0.0.1:${this._getDashboardPort()}/`,
       activeSessions: this._sessionMap.size,
       totalRequests: this._totalForwarded,
       blockedRequests: rateSummary?.totalBlockedResponses ?? 0,
@@ -2058,6 +2284,7 @@ export class AuthProxyServer {
 
     let activeUpstreamSession = mappedSessionId;
     let recoveredSession = false;
+    const upstreamTimeoutMs = Math.max(60_000, this._getNavigationTimeoutMs() + 30_000);
 
     /**
      * Calls upstream loopback Playwright MCP reusing the current session ID and auto-recovering if stale.
@@ -2077,7 +2304,7 @@ export class AuthProxyServer {
       }
       let resp = await this._internalUpstreamPost(payloadBuf, hdrs, {
         signal: abortController.signal,
-        timeoutMs: 60_000,
+        timeoutMs: upstreamTimeoutMs,
       });
 
       if (
@@ -2094,7 +2321,7 @@ export class AuthProxyServer {
           hdrs['mcp-session-id'] = newUpstreamSessionId;
           resp = await this._internalUpstreamPost(payloadBuf, hdrs, {
             signal: abortController.signal,
-            timeoutMs: 60_000,
+            timeoutMs: upstreamTimeoutMs,
           });
         }
       }
@@ -2151,7 +2378,11 @@ export class AuthProxyServer {
                 message,
               },
             };
-            res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
+            try {
+              res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
+            } catch {
+              // Ignore write failures if client disconnected mid-stream.
+            }
           }
         },
       };

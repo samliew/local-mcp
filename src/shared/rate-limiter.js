@@ -43,6 +43,18 @@ export function isLoopbackAddress(addr) {
 }
 
 /**
+ * Normalizes an IP address string by stripping optional `[` / `]` brackets,
+ * lowercasing, and removing any `::ffff:` IPv4-mapped prefix.
+ *
+ * @param {string} ip
+ * @returns {string}
+ */
+function normalizeClientIp(ip) {
+  const cleaned = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  return cleaned.startsWith('::ffff:') ? cleaned.slice(7) : cleaned;
+}
+
+/**
  * Extracts the best-effort client IP from an incoming HTTP request.
  * Only trusts `X-Forwarded-For` when the direct socket peer is loopback (Tailscale Funnel daemon).
  * Uses the rightmost non-empty IP (the entry appended directly by Tailscale Funnel's single-hop proxy)
@@ -63,11 +75,11 @@ export function extractClientIp(req) {
         .filter((p) => p.length > 0 && p.length <= 64);
       const rightmost = parts[parts.length - 1];
       if (rightmost) {
-        return rightmost.startsWith('::ffff:') ? rightmost.slice(7) : rightmost;
+        return normalizeClientIp(rightmost);
       }
     }
   }
-  return peer.startsWith('::ffff:') ? peer.slice(7) : peer;
+  return normalizeClientIp(peer);
 }
 
 /**
@@ -93,8 +105,9 @@ export class RateLimiter {
    * Evicts stale buckets and enforces memory ceiling.
    *
    * @param {number} now
+   * @param {number} [maxAllowed]
    */
-  _prune(now) {
+  _prune(now, maxAllowed = this.maxTrackedIps) {
     const cutoff = now - this.windowMs;
     for (const [ip, bucket] of this._buckets) {
       bucket.timestamps = bucket.timestamps.filter((t) => t > cutoff);
@@ -102,8 +115,8 @@ export class RateLimiter {
         this._buckets.delete(ip);
       }
     }
-    if (this._buckets.size > this.maxTrackedIps) {
-      let excess = this._buckets.size - this.maxTrackedIps;
+    if (this._buckets.size > maxAllowed) {
+      let excess = this._buckets.size - maxAllowed;
       // Evict unlocked buckets first so active lockouts cannot be flushed by IP-spray attacks.
       for (const [key, bucket] of this._buckets) {
         if (excess <= 0) break;
@@ -163,7 +176,7 @@ export class RateLimiter {
     let bucket = this._buckets.get(ip);
     if (!bucket) {
       if (this._buckets.size >= this.maxTrackedIps) {
-        this._prune(now);
+        this._prune(now, Math.max(0, this.maxTrackedIps - 1));
       }
       bucket = { timestamps: [], lockedUntil: 0 };
       this._buckets.set(ip, bucket);

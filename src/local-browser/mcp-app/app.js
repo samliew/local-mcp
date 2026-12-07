@@ -222,6 +222,9 @@ function renderServerState(state) {
   renderScreenshotList(Array.isArray(state.screenshots) ? state.screenshots : []);
 }
 
+const ALLOWED_SCREENSHOT_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,/i;
+const MAX_SCREENSHOT_CACHE_ENTRIES = 20;
+
 /**
  * @param {Array<{ id: string, timestamp: string, toolName: string, mimeType: string, optimizedBytes: number }>} shots
  */
@@ -247,7 +250,7 @@ function renderScreenshotList(shots) {
     card.appendChild(meta);
 
     const cached = screenshotDataUrlCache.get(shot.id);
-    if (cached) {
+    if (cached && ALLOWED_SCREENSHOT_DATA_URL_RE.test(cached)) {
       const img = document.createElement('img');
       img.src = cached;
       img.alt = `Screenshot ${shot.id}`;
@@ -281,7 +284,15 @@ async function fetchAndShowScreenshot(id, card, btn) {
       arguments: { id },
     });
     const sc = /** @type {{ dataUrl?: string } | undefined} */ (result?.structuredContent);
-    if (sc?.dataUrl) {
+    if (typeof sc?.dataUrl === 'string' && ALLOWED_SCREENSHOT_DATA_URL_RE.test(sc.dataUrl)) {
+      if (screenshotDataUrlCache.has(id)) {
+        screenshotDataUrlCache.delete(id);
+      } else if (screenshotDataUrlCache.size >= MAX_SCREENSHOT_CACHE_ENTRIES) {
+        const oldestKey = screenshotDataUrlCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          screenshotDataUrlCache.delete(oldestKey);
+        }
+      }
       screenshotDataUrlCache.set(id, sc.dataUrl);
       const img = document.createElement('img');
       img.src = sc.dataUrl;
@@ -388,9 +399,14 @@ $('btn-attach-ctx')?.addEventListener('click', async () => {
     currentResultData.finalUrl ? `URL: ${currentResultData.finalUrl}` : null,
     currentResultData.summary ? `Summary: ${currentResultData.summary}` : null,
   ].filter(Boolean);
-  await app.updateModelContext({
-    content: [{ type: 'text', text: summaryLines.join('\n') }],
-  });
+  try {
+    await app.updateModelContext({
+      content: [{ type: 'text', text: summaryLines.join('\n') }],
+    });
+    setStatusBadge('Context attached', 'ok');
+  } catch {
+    setStatusBadge('Context attach failed', 'warn');
+  }
 });
 
 async function main() {

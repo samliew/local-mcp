@@ -1,13 +1,17 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import sharp from 'sharp';
 import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  DEFAULT_ALLOWED_OUTPUT_ROOTS,
+  inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
+  resolveSafePathWithinRoots,
   ScreenshotGallery,
   transformMcpResponsePayload,
 } from '../../src/local-browser/mcp-transform.js';
@@ -159,6 +163,7 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
         toolName: 'browser_take_screenshot',
         screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
         gallery,
+        allowedRoots: [tmpDir],
       });
       assert.equal(res.modified, true);
       const parsed = JSON.parse(res.text);
@@ -190,6 +195,7 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
         toolName: 'browser_navigate',
         screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
         gallery: null,
+        allowedRoots: [tmpDir],
       });
       assert.equal(res.modified, true);
       const parsed = JSON.parse(res.text);
@@ -213,6 +219,7 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
         toolName: 'browser_navigate',
         screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
         gallery: null,
+        allowedRoots: [tmpDir],
       });
       assert.equal(logRes.modified, true);
       const logText = JSON.parse(logRes.text).result.content[0].text;
@@ -221,5 +228,149 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects symlinks escaping allowedRoots and restricts DEFAULT_ALLOWED_OUTPUT_ROOTS', async () => {
+    const allowedDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-safe-root-'));
+    const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-outside-root-'));
+    try {
+      const secretYml = path.join(outsideDir, 'secret.yml');
+      await writeFile(secretYml, '- heading "SECRET" [ref=e1]', 'utf8');
+      const linkYml = path.join(allowedDir, 'escape.yml');
+      await symlink(secretYml, linkYml);
+
+      assert.equal(await resolveSafePathWithinRoots(linkYml, [allowedDir]), null);
+      const snapshotRes = await inlineSavedSnapshotsInText(`### Snapshot\n- [Snapshot](${linkYml})`, [allowedDir]);
+      assert.equal(snapshotRes, null);
+
+      const png = await sharp({
+        create: { width: 100, height: 100, channels: 3, background: { r: 10, g: 20, b: 30 } },
+      })
+        .png()
+        .toBuffer();
+      const outsidePng = path.join(outsideDir, 'outside.png');
+      await writeFile(outsidePng, png);
+      const linkPng = path.join(allowedDir, 'escape.png');
+      await symlink(outsidePng, linkPng);
+
+      const gallery = new ScreenshotGallery(5);
+      const shotRpc = {
+        jsonrpc: '2.0',
+        id: 21,
+        result: { content: [{ type: 'text', text: `- [Screenshot](${linkPng})` }] },
+      };
+      const shotRes = await transformMcpResponsePayload(JSON.stringify(shotRpc), 'application/json', {
+        readOnlyMode: false,
+        rpcMethod: 'tools/call',
+        toolName: 'browser_take_screenshot',
+        screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
+        gallery,
+        allowedRoots: [allowedDir],
+      });
+      assert.equal(shotRes.modified, false);
+      assert.equal(gallery.list().length, 0);
+
+      // Simulate ~/.local-browser-mcp structure inside outsideDir and verify sibling sensitive paths are blocked
+      const simOutputRoot = path.join(outsideDir, 'output');
+      const simLogsDir = path.join(outsideDir, 'logs');
+      await mkdir(simOutputRoot, { recursive: true });
+      await mkdir(simLogsDir, { recursive: true });
+      const okYml = path.join(simOutputRoot, 'ok.yml');
+      const daemonLog = path.join(simLogsDir, 'daemon.log');
+      const configJson = path.join(outsideDir, 'config.json');
+      const tokenFile = path.join(outsideDir, 'token');
+      await Promise.all([
+        writeFile(okYml, '- text "ok"', 'utf8'),
+        writeFile(daemonLog, 'secret log', 'utf8'),
+        writeFile(configJson, '{}', 'utf8'),
+        writeFile(tokenFile, 'TOK', 'utf8'),
+      ]);
+
+      assert.ok(await resolveSafePathWithinRoots(okYml, [simOutputRoot]));
+      assert.equal(await resolveSafePathWithinRoots(daemonLog, [simOutputRoot]), null);
+      assert.equal(await resolveSafePathWithinRoots(configJson, [simOutputRoot]), null);
+      assert.equal(await resolveSafePathWithinRoots(tokenFile, [simOutputRoot]), null);
+      assert.equal(await resolveSafePathWithinRoots(path.join(process.cwd(), 'package.json'), [simOutputRoot]), null);
+      assert.equal(await resolveSafePathWithinRoots(secretYml, [simOutputRoot]), null);
+
+      const defaultRoots = DEFAULT_ALLOWED_OUTPUT_ROOTS();
+      assert.equal(defaultRoots.length, 1);
+      assert.ok(defaultRoots[0].endsWith(path.join('.local-mcp', 'output')));
+      assert.equal(await resolveSafePathWithinRoots(path.join(process.cwd(), 'package.json'), defaultRoots), null);
+      assert.equal(await resolveSafePathWithinRoots(secretYml, defaultRoots), null);
+    } finally {
+      await rm(allowedDir, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves $&, $', and $$ literally when inlining snapshots and console logs", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-dollar-'));
+    try {
+      const snapPath = path.join(tmpDir, 'snap.yml');
+      const logPath = path.join(tmpDir, 'console.log');
+      await writeFile(snapPath, '- text "price $$100 match $& tail $\'"', 'utf8');
+      await writeFile(logPath, "warn: $$ $$1 $& $'", 'utf8');
+
+      const input = `### Snapshot\n- [Snapshot](${snapPath})\n### Events\n- New console entries: ${logPath}#L1`;
+      const inlined = await inlineSavedSnapshotsInText(input, [tmpDir]);
+      assert.ok(inlined);
+      assert.ok(inlined.includes('- text "price $$100 match $& tail $\'"'));
+      assert.ok(inlined.includes("warn: $$ $$1 $& $'"));
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects image/svg+xml blocks from optimization and gallery indexing', async () => {
+    assert.equal(ALLOWED_IMAGE_MIME_TYPES.has('image/png'), true);
+    assert.equal(ALLOWED_IMAGE_MIME_TYPES.has('image/jpeg'), true);
+    assert.equal(ALLOWED_IMAGE_MIME_TYPES.has('image/webp'), true);
+    assert.equal(ALLOWED_IMAGE_MIME_TYPES.has('image/svg+xml'), false);
+
+    const svgBase64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString(
+      'base64'
+    );
+    const gallery = new ScreenshotGallery(5);
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 30,
+      result: {
+        content: [{ type: 'image', mimeType: 'image/svg+xml', data: svgBase64 }],
+      },
+    };
+    const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: false,
+      rpcMethod: 'tools/call',
+      toolName: 'browser_take_screenshot',
+      screenshotOptions: { enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery,
+    });
+    assert.equal(res.modified, false);
+    assert.equal(gallery.list().length, 0);
+  });
+
+  it('filters non-read-only extraTools in readOnlyMode as defense in depth', async () => {
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 31,
+      result: {
+        tools: [{ name: 'browser_snapshot' }, { name: 'browser_click' }],
+      },
+    };
+    const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: true,
+      rpcMethod: 'tools/list',
+      toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+      extraTools: [
+        { name: 'browser_click', description: 'should be filtered in read-only' },
+        { name: 'browser_extract', description: 'allowed read-only synthetic tool' },
+      ],
+    });
+    assert.equal(res.modified, true);
+    const names = JSON.parse(res.text).result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+    assert.deepEqual(names, ['browser_snapshot', 'browser_extract']);
   });
 });

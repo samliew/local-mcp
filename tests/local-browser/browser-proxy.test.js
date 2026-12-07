@@ -1,11 +1,13 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { after, before, describe, it } from 'node:test';
+import sharp from 'sharp';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
@@ -15,6 +17,7 @@ import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
 import {
   AuthProxyServer,
   createSseEndpointRewriter,
+  inspectRpcBatch,
   parseProxyPath,
   selectResponseEncoding,
   stripUnsupportedClientCapabilities,
@@ -368,6 +371,58 @@ describe('AuthProxyServer', () => {
     await done;
 
     assert.equal(out.join(''), 'event: endpoint\ndata: /browser/sse/TOK_ABC?sessionId=42\n\n');
+  });
+
+  it('preserves multi-byte UTF-8 across chunk splits and rewrites [::1] SSE endpoints', async () => {
+    const rewriter = createSseEndpointRewriter('/browser', 'TOK_V6');
+    /** @type {string[]} */
+    const out = [];
+    rewriter.on('data', (c) => out.push(String(c)));
+    const done = new Promise((resolve) => rewriter.on('end', () => resolve(undefined)));
+
+    const payloadBuf = Buffer.from(
+      'event: endpoint\ndata: http://[::1]:8931/sse?sessionId=v6\n\nevent: message\ndata: {"text":"🚀日本語"}\n\n',
+      'utf8'
+    );
+    // Split 1 byte at a time so multi-byte UTF-8 sequences are split across writes
+    for (let i = 0; i < payloadBuf.length; i += 1) {
+      rewriter.write(payloadBuf.subarray(i, i + 1));
+    }
+    rewriter.end();
+    await done;
+
+    const joined = out.join('');
+    assert.equal(joined.includes('\uFFFD'), false);
+    assert.equal(
+      joined,
+      'event: endpoint\ndata: /browser/sse/TOK_V6?sessionId=v6\n\nevent: message\ndata: {"text":"🚀日本語"}\n\n'
+    );
+  });
+
+  it('inspects JSON-RPC batch arrays and single payloads via inspectRpcBatch', () => {
+    assert.deepEqual(inspectRpcBatch(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })), {
+      hasInitialize: true,
+      hasToolsList: false,
+      hasToolsCall: false,
+      hasResourceMethod: false,
+      isBatch: false,
+    });
+    assert.deepEqual(
+      inspectRpcBatch(
+        JSON.stringify([
+          { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+          { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+          { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'browser://screenshots/1' } },
+        ])
+      ),
+      {
+        hasInitialize: true,
+        hasToolsList: true,
+        hasToolsCall: false,
+        hasResourceMethod: true,
+        isBatch: true,
+      }
+    );
   });
 
   it('strips capabilities.roots from initialize payloads to prevent 60s roots/list stalls', () => {
@@ -887,6 +942,244 @@ describe('AuthProxyServer', () => {
     } finally {
       await agentProxy.stop();
       await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('transforms batched RPC arrays, wires getDashboardPort, compresses resources/read, and re-checks pause/token after approval', async () => {
+    const bigPng = await sharp(crypto.randomBytes(300 * 300 * 3), {
+      raw: { width: 300, height: 300, channels: 3 },
+    })
+      .png()
+      .toBuffer();
+    const bigPngBase64 = bigPng.toString('base64');
+
+    /** @type {unknown[]} */
+    const seenBatchPayloads = [];
+    let evalUpstreamCalls = 0;
+
+    const batchServer = http.createServer((req, res) => {
+      /** @type {Buffer[]} */
+      const chunks = [];
+      req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          parsed = null;
+        }
+        if (Array.isArray(parsed)) {
+          seenBatchPayloads.push(parsed);
+          const responses = parsed.map((item) => {
+            if (item.method === 'initialize') {
+              return {
+                jsonrpc: '2.0',
+                id: item.id,
+                result: { capabilities: { tools: {} }, serverInfo: { name: 'playwright-mcp', version: '1.0' } },
+              };
+            }
+            if (item.method === 'tools/list') {
+              return {
+                jsonrpc: '2.0',
+                id: item.id,
+                result: { tools: [{ name: 'browser_snapshot' }, { name: 'browser_click' }] },
+              };
+            }
+            return { jsonrpc: '2.0', id: item.id, result: { content: [] } };
+          });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(responses));
+          return;
+        }
+        if (parsed?.method === 'tools/call' && parsed?.params?.name === 'browser_take_screenshot') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: parsed.id,
+              result: { content: [{ type: 'image', mimeType: 'image/png', data: bigPngBase64 }] },
+            })
+          );
+          return;
+        }
+        if (parsed?.method === 'tools/call' && parsed?.params?.name === 'browser_evaluate') {
+          evalUpstreamCalls += 1;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: parsed?.id ?? 1, result: { ok: true } }));
+      });
+    });
+    await new Promise((r) => batchServer.listen(0, '127.0.0.1', () => r(undefined)));
+    const batchAddr = batchServer.address();
+    assert.ok(batchAddr && typeof batchAddr === 'object');
+
+    let localToken = generateToken();
+    /** @type {import('../../src/local-browser/policy-engine.js').ToolPolicyConfig} */
+    const localPolicy = {
+      readOnlyMode: true,
+      blockInternalUrls: false,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: ['browser_evaluate'],
+    };
+    const localGallery = new ScreenshotGallery(5);
+    const localTelemetry = new TelemetryTracker(50);
+    const localQueue = new ApprovalQueue(() => 5000);
+    const localProxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort: batchAddr.port,
+      funnelPath: '/browser',
+      getActiveToken: () => localToken,
+      rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 10_000, lockoutMs: 10_000 }),
+      auditLog,
+      approvalQueue: localQueue,
+      screenshotGallery: localGallery,
+      telemetry: localTelemetry,
+      getScreenshotOptions: () => ({ enabled: true, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      getDashboardPort: () => 42999,
+      getPolicy: () => localPolicy,
+    });
+
+    try {
+      const port = await localProxy.start();
+
+      // 1. Batched initialize + tools/list strips capabilities.roots, injects resources, and filters read-only tools
+      const batchRes = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${localToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify([
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: '2025-11-25', capabilities: { roots: { listChanged: true }, sampling: {} } },
+          },
+          { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+        ])
+      );
+      assert.equal(batchRes.statusCode, 200);
+      assert.equal(seenBatchPayloads.length, 1);
+      const forwardedInit = /** @type {any[]} */ (seenBatchPayloads[0])[0];
+      assert.equal('roots' in forwardedInit.params.capabilities, false);
+      assert.deepEqual(forwardedInit.params.capabilities.sampling, {});
+
+      const batchParsed = JSON.parse(batchRes.body);
+      assert.equal(Array.isArray(batchParsed), true);
+      assert.equal(batchParsed[0].result.serverInfo.name, 'Local Browser');
+      assert.deepEqual(batchParsed[0].result.capabilities.resources, { listChanged: false });
+      const toolNames = batchParsed[1].result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+      assert.equal(toolNames.includes('browser_click'), false);
+      assert.equal(toolNames.includes('browser_snapshot'), true);
+
+      // 2. getDashboardPort reflected in browser_app_get_state
+      localPolicy.readOnlyMode = false;
+      const stateRes = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${localToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'browser_app_get_state', arguments: {} },
+        })
+      );
+      assert.equal(stateRes.statusCode, 200);
+      const statePayload = JSON.parse(JSON.parse(stateRes.body).result.content[0].text);
+      assert.equal(statePayload.dashboardUrl, 'http://127.0.0.1:42999/');
+
+      // 3. Store screenshot into gallery via tools/call, then compress resources/read response with Brotli
+      const shotRes = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${localToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'browser_take_screenshot', arguments: {} },
+        })
+      );
+      assert.equal(shotRes.statusCode, 200);
+      const listRes = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${localToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'resources/list' })
+      );
+      const resources = JSON.parse(listRes.body).result.resources;
+      assert.ok(resources.length >= 1);
+
+      const readRes = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${localToken}`,
+        { 'content-type': 'application/json', 'accept-encoding': 'br, gzip' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'resources/read',
+          params: { uri: resources[0].uri },
+        })
+      );
+      assert.equal(readRes.statusCode, 200);
+      assert.equal(readRes.headers['content-encoding'], 'br');
+      const inflated = zlib.brotliDecompressSync(readRes.rawBody).toString('utf8');
+      assert.ok(JSON.parse(inflated).result.contents[0].text.length > 1000);
+      assert.ok(localTelemetry.getSnapshot().httpBytesSaved > 0);
+
+      // 4. Re-checks paused and active token AFTER ApprovalQueue grants approval
+      localPolicy.approvalEnabled = true;
+      localQueue.once('requested', (item) => {
+        localQueue.decide(item.id, true);
+        localProxy.setPaused(true);
+      });
+      const pausedAfterApprove = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${localToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'tools/call',
+          params: { name: 'browser_evaluate', arguments: { function: '() => 1' } },
+        })
+      );
+      assert.equal(pausedAfterApprove.statusCode, 503);
+      assert.equal(evalUpstreamCalls, 0);
+
+      localProxy.setPaused(false);
+      const staleToken = localToken;
+      localQueue.once('requested', (item) => {
+        localToken = generateToken();
+        localQueue.decide(item.id, true);
+      });
+      const rotatedAfterApprove = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${staleToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 8,
+          method: 'tools/call',
+          params: { name: 'browser_evaluate', arguments: { function: '() => 2' } },
+        })
+      );
+      assert.equal(rotatedAfterApprove.statusCode, 403);
+      assert.equal(evalUpstreamCalls, 0);
+    } finally {
+      await localProxy.stop();
+      await new Promise((r) => batchServer.close(() => r(undefined)));
     }
   });
 });

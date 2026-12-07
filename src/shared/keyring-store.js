@@ -66,9 +66,10 @@ export class KeyringStore {
   /**
    * Loads existing keyring from disk or creates a fresh keyring with a default Master Key.
    *
+   * @param {string} [initialSecret]
    * @returns {Promise<{ activeKey: KeyringEntry, created: boolean }>}
    */
-  async ensure() {
+  async ensure(initialSecret) {
     if (existsSync(this.keysFile)) {
       try {
         const raw = await readFile(this.keysFile, 'utf8');
@@ -92,6 +93,9 @@ export class KeyringStore {
     }
 
     const defaultKey = this._buildEntry('Default Master Key', null, null);
+    if (initialSecret && initialSecret.length >= 16) {
+      defaultKey.secret = initialSecret;
+    }
     this.keys = [defaultKey];
     this.activeKeyId = defaultKey.id;
     this._loaded = true;

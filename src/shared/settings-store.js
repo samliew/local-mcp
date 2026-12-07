@@ -1,7 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -57,6 +57,7 @@ import path from 'node:path';
  * @property {number} agentTimeoutMs
  * @property {number} agentLlmTimeoutMs
  * @property {boolean} agentVisionFallback
+ * @property {import('../local-browser/humanize.js').HumanizeMode} humanizeMode
  * @property {boolean} agentFallbackEnabled
  * @property {ToggleableProviderId[]} agentDisabledProviders
  * @property {Record<string, string>} agentLocalModels
@@ -166,6 +167,7 @@ export const DEFAULT_USER_SETTINGS = {
   agentTimeoutMs: 120_000,
   agentLlmTimeoutMs: 30_000,
   agentVisionFallback: true,
+  humanizeMode: 'careful',
   agentFallbackEnabled: true,
   agentDisabledProviders: [],
   agentLocalModels: {},
@@ -221,10 +223,13 @@ const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_CONSOLE_LEVELS = new Set(['error', 'warning', 'info', 'debug']);
 const VALID_PW_CAPS = new Set(['vision', 'pdf', 'devtools']);
 const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_TOGGLEABLE_PROVIDER_IDS]);
+const VALID_HUMANIZE_MODE_SET = new Set(['off', 'default', 'careful']);
 const VALID_CLOUD_SET = new Set(VALID_CLOUD_PROVIDER_IDS);
 const VALID_LOCAL_SET = new Set(VALID_LOCAL_RUNNER_IDS);
 const VALID_TOGGLEABLE_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
 const VALID_SECRET_PROVIDER_SET = new Set(SECRET_PROVIDER_IDS);
+
+export const VALID_VERTEX_LOCATION_RE = /^(?:global|[a-z]{2,12}-[a-z]{2,16}\d{1,2})$/;
 
 /**
  * Normalizes an optional HTTP/HTTPS endpoint URL (empty string clears).
@@ -335,8 +340,11 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     const trimmed = patch.funnelPath.trim();
     if (!trimmed || trimmed === '/') {
       next.funnelPath = '';
-    } else if (/^\/?[A-Za-z0-9._~/-]+$/.test(trimmed) && !trimmed.includes('..')) {
-      next.funnelPath = (trimmed.startsWith('/') ? trimmed : `/${trimmed}`).replace(/\/+$/, '');
+    } else if (!trimmed.includes('..') && !trimmed.includes('//')) {
+      const cleaned = (trimmed.startsWith('/') ? trimmed : `/${trimmed}`).replace(/\/+$/, '');
+      if (/^\/[A-Za-z0-9._~/-]+$/.test(cleaned)) {
+        next.funnelPath = cleaned;
+      }
     }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {
@@ -434,6 +442,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.agentLlmTimeoutMs = Math.round(patch.agentLlmTimeoutMs);
   }
   if (typeof patch.agentVisionFallback === 'boolean') next.agentVisionFallback = patch.agentVisionFallback;
+  if (typeof patch.humanizeMode === 'string') {
+    const mode = patch.humanizeMode.trim().toLowerCase();
+    if (VALID_HUMANIZE_MODE_SET.has(mode)) {
+      next.humanizeMode = /** @type {import('../local-browser/humanize.js').HumanizeMode} */ (mode);
+    }
+  }
   if (typeof patch.agentFallbackEnabled === 'boolean') next.agentFallbackEnabled = patch.agentFallbackEnabled;
   if (patch.agentDisabledProviders !== undefined) {
     next.agentDisabledProviders = normalizeProviderIdList(
@@ -492,8 +506,11 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.agentGoogleAiModel = patch.agentGoogleAiModel.trim();
   }
   if (typeof patch.agentVertexProject === 'string') next.agentVertexProject = patch.agentVertexProject.trim();
-  if (typeof patch.agentVertexLocation === 'string' && patch.agentVertexLocation.trim()) {
-    next.agentVertexLocation = patch.agentVertexLocation.trim();
+  if (typeof patch.agentVertexLocation === 'string') {
+    const loc = patch.agentVertexLocation.trim().toLowerCase();
+    if (VALID_VERTEX_LOCATION_RE.test(loc)) {
+      next.agentVertexLocation = loc;
+    }
   }
   if (typeof patch.agentVertexModel === 'string' && patch.agentVertexModel.trim()) {
     next.agentVertexModel = patch.agentVertexModel.trim();
@@ -726,9 +743,17 @@ export class SettingsStore {
     const run = async () => {
       const dir = path.dirname(this.configFile);
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700).catch(() => {});
       const tmpFile = `${this.configFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
-      await rename(tmpFile, this.configFile);
+      try {
+        await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
+        await chmod(tmpFile, 0o600).catch(() => {});
+        await rename(tmpFile, this.configFile);
+      } catch (err) {
+        await unlink(tmpFile).catch(() => {});
+        throw err;
+      }
+      await chmod(this.configFile, 0o600).catch(() => {});
     };
     const next = this._saveQueue.then(run, run);
     this._saveQueue = next.catch(() => {});

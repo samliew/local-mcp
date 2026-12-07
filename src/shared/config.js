@@ -7,6 +7,7 @@ import {
   readSettingsFileSync,
   VALID_CLOUD_PROVIDER_IDS,
   VALID_LOCAL_RUNNER_IDS,
+  VALID_VERTEX_LOCATION_RE,
 } from './settings-store.js';
 
 /**
@@ -56,6 +57,7 @@ import {
  * @property {number} agentTimeoutMs
  * @property {number} agentLlmTimeoutMs
  * @property {boolean} agentVisionFallback
+ * @property {import('../local-browser/humanize.js').HumanizeMode} humanizeMode
  * @property {boolean} agentFallbackEnabled
  * @property {import('./settings-store.js').ToggleableProviderId[]} agentDisabledProviders
  * @property {Record<string, string>} agentLocalModels
@@ -188,7 +190,7 @@ export function normalizeFunnelPath(raw) {
   if (!trimmed || trimmed === '/') {
     return '';
   }
-  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..')) {
+  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..') || trimmed.includes('//')) {
     throw new Error(`Invalid --funnel-path "${raw}". Must be a clean URL path prefix.`);
   }
   const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
@@ -327,6 +329,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentTimeoutMs = persisted.agentTimeoutMs;
   const agentLlmTimeoutMs = persisted.agentLlmTimeoutMs;
   const agentVisionFallback = persisted.agentVisionFallback;
+  let humanizeMode = persisted.humanizeMode;
+  if (env.LBM_HUMANIZE_MODE !== undefined) {
+    const mode = env.LBM_HUMANIZE_MODE.trim().toLowerCase();
+    if (mode !== 'off' && mode !== 'default' && mode !== 'careful') {
+      throw new Error(`Invalid LBM_HUMANIZE_MODE "${env.LBM_HUMANIZE_MODE}". Must be off, default, or careful.`);
+    }
+    humanizeMode = mode;
+  }
   const agentFallbackEnabled = persisted.agentFallbackEnabled;
   const agentDisabledProviders = [...persisted.agentDisabledProviders];
   const agentLocalModels = { ...persisted.agentLocalModels };
@@ -377,7 +387,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const agentGoogleAiModel = persisted.agentGoogleAiModel;
   const agentVertexProject =
     env.LBM_VERTEX_PROJECT ?? env.GOOGLE_CLOUD_PROJECT ?? env.GCLOUD_PROJECT ?? persisted.agentVertexProject;
-  const agentVertexLocation = env.LBM_VERTEX_LOCATION ?? persisted.agentVertexLocation;
+  let agentVertexLocation = persisted.agentVertexLocation;
+  if (env.LBM_VERTEX_LOCATION !== undefined) {
+    const loc = env.LBM_VERTEX_LOCATION.trim().toLowerCase();
+    if (!VALID_VERTEX_LOCATION_RE.test(loc)) {
+      throw new Error(`Invalid LBM_VERTEX_LOCATION "${env.LBM_VERTEX_LOCATION}".`);
+    }
+    agentVertexLocation = loc;
+  }
   const agentVertexModel = persisted.agentVertexModel;
   const agentAnthropicModel = persisted.agentAnthropicModel;
   const playwrightIgnoreRoots = persisted.playwrightIgnoreRoots;
@@ -512,9 +529,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--require-approval':
         approvalEnabled = true;
         break;
-      case '--approval-timeout':
-        approvalTimeoutMs = parseDurationMs(nextValue(arg));
+      case '--approval-timeout': {
+        const ms = parseDurationMs(nextValue(arg));
+        if (ms < 5_000 || ms > 600_000) {
+          throw new Error(`Invalid --approval-timeout "${ms}ms". Must be between 5s and 10m (5000-600000ms).`);
+        }
+        approvalTimeoutMs = ms;
         break;
+      }
       case '--no-auto-restart':
         autoRestartPlaywright = false;
         break;
@@ -701,6 +723,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     agentTimeoutMs,
     agentLlmTimeoutMs,
     agentVisionFallback,
+    humanizeMode,
     agentFallbackEnabled,
     agentDisabledProviders,
     agentLocalModels,
@@ -761,10 +784,10 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
  */
 export function formatHelpText() {
   return [
-    'local-browser-mcp — Private Playwright MCP over Tailscale Funnel (v0.4.0)',
+    'local-mcp — Multi-Service Local MCP Gateway (v0.5.0)',
     '',
     'Usage:',
-    '  local-browser-mcp [command] [options] [-- <extra @playwright/mcp args>]',
+    '  local-mcp [command] [options] [-- <extra @playwright/mcp args>]',
     '',
     'Commands:',
     '  start              Launch Playwright MCP, auth proxy, local dashboard, and Funnel (default)',

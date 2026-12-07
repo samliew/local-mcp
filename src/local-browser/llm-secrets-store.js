@@ -80,6 +80,28 @@ export class LlmSecretsStore {
   }
 
   /**
+   * Resolves a provider secret using pre-fetched `fileSecrets` with environment variable precedence.
+   *
+   * @param {SecretProviderId} id
+   * @param {Partial<Record<SecretProviderId, string>>} fileSecrets
+   * @returns {SecretLookupResult}
+   */
+  _resolveSecret(id, fileSecrets) {
+    const envNames = PROVIDER_SECRET_ENV_VARS[id];
+    for (const envKey of envNames) {
+      const envVal = this._env[envKey];
+      if (typeof envVal === 'string' && envVal.trim()) {
+        return { value: envVal.trim(), source: 'env' };
+      }
+    }
+    const fileVal = fileSecrets?.[id];
+    if (typeof fileVal === 'string' && fileVal.trim()) {
+      return { value: fileVal.trim(), source: 'file' };
+    }
+    return { value: null, source: 'none' };
+  }
+
+  /**
    * Resolves a provider secret with environment variable precedence over `config.json`.
    *
    * @param {string} providerId
@@ -90,18 +112,8 @@ export class LlmSecretsStore {
       return { value: null, source: 'none' };
     }
     const id = /** @type {SecretProviderId} */ (providerId);
-    const envNames = PROVIDER_SECRET_ENV_VARS[id];
-    for (const envKey of envNames) {
-      const envVal = this._env[envKey];
-      if (typeof envVal === 'string' && envVal.trim()) {
-        return { value: envVal.trim(), source: 'env' };
-      }
-    }
-    const fileVal = this._settingsStore.get().agentSecrets?.[id];
-    if (typeof fileVal === 'string' && fileVal.trim()) {
-      return { value: fileVal.trim(), source: 'file' };
-    }
-    return { value: null, source: 'none' };
+    const fileSecrets = this._settingsStore.get().agentSecrets ?? {};
+    return this._resolveSecret(id, fileSecrets);
   }
 
   /**
@@ -134,10 +146,11 @@ export class LlmSecretsStore {
    * @returns {Record<SecretProviderId, MaskedSecretEntry>}
    */
   getMaskedSummary() {
+    const fileSecrets = this._settingsStore.get().agentSecrets ?? {};
     /** @type {Record<string, MaskedSecretEntry>} */
     const out = {};
     for (const id of SECRET_PROVIDER_IDS) {
-      const resolved = this.getSecret(id);
+      const resolved = this._resolveSecret(id, fileSecrets);
       out[id] = {
         configured: resolved.value !== null,
         source: resolved.source,
@@ -153,10 +166,11 @@ export class LlmSecretsStore {
    * @returns {string[]}
    */
   getAllActiveSecrets() {
+    const fileSecrets = this._settingsStore.get().agentSecrets ?? {};
     /** @type {Set<string>} */
     const secrets = new Set();
     for (const id of SECRET_PROVIDER_IDS) {
-      const resolved = this.getSecret(id);
+      const resolved = this._resolveSecret(id, fileSecrets);
       if (resolved.value) {
         secrets.add(resolved.value);
       }

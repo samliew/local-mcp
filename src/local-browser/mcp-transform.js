@@ -1,11 +1,23 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
+
+/**
+ * Allowed raster image MIME types for screenshot optimization and gallery capture (rejects SVG/active content).
+ */
+export const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+/**
+ * Default allowed Playwright MCP output root directories for reading saved snapshots, logs, and screenshots.
+ *
+ * @returns {string[]}
+ */
+export const DEFAULT_ALLOWED_OUTPUT_ROOTS = () => [path.join(os.homedir(), '.local-mcp', 'output')];
 
 const SCREENSHOT_MIME_BY_EXT = new Map([
   ['.png', 'image/png'],
@@ -15,22 +27,69 @@ const SCREENSHOT_MIME_BY_EXT = new Map([
 ]);
 
 /**
- * Checks whether `targetPath` resolves strictly inside one of `allowedRoots`.
+ * Resolves `rawFilePath` via `fs.realpath` and verifies it resides strictly inside at least one
+ * canonicalized root in `allowedRoots`. Blocks symlink escapes and files outside configured output roots.
  *
- * @param {string} targetPath
+ * @param {string} rawFilePath
  * @param {string[]} allowedRoots
- * @returns {boolean}
+ * @returns {Promise<string | null>}
  */
-function isWithinAllowedRoots(targetPath, allowedRoots) {
-  const resolvedTarget = path.resolve(targetPath);
+export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
+  if (!rawFilePath || typeof rawFilePath !== 'string' || rawFilePath.includes('\0')) {
+    return null;
+  }
+  if (!Array.isArray(allowedRoots) || allowedRoots.length === 0) {
+    return null;
+  }
+
+  /** @type {string[]} */
+  const realRoots = [];
   for (const root of allowedRoots) {
-    const resolvedRoot = path.resolve(root);
-    const rel = path.relative(resolvedRoot, resolvedTarget);
-    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
-      return true;
+    if (!root || typeof root !== 'string') continue;
+    try {
+      realRoots.push(await realpath(path.resolve(root)));
+    } catch {
+      // Ignore non-existent or inaccessible roots.
     }
   }
-  return false;
+  if (realRoots.length === 0) {
+    return null;
+  }
+
+  const trimmed = rawFilePath.trim();
+  if (!trimmed) return null;
+
+  /** @type {string[]} */
+  const candidates = [];
+  if (path.isAbsolute(trimmed)) {
+    candidates.push(path.resolve(trimmed));
+  } else {
+    const firstRoot = allowedRoots.find((r) => typeof r === 'string' && r.trim().length > 0);
+    if (firstRoot) {
+      candidates.push(path.resolve(firstRoot, trimmed));
+    }
+    const cwdResolved = path.resolve(process.cwd(), trimmed);
+    if (!candidates.includes(cwdResolved)) {
+      candidates.push(cwdResolved);
+    }
+  }
+
+  for (const candidatePath of candidates) {
+    let realTarget;
+    try {
+      realTarget = await realpath(candidatePath);
+    } catch {
+      continue;
+    }
+    for (const realRoot of realRoots) {
+      const rel = path.relative(realRoot, realTarget);
+      if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+        return realTarget;
+      }
+    }
+  }
+
+  return null;
 }
 
 const MAX_INLINE_SNAPSHOT_CHARS = 60_000;
@@ -38,19 +97,19 @@ const MAX_INLINE_LOG_CHARS = 6_000;
 
 /**
  * Replaces `- [Snapshot](path.yml)` and `- New console entries: path.log#L...` links in MCP `text`
- * blocks with their inline file contents (strictly within allowed workspace/data/temp roots)
+ * blocks with their inline file contents (strictly within canonicalized `allowedRoots`)
  * so remote MCP clients receive page snapshots and console errors directly.
  *
  * @param {string} text
+ * @param {string[]} [allowedRoots]
  * @returns {Promise<string | null>} Updated text, or `null` if unchanged.
  */
-async function inlineSavedSnapshotsInText(text) {
+export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_ALLOWED_OUTPUT_ROOTS()) {
   const hasSnapshot = text.includes('[Snapshot](') && !text.includes('```yaml');
   const hasConsole = text.includes('New console entries:') && !text.includes('```log');
   if (!hasSnapshot && !hasConsole) {
     return null;
   }
-  const allowedRoots = [process.cwd(), path.join(os.homedir(), '.local-browser-mcp'), os.tmpdir()];
   let next = text;
   let changed = false;
 
@@ -63,20 +122,21 @@ async function inlineSavedSnapshotsInText(text) {
       matches.push({ full: m[1], filePath: m[2].trim() });
     }
     for (const item of matches) {
-      const candidatePath = path.resolve(process.cwd(), item.filePath);
-      const ext = path.extname(candidatePath).toLowerCase();
-      if ((ext !== '.yml' && ext !== '.yaml') || !isWithinAllowedRoots(candidatePath, allowedRoots)) {
-        continue;
-      }
+      const rawExt = path.extname(item.filePath).toLowerCase();
+      if (rawExt !== '.yml' && rawExt !== '.yaml') continue;
+      const safePath = await resolveSafePathWithinRoots(item.filePath, allowedRoots);
+      if (!safePath) continue;
+      const ext = path.extname(safePath).toLowerCase();
+      if (ext !== '.yml' && ext !== '.yaml') continue;
       try {
-        const info = await stat(candidatePath);
+        const info = await stat(safePath);
         if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
-        let yaml = (await readFile(candidatePath, 'utf8')).trim();
+        let yaml = (await readFile(safePath, 'utf8')).trim();
         if (!yaml) continue;
         if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
           yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
         }
-        next = next.replace(item.full, `${item.full}\n\`\`\`yaml\n${yaml}\n\`\`\``);
+        next = next.replace(item.full, () => `${item.full}\n\`\`\`yaml\n${yaml}\n\`\`\``);
         changed = true;
       } catch {
         // Ignore missing or unreadable snapshot files.
@@ -93,20 +153,21 @@ async function inlineSavedSnapshotsInText(text) {
       logMatches.push({ full: lm[1], filePath: lm[2].trim() });
     }
     for (const item of logMatches) {
-      const candidatePath = path.resolve(process.cwd(), item.filePath);
-      const ext = path.extname(candidatePath).toLowerCase();
-      if ((ext !== '.log' && ext !== '.txt') || !isWithinAllowedRoots(candidatePath, allowedRoots)) {
-        continue;
-      }
+      const rawExt = path.extname(item.filePath).toLowerCase();
+      if (rawExt !== '.log' && rawExt !== '.txt') continue;
+      const safePath = await resolveSafePathWithinRoots(item.filePath, allowedRoots);
+      if (!safePath) continue;
+      const ext = path.extname(safePath).toLowerCase();
+      if (ext !== '.log' && ext !== '.txt') continue;
       try {
-        const info = await stat(candidatePath);
+        const info = await stat(safePath);
         if (!info.isFile() || info.size === 0 || info.size > 256 * 1024) continue;
-        const rawLog = (await readFile(candidatePath, 'utf8')).trim();
+        const rawLog = (await readFile(safePath, 'utf8')).trim();
         if (!rawLog) continue;
         const lines = rawLog.split(/\r?\n/).slice(-25).join('\n');
         const body =
           lines.length > MAX_INLINE_LOG_CHARS ? `${lines.slice(-MAX_INLINE_LOG_CHARS)}\n# ... (truncated)` : lines;
-        next = next.replace(item.full, `${item.full}\n\`\`\`log\n${body}\n\`\`\``);
+        next = next.replace(item.full, () => `${item.full}\n\`\`\`log\n${body}\n\`\`\``);
         changed = true;
       } catch {
         // Ignore missing or unreadable console log files.
@@ -120,26 +181,30 @@ async function inlineSavedSnapshotsInText(text) {
 /**
  * When `browser_take_screenshot` is called with a `filename` argument, `@playwright/mcp` saves the
  * file to disk and returns only a markdown link in a `text` block without an inline `image` block.
- * This helper safely reads that saved image (strictly within allowed output/workspace/temp roots)
+ * This helper safely reads that saved image (strictly within canonicalized `allowedRoots`)
  * so remote MCP clients receive the optimized base64 image directly.
  *
  * @param {Array<Record<string, unknown>>} content
+ * @param {string[]} [allowedRoots]
  * @returns {Promise<{ buffer: Buffer, mimeType: string } | null>}
  */
-async function readSavedScreenshotFromText(content) {
-  const allowedRoots = [process.cwd(), path.join(os.homedir(), '.local-browser-mcp'), os.tmpdir()];
+async function readSavedScreenshotFromText(content, allowedRoots = DEFAULT_ALLOWED_OUTPUT_ROOTS()) {
   for (const block of content) {
     if (!block || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') continue;
     const match = /- \[Screenshot[^\]]*\]\(([^)\r\n]+)\)/i.exec(block.text);
     if (!match?.[1]) continue;
-    const candidatePath = path.resolve(process.cwd(), match[1].trim());
-    const ext = path.extname(candidatePath).toLowerCase();
+    const rawPath = match[1].trim();
+    const rawExt = path.extname(rawPath).toLowerCase();
+    if (!SCREENSHOT_MIME_BY_EXT.has(rawExt)) continue;
+    const safePath = await resolveSafePathWithinRoots(rawPath, allowedRoots);
+    if (!safePath) continue;
+    const ext = path.extname(safePath).toLowerCase();
     const mimeType = SCREENSHOT_MIME_BY_EXT.get(ext);
-    if (!mimeType || !isWithinAllowedRoots(candidatePath, allowedRoots)) continue;
+    if (!mimeType) continue;
     try {
-      const info = await stat(candidatePath);
+      const info = await stat(safePath);
       if (!info.isFile() || info.size === 0 || info.size > 20 * 1024 * 1024) continue;
-      const buffer = await readFile(candidatePath);
+      const buffer = await readFile(safePath);
       return { buffer, mimeType };
     } catch {
       // Ignore missing or unreadable files.
@@ -323,6 +388,19 @@ export async function optimizeScreenshotBuffer(inputBuf, inputMime, options) {
 export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
 
 /**
+ * @typedef {Object} TransformMcpContext
+ * @property {boolean} readOnlyMode
+ * @property {string | null} rpcMethod
+ * @property {string | null} toolName
+ * @property {ScreenshotOptimizeOptions} screenshotOptions
+ * @property {ScreenshotGallery | null} gallery
+ * @property {Array<Record<string, unknown>>} [extraTools]
+ * @property {string} [serverName]
+ * @property {string[]} [allowedRoots]
+ * @property {boolean} [isBatch]
+ */
+
+/**
  * Transforms a single parsed JSON-RPC response object:
  * - Rewrites `serverInfo.name` on `initialize` to `DEFAULT_MCP_SERVER_NAME` (or `ctx.serverName`) and advertises `resources`.
  * - Filters mutating tools out of `tools/list` when `readOnlyMode` is active.
@@ -330,7 +408,7 @@ export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
  * - Optimizes base64 `{ type: 'image', data, mimeType }` content blocks via `sharp` and captures them in `gallery`.
  *
  * @param {unknown} obj
- * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>>, serverName?: string }} ctx
+ * @param {TransformMcpContext} ctx
  * @returns {Promise<{ modified: boolean, bytesSaved: number, toolsFiltered: number }>}
  */
 async function transformRpcObject(obj, ctx) {
@@ -348,7 +426,7 @@ async function transformRpcObject(obj, ctx) {
   let toolsFiltered = 0;
 
   // 0. Ensure `initialize` advertises `resources` capability for MCP Apps (`ui://`) and branded `serverInfo.name`
-  if (ctx.rpcMethod === 'initialize') {
+  if (ctx.rpcMethod === 'initialize' || ctx.isBatch) {
     if (resObj.capabilities && typeof resObj.capabilities === 'object') {
       const caps = /** @type {Record<string, unknown>} */ (resObj.capabilities);
       if (!caps.resources || typeof caps.resources !== 'object') {
@@ -393,22 +471,26 @@ async function transformRpcObject(obj, ctx) {
     );
     for (const extraTool of ctx.extraTools) {
       const extraName = typeof extraTool?.name === 'string' ? extraTool.name : '';
-      if (extraName && !existingNames.has(extraName)) {
-        resObj.tools.push(extraTool);
-        existingNames.add(extraName);
-        modified = true;
-      }
+      if (!extraName || existingNames.has(extraName)) continue;
+      if (ctx.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(extraName)) continue;
+      resObj.tools.push(extraTool);
+      existingNames.add(extraName);
+      modified = true;
     }
   }
 
   // 2. Snapshot file inlining + Screenshot optimization + live gallery capture on MCP content blocks
   if (Array.isArray(resObj.content)) {
-    if (ctx.rpcMethod === 'tools/call') {
+    const allowedRoots =
+      Array.isArray(ctx.allowedRoots) && ctx.allowedRoots.length > 0
+        ? ctx.allowedRoots
+        : DEFAULT_ALLOWED_OUTPUT_ROOTS();
+    if (ctx.rpcMethod === 'tools/call' || ctx.isBatch) {
       for (const block of resObj.content) {
         if (!block || typeof block !== 'object') continue;
         const item = /** @type {Record<string, unknown>} */ (block);
         if (item.type !== 'text' || typeof item.text !== 'string') continue;
-        const inlined = await inlineSavedSnapshotsInText(item.text);
+        const inlined = await inlineSavedSnapshotsInText(item.text, allowedRoots);
         if (inlined !== null) {
           item.text = inlined;
           modified = true;
@@ -420,8 +502,11 @@ async function transformRpcObject(obj, ctx) {
       (b) => b && typeof b === 'object' && /** @type {Record<string, unknown>} */ (b).type === 'image'
     );
     let hydratedFromFile = false;
-    if (!hasImageBlock && ctx.toolName === 'browser_take_screenshot') {
-      const saved = await readSavedScreenshotFromText(/** @type {Array<Record<string, unknown>>} */ (resObj.content));
+    if (!hasImageBlock && (ctx.toolName === 'browser_take_screenshot' || ctx.isBatch)) {
+      const saved = await readSavedScreenshotFromText(
+        /** @type {Array<Record<string, unknown>>} */ (resObj.content),
+        allowedRoots
+      );
       if (saved) {
         const opt = await optimizeScreenshotBuffer(saved.buffer, saved.mimeType, ctx.screenshotOptions);
         resObj.content.push({
@@ -454,8 +539,9 @@ async function transformRpcObject(obj, ctx) {
       if (!block || typeof block !== 'object') continue;
       const item = /** @type {Record<string, unknown>} */ (block);
       if (item.type !== 'image' || typeof item.data !== 'string' || !item.data) continue;
-      const mimeType = typeof item.mimeType === 'string' ? item.mimeType : 'image/png';
-      if (!mimeType.startsWith('image/')) continue;
+      const rawMime = typeof item.mimeType === 'string' ? item.mimeType : 'image/png';
+      const mimeType = rawMime.toLowerCase();
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) continue;
 
       const inputBuf = Buffer.from(item.data, 'base64');
       if (inputBuf.length === 0) continue;
@@ -489,7 +575,7 @@ async function transformRpcObject(obj, ctx) {
  *
  * @param {string} rawText
  * @param {string} contentType
- * @param {{ readOnlyMode: boolean, rpcMethod: string | null, toolName: string | null, screenshotOptions: ScreenshotOptimizeOptions, gallery: ScreenshotGallery | null, extraTools?: Array<Record<string, unknown>>, serverName?: string }} ctx
+ * @param {TransformMcpContext} ctx
  * @returns {Promise<{ text: string, modified: boolean, bytesSaved: number, toolsFiltered: number }>}
  */
 export async function transformMcpResponsePayload(rawText, contentType, ctx) {

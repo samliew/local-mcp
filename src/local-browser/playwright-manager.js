@@ -121,20 +121,28 @@ async function pathExists(targetPath) {
  * @returns {Promise<boolean>}
  */
 async function isExtensionInProfileDir(profileDir) {
-  if (await pathExists(path.join(profileDir, 'Extensions', PLAYWRIGHT_EXTENSION_ID))) {
-    return true;
-  }
+  let explicitlyDisabled = false;
   for (const prefsFile of ['Preferences', 'Secure Preferences']) {
     try {
       const raw = await readFile(path.join(profileDir, prefsFile), 'utf8');
       const parsed = JSON.parse(raw);
       const record = parsed?.extensions?.settings?.[PLAYWRIGHT_EXTENSION_ID];
       if (record && typeof record === 'object' && Object.keys(record).length > 0) {
+        if (typeof record.state === 'number' && record.state === 0) {
+          explicitlyDisabled = true;
+          continue;
+        }
         return true;
       }
     } catch {
       // Ignore missing or unreadable profile preferences.
     }
+  }
+  if (explicitlyDisabled) {
+    return false;
+  }
+  if (await pathExists(path.join(profileDir, 'Extensions', PLAYWRIGHT_EXTENSION_ID))) {
+    return true;
   }
   return false;
 }
@@ -286,8 +294,26 @@ export function buildPlaywrightArgs(options) {
     if (token === '--host' || token.startsWith('--host=')) {
       throw new Error('Overriding --host in extra Playwright args is forbidden; loopback 127.0.0.1 is mandatory.');
     }
-    if (token === '--allowed-hosts=*' || (token === '--allowed-hosts' && options.playwrightExtraArgs[i + 1] === '*')) {
-      throw new Error('Passing --allowed-hosts "*" is forbidden; the reverse proxy rewrites Host safely.');
+    if (token === '--port' || token.startsWith('--port=')) {
+      throw new Error('Overriding --port in extra Playwright args is forbidden; managed port is mandatory.');
+    }
+    if (token === '--allowed-hosts') {
+      const nextVal = options.playwrightExtraArgs[i + 1];
+      if (nextVal === undefined || !nextVal.trim() || nextVal.startsWith('-')) {
+        throw new Error('Passing --allowed-hosts without a valid value is forbidden.');
+      }
+      const hosts = nextVal.split(',').map((h) => h.trim());
+      if (hosts.includes('*')) {
+        throw new Error('Passing --allowed-hosts "*" is forbidden; the reverse proxy rewrites Host safely.');
+      }
+    } else if (token.startsWith('--allowed-hosts=')) {
+      const hosts = token
+        .slice('--allowed-hosts='.length)
+        .split(',')
+        .map((h) => h.trim());
+      if (hosts.includes('*')) {
+        throw new Error('Passing --allowed-hosts "*" is forbidden; the reverse proxy rewrites Host safely.');
+      }
     }
     args.push(token);
   }
@@ -320,24 +346,48 @@ function isLoopbackPortOpen(port) {
 }
 
 /**
- * Polls `127.0.0.1:<port>` until a TCP connection succeeds, the process exits, or timeout expires.
+ * Polls `127.0.0.1:<port>` until a TCP connection succeeds, the process exits/aborts, or timeout expires.
  *
  * @param {number} port
  * @param {number} timeoutMs
- * @param {() => boolean} hasExited
+ * @param {() => 'exited' | 'aborted' | null} getAbortReason
  * @returns {Promise<void>}
  */
-function waitForLoopbackPort(port, timeoutMs, hasExited) {
+function waitForLoopbackPort(port, timeoutMs, getAbortReason) {
   const deadline = Date.now() + timeoutMs;
 
   return new Promise((resolve, reject) => {
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let retryTimer = null;
+    let finished = false;
+
+    /**
+     * @param {Error | null} [err]
+     */
+    const finish = (err = null) => {
+      if (finished) return;
+      finished = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (err) reject(err);
+      else resolve(undefined);
+    };
+
     const attempt = () => {
-      if (hasExited()) {
-        reject(new Error('Playwright MCP process exited before listening on loopback port.'));
+      if (finished) return;
+      const abortReason = getAbortReason();
+      if (abortReason === 'aborted') {
+        finish(new Error('Playwright startup aborted due to stop request.'));
+        return;
+      }
+      if (abortReason === 'exited') {
+        finish(new Error('Playwright MCP process exited before listening on loopback port.'));
         return;
       }
       if (Date.now() > deadline) {
-        reject(new Error(`Timed out after ${timeoutMs}ms waiting for Playwright MCP on 127.0.0.1:${port}.`));
+        finish(new Error(`Timed out after ${timeoutMs}ms waiting for Playwright MCP on 127.0.0.1:${port}.`));
         return;
       }
 
@@ -348,14 +398,29 @@ function waitForLoopbackPort(port, timeoutMs, hasExited) {
         if (settled) return;
         settled = true;
         socket.end();
-        resolve(undefined);
+        if (getAbortReason() === 'aborted') {
+          finish(new Error('Playwright startup aborted due to stop request.'));
+          return;
+        }
+        finish(null);
       });
       const retry = () => {
         if (settled) return;
         settled = true;
         socket.destroy();
-        const timer = setTimeout(attempt, 100);
-        timer.unref();
+        const retryAbortReason = getAbortReason();
+        if (retryAbortReason === 'aborted') {
+          finish(new Error('Playwright startup aborted due to stop request.'));
+          return;
+        }
+        if (retryAbortReason === 'exited') {
+          finish(new Error('Playwright MCP process exited before listening on loopback port.'));
+          return;
+        }
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          attempt();
+        }, 50);
       };
       socket.once('timeout', retry);
       socket.once('error', retry);
@@ -392,6 +457,8 @@ export class PlaywrightManager extends EventEmitter {
     /** @type {PlaywrightLogLine[]} */
     this._logs = [];
     this._stopping = false;
+    this._startAbortRequested = false;
+    this._cleaningUpStartFailure = false;
     this._restartCount = 0;
     /** @type {number[]} */
     this._recentCrashes = [];
@@ -514,6 +581,7 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   start() {
+    this._startAbortRequested = false;
     return this._withLock(() => this._startUnlocked());
   }
 
@@ -523,6 +591,9 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   async _startUnlocked() {
+    if (this._startAbortRequested) {
+      throw new Error('Playwright startup aborted due to stop request.');
+    }
     if (this._child && (this._status === 'running' || this._status === 'starting')) {
       return;
     }
@@ -535,6 +606,9 @@ export class PlaywrightManager extends EventEmitter {
     let effectiveBrowserMode = this.options.browserMode;
     if (effectiveBrowserMode === 'extension') {
       const hasExtension = await this._detectExtension().catch(() => false);
+      if (this._startAbortRequested) {
+        throw new Error('Playwright startup aborted due to stop request.');
+      }
       if (!hasExtension) {
         effectiveBrowserMode = 'profile';
         this._appendLog(
@@ -551,7 +625,13 @@ export class PlaywrightManager extends EventEmitter {
     let portBusy = await isLoopbackPortOpen(this.options.port);
     if (portBusy) {
       await new Promise((r) => setTimeout(r, 250));
+      if (this._startAbortRequested) {
+        throw new Error('Playwright startup aborted due to stop request.');
+      }
       portBusy = await isLoopbackPortOpen(this.options.port);
+    }
+    if (this._startAbortRequested) {
+      throw new Error('Playwright startup aborted due to stop request.');
     }
     if (portBusy) {
       const errMsg = `Port 127.0.0.1:${this.options.port} is already in use by another process.`;
@@ -564,6 +644,9 @@ export class PlaywrightManager extends EventEmitter {
     }
     if (this.options.playwrightOutputDir) {
       await mkdir(this.options.playwrightOutputDir, { recursive: true, mode: 0o700 });
+    }
+    if (this._startAbortRequested) {
+      throw new Error('Playwright startup aborted due to stop request.');
     }
 
     this._stopping = false;
@@ -651,7 +734,7 @@ export class PlaywrightManager extends EventEmitter {
     child.on('error', (err) => {
       exited = true;
       this._appendLog('system', `Process error: ${err.message}`);
-      if (!this._stopping) {
+      if (!this._stopping && !this._cleaningUpStartFailure) {
         this._setStatus('crashed', err.message);
       }
     });
@@ -664,6 +747,9 @@ export class PlaywrightManager extends EventEmitter {
       }
       const reason = `Exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})`;
       this._appendLog('system', `Playwright MCP exited (code=${code ?? 'null'}, signal=${signal ?? 'none'}).`);
+      if (this._cleaningUpStartFailure) {
+        return;
+      }
       if (this._stopping) {
         this._setStatus('stopped', this._lastError);
       } else if (reachedRunning && this.autoRestart) {
@@ -674,14 +760,25 @@ export class PlaywrightManager extends EventEmitter {
     });
 
     try {
-      await waitForLoopbackPort(this.options.port, this.options.startupTimeoutMs, () => exited);
+      await waitForLoopbackPort(this.options.port, this.options.startupTimeoutMs, () =>
+        this._startAbortRequested ? 'aborted' : exited ? 'exited' : null
+      );
+      if (this._startAbortRequested) {
+        throw new Error('Playwright startup aborted due to stop request.');
+      }
       reachedRunning = true;
       this._setStatus('running', null);
       this._appendLog('system', `Playwright MCP listening on http://127.0.0.1:${this.options.port}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      await this._stopUnlocked(msg);
-      this._setStatus('crashed', msg);
+      if (this._startAbortRequested) {
+        await this._stopUnlocked(null, true);
+      } else {
+        await this._stopUnlocked(msg, false);
+        if (!this._startAbortRequested && (this._status !== 'crashed' || this._lastError !== msg)) {
+          this._setStatus('crashed', msg);
+        }
+      }
       throw err;
     }
   }
@@ -692,65 +789,114 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   stop() {
-    return this._withLock(() => this._stopUnlocked(null));
+    this._startAbortRequested = true;
+    this._stopping = true;
+    return this._withLock(() => this._stopUnlocked(null, true));
   }
 
   /**
    * Internal unlocked stop implementation.
    *
    * @param {string | null} preserveError
+   * @param {boolean} [intentionalStop=true]
    * @returns {Promise<void>}
    */
-  async _stopUnlocked(preserveError) {
+  async _stopUnlocked(preserveError, intentionalStop = true) {
     if (this._restartTimer) {
       clearTimeout(this._restartTimer);
       this._restartTimer = null;
     }
     const child = this._child;
+    const prevStopping = this._stopping;
+    const prevCleaningUp = this._cleaningUpStartFailure;
     this._stopping = true;
+    this._cleaningUpStartFailure = !intentionalStop;
     this._lastError = preserveError;
-    if (!child || !child.pid) {
-      this._child = null;
-      this._setStatus('stopped', preserveError);
-      return;
-    }
-
-    const pid = child.pid;
-    const exitPromise = new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resolve(undefined);
+    try {
+      if (!child || !child.pid) {
+        this._child = null;
+        if (!this._startAbortRequested || intentionalStop) {
+          this._setStatus(intentionalStop ? 'stopped' : 'crashed', preserveError);
+        }
         return;
       }
-      child.once('exit', () => resolve(undefined));
-    });
 
-    if (process.platform === 'win32') {
-      try {
-        await execFileAsync('taskkill', ['/pid', String(pid), '/T', '/F']);
-      } catch {
+      const pid = child.pid;
+      const exitPromise = new Promise((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          resolve(undefined);
+          return;
+        }
+        child.once('exit', () => resolve(undefined));
+      });
+
+      if (process.platform === 'win32') {
         try {
-          child.kill('SIGKILL');
+          await execFileAsync('taskkill', ['/pid', String(pid), '/T', '/F']);
         } catch {
-          // Process already exited.
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }
+      } else {
+        child.kill('SIGTERM');
+        const forceTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited.
+          }
+        }, 3000);
+        forceTimer.unref();
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let waitTimer;
+        try {
+          await Promise.race([
+            exitPromise,
+            new Promise((r) => {
+              waitTimer = setTimeout(r, 3500);
+              if (typeof waitTimer.unref === 'function') {
+                waitTimer.unref();
+              }
+            }),
+          ]);
+        } finally {
+          if (waitTimer !== undefined) {
+            clearTimeout(waitTimer);
+          }
+          clearTimeout(forceTimer);
         }
       }
-    } else {
-      child.kill('SIGTERM');
-      const forceTimer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // Process already exited.
-        }
-      }, 3000);
-      forceTimer.unref();
-      await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 3500))]);
-      clearTimeout(forceTimer);
-    }
 
-    await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 2000))]);
-    this._child = null;
-    this._setStatus('stopped', preserveError);
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let postKillTimer;
+      try {
+        await Promise.race([
+          exitPromise,
+          new Promise((r) => {
+            postKillTimer = setTimeout(r, 2000);
+            if (typeof postKillTimer.unref === 'function') {
+              postKillTimer.unref();
+            }
+          }),
+        ]);
+      } finally {
+        if (postKillTimer !== undefined) {
+          clearTimeout(postKillTimer);
+        }
+      }
+      this._child = null;
+      if (!this._startAbortRequested || intentionalStop) {
+        this._setStatus(intentionalStop ? 'stopped' : 'crashed', preserveError);
+      }
+    } finally {
+      this._cleaningUpStartFailure = prevCleaningUp;
+      if (!intentionalStop && !this._startAbortRequested) {
+        this._stopping = prevStopping;
+      }
+    }
   }
 
   /**
@@ -759,9 +905,10 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   restart() {
+    this._startAbortRequested = false;
     return this._withLock(async () => {
       this._recentCrashes = [];
-      await this._stopUnlocked(null);
+      await this._stopUnlocked(null, true);
       await this._startUnlocked();
     });
   }

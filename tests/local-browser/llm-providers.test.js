@@ -388,4 +388,227 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('redacts cached ADC/Bearer tokens, prevents stale probeAll cache overwrites, separates custom_local probeKey, joins array content, validates vertexLocation, and coalesces same-role turns', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-hardening2-'));
+    try {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
+        OPENAI_API_KEY: 'sk-openai-hardening-secret',
+        ANTHROPIC_API_KEY: 'sk-ant-hardening-secret',
+      });
+      await secrets.load();
+
+      // 1. Redact cached Vertex ADC token (raw + encodeURIComponent) and Bearer tokens in errors
+      const adcSecret = 'ya29.adc+secret/tok=1';
+      let settings = mergeUserSettings(
+        {
+          agentProvider: 'google_vertex',
+          agentVertexProject: 'demo-proj',
+          agentVertexLocation: 'us-central1',
+          agentFallbackEnabled: false,
+        },
+        DEFAULT_USER_SETTINGS
+      );
+
+      let vertexFetchCalled = 0;
+      const router = new LlmProviderRouter({
+        getSettings: () => settings,
+        secretsStore: secrets,
+        execFileFn: async () => ({ stdout: `${adcSecret}\n` }),
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url.includes('-aiplatform.googleapis.com/')) {
+            vertexFetchCalled += 1;
+            return mockJsonResponse(500, {
+              error: {
+                message: `Leak raw=${adcSecret} enc=${encodeURIComponent(adcSecret)} Authorization: Bearer sk-bearer-leak-987654`,
+              },
+            });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      await assert.rejects(
+        () => router.completeWithFallback({ systemPrompt: 'sys', messages: [{ role: 'user', content: 'hi' }] }),
+        (/** @type {any} */ err) => {
+          const msg = String(err?.message ?? '');
+          assert.equal(msg.includes(adcSecret), false);
+          assert.equal(msg.includes(encodeURIComponent(adcSecret)), false);
+          assert.equal(msg.includes('sk-bearer-leak-987654'), false);
+          assert.equal(msg.includes('Bearer [REDACTED]'), true);
+          return true;
+        }
+      );
+      assert.equal(vertexFetchCalled, 1);
+
+      // 2. Reject invalid agentVertexLocation before issuing fetch
+      vertexFetchCalled = 0;
+      settings = { ...settings, agentVertexLocation: 'us-central1/../../evil' };
+      await assert.rejects(
+        () => router.completeWithFallback({ systemPrompt: 'sys', messages: [{ role: 'user', content: 'hi' }] }),
+        /Invalid Google Cloud Vertex AI location/
+      );
+      assert.equal(vertexFetchCalled, 0);
+
+      // 3. probeAll race guard: stale in-flight probe must not overwrite cache invalidated mid-flight
+      let lmProbeModel = 'stale-model';
+      /** @type {() => void} */
+      let releaseSlowProbe = () => {};
+      let holdFirstProbe = true;
+      const raceRouter = new LlmProviderRouter({
+        getSettings: () =>
+          mergeUserSettings(
+            {
+              agentDisabledProviders: ['ollama', 'llamacpp', 'mlx', 'custom_local'],
+            },
+            DEFAULT_USER_SETTINGS
+          ),
+        secretsStore: secrets,
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:1234/api/v0/models') {
+            if (holdFirstProbe) {
+              holdFirstProbe = false;
+              await new Promise((resolve) => {
+                releaseSlowProbe = () => resolve(undefined);
+              });
+              return mockJsonResponse(200, { data: [{ id: 'stale-model', type: 'llm', state: 'loaded' }] });
+            }
+            return mockJsonResponse(200, { data: [{ id: lmProbeModel, type: 'llm', state: 'loaded' }] });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      const stalePromise = raceRouter.probeAll();
+      await new Promise((r) => setTimeout(r, 15));
+      raceRouter.invalidateCache();
+      lmProbeModel = 'fresh-model';
+      const freshSummary = await raceRouter.probeAll();
+      assert.equal(freshSummary.activeModel, 'fresh-model');
+      releaseSlowProbe();
+      await stalePromise;
+      const cachedSummary = await raceRouter.probeAll();
+      assert.equal(cachedSummary.activeModel, 'fresh-model');
+
+      // 4. custom_local sharing :8080 with llamacpp uses distinct probeKey so fallback works + OpenAI array content
+      /** @type {string[]} */
+      const modelsAttempted = [];
+      const customRouter = new LlmProviderRouter({
+        getSettings: () =>
+          mergeUserSettings(
+            {
+              agentProvider: 'auto',
+              agentCustomLocalUrl: 'http://127.0.0.1:8080/v1',
+              agentCustomLocalModel: 'custom-local-model',
+              agentDisabledProviders: ['lmstudio', 'ollama', 'mlx'],
+              agentFallbackEnabled: false,
+            },
+            DEFAULT_USER_SETTINGS
+          ),
+        secretsStore: secrets,
+        fetchFn: async (input, init) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:8080/v1/models') {
+            return mockJsonResponse(200, { data: [{ id: 'llama-shared-port' }] });
+          }
+          if (url === 'http://127.0.0.1:8080/v1/chat/completions') {
+            const body = JSON.parse(String(init?.body ?? '{}'));
+            modelsAttempted.push(body.model);
+            if (body.model === 'custom-local-model') {
+              return mockJsonResponse(500, { error: 'custom_local failed' });
+            }
+            return mockJsonResponse(200, {
+              choices: [
+                {
+                  message: {
+                    content: [
+                      { type: 'text', text: 'Array part 1 ' },
+                      { type: 'text', text: 'Array part 2' },
+                    ],
+                  },
+                },
+              ],
+            });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+      const arrayRes = await customRouter.completeWithFallback({
+        systemPrompt: 'sys',
+        messages: [{ role: 'user', content: 'hello' }],
+      });
+      assert.deepEqual(modelsAttempted, ['custom-local-model', 'llama-shared-port']);
+      assert.equal(arrayRes.providerId, 'llamacpp');
+      assert.equal(arrayRes.text, 'Array part 1 Array part 2');
+
+      // 5. Gemini (Vertex) & Anthropic coalesce consecutive identical-role messages
+      /** @type {any} */
+      let seenVertexBody = null;
+      /** @type {any} */
+      let seenAnthropicBody = null;
+      let protoSettings = mergeUserSettings(
+        {
+          agentProvider: 'google_vertex',
+          agentVertexProject: 'demo-proj',
+          agentVertexLocation: 'us-central1',
+          agentFallbackEnabled: false,
+        },
+        DEFAULT_USER_SETTINGS
+      );
+      const protoRouter = new LlmProviderRouter({
+        getSettings: () => protoSettings,
+        secretsStore: secrets,
+        execFileFn: async () => ({ stdout: 'adc-ok\n' }),
+        fetchFn: async (input, init) => {
+          const url = String(input);
+          if (url.includes('-aiplatform.googleapis.com/')) {
+            seenVertexBody = JSON.parse(String(init?.body ?? '{}'));
+            return mockJsonResponse(200, {
+              candidates: [{ content: { parts: [{ text: 'coalesced gemini ok' }] } }],
+            });
+          }
+          if (url === 'https://api.anthropic.com/v1/messages') {
+            seenAnthropicBody = JSON.parse(String(init?.body ?? '{}'));
+            return mockJsonResponse(200, {
+              content: [{ type: 'text', text: 'coalesced claude ok' }],
+            });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      await protoRouter.completeWithFallback({
+        systemPrompt: 'sys',
+        messages: [
+          { role: 'user', content: 'first user turn' },
+          { role: 'user', content: 'second user turn' },
+          { role: 'assistant', content: 'assistant reply' },
+          { role: 'user', content: 'third user turn' },
+        ],
+      });
+      assert.equal(seenVertexBody.contents.length, 3);
+      assert.equal(seenVertexBody.contents[0].role, 'user');
+      assert.equal(seenVertexBody.contents[0].parts.length, 2);
+
+      protoSettings = mergeUserSettings({ agentProvider: 'anthropic', agentFallbackEnabled: false }, protoSettings);
+      protoRouter.invalidateCache();
+      await protoRouter.completeWithFallback({
+        systemPrompt: 'sys',
+        messages: [
+          { role: 'user', content: 'first user turn' },
+          { role: 'user', content: 'second user turn' },
+          { role: 'assistant', content: 'assistant reply' },
+          { role: 'user', content: 'third user turn' },
+        ],
+      });
+      assert.equal(seenAnthropicBody.messages.length, 3);
+      assert.equal(seenAnthropicBody.messages[0].role, 'user');
+      assert.equal(Array.isArray(seenAnthropicBody.messages[0].content), true);
+      assert.equal(seenAnthropicBody.messages[0].content.length, 2);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

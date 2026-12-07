@@ -221,32 +221,62 @@ export class DesktopTray {
         copyDir: true,
       });
 
-      tray.onClick((action) => {
-        switch (action.seq_id) {
-          case 1:
-            void this._callbacks.onOpenDashboard();
-            break;
-          case 2:
-            void this._callbacks.onTogglePause();
-            break;
-          case 3:
-            void this._callbacks.onToggleReadOnly();
-            break;
-          case 4:
-            void this._callbacks.onToggleFunnel();
-            break;
-          case 5:
-            void this._callbacks.onExtendFunnel30m?.();
-            break;
-          case 6:
-            void this._callbacks.onQuit();
-            break;
-          default:
-            break;
-        }
-      });
+      const readyPromise = tray.ready();
+      readyPromise.catch(() => {});
 
-      await Promise.race([tray.ready(), new Promise((r) => setTimeout(r, 3000))]);
+      /**
+       * @param {() => Promise<void> | void} fn
+       */
+      const runTrayAction = (fn) => {
+        void Promise.resolve()
+          .then(() => fn())
+          .catch((err) => this._log(`[tray] Action error: ${err instanceof Error ? err.message : String(err)}`));
+      };
+
+      void Promise.resolve(
+        tray.onClick((action) => {
+          switch (action.seq_id) {
+            case 1:
+              runTrayAction(() => this._callbacks.onOpenDashboard());
+              break;
+            case 2:
+              runTrayAction(() => this._callbacks.onTogglePause());
+              break;
+            case 3:
+              runTrayAction(() => this._callbacks.onToggleReadOnly());
+              break;
+            case 4:
+              runTrayAction(() => this._callbacks.onToggleFunnel());
+              break;
+            case 5:
+              runTrayAction(() => this._callbacks.onExtendFunnel30m?.());
+              break;
+            case 6:
+              runTrayAction(() => this._callbacks.onQuit());
+              break;
+            default:
+              break;
+          }
+        })
+      ).catch(() => {});
+
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let readyTimer;
+      try {
+        await Promise.race([
+          readyPromise,
+          new Promise((r) => {
+            readyTimer = setTimeout(r, 3000);
+            if (typeof readyTimer.unref === 'function') {
+              readyTimer.unref();
+            }
+          }),
+        ]);
+      } finally {
+        if (readyTimer !== undefined) {
+          clearTimeout(readyTimer);
+        }
+      }
       this._tray = tray;
     } catch (err) {
       this._log(

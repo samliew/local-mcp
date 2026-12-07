@@ -59,7 +59,7 @@ describe('RateLimiter', () => {
     assert.equal(limiter.check('10.0.0.1').allowed, true);
   });
 
-  it('extracts rightmost X-Forwarded-For IP only when socket peer is loopback (blocks XFF spoofing)', () => {
+  it('extracts rightmost X-Forwarded-For IP only when socket peer is loopback and normalizes brackets/case', () => {
     const viaFunnel = extractClientIp({
       headers: { 'x-forwarded-for': '1.2.3.4, 198.51.100.77' },
       socket: { remoteAddress: '127.0.0.1' },
@@ -71,9 +71,27 @@ describe('RateLimiter', () => {
       socket: { remoteAddress: '203.0.113.9' },
     });
     assert.equal(directRemote, '203.0.113.9');
+
+    const ipv6Bracketed = extractClientIp({
+      headers: { 'x-forwarded-for': '[2001:DB8::1]' },
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    assert.equal(ipv6Bracketed, '2001:db8::1');
+
+    const mappedUpper = extractClientIp({
+      headers: { 'x-forwarded-for': '[::FFFF:198.51.100.42]' },
+      socket: { remoteAddress: '::1' },
+    });
+    assert.equal(mappedUpper, '198.51.100.42');
+
+    const peerUpper = extractClientIp({
+      headers: {},
+      socket: { remoteAddress: '[2001:DB8::99]' },
+    });
+    assert.equal(peerUpper, '2001:db8::99');
   });
 
-  it('evicts unlocked buckets before locked buckets under IP-spray load', () => {
+  it('evicts unlocked buckets before locked buckets under IP-spray load and never exceeds maxTrackedIps', () => {
     const limiter = new RateLimiter({
       maxFailures: 2,
       windowMs: 60_000,
@@ -86,14 +104,16 @@ describe('RateLimiter', () => {
     limiter.recordFailure('203.0.113.1');
     limiter.recordFailure('203.0.113.1');
     assert.equal(limiter.check('203.0.113.1').allowed, false);
+    assert.ok(limiter.getSummary().trackedIps <= 3);
 
     // Spray single failures from other IPs
-    limiter.recordFailure('198.51.100.1');
-    limiter.recordFailure('198.51.100.2');
-    limiter.recordFailure('198.51.100.3');
-    limiter.recordFailure('198.51.100.4');
+    for (const ip of ['198.51.100.1', '198.51.100.2', '198.51.100.3', '198.51.100.4', '198.51.100.5']) {
+      limiter.recordFailure(ip);
+      assert.ok(limiter.getSummary().trackedIps <= 3, `trackedIps exceeded cap after ${ip}`);
+    }
 
     // Locked attacker MUST remain locked out
     assert.equal(limiter.check('203.0.113.1').allowed, false);
+    assert.equal(limiter.getSummary().trackedIps, 3);
   });
 });
