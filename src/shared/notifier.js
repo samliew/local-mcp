@@ -64,7 +64,7 @@ export class DesktopNotifier {
         {
           title,
           message,
-          appID: 'Local Browser MCP',
+          appID: 'Local MCP',
           sound: false,
           wait: false,
         },

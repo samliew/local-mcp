@@ -1,9 +1,71 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { generateToken, verifyToken } from './token-store.js';
+
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
+
+/**
+ * Generates a cryptographically strong 256-bit URL-safe secret token (43 base64url chars).
+ *
+ * @returns {string}
+ */
+export function generateToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+/**
+ * Validates that a token string is non-empty, URL-safe, and meets minimum entropy length.
+ *
+ * @param {string} value
+ * @returns {boolean}
+ */
+export function isValidTokenFormat(value) {
+  return typeof value === 'string' && TOKEN_PATTERN.test(value);
+}
+
+/**
+ * Compares a candidate token against the expected secret in constant time using SHA-256 digests
+ * so neither token bytes nor token length leak through timing side channels.
+ *
+ * @param {string} candidate
+ * @param {string} expected
+ * @returns {boolean}
+ */
+export function verifyToken(candidate, expected) {
+  if (typeof candidate !== 'string' || typeof expected !== 'string' || !candidate || !expected) {
+    return false;
+  }
+  const candDigest = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  const expDigest = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(candDigest, expDigest);
+}
+
+/**
+ * Redacts the active token(s), OAuth `lmcp_*` tokens, and any path-token segments
+ * (`/mcp/<seg>`, `/sse/<seg>`, `/messages/<seg>`) from logs, URLs, or error messages.
+ *
+ * @param {string} text
+ * @param {string | string[]} [activeTokens]
+ * @returns {string}
+ */
+export function redactToken(text, activeTokens) {
+  let out = String(text ?? '');
+  const list = Array.isArray(activeTokens) ? activeTokens : activeTokens ? [activeTokens] : [];
+  for (const tok of list) {
+    if (typeof tok === 'string' && tok.length > 0) {
+      out = out.split(tok).join('[REDACTED]');
+      const encoded = encodeURIComponent(tok);
+      if (encoded !== tok) {
+        out = out.split(encoded).join('[REDACTED]');
+      }
+    }
+  }
+  out = out.replace(/\blmcp_(?:at|rt|code)_[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]');
+  out = out.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9._~%-]{12,})/g, '$1[REDACTED]');
+  return out;
+}
 
 /**
  * @typedef {Object} KeyringEntry
@@ -61,6 +123,8 @@ export class KeyringStore {
     /** @type {KeyringEntry[]} */
     this.keys = [];
     this._loaded = false;
+    /** @type {Promise<void>} */
+    this._saveQueue = Promise.resolve();
   }
 
   /**
@@ -278,36 +342,41 @@ export class KeyringStore {
    * @returns {string}
    */
   redact(input) {
-    let out = String(input);
-    for (const key of this.keys) {
-      if (key.secret && out.includes(key.secret)) {
-        out = out.split(key.secret).join('[REDACTED]');
-      }
-    }
-    return out;
+    const secrets = this.keys.map((k) => k.secret).filter(Boolean);
+    return redactToken(input, secrets);
   }
 
   /**
-   * Atomically persists the keyring file with owner-only `0o600` permissions.
+   * Atomically persists the keyring file with owner-only `0o600` permissions,
+   * serialized to prevent concurrent rename races on Windows NTFS.
    *
    * @returns {Promise<void>}
    */
-  async _persist() {
-    const dir = path.dirname(this.keysFile);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+  _persist() {
     /** @type {KeyringFilePayload} */
     const payload = {
       version: 1,
       activeKeyId: this.activeKeyId,
       keys: this.keys,
     };
-    const tmpPath = `${this.keysFile}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    await rename(tmpPath, this.keysFile);
-    try {
-      await chmod(this.keysFile, 0o600);
-    } catch {
-      // Best-effort on Windows NTFS.
-    }
+    const snapshot = `${JSON.stringify(payload, null, 2)}\n`;
+    const run = async () => {
+      const dir = path.dirname(this.keysFile);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700).catch(() => {});
+      const tmpPath = `${this.keysFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      try {
+        await writeFile(tmpPath, snapshot, { encoding: 'utf8', mode: 0o600 });
+        await chmod(tmpPath, 0o600).catch(() => {});
+        await rename(tmpPath, this.keysFile);
+      } catch (err) {
+        await unlink(tmpPath).catch(() => {});
+        throw err;
+      }
+      await chmod(this.keysFile, 0o600).catch(() => {});
+    };
+    const next = this._saveQueue.then(run, run);
+    this._saveQueue = next.catch(() => {});
+    return next;
   }
 }

@@ -10,17 +10,18 @@ const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
  * that must be blocked by the Secret Guard.
  *
  * @param {string} relPath - Slash-normalized path relative to the mount root.
- * @param {{ isWrite?: boolean, shellEnabled?: boolean }} [options]
+ * @param {{ isWrite?: boolean, shellEnabled?: boolean, enabled?: boolean }} [options]
  * @returns {{ blocked: boolean, reason?: string }}
  */
 export function checkSecretGuard(relPath, options = {}) {
+  if (options.enabled === false) return { blocked: false };
   const norm = String(relPath || '')
     .replace(/\\/g, '/')
     .replace(/^\/+/, '');
   if (!norm) return { blocked: false };
 
   const segments = norm.split('/').filter(Boolean);
-  const lowerSegments = segments.map((s) => s.toLowerCase());
+  const lowerSegments = segments.map((s) => s.replace(/[. ]+$/, '').toLowerCase());
   const base = lowerSegments[lowerSegments.length - 1] || '';
 
   // Block writes into .git/ when shell is disabled

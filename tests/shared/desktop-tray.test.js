@@ -32,6 +32,10 @@ describe('DesktopTray', () => {
     assert.equal(lightThemeIco[borderOffset + 1], 41);
     assert.equal(lightThemeIco[borderOffset + 2], 30);
     assert.equal(lightThemeIco[borderOffset + 3], 255);
+
+    const folderIco = Buffer.from(buildIcoBase64(false, 'folder'), 'base64');
+    assert.equal(folderIco.length, 1150);
+    assert.equal(Buffer.compare(lightThemeIco, folderIco) !== 0, true);
   });
 
   it('no-ops cleanly when disabled', async () => {

@@ -1,7 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -12,10 +12,12 @@ import path from 'node:path';
  * @property {string} mountName
  * @property {string} relPath
  * @property {string} absPath
+ * @property {string | null} [movedFromAbs]
  * @property {boolean} existedBefore
  * @property {string | null} beforeContent
  * @property {string | null} afterContent
  * @property {string | null} afterSha256
+ * @property {number} byteSize
  * @property {boolean} reverted
  */
 
@@ -35,10 +37,11 @@ function sha256(content) {
  */
 export class SnapshotStore {
   /**
-   * @param {{ maxEntries?: number }} [options]
+   * @param {{ maxEntries?: number, maxBytes?: number }} [options]
    */
   constructor(options = {}) {
-    this.maxEntries = options.maxEntries ?? 200;
+    this.maxEntries = options.maxEntries ?? 30;
+    this.maxBytes = options.maxBytes ?? 20 * 1024 * 1024;
     /** @type {FileSnapshotRecord[]} */
     this._entries = [];
   }
@@ -51,6 +54,7 @@ export class SnapshotStore {
    *   mountName: string,
    *   relPath: string,
    *   absPath: string,
+   *   movedFromAbs?: string | null,
    *   existedBefore: boolean,
    *   beforeContent: string | null,
    *   afterContent: string | null,
@@ -58,6 +62,9 @@ export class SnapshotStore {
    * @returns {FileSnapshotRecord}
    */
   record(input) {
+    const byteSize =
+      (input.beforeContent ? Buffer.byteLength(input.beforeContent, 'utf8') : 0) +
+      (input.afterContent ? Buffer.byteLength(input.afterContent, 'utf8') : 0);
     /** @type {FileSnapshotRecord} */
     const rec = {
       id: `snap_${crypto.randomBytes(6).toString('hex')}`,
@@ -66,17 +73,31 @@ export class SnapshotStore {
       mountName: input.mountName,
       relPath: input.relPath,
       absPath: input.absPath,
+      movedFromAbs: input.movedFromAbs ?? null,
       existedBefore: input.existedBefore,
       beforeContent: input.beforeContent,
       afterContent: input.afterContent,
       afterSha256: input.afterContent !== null ? sha256(input.afterContent) : null,
+      byteSize,
       reverted: false,
     };
     this._entries.unshift(rec);
     if (this._entries.length > this.maxEntries) {
       this._entries.length = this.maxEntries;
     }
+    let totalBytes = this._entries.reduce((acc, e) => acc + e.byteSize, 0);
+    while (this._entries.length > 1 && totalBytes > this.maxBytes) {
+      const removed = this._entries.pop();
+      if (removed) totalBytes -= removed.byteSize;
+    }
     return rec;
+  }
+
+  /**
+   * Clears all recorded snapshots.
+   */
+  clear() {
+    this._entries = [];
   }
 
   /**
@@ -103,8 +124,8 @@ export class SnapshotStore {
    * Reverts a recorded mutation if the file has not been modified externally since the mutation.
    *
    * @param {string} id
-   * @param {{ force?: boolean }} [options]
-   * @returns {Promise<{ ok: true, id: string, action: 'restored' | 'deleted' }>}
+   * @param {{ force?: boolean, verifyPath?: (absPath: string, mountName: string) => Promise<void> }} [options]
+   * @returns {Promise<{ ok: true, id: string, action: 'restored' | 'deleted' | 'moved_back' }>}
    */
   async revert(id, options = {}) {
     const rec = this.get(id);
@@ -113,6 +134,36 @@ export class SnapshotStore {
     }
     if (rec.reverted) {
       throw new Error(`Snapshot "${id}" was already reverted.`);
+    }
+
+    if (options.verifyPath) {
+      await options.verifyPath(rec.absPath, rec.mountName);
+      if (rec.movedFromAbs) {
+        await options.verifyPath(rec.movedFromAbs, rec.mountName);
+      }
+    } else {
+      try {
+        const lst = await lstat(rec.absPath);
+        if (lst.isSymbolicLink()) {
+          throw new Error('Blocked revert on symbolic link.');
+        }
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') throw err;
+      }
+    }
+
+    if (rec.tool === 'move_file' && rec.movedFromAbs) {
+      if (!existsSync(rec.absPath)) {
+        throw new Error('Conflict: moved destination file no longer exists.');
+      }
+      await mkdir(path.dirname(rec.movedFromAbs), { recursive: true });
+      await rename(rec.absPath, rec.movedFromAbs);
+      rec.reverted = true;
+      return { ok: true, id: rec.id, action: 'moved_back' };
+    }
+
+    if (rec.existedBefore && rec.beforeContent === null) {
+      throw new Error('Cannot revert: original content was not captured (file exceeded 512 KB or was binary).');
     }
 
     if (!options.force && rec.afterSha256 !== null) {

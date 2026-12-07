@@ -1,5 +1,5 @@
 // @ts-check
-import { validateOutboundUrl } from '../../shared/ssrf-guard.js';
+import { pinnedFetch } from '../../shared/ssrf-guard.js';
 
 /**
  * Strips HTML tags and scripts/styles into compact readable text.
@@ -38,23 +38,19 @@ export function createWebTools() {
       },
       handler: async (args) => {
         const rawUrl = String(args.url || '').trim();
-        const check = await validateOutboundUrl(rawUrl);
-        if (!check.ok) {
-          throw new Error(check.reason);
-        }
         const maxChars = Math.min(64_000, Math.max(500, Number(args.maxChars) || 16_000));
-        const res = await fetch(check.url.toString(), {
-          redirect: 'manual',
+        const res = await pinnedFetch(rawUrl, {
+          maxBytes: 2 * 1024 * 1024,
+          timeoutMs: 15_000,
+          maxRedirects: 3,
           headers: { 'user-agent': 'local-mcp-folder/0.5' },
-          signal: AbortSignal.timeout(15_000),
         });
-        const contentType = res.headers.get('content-type') || '';
-        const body = await res.text();
-        const text = contentType.includes('text/html') ? htmlToText(body) : body;
+        const bodyStr = res.body.toString('utf8');
+        const text = res.contentType.includes('text/html') ? htmlToText(bodyStr) : bodyStr;
         return {
-          url: check.url.toString(),
+          url: res.finalUrl,
           status: res.status,
-          contentType,
+          contentType: res.contentType,
           text: text.slice(0, maxChars),
           truncated: text.length > maxChars,
         };

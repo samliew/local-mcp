@@ -131,10 +131,10 @@ export class LocalBrowserService {
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
    * @param {string} subPath
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string }} _authContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} authContext
    * @returns {Promise<void>}
    */
-  async handleMcpRequest(req, res, subPath, _authContext) {
+  async handleMcpRequest(req, res, subPath, authContext) {
     const proxyPort = this._proxy.getPort();
     const activeToken = this._getActiveToken();
     if (!proxyPort || !activeToken) {
@@ -151,6 +151,12 @@ export class LocalBrowserService {
     delete forwardHeaders.host;
     delete forwardHeaders.authorization;
     forwardHeaders.host = `127.0.0.1:${proxyPort}`;
+    forwardHeaders['x-lmcp-read-only'] = authContext.scopes.includes('browser:write') ? '0' : '1';
+    forwardHeaders['x-lmcp-auth-method'] = authContext.method;
+    forwardHeaders['x-lmcp-public-prefix'] = this.routePrefix;
+    if (authContext.pathToken) {
+      forwardHeaders['x-lmcp-path-token'] = authContext.pathToken;
+    }
 
     await new Promise((resolve) => {
       const upstreamReq = http.request(

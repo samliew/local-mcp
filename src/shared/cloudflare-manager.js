@@ -51,16 +51,31 @@ export class CloudflareManager {
   }
 
   /**
-   * Resolves the `cloudflared` binary path, checking `~/.local-mcp/bin/` first before PATH.
+   * Resolves the `cloudflared` binary path, checking `~/.local-mcp/bin/` first,
+   * then explicit `PATH` directories (excluding `.` / `process.cwd()` on Windows to prevent CWD hijacking).
    *
    * @returns {string}
    */
   resolveBinary() {
+    const exeName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
     if (this.binDir) {
-      const exeName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
       const localBin = path.join(this.binDir, exeName);
       if (existsSync(localBin)) {
         return localBin;
+      }
+    }
+    if (path.isAbsolute(this.cloudflaredBin)) {
+      return this.cloudflaredBin;
+    }
+    const cwd = path.resolve(process.cwd()).toLowerCase();
+    const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+    for (const dir of pathDirs) {
+      const trimmed = dir.trim();
+      if (!trimmed || trimmed === '.') continue;
+      if (process.platform === 'win32' && path.resolve(trimmed).toLowerCase() === cwd) continue;
+      const candidate = path.join(trimmed, exeName);
+      if (existsSync(candidate)) {
+        return candidate;
       }
     }
     return this.cloudflaredBin;
@@ -171,13 +186,14 @@ export class CloudflareManager {
     this._lastError = null;
 
     const bin = this.resolveBinary();
-    const args = ['tunnel', '--no-autoupdate', 'run', '--token', tunnelToken.trim()];
+    const args = ['tunnel', '--no-autoupdate', 'run'];
 
     return new Promise((resolve, reject) => {
       let settled = false;
       const child = this._spawn(bin, args, {
         shell: false,
         windowsHide: true,
+        env: { ...process.env, TUNNEL_TOKEN: tunnelToken.trim() },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       this._child = child;
@@ -224,14 +240,8 @@ export class CloudflareManager {
     this._mode = null;
     if (!child || child.exitCode !== null) return;
     await new Promise((resolve) => {
-      const done = () => resolve(undefined);
-      child.once('exit', done);
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        done();
-      }
-      setTimeout(() => {
+      let resolved = false;
+      const killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
         } catch {
@@ -239,6 +249,19 @@ export class CloudflareManager {
         }
         done();
       }, 2_000);
+      killTimer.unref?.();
+      function done() {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(killTimer);
+        resolve(undefined);
+      }
+      child.once('exit', done);
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        done();
+      }
     });
   }
 }

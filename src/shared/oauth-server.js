@@ -1,8 +1,9 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { extractClientIp } from './rate-limiter.js';
 
 /**
  * @typedef {Object} OAuthClientRecord
@@ -64,12 +65,18 @@ import path from 'node:path';
 
 const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const AUTH_CODE_TTL_MS = 60 * 1000; // 60 seconds
 const PENDING_AUTH_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_CLIENTS = 100;
+const MAX_PENDING_AUTHS = 50;
+const MAX_AUTH_CODES = 100;
+const MAX_ACCESS_TOKENS = 500;
+const MAX_REFRESH_TOKENS = 500;
+const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 /**
- * Generates a 6-character human-readable verification code (no ambiguous 0/O/1/I).
+ * Generates a 6-character human-readable hyphenated verification code (`XXX-YYY`, no ambiguous 0/O/1/I).
  *
  * @returns {string}
  */
@@ -77,9 +84,49 @@ function generateUserCode() {
   const bytes = crypto.randomBytes(6);
   let out = '';
   for (let i = 0; i < 6; i++) {
+    if (i === 3) out += '-';
     out += USER_CODE_ALPHABET[bytes[i] % USER_CODE_ALPHABET.length];
   }
   return out;
+}
+
+/**
+ * Validates an OAuth 2.1 `redirect_uri` per RFC 8252:
+ * must be a valid URL without fragment, using `https:` or loopback `http:` (`127.0.0.1`, `[::1]`, `localhost`).
+ *
+ * @param {string} raw
+ * @returns {boolean}
+ */
+export function isValidRedirectUri(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 2048) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.hash) return false;
+  if (parsed.protocol === 'https:') return true;
+  if (parsed.protocol === 'http:') {
+    const h = parsed.hostname.toLowerCase();
+    return h === '127.0.0.1' || h === '[::1]' || h === '::1' || h === 'localhost';
+  }
+  return false;
+}
+
+/**
+ * Evicts oldest entries from a Map when size reaches `limit`.
+ *
+ * @template K, V
+ * @param {Map<K, V>} map
+ * @param {number} limit
+ */
+function capMap(map, limit) {
+  while (map.size >= limit) {
+    const first = map.keys().next().value;
+    if (first === undefined) break;
+    map.delete(first);
+  }
 }
 
 /**
@@ -145,6 +192,7 @@ export class OAuthServer {
    * @param {{
    *   oauthFile: string,
    *   keyring: import('./keyring-store.js').KeyringStore,
+   *   rateLimiter?: import('./rate-limiter.js').RateLimiter | null,
    *   getAvailableScopes?: () => string[],
    *   onPendingAuthCreated?: (pending: PendingAuthorization) => void,
    * }} options
@@ -152,6 +200,7 @@ export class OAuthServer {
   constructor(options) {
     this.oauthFile = options.oauthFile;
     this.keyring = options.keyring;
+    this.rateLimiter = options.rateLimiter ?? null;
     this._getAvailableScopes =
       options.getAvailableScopes ??
       (() => ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell']);
@@ -167,6 +216,8 @@ export class OAuthServer {
     this.pendingAuths = new Map();
     /** @type {Map<string, AuthCodeRecord>} */
     this.authCodes = new Map();
+    /** @type {Promise<void>} */
+    this._persistQueue = Promise.resolve();
   }
 
   /**
@@ -201,13 +252,12 @@ export class OAuthServer {
   }
 
   /**
-   * Atomically persists clients and non-expired tokens to `oauth.json` (`0o600`).
+   * Atomically persists clients and non-expired tokens to `oauth.json` (`0o600`),
+   * serialized to prevent concurrent rename races.
    *
    * @returns {Promise<void>}
    */
-  async persist() {
-    const dir = path.dirname(this.oauthFile);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+  persist() {
     const now = Date.now();
     const payload = {
       version: 1,
@@ -215,14 +265,25 @@ export class OAuthServer {
       accessTokens: Array.from(this.accessTokens.values()).filter((t) => t.expiresAt > now),
       refreshTokens: Array.from(this.refreshTokens.values()).filter((r) => r.expiresAt > now),
     };
-    const tmpPath = `${this.oauthFile}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    await rename(tmpPath, this.oauthFile);
-    try {
-      await chmod(this.oauthFile, 0o600);
-    } catch {
-      // Best-effort on Windows.
-    }
+    const snapshot = `${JSON.stringify(payload, null, 2)}\n`;
+    const run = async () => {
+      const dir = path.dirname(this.oauthFile);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700).catch(() => {});
+      const tmpPath = `${this.oauthFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      try {
+        await writeFile(tmpPath, snapshot, { encoding: 'utf8', mode: 0o600 });
+        await chmod(tmpPath, 0o600).catch(() => {});
+        await rename(tmpPath, this.oauthFile);
+      } catch (err) {
+        await unlink(tmpPath).catch(() => {});
+        throw err;
+      }
+      await chmod(this.oauthFile, 0o600).catch(() => {});
+    };
+    const next = this._persistQueue.then(run, run);
+    this._persistQueue = next.catch(() => {});
+    return next;
   }
 
   /**
@@ -281,8 +342,18 @@ export class OAuthServer {
     if (!pending || pending.expiresAt <= Date.now()) {
       throw new Error('Authorization request not found or expired.');
     }
+    if (pending.status !== 'pending') {
+      throw new Error('Authorization request has already been resolved.');
+    }
+    const available = this._getAvailableScopes();
     const scopes =
-      Array.isArray(grantedScopes) && grantedScopes.length > 0 ? grantedScopes : [...pending.requestedScopes];
+      Array.isArray(grantedScopes) && grantedScopes.length > 0
+        ? grantedScopes.filter((s) => available.includes(s))
+        : [...pending.requestedScopes];
+    if (scopes.length === 0) {
+      throw new Error('At least one valid scope must be granted.');
+    }
+    capMap(this.authCodes, MAX_AUTH_CODES);
     const code = `lmcp_code_${crypto.randomBytes(24).toString('base64url')}`;
     this.authCodes.set(code, {
       code,
@@ -432,16 +503,29 @@ export class OAuthServer {
 
     // 3. RFC 7591 Dynamic Client Registration
     if (method === 'POST' && pathname === '/oauth/register') {
+      const clientIp = extractClientIp(req);
+      if (this.rateLimiter) {
+        const lock = this.rateLimiter.check(clientIp);
+        if (!lock.allowed) {
+          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
+          return true;
+        }
+        this.rateLimiter.recordFailure(clientIp);
+      }
       try {
         const raw = await readBody(req);
         const body = raw ? JSON.parse(raw) : {};
         const redirectUris = Array.isArray(body.redirect_uris)
-          ? body.redirect_uris.filter((/** @type {unknown} */ u) => typeof u === 'string' && /^https?:\/\//i.test(u))
+          ? body.redirect_uris.filter((/** @type {unknown} */ u) => typeof u === 'string' && isValidRedirectUri(u))
           : [];
         if (redirectUris.length === 0) {
-          this._sendJson(res, 400, { error: 'invalid_client_metadata', error_description: 'redirect_uris required' });
+          this._sendJson(res, 400, {
+            error: 'invalid_client_metadata',
+            error_description: 'Valid https:// or loopback http:// redirect_uris required',
+          });
           return true;
         }
+        capMap(this.clients, MAX_CLIENTS);
         const clientId = `lmcp_client_${crypto.randomBytes(12).toString('hex')}`;
         const clientName =
           typeof body.client_name === 'string' && body.client_name.trim()
@@ -494,13 +578,27 @@ export class OAuthServer {
       }
 
       const available = this._getAvailableScopes();
+      let defaultScopes = available;
+      if (resource) {
+        try {
+          const resPath = resource.startsWith('http') ? new URL(resource).pathname : resource;
+          const svcMatch = /^\/([a-z0-9-]+)\b/.exec(resPath);
+          if (svcMatch) {
+            const svcScopes = available.filter((s) => s.startsWith(`${svcMatch[1]}:`));
+            if (svcScopes.length > 0) defaultScopes = svcScopes;
+          }
+        } catch {
+          // Ignore malformed resource string and fall back to available scopes.
+        }
+      }
       const requestedScopes = scopeParam
         ? scopeParam
             .split(/\s+/)
             .map((s) => s.trim())
             .filter((s) => available.includes(s))
-        : available;
+        : defaultScopes;
 
+      capMap(this.pendingAuths, MAX_PENDING_AUTHS);
       const requestId = `req_${crypto.randomBytes(12).toString('hex')}`;
       /** @type {PendingAuthorization} */
       const pending = {
@@ -512,7 +610,7 @@ export class OAuthServer {
         state,
         codeChallenge,
         codeChallengeMethod: 'S256',
-        requestedScopes: requestedScopes.length > 0 ? requestedScopes : available,
+        requestedScopes: requestedScopes.length > 0 ? requestedScopes : defaultScopes,
         resource,
         status: 'pending',
         grantedScopes: [],
@@ -529,6 +627,10 @@ export class OAuthServer {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy':
+          "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
       });
       res.end(html);
       return true;
@@ -555,21 +657,50 @@ export class OAuthServer {
 
     // 6. POST /oauth/authorize/complete — Master Token fallback approval
     if (method === 'POST' && pathname === '/oauth/authorize/complete') {
+      const clientIp = extractClientIp(req);
+      if (this.rateLimiter) {
+        const lock = this.rateLimiter.check(clientIp);
+        if (!lock.allowed) {
+          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
+          return true;
+        }
+      }
       const raw = await readBody(req);
       const params = new URLSearchParams(raw);
       const requestId = params.get('request_id') || '';
       const masterToken = params.get('master_token') || '';
       const pending = this.pendingAuths.get(requestId);
-      if (!pending || pending.expiresAt <= Date.now()) {
-        this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Authorization request expired' });
+      if (!pending || pending.expiresAt <= Date.now() || pending.status !== 'pending') {
+        this._sendJson(res, 400, {
+          error: 'invalid_request',
+          error_description: 'Authorization request expired or already used',
+        });
         return true;
       }
       const verified = this.keyring.verify(masterToken);
       if (!verified.valid) {
+        this.rateLimiter?.recordFailure(clientIp);
         this._sendJson(res, 403, { error: 'access_denied', error_description: 'Invalid Master Token' });
         return true;
       }
-      const approved = this.approvePendingAuthorization(requestId, pending.requestedScopes);
+      let effectiveScopes = [...pending.requestedScopes];
+      if (verified.key.allowedServices) {
+        const allowedSvcs = new Set(verified.key.allowedServices);
+        effectiveScopes = effectiveScopes.filter((s) => allowedSvcs.has(s.split(':')[0]));
+      }
+      if (verified.key.allowedScopes) {
+        const allowedSet = new Set(verified.key.allowedScopes);
+        effectiveScopes = effectiveScopes.filter((s) => allowedSet.has(s));
+      }
+      if (effectiveScopes.length === 0) {
+        this._sendJson(res, 403, {
+          error: 'access_denied',
+          error_description: 'Master Key is not authorized for the requested scopes.',
+        });
+        return true;
+      }
+      this.rateLimiter?.recordSuccess(clientIp);
+      const approved = this.approvePendingAuthorization(requestId, effectiveScopes);
       const redirect = new URL(approved.redirectUri);
       redirect.searchParams.set('code', approved.authCode || '');
       if (approved.state) redirect.searchParams.set('state', approved.state);
@@ -580,6 +711,14 @@ export class OAuthServer {
 
     // 7. POST /oauth/token — Token exchange (authorization_code + refresh_token)
     if (method === 'POST' && pathname === '/oauth/token') {
+      const clientIp = extractClientIp(req);
+      if (this.rateLimiter) {
+        const lock = this.rateLimiter.check(clientIp);
+        if (!lock.allowed) {
+          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
+          return true;
+        }
+      }
       const raw = await readBody(req);
       const contentType = String(req.headers['content-type'] || '');
       /** @type {Record<string, string>} */
@@ -605,18 +744,22 @@ export class OAuthServer {
         const rec = this.authCodes.get(code);
         this.authCodes.delete(code); // single-use
         if (!rec || rec.expiresAt <= Date.now()) {
+          this.rateLimiter?.recordFailure(clientIp);
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired code' });
           return true;
         }
         if (rec.clientId !== clientId || rec.redirectUri !== redirectUri) {
+          this.rateLimiter?.recordFailure(clientIp);
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Client or redirect_uri mismatch' });
           return true;
         }
-        if (computePkceS256(verifier) !== rec.codeChallenge) {
+        if (!PKCE_VERIFIER_RE.test(verifier) || computePkceS256(verifier) !== rec.codeChallenge) {
+          this.rateLimiter?.recordFailure(clientIp);
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
           return true;
         }
 
+        this.rateLimiter?.recordSuccess(clientIp);
         const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource);
         this._sendJson(res, 200, issued);
         return true;
@@ -626,11 +769,31 @@ export class OAuthServer {
         const refreshToken = params.refresh_token || '';
         const rec = this.refreshTokens.get(refreshToken);
         if (!rec || rec.expiresAt <= Date.now()) {
+          if (rec) this.refreshTokens.delete(refreshToken);
+          this.rateLimiter?.recordFailure(clientIp);
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' });
           return true;
         }
+        if (params.client_id && params.client_id !== rec.clientId) {
+          this.rateLimiter?.recordFailure(clientIp);
+          this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });
+          return true;
+        }
+        let grantedScopes = [...rec.scopes];
+        if (typeof params.scope === 'string' && params.scope.trim()) {
+          const requested = params.scope.trim().split(/\s+/);
+          if (requested.some((s) => !rec.scopes.includes(s))) {
+            this._sendJson(res, 400, {
+              error: 'invalid_scope',
+              error_description: 'Requested scope exceeds original grant',
+            });
+            return true;
+          }
+          grantedScopes = requested;
+        }
         this.refreshTokens.delete(refreshToken);
-        const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource);
+        this.rateLimiter?.recordSuccess(clientIp);
+        const issued = await this._issueTokenPair(rec.clientId, grantedScopes, rec.resource);
         this._sendJson(res, 200, issued);
         return true;
       }
@@ -649,6 +812,8 @@ export class OAuthServer {
    */
   async _issueTokenPair(clientId, scopes, resource) {
     const now = Date.now();
+    capMap(this.accessTokens, MAX_ACCESS_TOKENS);
+    capMap(this.refreshTokens, MAX_REFRESH_TOKENS);
     const accessToken = `lmcp_at_${crypto.randomBytes(32).toString('base64url')}`;
     const refreshToken = `lmcp_rt_${crypto.randomBytes(32).toString('base64url')}`;
     this.accessTokens.set(accessToken, {

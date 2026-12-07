@@ -28,6 +28,11 @@ import {
  * @property {boolean} funnelEnabled
  * @property {443 | 8443 | 10000} funnelHttpsPort
  * @property {string} funnelPath - Normalized mount path (e.g. '/browser' or '' for root).
+ * @property {import('./settings-store.js').LinkMode} linkMode
+ * @property {import('./settings-store.js').TunnelProviderId} tunnelProvider
+ * @property {string} cloudflareHostname
+ * @property {import('./settings-store.js').TunnelSecrets} tunnelSecrets
+ * @property {import('./settings-store.js').ServicesSettings} services
  * @property {BrowserMode} browserMode
  * @property {string} profileDir
  * @property {boolean} headless
@@ -98,7 +103,6 @@ import {
  * @property {number} playwrightStartupTimeoutMs
  * @property {string} dataDir
  * @property {string} configFile
- * @property {string} tokenFile
  * @property {string} keysFile
  * @property {string} oauthFile
  * @property {string} binDir
@@ -226,27 +230,32 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const configFile = path.join(resolvedDataDir, 'config.json');
   const persisted = mergeUserSettings(readSettingsFileSync(configFile), DEFAULT_USER_SETTINGS);
 
-  let customProfileDir = Boolean(env.LBM_PROFILE_DIR);
+  const rawProfileEnv = env.LOCAL_MCP_PROFILE_DIR ?? env.LBM_PROFILE_DIR;
+  let customProfileDir = Boolean(rawProfileEnv);
   /** @type {CliCommand} */
   let command = 'start';
-  let playwrightPort = env.LBM_PLAYWRIGHT_PORT ? parsePort(env.LBM_PLAYWRIGHT_PORT, 'LBM_PLAYWRIGHT_PORT') : 8931;
-  let proxyPort = env.LBM_PROXY_PORT ? parsePort(env.LBM_PROXY_PORT, 'LBM_PROXY_PORT') : 8932;
-  let dashboardPort = env.LBM_DASHBOARD_PORT ? parsePort(env.LBM_DASHBOARD_PORT, 'LBM_DASHBOARD_PORT') : 8933;
+  const rawPwPort = env.LOCAL_MCP_PLAYWRIGHT_PORT ?? env.LBM_PLAYWRIGHT_PORT;
+  const rawProxyPort = env.LOCAL_MCP_PROXY_PORT ?? env.LBM_PROXY_PORT;
+  const rawDashPort = env.LOCAL_MCP_DASHBOARD_PORT ?? env.LBM_DASHBOARD_PORT;
+  let playwrightPort = rawPwPort ? parsePort(rawPwPort, 'PLAYWRIGHT_PORT') : 8931;
+  let proxyPort = rawProxyPort ? parsePort(rawProxyPort, 'PROXY_PORT') : 8932;
+  let dashboardPort = rawDashPort ? parsePort(rawDashPort, 'DASHBOARD_PORT') : 8933;
 
+  const rawFunnelEnv = env.LOCAL_MCP_FUNNEL ?? env.LBM_FUNNEL;
   let funnelEnabled =
-    env.LBM_FUNNEL !== undefined ? env.LBM_FUNNEL !== 'false' && env.LBM_FUNNEL !== '0' : persisted.funnelEnabled;
+    rawFunnelEnv !== undefined ? rawFunnelEnv !== 'false' && rawFunnelEnv !== '0' : persisted.funnelEnabled;
   /** @type {443 | 8443 | 10000} */
   let funnelHttpsPort = persisted.funnelHttpsPort;
-  if (env.LBM_FUNNEL_PORT) {
-    const parsed = parsePort(env.LBM_FUNNEL_PORT, 'LBM_FUNNEL_PORT');
+  const rawFunnelPortEnv = env.LOCAL_MCP_FUNNEL_PORT ?? env.LBM_FUNNEL_PORT;
+  if (rawFunnelPortEnv) {
+    const parsed = parsePort(rawFunnelPortEnv, 'FUNNEL_PORT');
     if (!VALID_FUNNEL_PORTS.has(parsed)) {
-      throw new Error(
-        `Invalid LBM_FUNNEL_PORT "${env.LBM_FUNNEL_PORT}". Tailscale Funnel supports 443, 8443, or 10000.`
-      );
+      throw new Error(`Invalid FUNNEL_PORT "${rawFunnelPortEnv}". Tailscale Funnel supports 443, 8443, or 10000.`);
     }
     funnelHttpsPort = /** @type {443 | 8443 | 10000} */ (parsed);
   }
-  let funnelPath = env.LBM_FUNNEL_PATH !== undefined ? normalizeFunnelPath(env.LBM_FUNNEL_PATH) : persisted.funnelPath;
+  const rawFunnelPathEnv = env.LOCAL_MCP_FUNNEL_PATH ?? env.LBM_FUNNEL_PATH;
+  let funnelPath = rawFunnelPathEnv !== undefined ? normalizeFunnelPath(rawFunnelPathEnv) : persisted.funnelPath;
 
   /** @type {BrowserMode} */
   let browserMode = persisted.browserMode;
@@ -258,20 +267,19 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     browserMode = /** @type {BrowserMode} */ (rawMode);
   }
 
-  let profileDir = env.LBM_PROFILE_DIR || path.join(resolvedDataDir, 'chrome-profile');
+  let profileDir = rawProfileEnv ? path.resolve(rawProfileEnv) : path.join(resolvedDataDir, 'chrome-profile');
   let headless =
     env.LBM_HEADLESS !== undefined ? env.LBM_HEADLESS === '1' || env.LBM_HEADLESS === 'true' : persisted.headless;
   let sharedBrowserContext =
     env.LBM_SHARED_BROWSER_CONTEXT !== undefined
       ? env.LBM_SHARED_BROWSER_CONTEXT === '1' || env.LBM_SHARED_BROWSER_CONTEXT === 'true'
       : persisted.sharedBrowserContext;
-  let idleTimeoutMs =
-    env.LBM_IDLE_TIMEOUT !== undefined ? parseDurationMs(env.LBM_IDLE_TIMEOUT) : persisted.idleTimeoutMs;
+  const rawIdleEnv = env.LOCAL_MCP_IDLE_TIMEOUT ?? env.LBM_IDLE_TIMEOUT;
+  let idleTimeoutMs = rawIdleEnv !== undefined ? parseDurationMs(rawIdleEnv) : persisted.idleTimeoutMs;
 
+  const rawReadOnlyEnv = env.LOCAL_MCP_READ_ONLY ?? env.LBM_READ_ONLY;
   let readOnlyMode =
-    env.LBM_READ_ONLY !== undefined
-      ? env.LBM_READ_ONLY === '1' || env.LBM_READ_ONLY === 'true'
-      : persisted.readOnlyMode;
+    rawReadOnlyEnv !== undefined ? rawReadOnlyEnv === '1' || rawReadOnlyEnv === 'true' : persisted.readOnlyMode;
   let blockInternalUrls =
     env.LBM_BLOCK_INTERNAL_URLS !== undefined
       ? env.LBM_BLOCK_INTERNAL_URLS !== '0' && env.LBM_BLOCK_INTERNAL_URLS !== 'false'
@@ -297,12 +305,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let screenshotMaxWidth = persisted.screenshotMaxWidth;
   let screenshotQuality = persisted.screenshotQuality;
   let sessionRecovery = persisted.sessionRecovery;
-  let trayEnabled =
-    env.LBM_TRAY !== undefined ? env.LBM_TRAY !== '0' && env.LBM_TRAY !== 'false' : persisted.trayEnabled;
+  const rawTrayEnv = env.LOCAL_MCP_TRAY ?? env.LBM_TRAY;
+  let trayEnabled = rawTrayEnv !== undefined ? rawTrayEnv !== '0' && rawTrayEnv !== 'false' : persisted.trayEnabled;
+  const rawNotifyEnv = env.LOCAL_MCP_NOTIFY ?? env.LBM_NOTIFY;
   let notifyEnabled =
-    env.LBM_NOTIFY !== undefined ? env.LBM_NOTIFY !== '0' && env.LBM_NOTIFY !== 'false' : persisted.notifyEnabled;
+    rawNotifyEnv !== undefined ? rawNotifyEnv !== '0' && rawNotifyEnv !== 'false' : persisted.notifyEnabled;
+  const rawOpenEnv = env.LOCAL_MCP_OPEN ?? env.LBM_OPEN;
   let autoOpenDashboard =
-    env.LBM_OPEN !== undefined ? env.LBM_OPEN === '1' || env.LBM_OPEN === 'true' : persisted.autoOpenDashboard;
+    rawOpenEnv !== undefined ? rawOpenEnv === '1' || rawOpenEnv === 'true' : persisted.autoOpenDashboard;
 
   let agentEnabled =
     env.LBM_AGENT_ENABLED !== undefined
@@ -420,7 +430,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let rateLimitWindowMs = env.LBM_RATE_LIMIT_WINDOW ? parseDurationMs(env.LBM_RATE_LIMIT_WINDOW) : 60_000;
   let rateLimitLockoutMs = env.LBM_RATE_LIMIT_LOCKOUT ? parseDurationMs(env.LBM_RATE_LIMIT_LOCKOUT) : 5 * 60_000;
   const playwrightStartupTimeoutMs = env.LBM_STARTUP_TIMEOUT ? parseDurationMs(env.LBM_STARTUP_TIMEOUT) : 30_000;
-  let tailscaleBin = env.LBM_TAILSCALE_BIN || 'tailscale';
+  let tailscaleBin = env.LOCAL_MCP_TAILSCALE_BIN || env.LBM_TAILSCALE_BIN || 'tailscale';
   /** @type {string | null} */
   let playwrightCmd = env.LBM_PLAYWRIGHT_CMD || null;
 
@@ -694,6 +704,11 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     funnelEnabled,
     funnelHttpsPort,
     funnelPath,
+    linkMode: persisted.linkMode,
+    tunnelProvider: persisted.tunnelProvider,
+    cloudflareHostname: persisted.cloudflareHostname,
+    tunnelSecrets: persisted.tunnelSecrets,
+    services: persisted.services,
     browserMode,
     profileDir,
     headless,
@@ -764,11 +779,10 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightStartupTimeoutMs,
     dataDir: resolvedDataDir,
     configFile,
-    tokenFile: path.join(resolvedDataDir, 'token'),
     keysFile: path.join(resolvedDataDir, 'keys.json'),
     oauthFile: path.join(resolvedDataDir, 'oauth.json'),
     binDir: path.join(resolvedDataDir, 'bin'),
-    recipesFile: path.join(resolvedDataDir, 'recipes.json'),
+    recipesFile: path.join(resolvedDataDir, 'browser-recipes.json'),
     stateFile: path.join(resolvedDataDir, 'state.json'),
     logsDir: path.join(resolvedDataDir, 'logs'),
     tailscaleBin,

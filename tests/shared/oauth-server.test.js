@@ -65,7 +65,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.ok(reg.client_id.startsWith('lmcp_client_'));
 
     // 3. Authorize with PKCE S256
-    const verifier = 'test_pkce_verifier_string_0123456789abcdef';
+    const verifier = 'test_pkce_verifier_string_0123456789abcdef_xyz';
     const challenge = computePkceS256(verifier);
     const authUrl = new URL(`${base}/oauth/authorize`);
     authUrl.searchParams.set('client_id', reg.client_id);
@@ -80,7 +80,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     const pendingList = oauth.listPendingAuthorizations();
     assert.equal(pendingList.length, 1);
     const pending = pendingList[0];
-    assert.equal(pending.userCode.length, 6);
+    assert.match(pending.userCode, /^[A-Z0-9]{3}-[A-Z0-9]{3}$/);
 
     // 4. Approve from dashboard & poll status
     oauth.approvePendingAuthorization(pending.requestId, ['folder:read']);
@@ -124,6 +124,31 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     const refTok = await refRes.json();
     assert.ok(refTok.access_token.startsWith('lmcp_at_'));
     assert.notEqual(refTok.access_token, tok.access_token);
+
+    // 7. Reject invalid redirect_uri, wrong client_id on refresh, and revoke client
+    const badReg = await fetch(`${base}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Bad Client',
+        redirect_uris: ['http://evil.example/cb'],
+      }),
+    });
+    assert.equal(badReg.status, 400);
+
+    const wrongClientRefresh = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refTok.refresh_token,
+        client_id: 'lmcp_client_wrong',
+      }),
+    });
+    assert.equal(wrongClientRefresh.status, 400);
+
+    await oauth.revokeClient(reg.client_id);
+    assert.equal(oauth.verifyAccessToken(refTok.access_token, { requiredScope: 'folder:read' }).valid, false);
   } finally {
     if (server) await new Promise((r) => server?.close(() => r(undefined)));
     await rm(tmpDir, { recursive: true, force: true });

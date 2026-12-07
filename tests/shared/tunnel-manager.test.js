@@ -51,4 +51,41 @@ test('CloudflareManager parses trycloudflare URL and TunnelManager switches prov
 
   await tm.disable();
   assert.equal(tm.getStatus().active, false);
+
+  // Named tunnel passes TUNNEL_TOKEN via env (never --token CLI arg)
+  /** @type {{ args: string[], env: Record<string, string | undefined> } | null} */
+  let namedSpawn = null;
+  const cfNamed = new CloudflareManager({
+    proxyPort: 8932,
+    spawnFn: /** @type {any} */ (
+      (
+        /** @type {string} */ _bin,
+        /** @type {string[]} */ args,
+        /** @type {{ env?: Record<string, string | undefined> }} */ opts
+      ) => {
+        namedSpawn = { args, env: opts?.env ?? {} };
+        const child = /** @type {any} */ (new EventEmitter());
+        child.pid = 4343;
+        child.exitCode = null;
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = () => {
+          child.exitCode = 0;
+          child.emit('exit', 0);
+          return true;
+        };
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from('INF | Registered tunnel connection\n'));
+        }, 10);
+        return child;
+      }
+    ),
+    startupTimeoutMs: 2000,
+  });
+  await cfNamed.startNamedTunnel('secret-cf-token', 'mcp.example.com');
+  const spawned = /** @type {{ args: string[], env: Record<string, string | undefined> } | null} */ (namedSpawn);
+  assert.ok(spawned);
+  assert.equal(spawned.args.includes('--token'), false);
+  assert.equal(spawned.env.TUNNEL_TOKEN, 'secret-cf-token');
+  await cfNamed.stop();
 });

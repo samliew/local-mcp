@@ -1,6 +1,6 @@
 // @ts-check
 import { realpathSync, statSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -135,21 +135,21 @@ export class MountManager {
     }
 
     let mountName = typeof input.mount === 'string' ? input.mount.trim() : '';
-    let subPath = typeof input.path === 'string' ? input.path.trim() : '';
+    let subPath = typeof input.path === 'string' ? input.path : '';
 
     if (subPath.includes('\0') || mountName.includes('\0')) {
       throw new Error('Path contains illegal NUL byte.');
     }
 
-    // Normalize slashes
+    // Normalize slashes (preserve trailing spaces inside segments for validation)
     const normalizedSub = subPath.replace(/\\/g, '/').replace(/^\/+/, '');
     if (!mountName) {
       const slashIdx = normalizedSub.indexOf('/');
       if (slashIdx === -1) {
-        mountName = normalizedSub;
+        mountName = normalizedSub.trim();
         subPath = '';
       } else {
-        mountName = normalizedSub.slice(0, slashIdx);
+        mountName = normalizedSub.slice(0, slashIdx).trim();
         subPath = normalizedSub.slice(slashIdx + 1);
       }
     } else {
@@ -165,11 +165,14 @@ export class MountManager {
       throw new Error(`Unknown mount "${mountName}". Call list_mounts to see mounted folders.`);
     }
 
-    // Check segments for Windows NTFS ADS and reserved device names
-    const segments = subPath.split('/').filter(Boolean);
+    // Check segments for traversal, trailing dots/spaces, Windows NTFS ADS, and reserved device names
+    const segments = subPath.split('/').filter((s) => s.length > 0);
     for (const seg of segments) {
-      if (seg === '..') {
-        throw new Error('Path traversal ("..") is not allowed.');
+      if (seg === '.' || seg === '..') {
+        throw new Error('Path traversal ("." or "..") is not allowed.');
+      }
+      if (/[. ]$/.test(seg)) {
+        throw new Error(`Blocked path segment with trailing dot or space: "${seg}".`);
       }
       if (process.platform === 'win32') {
         if (seg.includes(':')) {
@@ -184,19 +187,76 @@ export class MountManager {
     const candidate = path.resolve(mount.rootPath, ...segments);
     this._assertWithinRoot(mount.rootPath, candidate);
 
-    // Check symlink escape on the target or nearest existing ancestor
+    // Check symlink escape (including dangling symlinks) on the target or nearest existing ancestor
     let probe = candidate;
+    /** @type {string[]} */
+    const tailSegments = [];
+    /** @type {string} */
+    let canonicalBase = mount.rootPath;
     while (true) {
       try {
+        const real = await realpath(probe);
+        this._assertWithinRoot(mount.rootPath, real);
+        canonicalBase = real;
+        break;
+      } catch (err) {
+        const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+        if (code === 'ENOENT') {
+          try {
+            const lst = await lstat(probe);
+            if (lst.isSymbolicLink()) {
+              throw new Error(`Blocked broken symbolic link "${path.basename(probe)}".`);
+            }
+          } catch (lstatErr) {
+            if (/** @type {NodeJS.ErrnoException} */ (lstatErr)?.code !== 'ENOENT') {
+              throw lstatErr;
+            }
+          }
+          if (input.mustExist && probe === candidate) {
+            throw new Error(`Path does not exist: ${mount.name}/${subPath}`);
+          }
+          const parent = path.dirname(probe);
+          if (parent === probe) break;
+          tailSegments.unshift(path.basename(probe));
+          probe = parent;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const canonicalAbs = tailSegments.length > 0 ? path.resolve(canonicalBase, ...tailSegments) : canonicalBase;
+    this._assertWithinRoot(mount.rootPath, canonicalAbs);
+    const relPath = path.relative(mount.rootPath, canonicalAbs).split(path.sep).join('/');
+    return { mount, absPath: canonicalAbs, relPath };
+  }
+
+  /**
+   * Re-verifies that an absolute path is strictly contained within `mountName` and is not a symlink escape.
+   *
+   * @param {string} absPath
+   * @param {string} mountName
+   * @returns {Promise<void>}
+   */
+  async verifyWithinMount(absPath, mountName) {
+    const mount = this.getMount(mountName);
+    if (!mount) {
+      throw new Error(`Mount "${mountName}" is no longer mounted.`);
+    }
+    this._assertWithinRoot(mount.rootPath, absPath);
+    let probe = absPath;
+    while (true) {
+      try {
+        const lst = await lstat(probe);
+        if (lst.isSymbolicLink()) {
+          throw new Error(`Blocked symbolic link target "${path.basename(probe)}".`);
+        }
         const real = await realpath(probe);
         this._assertWithinRoot(mount.rootPath, real);
         break;
       } catch (err) {
         const code = /** @type {NodeJS.ErrnoException} */ (err).code;
         if (code === 'ENOENT') {
-          if (input.mustExist && probe === candidate) {
-            throw new Error(`Path does not exist: ${mount.name}/${subPath}`);
-          }
           const parent = path.dirname(probe);
           if (parent === probe) break;
           probe = parent;
@@ -205,9 +265,6 @@ export class MountManager {
         }
       }
     }
-
-    const relPath = path.relative(mount.rootPath, candidate).split(path.sep).join('/');
-    return { mount, absPath: candidate, relPath };
   }
 
   /**

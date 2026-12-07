@@ -1,8 +1,10 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { checkSecretGuard } from '../secret-guard.js';
 
 const execFileAsync = promisify(execFile);
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
 
 /**
  * Executes a read-only `git` command in a mounted folder using `shell: false`.
@@ -12,7 +14,7 @@ const execFileAsync = promisify(execFile);
  * @returns {Promise<string>}
  */
 async function runGit(cwd, args) {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['--no-pager', '-c', 'core.fsmonitor=false', ...args], {
     cwd,
     shell: false,
     windowsHide: true,
@@ -20,6 +22,25 @@ async function runGit(cwd, args) {
     maxBuffer: 2 * 1024 * 1024,
   });
   return stdout;
+}
+
+/**
+ * Filters `diff --git a/... b/...` blocks to exclude files blocked by Secret Guard.
+ *
+ * @param {string} diffText
+ * @param {boolean} secretGuardEnabled
+ * @returns {string}
+ */
+function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
+  if (!secretGuardEnabled || !diffText.includes('diff --git ')) return diffText;
+  const blocks = diffText.split(/(?=^diff --git )/m);
+  return blocks
+    .filter((block) => {
+      const m = /^diff --git a\/(.+?) b\/(.+?)(?:\r?\n|$)/.exec(block);
+      if (!m) return true;
+      return !checkSecretGuard(m[1]).blocked && !checkSecretGuard(m[2]).blocked;
+    })
+    .join('');
 }
 
 /**
@@ -40,8 +61,20 @@ export function createGitTools() {
         required: ['mount'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const output = await runGit(absPath, ['status', '--short', '--branch']);
+        const raw = await runGit(absPath, ['status', '--short', '--branch']);
+        const output = sgEnabled
+          ? raw
+              .split(/\r?\n/)
+              .filter((line) => {
+                if (!line || line.startsWith('##')) return true;
+                const filePart = line.slice(3).trim().split(' -> ').pop() || '';
+                return !checkSecretGuard(filePart).blocked;
+              })
+              .join('\n')
+          : raw;
         return { mount: mount.name, output };
       },
     },
@@ -60,13 +93,24 @@ export function createGitTools() {
         required: ['mount'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const gitArgs = ['diff'];
+        const gitArgs = ['diff', '--no-ext-diff', '--relative'];
         if (args.staged) gitArgs.push('--staged');
         if (typeof args.path === 'string' && args.path.trim()) {
-          gitArgs.push('--', args.path.trim());
+          const rawPath = args.path.trim();
+          if (rawPath.startsWith(':(')) {
+            throw new Error('Git pathspec magic syntax is not allowed.');
+          }
+          const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: rawPath });
+          if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+            throw new Error('Secret Guard blocked git_diff on sensitive path.');
+          }
+          gitArgs.push('--', resolved.relPath);
         }
-        const output = await runGit(absPath, gitArgs);
+        const rawOutput = await runGit(absPath, gitArgs);
+        const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
         return { mount: mount.name, output: output.slice(0, 64 * 1024) };
       },
     },
@@ -104,10 +148,23 @@ export function createGitTools() {
         required: ['mount', 'ref'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const ref = String(args.ref || 'HEAD').trim();
-        if (ref.startsWith('-')) throw new Error('Invalid git ref.');
-        const output = await runGit(absPath, ['show', '--stat', ref]);
+        if (ref.startsWith('-') || !SAFE_GIT_REF_RE.test(ref)) {
+          throw new Error('Invalid git ref.');
+        }
+        const colonIdx = ref.indexOf(':');
+        if (colonIdx !== -1) {
+          const blobPath = ref.slice(colonIdx + 1);
+          const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: blobPath });
+          if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+            throw new Error('Secret Guard blocked git_show on sensitive path.');
+          }
+        }
+        const rawOutput = await runGit(absPath, ['show', '--no-ext-diff', '--stat', ref]);
+        const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
         return { mount: mount.name, output: output.slice(0, 64 * 1024) };
       },
     },

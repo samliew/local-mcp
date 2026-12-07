@@ -236,6 +236,8 @@ server.listen(port, '127.0.0.1', () => {
         '--no-notify',
         '--funnel-port',
         '443',
+        '--funnel-path',
+        '/browser',
         '--playwright-port',
         '18941',
         '--proxy-port',

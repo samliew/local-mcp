@@ -19,12 +19,16 @@ export async function pickFolderNative() {
       '$dlg.UseDescriptionForTitle = $true',
       'if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }',
     ].join('; ');
-    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
-      windowsHide: true,
-      timeout: 120_000,
-    });
-    const selected = stdout.trim();
-    return selected || null;
+    try {
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+        windowsHide: true,
+        timeout: 120_000,
+      });
+      const selected = stdout.trim();
+      return selected || null;
+    } catch {
+      return null;
+    }
   }
 
   if (process.platform === 'darwin') {

@@ -20,8 +20,11 @@ export class GatewayServer {
    *   keyring: import('./keyring-store.js').KeyringStore,
    *   oauth: import('./oauth-server.js').OAuthServer,
    *   rateLimiter: import('./rate-limiter.js').RateLimiter,
+   *   auditLog?: import('./audit-log.js').AuditLog | null,
+   *   isPaused?: () => boolean,
    *   getPublicBaseUrl?: () => string | null,
    *   onActivity?: () => void,
+   *   onRateLimitLockout?: (clientIp: string, retryAfterSec: number) => void,
    * }} options
    */
   constructor(options) {
@@ -31,8 +34,11 @@ export class GatewayServer {
     this.keyring = options.keyring;
     this.oauth = options.oauth;
     this.rateLimiter = options.rateLimiter;
+    this._auditLog = options.auditLog ?? null;
+    this._isPaused = options.isPaused ?? (() => false);
     this._getPublicBaseUrl = options.getPublicBaseUrl ?? (() => null);
     this._onActivity = options.onActivity ?? null;
+    this._onRateLimitLockout = options.onRateLimitLockout ?? null;
     /** @type {http.Server | null} */
     this._server = null;
   }
@@ -47,8 +53,9 @@ export class GatewayServer {
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res).catch((err) => {
         if (!res.headersSent) {
+          const msg = this.keyring.redact(err instanceof Error ? err.message : 'Internal gateway error');
           res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Internal gateway error' }));
+          res.end(JSON.stringify({ error: msg }));
         }
       });
     });
@@ -76,6 +83,7 @@ export class GatewayServer {
     const server = this._server;
     this._server = null;
     if (!server) return;
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve(undefined)));
   }
 
@@ -84,6 +92,23 @@ export class GatewayServer {
    * @param {http.ServerResponse} res
    */
   async _handleRequest(req, res) {
+    for (const key of Object.keys(req.headers)) {
+      if (key.toLowerCase().startsWith('x-lmcp-')) {
+        delete req.headers[key];
+      }
+    }
+
+    if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+        'access-control-allow-headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
+        'access-control-max-age': '86400',
+      });
+      res.end();
+      return;
+    }
+
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = url.pathname;
 
@@ -105,6 +130,17 @@ export class GatewayServer {
 
     const { plugin, subPath } = resolved;
     const status = plugin.getStatus();
+    if (this._isPaused() || status.state === 'paused') {
+      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32000, message: 'Server is paused by operator.' },
+        })
+      );
+      return;
+    }
     if (!status.enabled || status.state === 'stopped') {
       res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: `Service "${plugin.id}" is currently disabled or stopped.` }));
@@ -115,6 +151,22 @@ export class GatewayServer {
     const clientIp = extractClientIp(req);
     const lockCheck = this.rateLimiter.check(clientIp);
     if (!lockCheck.allowed) {
+      this._auditLog?.record(
+        {
+          clientIp,
+          httpMethod: req.method || 'GET',
+          transport: 'gateway',
+          path: this.keyring.redact(pathname),
+          rpcMethod: null,
+          toolName: null,
+          argsSummary: null,
+          statusCode: 429,
+          durationMs: 0,
+          outcome: 'rate_limited',
+          note: 'Blocked by brute-force IP lockout',
+        },
+        this.keyring.getActiveSecret()
+      );
       res.writeHead(429, {
         'content-type': 'application/json; charset=utf-8',
         'retry-after': String(lockCheck.retryAfterSec ?? 60),
@@ -132,7 +184,17 @@ export class GatewayServer {
     }
 
     const cleanSubPath = `/${epMatch[1]}`;
-    const pathToken = epMatch[2] ? decodeURIComponent(epMatch[2]) : null;
+    /** @type {string | null} */
+    let pathToken = null;
+    if (epMatch[2]) {
+      try {
+        pathToken = decodeURIComponent(epMatch[2]);
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Malformed URL token encoding' }));
+        return;
+      }
+    }
     const authHeader = String(req.headers.authorization || '');
     const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     const bearerToken = bearerMatch?.[1]?.trim() ?? null;
@@ -149,34 +211,89 @@ export class GatewayServer {
     }
 
     // 5. Authenticate via OAuth Access Token or Master Keyring
-    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string } | null} */
+    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string } | null} */
     let authContext = null;
+    const origin = this._resolveOrigin(req);
 
     if (bearerToken && bearerToken.startsWith('lmcp_at_')) {
       const oauthRes = this.oauth.verifyAccessToken(bearerToken);
-      if (oauthRes.valid) {
-        authContext = {
-          method: 'oauth',
-          scopes: oauthRes.record.scopes,
-          clientId: oauthRes.record.clientId,
-        };
+      if (!oauthRes.valid) {
+        res.writeHead(401, {
+          'content-type': 'application/json; charset=utf-8',
+          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}/mcp", error="invalid_token"`,
+        });
+        res.end(JSON.stringify({ error: oauthRes.reason }));
+        return;
       }
+      const hasServiceScope = oauthRes.record.scopes.some((s) => plugin.scopes.includes(s));
+      if (!hasServiceScope) {
+        res.writeHead(403, {
+          'content-type': 'application/json; charset=utf-8',
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+        });
+        res.end(JSON.stringify({ error: `OAuth token lacks required scope for "${plugin.id}".` }));
+        return;
+      }
+      authContext = {
+        method: 'oauth',
+        scopes: oauthRes.record.scopes.filter((s) => plugin.scopes.includes(s)),
+        clientId: oauthRes.record.clientId,
+      };
     }
 
     if (!authContext) {
       const candidate = bearerToken || pathToken || '';
-      const keyRes = this.keyring.verify(candidate, { serviceId: plugin.id });
+      const keyRes = this.keyring.verify(candidate);
       if (keyRes.valid) {
+        if (keyRes.key.allowedServices && !keyRes.key.allowedServices.includes(plugin.id)) {
+          res.writeHead(403, {
+            'content-type': 'application/json; charset=utf-8',
+            'www-authenticate': `Bearer error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+          });
+          res.end(JSON.stringify({ error: `Key "${keyRes.key.name}" is not authorized for service "${plugin.id}".` }));
+          return;
+        }
+        const effectiveScopes = keyRes.key.allowedScopes
+          ? plugin.scopes.filter((s) => keyRes.key.allowedScopes?.includes(s))
+          : [...plugin.scopes];
+        if (effectiveScopes.length === 0) {
+          res.writeHead(403, {
+            'content-type': 'application/json; charset=utf-8',
+            'www-authenticate': `Bearer error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+          });
+          res.end(JSON.stringify({ error: `Key "${keyRes.key.name}" lacks scopes for service "${plugin.id}".` }));
+          return;
+        }
         authContext = {
           method: 'token',
-          scopes: keyRes.key.allowedScopes ?? plugin.scopes,
+          scopes: effectiveScopes,
           keyId: keyRes.key.id,
+          pathToken: !bearerToken && pathToken ? pathToken : undefined,
         };
       }
     }
 
     if (!authContext) {
-      this.rateLimiter.recordFailure(clientIp);
+      const lockRes = this.rateLimiter.recordFailure(clientIp);
+      this._auditLog?.record(
+        {
+          clientIp,
+          httpMethod: req.method || 'GET',
+          transport: 'gateway',
+          path: this.keyring.redact(pathname),
+          rpcMethod: null,
+          toolName: null,
+          argsSummary: null,
+          statusCode: 403,
+          durationMs: 0,
+          outcome: 'denied',
+          note: 'Invalid gateway credentials',
+        },
+        this.keyring.getActiveSecret()
+      );
+      if (lockRes.locked && this._onRateLimitLockout) {
+        this._onRateLimitLockout(clientIp, lockRes.retryAfterSec);
+      }
       res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'Invalid or unauthorized credentials' }));
       return;

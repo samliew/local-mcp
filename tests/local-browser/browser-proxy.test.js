@@ -25,7 +25,7 @@ import {
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
 import { TelemetryTracker } from '../../src/shared/telemetry.js';
-import { generateToken } from '../../src/shared/token-store.js';
+import { generateToken } from '../../src/shared/keyring-store.js';
 
 /**
  * Helper to issue raw HTTP requests against the loopback proxy (allowing custom Host/XFF headers).

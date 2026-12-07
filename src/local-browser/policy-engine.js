@@ -1,6 +1,9 @@
 // @ts-check
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 } from '../shared/ssrf-guard.js';
+
+export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
 
 /**
  * @typedef {Object} ToolPolicyConfig
@@ -122,146 +125,6 @@ async function cachedDnsLookup(hostname) {
   }
   dnsLookupCache.set(key, { addresses: results, expiresAt: afterNow + DNS_CACHE_TTL_MS });
   return results;
-}
-
-/**
- * Checks if an IPv4 address falls within loopback, link-local, CGNAT/Tailscale, or RFC1918 private ranges.
- *
- * @param {string} ip
- * @returns {boolean}
- */
-export function isPrivateIpv4(ip) {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return false;
-  }
-  const [a, b, c] = parts;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true; // Cloud metadata / link-local
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 0 && c === 0) return true; // IETF protocol assignments (192.0.0.0/24)
-  if (a === 192 && b === 168) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking (198.18.0.0/15)
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale 100.64.0.0/10
-  if (a >= 224) return true; // Multicast (224.0.0.0/4) & reserved/broadcast (240.0.0.0/4)
-  return false;
-}
-
-/**
- * Extracts a dotted IPv4 address from either dotted IPv4 (`127.0.0.1`) or two 16-bit hex groups (`7f00:1`).
- *
- * @param {string} suffix
- * @returns {string | null}
- */
-function extractEmbeddedIpv4(suffix) {
-  if (net.isIPv4(suffix)) {
-    return suffix;
-  }
-  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(suffix);
-  if (hexMatch) {
-    const hi = Number.parseInt(hexMatch[1], 16);
-    const lo = Number.parseInt(hexMatch[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-  }
-  return null;
-}
-
-/**
- * Checks if an IPv6 address is loopback, unspecified, link-local (`fe80::/10`), site-local (`fec0::/10`),
- * unique-local (`fc00::/7`), multicast (`ff00::/8`), discard (`100::/64`), documentation (`2001:db8::/32`),
- * or embeds a private IPv4 address (IPv4-mapped, IPv4-translated, IPv4-compatible, NAT64, or 6to4).
- *
- * @param {string} rawIp
- * @returns {boolean}
- */
-export function isPrivateIpv6(rawIp) {
-  const ip = rawIp
-    .replace(/^\[|\]$/g, '')
-    .replace(/%.*$/, '')
-    .toLowerCase();
-  if (
-    ip === '::1' ||
-    ip === '::' ||
-    ip === '0:0:0:0:0:0:0:1' ||
-    ip === '0:0:0:0:0:0:0:0' ||
-    /^(?:0{1,4}:){7}0{0,3}[01]$/.test(ip)
-  ) {
-    return true;
-  }
-  if (
-    /^fe[89ab][0-9a-f]:/.test(ip) ||
-    /^fe[cdef][0-9a-f]:/.test(ip) ||
-    /^f[cd][0-9a-f]{2}:/.test(ip) ||
-    ip.startsWith('ff') ||
-    /^100:/.test(ip) ||
-    /^2001:0?db8:/.test(ip)
-  ) {
-    return true;
-  }
-  // IPv4-translated ::ffff:0:<suffix> (must be checked before ::ffff:<suffix>)
-  const translatedMatch = /^::ffff:0:(.+)$/.exec(ip);
-  if (translatedMatch) {
-    const ipv4 = extractEmbeddedIpv4(translatedMatch[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  // IPv4-mapped ::ffff:<suffix> or 0:0:0:0:0:ffff:<suffix> (fail closed if malformed)
-  const mappedMatch = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/.exec(ip);
-  if (mappedMatch) {
-    const ipv4 = extractEmbeddedIpv4(mappedMatch[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  // IPv4-compatible ::<ipv4> or ::<hex1>:<hex2>
-  const compatDotted = /^::(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (compatDotted) {
-    const ipv4 = extractEmbeddedIpv4(compatDotted[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  const compatHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (compatHex) {
-    const ipv4 = extractEmbeddedIpv4(`${compatHex[1]}:${compatHex[2]}`);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  // NAT64 local-use 64:ff9b:1::/48 and well-known 64:ff9b::/96 (fail closed if malformed)
-  if (/^64:ff9b:1:/.test(ip)) {
-    return true;
-  }
-  const nat64Match = /^64:ff9b::(.+)$/.exec(ip);
-  if (nat64Match) {
-    const ipv4 = extractEmbeddedIpv4(nat64Match[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  if (ip === '64:ff9b::') {
-    return true;
-  }
-  // 6to4 2002::/16 (embeds IPv4 in the two 16-bit groups following 2002:)
-  const sixToFour = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/.exec(ip);
-  if (sixToFour) {
-    const ipv4 = extractEmbeddedIpv4(`${sixToFour[1]}:${sixToFour[2]}`);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  const sixToFourSingleZero = /^2002:([0-9a-f]{1,4})::/.exec(ip);
-  if (sixToFourSingleZero) {
-    const ipv4 = extractEmbeddedIpv4(`${sixToFourSingleZero[1]}:0`);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  if (ip.startsWith('2002::')) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Checks if an IP literal (IPv4 or IPv6) belongs to a private/internal range.
- *
- * @param {string} address
- * @returns {boolean}
- */
-export function isPrivateIpAddress(address) {
-  const cleaned = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
-  const kind = net.isIP(cleaned);
-  if (kind === 4) return isPrivateIpv4(cleaned);
-  if (kind === 6) return isPrivateIpv6(cleaned);
-  return false;
 }
 
 /**

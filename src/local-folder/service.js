@@ -1,4 +1,6 @@
 // @ts-check
+import crypto from 'node:crypto';
+import { extractClientIp } from '../shared/rate-limiter.js';
 import { MountManager } from './mount-manager.js';
 import { SnapshotStore } from './snapshot-store.js';
 import { createFsTools } from './tools/fs-tools.js';
@@ -45,10 +47,13 @@ export class LocalFolderService {
    *   enabled?: boolean,
    *   trayEnabled?: boolean,
    *   readOnly?: boolean,
+   *   secretGuardEnabled?: boolean,
    *   shellEnabled?: boolean,
    *   initialMounts?: import('./mount-manager.js').FolderMount[],
    *   presets?: import('./tools/preset-shell-tools.js').CommandPreset[],
+   *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog,
+   *   isGlobalReadOnly?: () => boolean,
    * }} [options]
    */
   constructor(options = {}) {
@@ -62,7 +67,9 @@ export class LocalFolderService {
     this.enabled = options.enabled ?? true;
     this.trayEnabled = options.trayEnabled ?? true;
     this.readOnly = options.readOnly ?? false;
+    this.secretGuardEnabled = options.secretGuardEnabled ?? true;
     this.shellEnabled = options.shellEnabled ?? false;
+    this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
     /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
     this.state = 'stopped';
     /** @type {string | null} */
@@ -73,8 +80,10 @@ export class LocalFolderService {
     /** @type {import('./tools/preset-shell-tools.js').CommandPreset[]} */
     this.presets = options.presets ? [...options.presets] : [];
     /** @type {Set<string>} */
-    this.disabledTools = new Set();
+    this.disabledTools = new Set(options.disabledTools ?? []);
     this._auditLog = options.auditLog ?? null;
+    /** @type {Map<string, import('node:http').ServerResponse>} */
+    this._sseClients = new Map();
 
     const {
       tools: presetShellTools,
@@ -106,6 +115,10 @@ export class LocalFolderService {
    */
   async stop() {
     this._stopAllJobs();
+    for (const res of this._sseClients.values()) {
+      if (!res.writableEnded) res.end();
+    }
+    this._sseClients.clear();
     this.state = 'stopped';
   }
 
@@ -113,7 +126,9 @@ export class LocalFolderService {
    * @returns {Promise<void>}
    */
   async quickRestart() {
+    this.snapshots.clear();
     this.state = this.enabled ? 'running' : 'stopped';
+    this.notifyToolsListChanged();
   }
 
   /**
@@ -121,7 +136,27 @@ export class LocalFolderService {
    */
   async fullRestart() {
     await this.stop();
+    this.snapshots.clear();
     await this.start();
+    this.notifyToolsListChanged();
+  }
+
+  /**
+   * Notifies connected legacy SSE MCP clients that the active tool list changed.
+   */
+  notifyToolsListChanged() {
+    const payload = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`;
+    for (const [id, res] of this._sseClients.entries()) {
+      if (res.writableEnded || res.destroyed) {
+        this._sseClients.delete(id);
+        continue;
+      }
+      try {
+        res.write(payload);
+      } catch {
+        this._sseClients.delete(id);
+      }
+    }
   }
 
   /**
@@ -140,7 +175,8 @@ export class LocalFolderService {
       lastError: this.lastError,
       details: {
         mountCount: this.mounts.listMounts().length,
-        readOnly: this.readOnly,
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        secretGuardEnabled: this.secretGuardEnabled,
         shellEnabled: this.shellEnabled,
         presetCount: this.presets.length,
         activeJobs: this.listJobs().filter((j) => j.status === 'running').length,
@@ -155,12 +191,14 @@ export class LocalFolderService {
    * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown> }>}
    */
   listActiveTools(grantedScopes) {
+    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown> }>} */
     const out = [];
     for (const t of this._tools.values()) {
       if (this.disabledTools.has(t.name)) continue;
-      if (this.readOnly && (t.category === 'write' || t.category === 'shell')) continue;
+      if (effectiveReadOnly && (t.category === 'write' || t.category === 'preset' || t.category === 'shell')) continue;
       if (!this.shellEnabled && t.category === 'shell') continue;
+      if (t.name === 'run_preset' && this.presets.length === 0) continue;
       if (grantedScopes && !grantedScopes.includes(t.requiredScope)) continue;
       out.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
     }
@@ -184,35 +222,177 @@ export class LocalFolderService {
       throw new Error(`Tool "${name}" is disabled in Local Folder settings.`);
     }
     if (!authContext.scopes.includes(tool.requiredScope)) {
-      throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
+      if (!(tool.name === 'run_preset' && authContext.scopes.includes('folder:shell'))) {
+        throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
+      }
     }
+    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     return tool.handler(args, {
       mounts: this.mounts,
       snapshots: this.snapshots,
-      getSecurity: () => ({ readOnly: this.readOnly, shellEnabled: this.shellEnabled }),
+      getSecurity: () => ({
+        readOnly: effectiveReadOnly,
+        shellEnabled: this.shellEnabled,
+        secretGuardEnabled: this.secretGuardEnabled,
+      }),
     });
   }
 
   /**
-   * Handles authenticated MCP Streamable HTTP JSON-RPC requests forwarded by `GatewayServer`.
+   * Evaluates a single JSON-RPC message and returns `{ statusCode, body }`, or `null` for 202 notifications.
+   *
+   * @param {Record<string, unknown>} rpc
+   * @param {{ method: 'oauth' | 'token', scopes: string[] }} authContext
+   * @param {string} clientIp
+   * @param {string} httpMethod
+   * @param {string} rawPath
+   * @returns {Promise<Record<string, unknown> | null>}
+   */
+  async _dispatchRpc(rpc, authContext, clientIp, httpMethod, rawPath) {
+    const id = rpc.id ?? null;
+    const method = String(rpc.method || '');
+    const params = /** @type {Record<string, unknown>} */ (rpc.params ?? {});
+    const isNotification = rpc.id === undefined && method.startsWith('notifications/');
+
+    if (isNotification || method === 'notifications/initialized') {
+      return null;
+    }
+
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+
+    if (method === 'initialize') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: { listChanged: true } },
+          serverInfo: { name: 'Local Folder', version: '0.5.0' },
+        },
+      };
+    }
+
+    if (method === 'tools/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { tools: this.listActiveTools(authContext.scopes) },
+      };
+    }
+
+    if (method === 'tools/call') {
+      const startedAt = Date.now();
+      const toolName = String(params.name || '');
+      const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      try {
+        const result = await this.callTool(toolName, toolArgs, authContext);
+        this._auditLog?.record({
+          clientIp,
+          httpMethod,
+          transport: 'folder',
+          path: rawPath,
+          rpcMethod: 'tools/call',
+          toolName,
+          argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+          statusCode: 200,
+          durationMs: Date.now() - startedAt,
+          outcome: 'allowed',
+          note: null,
+        });
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+            isError: false,
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this._auditLog?.record({
+          clientIp,
+          httpMethod,
+          transport: 'folder',
+          path: rawPath,
+          rpcMethod: 'tools/call',
+          toolName,
+          argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+          statusCode: 200,
+          durationMs: Date.now() - startedAt,
+          outcome:
+            msg.includes('Secret Guard') || msg.includes('Read-Only') || msg.includes('Insufficient scope')
+              ? 'policy_blocked'
+              : 'error',
+          note: msg,
+        });
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: msg }],
+            isError: true,
+          },
+        };
+      }
+    }
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  }
+
+  /**
+   * Handles authenticated MCP Streamable HTTP (`/mcp`) and Legacy SSE (`/sse`, `/messages`) requests.
    *
    * @param {import('node:http').IncomingMessage} req
    * @param {import('node:http').ServerResponse} res
    * @param {string} subPath
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string }} authContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} authContext
    */
   async handleMcpRequest(req, res, subPath, authContext) {
-    if (subPath !== '/mcp' || req.method !== 'POST') {
-      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Use POST /folder/mcp with JSON-RPC 2.0 payload.' }));
+    const httpMethod = (req.method || 'GET').toUpperCase();
+    const clientIp = extractClientIp(req);
+
+    // Legacy SSE stream (GET /folder/sse)
+    if (subPath === '/sse' && httpMethod === 'GET') {
+      const sessionId = crypto.randomBytes(12).toString('hex');
+      const tokenSeg = authContext.pathToken ? `/${encodeURIComponent(authContext.pathToken)}` : '';
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-content-type-options': 'nosniff',
+      });
+      res.write(`event: endpoint\ndata: /folder/messages${tokenSeg}?sessionId=${sessionId}\n\n`);
+      this._sseClients.set(sessionId, res);
+      req.on('close', () => {
+        this._sseClients.delete(sessionId);
+      });
       return;
     }
 
-    /** @type {Record<string, unknown>} */
-    let rpc;
+    // Streamable HTTP GET/DELETE /folder/mcp
+    if (subPath === '/mcp' && httpMethod === 'DELETE') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if ((subPath !== '/mcp' && subPath !== '/messages') || httpMethod !== 'POST') {
+      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Use POST /folder/mcp (or GET /folder/sse + POST /folder/messages).' }));
+      return;
+    }
+
+    /** @type {unknown} */
+    let parsed;
     try {
       const raw = await readJsonBody(req);
-      rpc = JSON.parse(raw);
+      parsed = JSON.parse(raw);
     } catch (err) {
       res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
       res.end(
@@ -225,59 +405,67 @@ export class LocalFolderService {
       return;
     }
 
-    const id = rpc.id ?? null;
-    const method = String(rpc.method || '');
-    const params = /** @type {Record<string, unknown>} */ (rpc.params ?? {});
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
+    const sseRes = sseSessionId ? (this._sseClients.get(sseSessionId) ?? null) : null;
 
-    try {
-      if (method === 'initialize') {
-        this._sendRpcResult(res, id, {
-          protocolVersion: '2025-03-26',
-          capabilities: { tools: { listChanged: true } },
-          serverInfo: { name: 'Local Folder', version: '0.5.0' },
-        });
-        return;
+    if (Array.isArray(parsed)) {
+      const replies = [];
+      for (const item of parsed) {
+        if (item && typeof item === 'object') {
+          const reply = await this._dispatchRpc(
+            /** @type {Record<string, unknown>} */ (item),
+            authContext,
+            clientIp,
+            httpMethod,
+            `/folder${subPath}`
+          );
+          if (reply) replies.push(reply);
+        }
       }
-
-      if (method === 'notifications/initialized') {
+      if (replies.length === 0) {
         res.writeHead(202);
         res.end();
         return;
       }
-
-      if (method === 'tools/list') {
-        this._sendRpcResult(res, id, { tools: this.listActiveTools(authContext.scopes) });
+      if (sseRes && !sseRes.writableEnded) {
+        for (const r of replies) {
+          sseRes.write(`event: message\ndata: ${JSON.stringify(r)}\n\n`);
+        }
+        res.writeHead(202);
+        res.end();
         return;
       }
-
-      if (method === 'tools/call') {
-        const toolName = String(params.name || '');
-        const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
-        const result = await this.callTool(toolName, toolArgs, authContext);
-        this._sendRpcResult(res, id, {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-          isError: false,
-        });
-        return;
-      }
-
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }));
-    } catch (err) {
-      this._sendRpcResult(res, id, {
-        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
-        isError: true,
-      });
+      res.end(JSON.stringify(replies));
+      return;
     }
-  }
 
-  /**
-   * @param {import('node:http').ServerResponse} res
-   * @param {unknown} id
-   * @param {Record<string, unknown>} result
-   */
-  _sendRpcResult(res, id, result) {
+    if (!parsed || typeof parsed !== 'object') {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }));
+      return;
+    }
+
+    const reply = await this._dispatchRpc(
+      /** @type {Record<string, unknown>} */ (parsed),
+      authContext,
+      clientIp,
+      httpMethod,
+      `/folder${subPath}`
+    );
+    if (!reply) {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (sseRes && !sseRes.writableEnded) {
+      sseRes.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+      res.writeHead(202);
+      res.end();
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    res.end(JSON.stringify(reply));
   }
 }

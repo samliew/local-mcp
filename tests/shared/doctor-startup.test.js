@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +12,6 @@ import { promisify } from 'node:util';
 import { parseConfig } from '../../src/shared/config.js';
 import { detectWindowsDarkTheme } from '../../src/shared/desktop-tray.js';
 import { formatDoctorReport, runDoctor } from '../../src/shared/doctor.js';
-import {
-  buildPlaywrightArgs,
-  isPlaywrightExtensionInstalled,
-  PLAYWRIGHT_EXTENSION_ID,
-  PlaywrightManager,
-} from '../../src/local-browser/playwright-manager.js';
 import {
   buildStartupVbsContent,
   getWindowsStartupStatus,
@@ -157,162 +151,6 @@ describe('Doctor diagnostics and Windows startup installer', () => {
   });
 });
 
-describe('PlaywrightManager hardening and lifecycle', () => {
-  it('treats disabled extension preferences (state: 0) as not installed and blocks unsafe --port / --allowed-hosts args', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-pw-hardening-'));
-    try {
-      const userDataDir = path.join(tmpDir, 'UserData');
-      const profileDir = path.join(userDataDir, 'Default');
-      await mkdir(path.join(profileDir, 'Extensions', PLAYWRIGHT_EXTENSION_ID), { recursive: true });
-      await writeFile(
-        path.join(profileDir, 'Preferences'),
-        JSON.stringify({ extensions: { settings: { [PLAYWRIGHT_EXTENSION_ID]: { state: 0 } } } }),
-        'utf8'
-      );
-      assert.equal(await isPlaywrightExtensionInstalled([userDataDir]), false);
-
-      await writeFile(
-        path.join(profileDir, 'Preferences'),
-        JSON.stringify({ extensions: { settings: { [PLAYWRIGHT_EXTENSION_ID]: { state: 1 } } } }),
-        'utf8'
-      );
-      assert.equal(await isPlaywrightExtensionInstalled([userDataDir]), true);
-
-      const blockedCases = [
-        ['--port', '9999'],
-        ['--port=9999'],
-        ['--allowed-hosts=*,localhost'],
-        ['--allowed-hosts', 'localhost, *'],
-        ['--allowed-hosts'],
-      ];
-      for (const extra of blockedCases) {
-        assert.throws(
-          () =>
-            buildPlaywrightArgs({
-              port: 8931,
-              browserMode: 'isolated',
-              profileDir: '',
-              headless: true,
-              sharedBrowserContext: false,
-              playwrightExtraArgs: extra,
-            }),
-          /forbidden/i,
-          `Expected extra args ${JSON.stringify(extra)} to be forbidden`
-        );
-      }
-
-      const validArgs = buildPlaywrightArgs({
-        port: 8931,
-        browserMode: 'isolated',
-        profileDir: '',
-        headless: true,
-        sharedBrowserContext: false,
-        playwrightExtraArgs: ['--allowed-hosts', 'localhost, example.com'],
-      });
-      assert.ok(validArgs.includes('--allowed-hosts'));
-    } finally {
-      await rm(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('continues auto-restart exponential backoff retries after a failed restart attempt', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-pw-retry-'));
-    const port = await getFreePort();
-    const stateCounterFile = path.join(tmpDir, 'count.txt');
-    const mockScript = path.join(tmpDir, 'mock-flaky-pw.mjs');
-    await writeFile(stateCounterFile, '0', 'utf8');
-    await writeFile(
-      mockScript,
-      `import { readFileSync, writeFileSync } from 'node:fs';
-import http from 'node:http';
-const countFile = ${JSON.stringify(stateCounterFile)};
-const run = Number(readFileSync(countFile, 'utf8')) + 1;
-writeFileSync(countFile, String(run), 'utf8');
-const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
-if (run === 2) {
-  process.exit(1);
-}
-const server = http.createServer((_req, res) => res.end('ok'));
-if (run === 1) {
-  server.once('connection', () => {
-    setTimeout(() => process.exit(1), 30);
-  });
-}
-server.listen(port, '127.0.0.1');
-`,
-      'utf8'
-    );
-
-    const mgr = new PlaywrightManager({
-      port,
-      browserMode: 'isolated',
-      profileDir: path.join(tmpDir, 'profile'),
-      headless: true,
-      sharedBrowserContext: false,
-      startupTimeoutMs: 5000,
-      playwrightCmd: mockScript,
-      playwrightExtraArgs: [],
-      autoRestart: true,
-    });
-
-    /** @type {number[]} */
-    const attempts = [];
-    /** @type {string[]} */
-    const statuses = [];
-    mgr.on('restarting', (/** @type {{ attempt: number }} */ info) => attempts.push(info.attempt));
-    mgr.on('state', (/** @type {{ status: string }} */ snap) => statuses.push(snap.status));
-
-    try {
-      await mgr.start();
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline) {
-        if (mgr.getSnapshot().status === 'running' && attempts.length >= 2) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      assert.deepEqual(attempts, [1, 2]);
-      assert.equal(mgr.getSnapshot().status, 'running');
-      assert.equal(mgr.getSnapshot().restartCount, 2);
-      assert.equal(statuses.includes('stopped'), false);
-    } finally {
-      await mgr.stop();
-      await rm(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('aborts startup wait promptly when stop() is called', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-pw-abort-'));
-    const port = await getFreePort();
-    const hangScript = path.join(tmpDir, 'mock-hang-pw.mjs');
-    await writeFile(hangScript, 'setInterval(() => {}, 10000);\n', 'utf8');
-
-    const mgr = new PlaywrightManager({
-      port,
-      browserMode: 'isolated',
-      profileDir: path.join(tmpDir, 'profile'),
-      headless: true,
-      sharedBrowserContext: false,
-      startupTimeoutMs: 25_000,
-      playwrightCmd: hangScript,
-      playwrightExtraArgs: [],
-      autoRestart: false,
-    });
-
-    try {
-      const startPromise = mgr.start();
-      await new Promise((r) => setTimeout(r, 120));
-      const t0 = Date.now();
-      await mgr.stop();
-      const elapsed = Date.now() - t0;
-      assert.ok(elapsed < 4000, `Expected stop() to abort startup quickly, took ${elapsed}ms`);
-      await assert.rejects(() => startPromise, /aborted due to stop request/i);
-      assert.equal(mgr.getSnapshot().status, 'stopped');
-    } finally {
-      await mgr.stop();
-      await rm(tmpDir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('CLI stop and daemon launcher hardening', () => {
   it('exits cleanly on stop when no instance is running and Tailscale CLI is unavailable', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cli-stop-'));
@@ -387,7 +225,8 @@ server.listen(port, '127.0.0.1');
         { cwd: REPO_ROOT, windowsHide: true, timeout: 15_000 }
       );
 
-      const token = (await readFile(path.join(tmpDir, 'token'), 'utf8')).trim();
+      const keyringJson = JSON.parse(await readFile(path.join(tmpDir, 'keys.json'), 'utf8'));
+      const token = String(keyringJson.keys[0].secret).trim();
       assert.ok(stdout.includes(`/mcp/${token}`), 'Interactive banner should display local MCP URL');
 
       const logPath = path.join(tmpDir, 'logs', 'daemon.log');

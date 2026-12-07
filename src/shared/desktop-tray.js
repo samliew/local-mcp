@@ -44,9 +44,10 @@ export async function detectWindowsDarkTheme() {
  * - `lightIcon = false` (Windows Light theme): dark slate (`#1E293B`) on transparent background.
  *
  * @param {boolean} [lightIcon=true]
+ * @param {'browser' | 'folder' | string} [iconKind='browser']
  * @returns {string}
  */
-export function buildIcoBase64(lightIcon = true) {
+export function buildIcoBase64(lightIcon = true, iconKind = 'browser') {
   const w = 16;
   const h = 16;
   const xorSize = w * h * 4; // 1024 bytes (BGRA)
@@ -82,19 +83,34 @@ export function buildIcoBase64(lightIcon = true) {
   const fgG = lightIcon ? 255 : 41;
   const fgR = lightIcon ? 255 : 30;
 
-  // Pixel data (bottom-up BGRA): 16x16 browser-window silhouette with top bar & inner globe square
+  // Pixel data (bottom-up BGRA): 16x16 browser-window OR tabbed-folder silhouette
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const off = 62 + (y * w + x) * 4;
-      const inBounds = x >= 1 && x <= 14 && y >= 1 && y <= 14;
-      const isCorner = (x === 1 || x === 14) && (y === 1 || y === 14);
-      const isBorder =
-        inBounds &&
-        !isCorner &&
-        (x === 1 || x === 14 || y === 1 || y === 14 || x === 2 || x === 13 || y === 2 || y === 13);
-      const isTitleBar = x >= 2 && x <= 13 && y === 11;
-      const isCenter = x >= 6 && x <= 9 && y >= 5 && y <= 8;
-      if (isBorder || isTitleBar || isCenter) {
+      let draw;
+      if (iconKind === 'folder') {
+        // Bottom-up coordinates: y=13..12 top tab (x=1..6), y=2..11 folder body (x=1..14)
+        const isTab = (y === 12 || y === 13) && x >= 1 && x <= 6;
+        const isBodyBorder =
+          y >= 2 &&
+          y <= 11 &&
+          x >= 1 &&
+          x <= 14 &&
+          (x === 1 || x === 14 || y === 2 || y === 11 || x === 2 || x === 13 || y === 3);
+        const isInnerLine = y === 7 && x >= 4 && x <= 11;
+        draw = isTab || isBodyBorder || isInnerLine;
+      } else {
+        const inBounds = x >= 1 && x <= 14 && y >= 1 && y <= 14;
+        const isCorner = (x === 1 || x === 14) && (y === 1 || y === 14);
+        const isBorder =
+          inBounds &&
+          !isCorner &&
+          (x === 1 || x === 14 || y === 1 || y === 14 || x === 2 || x === 13 || y === 2 || y === 13);
+        const isTitleBar = x >= 2 && x <= 13 && y === 11;
+        const isCenter = x >= 6 && x <= 9 && y >= 5 && y <= 8;
+        draw = isBorder || isTitleBar || isCenter;
+      }
+      if (draw) {
         buf[off] = fgB;
         buf[off + 1] = fgG;
         buf[off + 2] = fgR;
@@ -108,9 +124,11 @@ export function buildIcoBase64(lightIcon = true) {
 /**
  * @typedef {Object} TrayCallbacks
  * @property {() => Promise<void> | void} onOpenDashboard
+ * @property {() => Promise<void> | void} [onOpenSharedSettings]
  * @property {() => Promise<void> | void} onTogglePause
  * @property {() => Promise<void> | void} onToggleReadOnly
  * @property {() => Promise<void> | void} onToggleFunnel
+ * @property {() => Promise<void> | void} [onQuickRestart]
  * @property {() => Promise<void> | void} [onExtendFunnel30m]
  * @property {() => Promise<void> | void} onQuit
  */
@@ -128,10 +146,18 @@ export function buildIcoBase64(lightIcon = true) {
  */
 export class DesktopTray {
   /**
-   * @param {{ enabled: boolean, callbacks: TrayCallbacks, log?: (msg: string) => void }} options
+   * @param {{
+   *   enabled: boolean,
+   *   serviceId?: string,
+   *   serviceName?: string,
+   *   callbacks: TrayCallbacks,
+   *   log?: (msg: string) => void,
+   * }} options
    */
   constructor(options) {
     this.enabled = options.enabled;
+    this.serviceId = options.serviceId ?? 'browser';
+    this.serviceName = options.serviceName ?? 'Local MCP';
     this._callbacks = options.callbacks;
     this._log = options.log ?? (() => {});
     /** @type {import('systray2').default | null} */
@@ -140,14 +166,20 @@ export class DesktopTray {
     this._state = { paused: false, readOnlyMode: false, funnelActive: false };
 
     this._statusItem = {
-      title: 'Status: Starting...',
-      tooltip: 'Current gateway state',
+      title: `${this.serviceName}: Starting...`,
+      tooltip: 'Current service state',
       enabled: false,
       checked: false,
     };
     this._openItem = {
-      title: 'Open Dashboard',
-      tooltip: 'Open local audit dashboard in browser',
+      title: `Open ${this.serviceName} Dashboard`,
+      tooltip: 'Open service dashboard in browser',
+      enabled: true,
+      checked: false,
+    };
+    this._sharedItem = {
+      title: 'Open Shared Settings',
+      tooltip: 'Open shared gateway & tunnel settings',
       enabled: true,
       checked: false,
     };
@@ -159,25 +191,31 @@ export class DesktopTray {
     };
     this._readOnlyItem = {
       title: 'Read-Only Mode',
-      tooltip: 'Block mutating browser tools',
+      tooltip: 'Block mutating tools',
       enabled: true,
       checked: false,
     };
     this._funnelItem = {
-      title: 'Tailscale Funnel (Public)',
-      tooltip: 'Toggle public Tailscale Funnel',
+      title: 'Public Tunnel (ON/OFF)',
+      tooltip: 'Toggle public tunnel',
+      enabled: true,
+      checked: false,
+    };
+    this._restartItem = {
+      title: `Quick Restart ${this.serviceName}`,
+      tooltip: 'Quick restart this service',
       enabled: true,
       checked: false,
     };
     this._extendItem = {
-      title: 'Extend Funnel +30m',
-      tooltip: 'Add 30 minutes to Funnel idle auto-off timer',
+      title: 'Extend Tunnel +30m',
+      tooltip: 'Add 30 minutes to tunnel idle auto-off timer',
       enabled: true,
       checked: false,
     };
     this._quitItem = {
-      title: 'Quit Local Browser MCP',
-      tooltip: 'Stop proxy and disable Funnel',
+      title: 'Quit Local MCP',
+      tooltip: 'Stop all services and disable tunnel',
       enabled: true,
       checked: false,
     };
@@ -201,18 +239,20 @@ export class DesktopTray {
         )
       );
       const isDarkTheme = process.platform === 'win32' ? await detectWindowsDarkTheme() : false;
-      const icon = process.platform === 'win32' ? buildIcoBase64(isDarkTheme) : TRAY_ICON_PNG_BASE64;
+      const icon = process.platform === 'win32' ? buildIcoBase64(isDarkTheme, this.serviceId) : TRAY_ICON_PNG_BASE64;
       const tray = new SysTrayCtor({
         menu: {
           icon,
           title: '',
-          tooltip: 'Local Browser MCP',
+          tooltip: this.serviceName,
           items: [
             this._statusItem,
             this._openItem,
+            this._sharedItem,
             this._pauseItem,
             this._readOnlyItem,
             this._funnelItem,
+            this._restartItem,
             this._extendItem,
             this._quitItem,
           ],
@@ -240,18 +280,24 @@ export class DesktopTray {
               runTrayAction(() => this._callbacks.onOpenDashboard());
               break;
             case 2:
-              runTrayAction(() => this._callbacks.onTogglePause());
+              runTrayAction(() => (this._callbacks.onOpenSharedSettings ?? this._callbacks.onOpenDashboard)());
               break;
             case 3:
-              runTrayAction(() => this._callbacks.onToggleReadOnly());
+              runTrayAction(() => this._callbacks.onTogglePause());
               break;
             case 4:
-              runTrayAction(() => this._callbacks.onToggleFunnel());
+              runTrayAction(() => this._callbacks.onToggleReadOnly());
               break;
             case 5:
-              runTrayAction(() => this._callbacks.onExtendFunnel30m?.());
+              runTrayAction(() => this._callbacks.onToggleFunnel());
               break;
             case 6:
+              runTrayAction(() => this._callbacks.onQuickRestart?.());
+              break;
+            case 7:
+              runTrayAction(() => this._callbacks.onExtendFunnel30m?.());
+              break;
+            case 8:
               runTrayAction(() => this._callbacks.onQuit());
               break;
             default:
@@ -291,8 +337,8 @@ export class DesktopTray {
    */
   _syncMenuLabels() {
     const modeLabel = this._state.paused ? 'PAUSED' : this._state.readOnlyMode ? 'READ-ONLY' : 'ACTIVE';
-    const funnelLabel = this._state.funnelActive ? 'Funnel ON' : 'Local Only';
-    this._statusItem.title = `Status: ${modeLabel} • ${funnelLabel}`;
+    const funnelLabel = this._state.funnelActive ? 'Tunnel ON' : 'Local Only';
+    this._statusItem.title = `${this.serviceName}: ${modeLabel} • ${funnelLabel}`;
     this._pauseItem.title = this._state.paused ? 'Resume Proxy' : 'Pause Proxy (Kill-Switch)';
     this._pauseItem.checked = this._state.paused;
     this._readOnlyItem.checked = this._state.readOnlyMode;
@@ -311,9 +357,9 @@ export class DesktopTray {
 
     try {
       this._tray.sendAction({ type: 'update-item', seq_id: 0, item: this._statusItem });
-      this._tray.sendAction({ type: 'update-item', seq_id: 2, item: this._pauseItem });
-      this._tray.sendAction({ type: 'update-item', seq_id: 3, item: this._readOnlyItem });
-      this._tray.sendAction({ type: 'update-item', seq_id: 4, item: this._funnelItem });
+      this._tray.sendAction({ type: 'update-item', seq_id: 3, item: this._pauseItem });
+      this._tray.sendAction({ type: 'update-item', seq_id: 4, item: this._readOnlyItem });
+      this._tray.sendAction({ type: 'update-item', seq_id: 5, item: this._funnelItem });
     } catch {
       // Ignore if tray process already exited.
     }

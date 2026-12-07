@@ -93,3 +93,101 @@ test('GatewayServer routes /<service>/mcp, rejects bare /mcp, and does not strik
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed URLs/pause, and enforces scopes without strike', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-gw-sec-'));
+  /** @type {GatewayServer | null} */
+  let gateway = null;
+  try {
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    await keyring.ensure();
+    const browserOnly = await keyring.createKey({
+      name: 'Browser Only',
+      allowedServices: ['browser'],
+      allowedScopes: ['browser:read'],
+    });
+    const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+    const rateLimiter = new RateLimiter({ maxFailures: 2, windowMs: 60_000, lockoutMs: 60_000 });
+    const registry = new ServiceRegistry();
+    let paused = false;
+
+    /** @type {Record<string, string | string[] | undefined>} */
+    let capturedHeaders = {};
+    registry.register({
+      id: 'folder',
+      name: 'Local Folder',
+      description: 'Test folder service',
+      routePrefix: '/folder',
+      dashboardPath: '/folder',
+      scopes: ['folder:read', 'folder:write'],
+      start: async () => {},
+      stop: async () => {},
+      quickRestart: async () => {},
+      fullRestart: async () => {},
+      getStatus: () => ({
+        id: 'folder',
+        name: 'Local Folder',
+        enabled: true,
+        state: 'running',
+        port: null,
+        routePrefix: '/folder',
+        dashboardPath: '/folder',
+        trayEnabled: true,
+      }),
+      handleMcpRequest: async (req, res) => {
+        capturedHeaders = { ...req.headers };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      },
+    });
+
+    gateway = new GatewayServer({
+      port: 0,
+      registry,
+      keyring,
+      oauth,
+      rateLimiter,
+      getPublicBaseUrl: () => 'https://sam-pc.pigeon-adelie.ts.net',
+      isPaused: () => paused,
+    });
+    const port = await gateway.start();
+    const base = `http://127.0.0.1:${port}`;
+
+    // OPTIONS CORS preflight returns 204
+    const optRes = await fetch(`${base}/folder/mcp`, { method: 'OPTIONS' });
+    assert.equal(optRes.status, 204);
+
+    // Malformed percent encoding returns 400
+    const badPct = await fetch(`${base}/folder/mcp/%ZZ`);
+    assert.equal(badPct.status, 400);
+
+    // Wrong-service keyring key returns 403 insufficient_scope WITHOUT brute-force strike
+    for (let i = 0; i < 4; i++) {
+      const scopeDenied = await fetch(`${base}/folder/mcp/${browserOnly.secret}`);
+      assert.equal(scopeDenied.status, 403);
+    }
+
+    // External x-lmcp-* headers are stripped before reaching backend
+    const activeSecret = keyring.getActiveSecret();
+    const okRes = await fetch(`${base}/folder/mcp`, {
+      headers: {
+        authorization: `Bearer ${activeSecret}`,
+        'x-lmcp-read-only': '0',
+        'x-lmcp-auth-method': 'spoofed',
+      },
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(capturedHeaders['x-lmcp-auth-method'], undefined);
+    assert.equal(capturedHeaders['x-lmcp-read-only'], undefined);
+
+    // Global pause returns 503
+    paused = true;
+    const pausedRes = await fetch(`${base}/folder/mcp`, {
+      headers: { authorization: `Bearer ${activeSecret}` },
+    });
+    assert.equal(pausedRes.status, 503);
+  } finally {
+    if (gateway) await gateway.stop();
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});

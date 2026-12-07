@@ -23,7 +23,7 @@ import {
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 import { extractClientIp } from '../shared/rate-limiter.js';
-import { redactToken, verifyToken } from '../shared/token-store.js';
+import { redactToken, verifyToken } from '../shared/keyring-store.js';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
@@ -307,7 +307,8 @@ export function createSseEndpointRewriter(publicPrefix, token) {
       if (match) {
         const endpointPath = match[1];
         const query = match[2] ?? '';
-        return `data: ${publicPrefix}${endpointPath}/${token}${query}`;
+        const tokenSeg = token ? `/${encodeURIComponent(token)}` : '';
+        return `data: ${publicPrefix}${endpointPath}${tokenSeg}${query}`;
       }
     }
     return line;
@@ -1049,7 +1050,9 @@ export class AuthProxyServer {
     }
 
     // 5. Proxy-Level Tool Policy Guardrails (Read-Only, SSRF/DNS/Domain blocklist, Batch-safe Interactive Approval)
-    const policy = this._getPolicy();
+    const basePolicy = this._getPolicy();
+    const forceReadOnly = req.headers['x-lmcp-read-only'] === '1';
+    const policy = forceReadOnly ? { ...basePolicy, readOnlyMode: true } : basePolicy;
     if (shouldReadBody && bodyText) {
       const decision = await evaluateToolCallPolicyAsync(bodyText, policy, this._dnsLookupFn);
       if (decision.action === 'block') {
@@ -1233,9 +1236,16 @@ export class AuthProxyServer {
     const forwardedHost = Array.isArray(req.headers['x-forwarded-host'])
       ? req.headers['x-forwarded-host'][0]
       : req.headers['x-forwarded-host'] || req.headers.host;
+    const headerPublicPrefix =
+      typeof req.headers['x-lmcp-public-prefix'] === 'string' ? req.headers['x-lmcp-public-prefix'] : null;
     const useMountPrefixInSse =
       Boolean(this.funnelPath) && (parsed.hadMountPrefix || !isLoopbackHostHeader(forwardedHost));
-    const publicPrefix = useMountPrefixInSse ? this.funnelPath : '';
+    const publicPrefix = headerPublicPrefix ?? (useMountPrefixInSse ? this.funnelPath : '');
+    const authMethodHeader =
+      typeof req.headers['x-lmcp-auth-method'] === 'string' ? req.headers['x-lmcp-auth-method'] : null;
+    const pathTokenHeader =
+      typeof req.headers['x-lmcp-path-token'] === 'string' ? req.headers['x-lmcp-path-token'] : null;
+    const sseRewriteToken = authMethodHeader !== null ? (pathTokenHeader ?? '') : activeToken;
     const clientEncoding = selectResponseEncoding(req.headers['accept-encoding']);
 
     const rawClientSession = req.headers['mcp-session-id'];
@@ -1467,7 +1477,7 @@ export class AuthProxyServer {
         upstreamRes.on('error', handleStreamError);
 
         if (isSse && parsed.endpoint === 'sse') {
-          const rewriter = createSseEndpointRewriter(publicPrefix, activeToken);
+          const rewriter = createSseEndpointRewriter(publicPrefix, sseRewriteToken);
           rewriter.on('error', handleStreamError);
           upstreamRes.on('data', () => {
             this._onActivity();

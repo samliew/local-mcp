@@ -8,7 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { redactToken } from '../shared/token-store.js';
+import { redactToken } from '../shared/keyring-store.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);

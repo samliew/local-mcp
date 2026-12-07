@@ -251,7 +251,7 @@ describe('DashboardServer', () => {
   it('serves dashboard HTML, status API, and control mutations over loopback', async () => {
     const htmlRes = await rawReq(port, 'GET', '/', { host: `127.0.0.1:${port}` });
     assert.equal(htmlRes.statusCode, 200);
-    assert.match(htmlRes.body, /Local Browser MCP/);
+    assert.match(htmlRes.body, /Local Browser/);
     assert.match(htmlRes.body, /data-select-model/);
 
     // Settings export endpoint respects includeSecrets query flag

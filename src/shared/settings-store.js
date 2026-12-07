@@ -25,10 +25,68 @@ import path from 'node:path';
  */
 
 /**
+ * @typedef {'oauth' | 'token'} LinkMode
+ */
+
+/**
+ * @typedef {'tailscale' | 'cloudflare-quick' | 'cloudflare-named' | 'none'} TunnelProviderId
+ */
+
+/**
+ * @typedef {Object} TunnelSecrets
+ * @property {string} [cloudflareToken]
+ */
+
+/**
+ * @typedef {Object} FolderMountSetting
+ * @property {string} name
+ * @property {string} path
+ * @property {boolean} [readOnly]
+ */
+
+/**
+ * @typedef {Object} FolderPresetSetting
+ * @property {string} name
+ * @property {string} command
+ * @property {string[]} args
+ * @property {string} [cwd]
+ * @property {string} [mountName]
+ */
+
+/**
+ * @typedef {Object} BrowserServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ */
+
+/**
+ * @typedef {Object} FolderServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
+ * @property {boolean} secretGuardEnabled
+ * @property {boolean} shellEnabled
+ * @property {FolderMountSetting[]} mounts
+ * @property {FolderPresetSetting[]} presets
+ * @property {string[]} disabledTools
+ */
+
+/**
+ * @typedef {Object} ServicesSettings
+ * @property {BrowserServiceSettings} browser
+ * @property {FolderServiceSettings} folder
+ */
+
+/**
  * @typedef {Object} UserSettings
  * @property {boolean} funnelEnabled
  * @property {443 | 8443 | 10000} funnelHttpsPort
  * @property {string} funnelPath
+ * @property {LinkMode} linkMode
+ * @property {TunnelProviderId} tunnelProvider
+ * @property {string} cloudflareHostname
+ * @property {TunnelSecrets} tunnelSecrets
+ * @property {ServicesSettings} services
  * @property {'extension' | 'isolated' | 'profile'} browserMode
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
@@ -137,8 +195,28 @@ export const SECRET_PROVIDER_IDS = [
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
-  funnelHttpsPort: 8443,
-  funnelPath: '/browser',
+  funnelHttpsPort: 443,
+  funnelPath: '',
+  linkMode: 'oauth',
+  tunnelProvider: 'tailscale',
+  cloudflareHostname: '',
+  tunnelSecrets: {},
+  services: {
+    browser: {
+      enabled: true,
+      trayEnabled: true,
+    },
+    folder: {
+      enabled: true,
+      trayEnabled: true,
+      readOnly: true,
+      secretGuardEnabled: true,
+      shellEnabled: false,
+      mounts: [],
+      presets: [],
+      disabledTools: [],
+    },
+  },
   browserMode: 'extension',
   headless: false,
   sharedBrowserContext: true,
@@ -218,6 +296,8 @@ export const DEFAULT_USER_SETTINGS = {
 };
 
 const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
+const VALID_LINK_MODES = new Set(['oauth', 'token']);
+const VALID_TUNNEL_PROVIDERS = new Set(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_CONSOLE_LEVELS = new Set(['error', 'warning', 'info', 'debug']);
@@ -316,6 +396,16 @@ function normalizeStringList(raw, fallback) {
 export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   const next = {
     ...base,
+    tunnelSecrets: { ...(base.tunnelSecrets ?? {}) },
+    services: {
+      browser: { ...(base.services?.browser ?? DEFAULT_USER_SETTINGS.services.browser) },
+      folder: {
+        ...(base.services?.folder ?? DEFAULT_USER_SETTINGS.services.folder),
+        mounts: [...(base.services?.folder?.mounts ?? [])].map((m) => ({ ...m })),
+        presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
+        disabledTools: [...(base.services?.folder?.disabledTools ?? [])],
+      },
+    },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
     approvalTools: [...base.approvalTools],
@@ -344,6 +434,93 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       const cleaned = (trimmed.startsWith('/') ? trimmed : `/${trimmed}`).replace(/\/+$/, '');
       if (/^\/[A-Za-z0-9._~/-]+$/.test(cleaned)) {
         next.funnelPath = cleaned;
+      }
+    }
+  }
+  if (typeof patch.linkMode === 'string' && VALID_LINK_MODES.has(patch.linkMode)) {
+    next.linkMode = /** @type {LinkMode} */ (patch.linkMode);
+  }
+  if (typeof patch.tunnelProvider === 'string' && VALID_TUNNEL_PROVIDERS.has(patch.tunnelProvider)) {
+    next.tunnelProvider = /** @type {TunnelProviderId} */ (patch.tunnelProvider);
+  }
+  if (typeof patch.cloudflareHostname === 'string') {
+    const host = patch.cloudflareHostname
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/+$/, '');
+    if (!/[\s\r\n\0]/.test(host)) {
+      next.cloudflareHostname = host.slice(0, 253);
+    }
+  }
+  if (patch.tunnelSecrets && typeof patch.tunnelSecrets === 'object' && !Array.isArray(patch.tunnelSecrets)) {
+    const tsPatch = /** @type {Record<string, unknown>} */ (patch.tunnelSecrets);
+    const mergedTs = { ...(next.tunnelSecrets ?? {}) };
+    if (tsPatch.cloudflareToken === null || tsPatch.cloudflareToken === '') {
+      delete mergedTs.cloudflareToken;
+    } else if (typeof tsPatch.cloudflareToken === 'string') {
+      const tok = tsPatch.cloudflareToken.trim();
+      if (tok && !/[\r\n\0]/.test(tok)) {
+        mergedTs.cloudflareToken = tok;
+      } else if (!tok) {
+        delete mergedTs.cloudflareToken;
+      }
+    }
+    next.tunnelSecrets = mergedTs;
+  }
+  if (patch.services && typeof patch.services === 'object' && !Array.isArray(patch.services)) {
+    const svcPatch = /** @type {Record<string, unknown>} */ (patch.services);
+    if (svcPatch.browser && typeof svcPatch.browser === 'object' && !Array.isArray(svcPatch.browser)) {
+      const bp = /** @type {Record<string, unknown>} */ (svcPatch.browser);
+      if (typeof bp.enabled === 'boolean') next.services.browser.enabled = bp.enabled;
+      if (typeof bp.trayEnabled === 'boolean') next.services.browser.trayEnabled = bp.trayEnabled;
+    }
+    if (svcPatch.folder && typeof svcPatch.folder === 'object' && !Array.isArray(svcPatch.folder)) {
+      const fp = /** @type {Record<string, unknown>} */ (svcPatch.folder);
+      if (typeof fp.enabled === 'boolean') next.services.folder.enabled = fp.enabled;
+      if (typeof fp.trayEnabled === 'boolean') next.services.folder.trayEnabled = fp.trayEnabled;
+      if (typeof fp.readOnly === 'boolean') next.services.folder.readOnly = fp.readOnly;
+      if (typeof fp.secretGuardEnabled === 'boolean') next.services.folder.secretGuardEnabled = fp.secretGuardEnabled;
+      if (typeof fp.shellEnabled === 'boolean') next.services.folder.shellEnabled = fp.shellEnabled;
+      if (Array.isArray(fp.mounts)) {
+        /** @type {FolderMountSetting[]} */
+        const normalizedMounts = [];
+        for (const item of fp.mounts) {
+          if (!item || typeof item !== 'object') continue;
+          const m = /** @type {Record<string, unknown>} */ (item);
+          const name = typeof m.name === 'string' ? m.name.trim() : '';
+          const mPath = typeof m.path === 'string' ? m.path.trim() : '';
+          if (name && mPath && !/[\r\n\0]/.test(mPath)) {
+            normalizedMounts.push({
+              name: name.slice(0, 64),
+              path: mPath,
+              readOnly: Boolean(m.readOnly),
+            });
+          }
+        }
+        next.services.folder.mounts = normalizedMounts;
+      }
+      if (Array.isArray(fp.presets)) {
+        /** @type {FolderPresetSetting[]} */
+        const normalizedPresets = [];
+        for (const item of fp.presets) {
+          if (!item || typeof item !== 'object') continue;
+          const p = /** @type {Record<string, unknown>} */ (item);
+          const name = typeof p.name === 'string' ? p.name.trim() : '';
+          const cmd = typeof p.command === 'string' ? p.command.trim() : '';
+          const args = Array.isArray(p.args) ? p.args.filter((a) => typeof a === 'string').map((a) => String(a)) : [];
+          if (name && cmd && !/[\r\n\0]/.test(cmd)) {
+            /** @type {FolderPresetSetting} */
+            const preset = { name: name.slice(0, 64), command: cmd, args };
+            if (typeof p.cwd === 'string' && p.cwd.trim()) preset.cwd = p.cwd.trim();
+            if (typeof p.mountName === 'string' && p.mountName.trim()) preset.mountName = p.mountName.trim();
+            normalizedPresets.push(preset);
+          }
+        }
+        next.services.folder.presets = normalizedPresets;
+      }
+      if (fp.disabledTools !== undefined) {
+        next.services.folder.disabledTools = normalizeStringList(fp.disabledTools, next.services.folder.disabledTools);
       }
     }
   }
@@ -699,23 +876,24 @@ export class SettingsStore {
   }
 
   /**
-   * Returns a cloned snapshot of current settings with `agentSecrets` omitted,
+   * Returns a cloned snapshot of current settings with `agentSecrets` and `tunnelSecrets` omitted,
    * safe for `/api/status` and SSE broadcasts.
    *
-   * @returns {Omit<UserSettings, 'agentSecrets'>}
+   * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets'>}
    */
   getPublic() {
     const full = this.get();
-    const { agentSecrets: _omitted, ...rest } = full;
-    void _omitted;
+    const { agentSecrets: _omittedAgent, tunnelSecrets: _omittedTunnel, ...rest } = full;
+    void _omittedAgent;
+    void _omittedTunnel;
     return rest;
   }
 
   /**
-   * Returns a portable settings snapshot for export, optionally including plaintext `agentSecrets`.
+   * Returns a portable settings snapshot for export, optionally including plaintext secrets.
    *
    * @param {boolean} [includeSecrets]
-   * @returns {UserSettings | Omit<UserSettings, 'agentSecrets'>}
+   * @returns {UserSettings | Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets'>}
    */
   exportSettings(includeSecrets = true) {
     return includeSecrets ? this.get() : this.getPublic();

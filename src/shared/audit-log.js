@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { redactToken } from './token-store.js';
+import { redactToken } from './keyring-store.js';
 
 /**
  * @typedef {'allowed' | 'denied' | 'rate_limited' | 'paused' | 'policy_blocked' | 'approval_denied' | 'error'} AuditOutcome
@@ -51,7 +51,7 @@ const INLINE_CREDENTIAL_PATTERNS = [
     replace: '$1[REDACTED]',
   },
   {
-    re: /\b((?:sk|rk|pk|AIza|ya29|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|github_pat)[-_A-Za-z0-9]{12,})\b/g,
+    re: /\b((?:sk|rk|pk|AIza|ya29|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|github_pat|lmcp_at|lmcp_rt|lmcp_code)[-_A-Za-z0-9]{12,})\b/g,
     replace: '[REDACTED]',
   },
 ];

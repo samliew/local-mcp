@@ -11,7 +11,7 @@ export function renderDashboardHtml() {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Local Browser MCP — Control &amp; Audit Dashboard</title>
+  <title>Local Browser — Control &amp; Audit Dashboard</title>
   <style>
     :root {
       color-scheme: dark;
@@ -230,7 +230,7 @@ export function renderDashboardHtml() {
         <div>
           <div class="brand-switcher">
             <button type="button" id="brand-switcher-btn" class="brand-h1-btn" aria-haspopup="menu" aria-expanded="false">
-              <h1 style="margin:0;font-size:inherit;font-weight:inherit;">Local Browser MCP</h1>
+              <h1 style="margin:0;font-size:inherit;font-weight:inherit;">Local Browser</h1>
               <span aria-hidden="true" style="font-size:14px;color:var(--muted);">▼</span>
             </button>
             <div id="brand-switcher-menu" class="brand-menu" role="menu">
@@ -271,6 +271,11 @@ export function renderDashboardHtml() {
       <button id="btn-resume-banner" class="success">Resume Proxy</button>
     </div>
 
+    <div id="oauth-box" class="approval-box" style="border-color:rgba(56,189,248,.6);background:rgba(56,189,248,.10);">
+      <div style="font-weight:700;color:#7dd3fc;margin-bottom:6px;">Pending OAuth 2.1 Sign-In Requests</div>
+      <div id="oauth-list"></div>
+    </div>
+
     <div id="approval-box" class="approval-box">
       <div style="font-weight:700;color:#fde68a;margin-bottom:6px;">Pending High-Risk Tool Approvals</div>
       <div id="approval-list"></div>
@@ -281,7 +286,7 @@ export function renderDashboardHtml() {
         <div>
           <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="badge" style="margin-left:8px;">0 / 5</span>
-          <div class="sub" style="margin-top:2px;">Complete or skip these steps to get the best experience from Local Browser MCP.</div>
+          <div class="sub" style="margin-top:2px;">Complete or skip these steps to get the best experience from Local MCP.</div>
         </div>
         <button id="btn-dismiss-setup">Close Setup Guide</button>
       </div>
@@ -755,7 +760,7 @@ export function renderDashboardHtml() {
     <div id="sec-api-keys" class="card section">
       <details class="sec-details" data-section-id="sec-api-keys" open>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Write-Only Cloud &amp; Custom API Keys (~/.local-browser-mcp/config.json)</span>
+          <span class="summary-left"><span class="chevron">▾</span>Write-Only Cloud &amp; Custom API Keys (~/.local-mcp/config.json)</span>
         </summary>
         <div class="sec-body">
           <div class="meta" style="margin-bottom:10px;">Stored owner-only (chmod 0600) and never returned in plaintext.</div>
@@ -1227,6 +1232,42 @@ export function renderDashboardHtml() {
           }, null, 2);
         }
         return 'curl -sS -X POST "' + url + '" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d \\'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}\\'';
+      }
+
+      function renderOAuthPending() {
+        const box = $('oauth-box');
+        const list = $('oauth-list');
+        if (!box || !list) return;
+        const items = Array.isArray(state && state.pendingOAuth) ? state.pendingOAuth : [];
+        if (!items.length) {
+          box.classList.remove('show');
+          list.innerHTML = '';
+          return;
+        }
+        box.classList.add('show');
+        list.innerHTML = items.map((p) =>
+          '<div class="approval-item">'
+          + '<div><strong>' + escapeHtml(p.clientName || 'MCP Client') + '</strong> <span class="badge mono">' + escapeHtml(p.userCode || '') + '</span>'
+          + '<div class="meta">Scopes: ' + escapeHtml((p.requestedScopes || []).join(', ')) + '</div></div>'
+          + '<div class="controls" style="margin:0;">'
+          + '<button class="success" data-oauth-decide="approve" data-request-id="' + escapeHtml(p.requestId) + '">Approve</button>'
+          + '<button class="danger" data-oauth-decide="deny" data-request-id="' + escapeHtml(p.requestId) + '">Deny</button>'
+          + '</div></div>'
+        ).join('');
+        list.querySelectorAll('button[data-oauth-decide]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const approve = btn.getAttribute('data-oauth-decide') === 'approve';
+            const requestId = btn.getAttribute('data-request-id') || '';
+            try {
+              await apiPost('/api/oauth/pending/' + encodeURIComponent(requestId), { approve });
+              state.pendingOAuth = (state.pendingOAuth || []).filter((x) => x.requestId !== requestId);
+              renderOAuthPending();
+              showToast(approve ? 'OAuth approved' : 'OAuth denied', { type: approve ? 'success' : 'info' });
+            } catch (err) {
+              showToast('Error: ' + err.message, { type: 'error' });
+            }
+          });
+        });
       }
 
       function renderApprovals() {
@@ -1824,6 +1865,7 @@ export function renderDashboardHtml() {
       function renderState() {
         if (!state) return;
 
+        renderOAuthPending();
         renderSetupGuide();
         syncCollapsedSections();
         populateSettingsForm();
@@ -1864,7 +1906,7 @@ export function renderDashboardHtml() {
           if (pw.browserMode === 'extension') {
             pwNote.textContent = 'Bridge extension detected — attaching to your active Chrome/Edge session.';
           } else if (pw.browserMode === 'profile') {
-            pwNote.textContent = 'Managed Chrome window (~/.local-browser-mcp/chrome-profile). Install Bridge extension to reuse existing logins.';
+            pwNote.textContent = 'Managed Chrome window (~/.local-mcp/chrome-profile). Install Bridge extension to reuse existing logins.';
           } else {
             pwNote.textContent = 'Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window if not installed.';
           }
@@ -2229,7 +2271,7 @@ export function renderDashboardHtml() {
           const date = new Date().toISOString().slice(0, 10);
           const a = document.createElement('a');
           a.href = url;
-          a.download = 'local-browser-mcp-settings-' + date + '.json';
+          a.download = 'local-mcp-settings-' + date + '.json';
           document.body.appendChild(a);
           a.click();
           a.remove();

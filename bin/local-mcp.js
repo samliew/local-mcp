@@ -10,7 +10,7 @@ import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
-import { redactToken, TokenStore } from '../src/shared/token-store.js';
+import { KeyringStore, redactToken } from '../src/shared/keyring-store.js';
 
 /**
  * Reads runtime state metadata if an instance is running.
@@ -65,13 +65,21 @@ function printReadyBanner(snap, daemonLogFile = null, redactSecrets = false) {
   const formatUrl = (value) => (redactSecrets && typeof value === 'string' ? redactToken(value) : value);
   console.log('');
   console.log('==============================================================');
-  console.log(daemonLogFile ? ' Local Browser MCP is READY (Background Daemon)' : ' Local Browser MCP is READY');
+  console.log(daemonLogFile ? ' Local MCP is READY (Background Daemon)' : ' Local MCP is READY');
   console.log('==============================================================');
   console.log(` Local Dashboard  : ${urls.dashboard}`);
-  console.log(` Local MCP URL    : ${formatUrl(urls.localMcp)}`);
+  if (urls.browserLocalMcp || urls.localMcp) {
+    console.log(` Browser MCP URL  : ${formatUrl(urls.browserLocalMcp ?? urls.localMcp)}`);
+  }
+  if (urls.folderLocalMcp) {
+    console.log(` Folder MCP URL   : ${formatUrl(urls.folderLocalMcp)}`);
+  }
   if (urls.publicMcp) {
-    console.log(` Public MCP URL   : ${formatUrl(urls.publicMcp)}`);
-    console.log(` Public SSE URL   : ${formatUrl(urls.publicSse)}`);
+    console.log(` Public Browser   : ${formatUrl(urls.publicMcp)}`);
+    if (urls.publicSse) console.log(` Public SSE       : ${formatUrl(urls.publicSse)}`);
+  }
+  if (urls.folderPublicMcp) {
+    console.log(` Public Folder    : ${formatUrl(urls.folderPublicMcp)}`);
   }
   if (agent.agentEnabled === false) {
     console.log(' Task Agent LLM   : DISABLED');
@@ -213,9 +221,9 @@ async function main() {
   }
 
   if (config.command === 'token') {
-    const store = new TokenStore(config.tokenFile);
-    const { token } = await store.ensure();
-    console.log(token);
+    const store = new KeyringStore(config.keysFile);
+    await store.ensure();
+    console.log(store.getActiveSecret());
     return;
   }
 
@@ -228,18 +236,19 @@ async function main() {
         const errMsg = typeof live.data?.error === 'string' ? live.data.error : `HTTP ${live.status}`;
         throw new Error(`Running instance rejected token rotation: ${errMsg}`);
       }
-      const statusObj = /** @type {Record<string, unknown> | undefined} */ (live.data?.status);
-      const urlsObj = /** @type {Record<string, string | null> | undefined} */ (statusObj?.urls);
-      const match = typeof urlsObj?.localMcp === 'string' ? /\/mcp\/([A-Za-z0-9_-]+)$/.exec(urlsObj.localMcp) : null;
-      const rotatedToken = match?.[1] ?? (await new TokenStore(config.tokenFile).ensure()).token;
-      console.log('Secret token rotated live on running instance:');
+      const rotatedToken =
+        typeof live.data?.secret === 'string'
+          ? live.data.secret
+          : (await new KeyringStore(config.keysFile).ensure()).activeKey.secret;
+      console.log('Master Key rotated live on running instance:');
       console.log(rotatedToken);
       return;
     }
-    const store = new TokenStore(config.tokenFile);
-    const token = await store.rotate();
-    console.log('Secret token rotated on disk:');
-    console.log(token);
+    const store = new KeyringStore(config.keysFile);
+    await store.ensure();
+    const rotated = await store.rotateKey();
+    console.log('Master Key rotated on disk:');
+    console.log(rotated.secret);
     return;
   }
 
@@ -254,7 +263,7 @@ async function main() {
       const pw = /** @type {Record<string, unknown>} */ (live.data.playwright ?? {});
       const settings = /** @type {Record<string, unknown>} */ (live.data.settings ?? {});
       const agent = /** @type {Record<string, unknown>} */ (live.data.agent ?? {});
-      console.log('Local Browser MCP: RUNNING');
+      console.log('Local MCP: RUNNING');
       console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
       console.log(
         `  Auth Proxy     : ${proxy.paused ? 'PAUSED' : settings.readOnlyMode ? 'READ-ONLY' : 'LISTENING'} (127.0.0.1:${proxy.port}, forwarded=${proxy.totalForwarded})`

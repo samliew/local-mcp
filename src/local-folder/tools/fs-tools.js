@@ -1,6 +1,6 @@
 // @ts-check
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { checkSecretGuard } from '../secret-guard.js';
 
@@ -8,7 +8,7 @@ import { checkSecretGuard } from '../secret-guard.js';
  * @typedef {Object} FolderToolContext
  * @property {import('../mount-manager.js').MountManager} mounts
  * @property {import('../snapshot-store.js').SnapshotStore} snapshots
- * @property {() => { readOnly: boolean, shellEnabled: boolean }} getSecurity
+ * @property {() => { readOnly: boolean, shellEnabled: boolean, secretGuardEnabled?: boolean }} getSecurity
  */
 
 /**
@@ -22,25 +22,166 @@ import { checkSecretGuard } from '../secret-guard.js';
  */
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '__pycache__', '.venv']);
+const READ_FILE_MAX_BYTES = 256 * 1024;
+const READ_FILE_MAX_LINES = 2000;
 
 /**
- * Extracts a lightweight structural outline (functions, classes, headings) from a file.
+ * Safely resolves a directory entry (following symlinks only if inside `mountRoot` and allowed by Secret Guard).
+ *
+ * @param {string} mountRoot
+ * @param {string} fullPath
+ * @param {boolean} secretGuardEnabled
+ * @returns {Promise<{ ok: true, realPath: string, canonicalRel: string, isDir: boolean, isFile: boolean } | { ok: false }>}
+ */
+async function inspectSafeChild(mountRoot, fullPath, secretGuardEnabled) {
+  try {
+    const lst = await lstat(fullPath);
+    const realPath = lst.isSymbolicLink() ? await realpath(fullPath) : fullPath;
+    const rel = path.relative(mountRoot, realPath);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return { ok: false };
+    }
+    const canonicalRel = rel.split(path.sep).join('/');
+    if (checkSecretGuard(canonicalRel, { enabled: secretGuardEnabled }).blocked) {
+      return { ok: false };
+    }
+    const st = lst.isSymbolicLink() ? await stat(realPath) : lst;
+    return { ok: true, realPath, canonicalRel, isDir: st.isDirectory(), isFile: st.isFile() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Loads simple `.gitignore` basename/prefix rules from a mount root.
+ *
+ * @param {string} rootPath
+ * @returns {Promise<string[]>}
+ */
+async function loadGitignorePatterns(rootPath) {
+  try {
+    const raw = await readFile(path.join(rootPath, '.gitignore'), 'utf8');
+    return raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#') && !l.startsWith('!'))
+      .map((l) => l.replace(/^\/+/, '').replace(/\/+$/, ''));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Checks whether a relative path matches a loaded `.gitignore` pattern.
+ *
+ * @param {string} relPath
+ * @param {string} name
+ * @param {string[]} patterns
+ * @returns {boolean}
+ */
+function isGitignored(relPath, name, patterns) {
+  for (const pat of patterns) {
+    if (pat === name || pat === relPath || relPath.startsWith(`${pat}/`)) return true;
+    if (pat.startsWith('*.') && name.endsWith(pat.slice(1))) return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts a lightweight structural outline (JS/TS, Python, Go, Rust, Markdown, JSON) from a file.
  *
  * @param {string} content
+ * @param {string} [filePath]
  * @returns {Array<{ line: number, text: string }>}
  */
-function extractOutline(content) {
+function extractOutline(content, filePath = '') {
   const lines = content.split(/\r?\n/);
   /** @type {Array<{ line: number, text: string }>} */
   const out = [];
+  const isJson = filePath.toLowerCase().endsWith('.json');
   const symbolRe =
-    /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+\w+|class\s+\w+|const\s+\w+\s*=\s*(?:async\s*)?\(|def\s+\w+|fn\s+\w+|#{1,4}\s+.+)/;
+    /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+|class\s+\w+|interface\s+\w+|type\s+\w+\s*=|enum\s+\w+|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?\(|def\s+\w+|func\s+(?:\([^)]*\)\s*)?\w+|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+\w+|#{1,6}\s+.+)/;
+  const jsonKeyRe = /^\s{0,2}"([^"]{1,80})"\s*:/;
   for (let i = 0; i < lines.length; i++) {
-    if (symbolRe.test(lines[i])) {
+    if (isJson ? jsonKeyRe.test(lines[i]) : symbolRe.test(lines[i])) {
       out.push({ line: i + 1, text: lines[i].trim().slice(0, 120) });
     }
   }
   return out;
+}
+
+/**
+ * Applies a single search/replace edit with 3-pass fallback (exact -> CRLF-normalized -> trimmed line match)
+ * and ambiguity rejection unless `replaceAll` is true.
+ *
+ * @param {string} source
+ * @param {string} oldText
+ * @param {string} newText
+ * @param {boolean} replaceAll
+ * @returns {string}
+ */
+function applyTextEdit(source, oldText, newText, replaceAll) {
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const normNew = eol === '\r\n' ? newText.replace(/\r?\n/g, '\r\n') : newText.replace(/\r\n/g, '\n');
+
+  // Pass 1: exact match
+  if (source.includes(oldText)) {
+    const first = source.indexOf(oldText);
+    const second = source.indexOf(oldText, first + oldText.length);
+    if (second !== -1 && !replaceAll) {
+      throw new Error('oldText matched multiple locations; provide more context or set replaceAll=true.');
+    }
+    return replaceAll
+      ? source.split(oldText).join(normNew)
+      : source.slice(0, first) + normNew + source.slice(first + oldText.length);
+  }
+
+  // Pass 2: CRLF-normalized match
+  const normSrc = source.replace(/\r\n/g, '\n');
+  const normOld = oldText.replace(/\r\n/g, '\n');
+  if (normSrc.includes(normOld)) {
+    const first = normSrc.indexOf(normOld);
+    const second = normSrc.indexOf(normOld, first + normOld.length);
+    if (second !== -1 && !replaceAll) {
+      throw new Error('oldText matched multiple locations; provide more context or set replaceAll=true.');
+    }
+    const lfNew = newText.replace(/\r\n/g, '\n');
+    const replaced = replaceAll
+      ? normSrc.split(normOld).join(lfNew)
+      : normSrc.slice(0, first) + lfNew + normSrc.slice(first + normOld.length);
+    return eol === '\r\n' ? replaced.replace(/\n/g, '\r\n') : replaced;
+  }
+
+  // Pass 3: trimmed line-block match
+  const srcLines = normSrc.split('\n');
+  const oldLines = normOld.split('\n').map((l) => l.trim());
+  if (oldLines.length > 0 && oldLines.some(Boolean)) {
+    /** @type {number[]} */
+    const matchStarts = [];
+    for (let i = 0; i <= srcLines.length - oldLines.length; i++) {
+      let allMatch = true;
+      for (let j = 0; j < oldLines.length; j++) {
+        if (srcLines[i + j].trim() !== oldLines[j]) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) matchStarts.push(i);
+    }
+    if (matchStarts.length > 1 && !replaceAll) {
+      throw new Error('oldText matched multiple locations (trimmed); provide more context or set replaceAll=true.');
+    }
+    if (matchStarts.length >= 1) {
+      const lfNewLines = newText.replace(/\r\n/g, '\n').split('\n');
+      for (let k = matchStarts.length - 1; k >= 0; k--) {
+        srcLines.splice(matchStarts[k], oldLines.length, ...lfNewLines);
+      }
+      const joined = srcLines.join('\n');
+      return eol === '\r\n' ? joined.replace(/\n/g, '\r\n') : joined;
+    }
+  }
+
+  throw new Error('oldText not found in file.');
 }
 
 /**
@@ -81,12 +222,18 @@ export function createFsTools() {
         required: ['mount'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const entries = await readdir(absPath, { withFileTypes: true });
-        const topLevel = entries
-          .filter((e) => !IGNORED_DIRS.has(e.name))
-          .slice(0, 100)
-          .map((e) => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' }));
+        const topLevel = [];
+        for (const e of entries) {
+          if (IGNORED_DIRS.has(e.name)) continue;
+          const safe = await inspectSafeChild(mount.rootPath, path.join(absPath, e.name), sgEnabled);
+          if (!safe.ok) continue;
+          topLevel.push({ name: e.name, type: safe.isDir ? 'dir' : 'file' });
+          if (topLevel.length >= 100) break;
+        }
         return { mount: mount.name, entryCount: entries.length, topLevel };
       },
     },
@@ -103,6 +250,8 @@ export function createFsTools() {
         },
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
           path: typeof args.path === 'string' ? args.path : '',
@@ -111,9 +260,9 @@ export function createFsTools() {
         const entries = await readdir(absPath, { withFileTypes: true });
         const items = [];
         for (const e of entries) {
-          const childRel = relPath ? `${relPath}/${e.name}` : e.name;
-          if (checkSecretGuard(childRel).blocked) continue;
-          items.push({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' });
+          const safe = await inspectSafeChild(mount.rootPath, path.join(absPath, e.name), sgEnabled);
+          if (!safe.ok) continue;
+          items.push({ name: e.name, type: safe.isDir ? 'dir' : 'file' });
         }
         return { mount: mount.name, path: relPath, items };
       },
@@ -132,12 +281,13 @@ export function createFsTools() {
         required: ['path'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
           path: String(args.path || ''),
           mustExist: true,
         });
-        const guard = checkSecretGuard(relPath);
+        const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
         if (guard.blocked) throw new Error(guard.reason);
         const st = await stat(absPath);
         return {
@@ -165,25 +315,42 @@ export function createFsTools() {
         required: ['path'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
           path: String(args.path || ''),
           mustExist: true,
         });
-        const guard = checkSecretGuard(relPath);
+        const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
         if (guard.blocked) throw new Error(guard.reason);
         const raw = await readFile(absPath, 'utf8');
         const lines = raw.split(/\r?\n/);
         const start = Math.max(1, Number(args.startLine) || 1);
-        const end = Math.min(lines.length, Number(args.endLine) || lines.length);
-        const slice = lines.slice(start - 1, end).join('\n');
+        const requestedEnd = Math.min(lines.length, Number(args.endLine) || lines.length);
+        const cappedEnd = Math.min(requestedEnd, start + READ_FILE_MAX_LINES - 1);
+        /** @type {string[]} */
+        const outLines = [];
+        let bytes = 0;
+        let actualEnd = start - 1;
+        for (let i = start - 1; i < cappedEnd; i++) {
+          const lineBytes = Buffer.byteLength(lines[i], 'utf8') + 1;
+          if (outLines.length > 0 && bytes + lineBytes > READ_FILE_MAX_BYTES) {
+            break;
+          }
+          outLines.push(lines[i]);
+          bytes += lineBytes;
+          actualEnd = i + 1;
+        }
+        const truncated = actualEnd < lines.length && (!args.endLine || actualEnd < requestedEnd);
         return {
           mount: mount.name,
           path: relPath,
           totalLines: lines.length,
           startLine: start,
-          endLine: end,
-          content: slice,
+          endLine: actualEnd,
+          truncated,
+          ...(truncated ? { nextStartLine: actualEnd + 1 } : {}),
+          content: outLines.join('\n'),
         };
       },
     },
@@ -191,31 +358,54 @@ export function createFsTools() {
       name: 'read_files',
       category: 'read',
       requiredScope: 'folder:read',
-      description: 'Read multiple text files in one call.',
+      description: 'Read multiple text files (strings or { path, startLine, endLine } objects) in one call.',
       inputSchema: {
         type: 'object',
         properties: {
           mount: { type: 'string' },
-          paths: { type: 'array', items: { type: 'string' } },
+          paths: {
+            type: 'array',
+            items: {
+              oneOf: [
+                { type: 'string' },
+                {
+                  type: 'object',
+                  properties: { path: { type: 'string' }, startLine: { type: 'number' }, endLine: { type: 'number' } },
+                  required: ['path'],
+                },
+              ],
+            },
+          },
         },
         required: ['paths'],
       },
       handler: async (args, ctx) => {
-        const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const entries = Array.isArray(args.paths) ? args.paths : [];
         const results = [];
-        for (const p of paths.slice(0, 20)) {
+        for (const item of entries.slice(0, 20)) {
+          const p = typeof item === 'string' ? item : String(item?.path ?? '');
+          const startLine = typeof item === 'object' && item ? Number(item.startLine) || 1 : 1;
+          const endLine = typeof item === 'object' && item ? Number(item.endLine) || 0 : 0;
           try {
             const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
               mount: typeof args.mount === 'string' ? args.mount : undefined,
               path: p,
               mustExist: true,
             });
-            const guard = checkSecretGuard(relPath);
+            const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
             if (guard.blocked) {
               results.push({ path: p, error: guard.reason });
               continue;
             }
-            const content = await readFile(absPath, 'utf8');
+            const raw = await readFile(absPath, 'utf8');
+            let content = raw;
+            if (startLine > 1 || endLine > 0) {
+              const lines = raw.split(/\r?\n/);
+              const end = endLine > 0 ? Math.min(lines.length, endLine) : lines.length;
+              content = lines.slice(Math.max(0, startLine - 1), end).join('\n');
+            }
             results.push({ mount: mount.name, path: relPath, content });
           } catch (err) {
             results.push({ path: p, error: err instanceof Error ? err.message : String(err) });
@@ -238,15 +428,16 @@ export function createFsTools() {
         required: ['path'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
           path: String(args.path || ''),
           mustExist: true,
         });
-        const guard = checkSecretGuard(relPath);
+        const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
         if (guard.blocked) throw new Error(guard.reason);
         const content = await readFile(absPath, 'utf8');
-        return { mount: mount.name, path: relPath, symbols: extractOutline(content) };
+        return { mount: mount.name, path: relPath, symbols: extractOutline(content, relPath) };
       },
     },
     {
@@ -264,11 +455,15 @@ export function createFsTools() {
         required: ['mount', 'pattern'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const needle = String(args.pattern || '').toLowerCase();
         const maxResults = Math.min(200, Math.max(1, Number(args.maxResults) || 50));
         /** @type {string[]} */
         const matches = [];
+        /** @type {Set<string>} */
+        const visitedRealDirs = new Set([mount.rootPath]);
 
         /** @param {string} dir @param {string} rel */
         async function walk(dir, rel) {
@@ -277,11 +472,14 @@ export function createFsTools() {
           for (const e of entries) {
             if (matches.length >= maxResults) return;
             if (IGNORED_DIRS.has(e.name)) continue;
-            const childRel = rel ? `${rel}/${e.name}` : e.name;
-            if (checkSecretGuard(childRel).blocked) continue;
             const full = path.join(dir, e.name);
-            if (e.isDirectory()) {
-              await walk(full, childRel);
+            const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
+            if (!safe.ok) continue;
+            const childRel = rel ? `${rel}/${e.name}` : e.name;
+            if (safe.isDir) {
+              if (visitedRealDirs.has(safe.realPath)) continue;
+              visitedRealDirs.add(safe.realPath);
+              await walk(safe.realPath, childRel);
             } else if (!needle || childRel.toLowerCase().includes(needle)) {
               matches.push(childRel);
             }
@@ -295,23 +493,44 @@ export function createFsTools() {
       name: 'search_files',
       category: 'read',
       requiredScope: 'folder:read',
-      description: 'Search text across files in a mounted folder (Secret Guard enforced).',
+      description: 'Search text or regex across files in a mounted folder (Secret Guard & .gitignore enforced).',
       inputSchema: {
         type: 'object',
         properties: {
           mount: { type: 'string' },
           query: { type: 'string' },
+          isRegex: { type: 'boolean' },
+          caseSensitive: { type: 'boolean' },
+          contextLines: { type: 'number' },
           maxResults: { type: 'number' },
         },
         required: ['mount', 'query'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const query = String(args.query || '');
         if (!query) throw new Error('query is required');
+        const caseSensitive = args.caseSensitive !== false;
+        const isRegex = Boolean(args.isRegex);
+        const contextLines = Math.min(5, Math.max(0, Number(args.contextLines) || 0));
+        /** @type {RegExp | null} */
+        let regex = null;
+        if (isRegex) {
+          try {
+            regex = new RegExp(query, caseSensitive ? '' : 'i');
+          } catch (err) {
+            throw new Error(`Invalid regex: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        const needle = caseSensitive ? query : query.toLowerCase();
         const maxResults = Math.min(100, Math.max(1, Number(args.maxResults) || 30));
-        /** @type {Array<{ path: string, line: number, text: string }>} */
+        const gitignorePatterns = await loadGitignorePatterns(mount.rootPath);
+        /** @type {Array<{ path: string, line: number, text: string, context?: string[] }>} */
         const hits = [];
+        /** @type {Set<string>} */
+        const visitedRealDirs = new Set([mount.rootPath]);
 
         /** @param {string} dir @param {string} rel */
         async function walk(dir, rel) {
@@ -321,20 +540,34 @@ export function createFsTools() {
             if (hits.length >= maxResults) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const childRel = rel ? `${rel}/${e.name}` : e.name;
-            if (checkSecretGuard(childRel).blocked) continue;
+            if (isGitignored(childRel, e.name, gitignorePatterns)) continue;
             const full = path.join(dir, e.name);
-            if (e.isDirectory()) {
-              await walk(full, childRel);
+            const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
+            if (!safe.ok) continue;
+            if (safe.isDir) {
+              if (visitedRealDirs.has(safe.realPath)) continue;
+              visitedRealDirs.add(safe.realPath);
+              await walk(safe.realPath, childRel);
             } else {
               try {
-                const st = await stat(full);
+                const st = await stat(safe.realPath);
                 if (st.size > 512 * 1024) continue;
-                const text = await readFile(full, 'utf8');
+                const text = await readFile(safe.realPath, 'utf8');
                 if (text.includes('\0')) continue;
                 const lines = text.split(/\r?\n/);
                 for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
-                  if (lines[i].includes(query)) {
-                    hits.push({ path: childRel, line: i + 1, text: lines[i].trim().slice(0, 160) });
+                  const matched = regex
+                    ? regex.test(lines[i])
+                    : (caseSensitive ? lines[i] : lines[i].toLowerCase()).includes(needle);
+                  if (matched) {
+                    /** @type {{ path: string, line: number, text: string, context?: string[] }} */
+                    const hit = { path: childRel, line: i + 1, text: lines[i].trim().slice(0, 160) };
+                    if (contextLines > 0) {
+                      const ctxStart = Math.max(0, i - contextLines);
+                      const ctxEnd = Math.min(lines.length, i + contextLines + 1);
+                      hit.context = lines.slice(ctxStart, ctxEnd).map((l) => l.slice(0, 160));
+                    }
+                    hits.push(hit);
                   }
                 }
               } catch {
@@ -369,7 +602,11 @@ export function createFsTools() {
           path: String(args.path || ''),
         });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
-        const guard = checkSecretGuard(relPath, { isWrite: true, shellEnabled: sec.shellEnabled });
+        const guard = checkSecretGuard(relPath, {
+          isWrite: true,
+          shellEnabled: sec.shellEnabled,
+          enabled: sec.secretGuardEnabled !== false,
+        });
         if (guard.blocked) throw new Error(guard.reason);
 
         const existedBefore = existsSync(absPath);
@@ -420,7 +657,11 @@ export function createFsTools() {
             path: String(item.path || ''),
           });
           if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
-          const guard = checkSecretGuard(relPath, { isWrite: true, shellEnabled: sec.shellEnabled });
+          const guard = checkSecretGuard(relPath, {
+            isWrite: true,
+            shellEnabled: sec.shellEnabled,
+            enabled: sec.secretGuardEnabled !== false,
+          });
           if (guard.blocked) throw new Error(guard.reason);
           const existedBefore = existsSync(absPath);
           const beforeContent = existedBefore ? await readFile(absPath, 'utf8') : null;
@@ -446,7 +687,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description:
-        'Edit a file using exact search/replace or 1-based line-range replacement (records 1-click Undo snapshot).',
+        'Edit a file using exact/fuzzy search-replace, batched edits[], or 1-based line-range replacement (records 1-click Undo snapshot).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -454,10 +695,25 @@ export function createFsTools() {
           path: { type: 'string' },
           oldText: { type: 'string' },
           newText: { type: 'string' },
+          replaceAll: { type: 'boolean' },
           startLine: { type: 'number' },
           endLine: { type: 'number' },
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                oldText: { type: 'string' },
+                newText: { type: 'string' },
+                replaceAll: { type: 'boolean' },
+                startLine: { type: 'number' },
+                endLine: { type: 'number' },
+              },
+              required: ['newText'],
+            },
+          },
         },
-        required: ['path', 'newText'],
+        required: ['path'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
@@ -468,27 +724,50 @@ export function createFsTools() {
           mustExist: true,
         });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
-        const guard = checkSecretGuard(relPath, { isWrite: true, shellEnabled: sec.shellEnabled });
+        const guard = checkSecretGuard(relPath, {
+          isWrite: true,
+          shellEnabled: sec.shellEnabled,
+          enabled: sec.secretGuardEnabled !== false,
+        });
         if (guard.blocked) throw new Error(guard.reason);
 
         const beforeContent = await readFile(absPath, 'utf8');
-        /** @type {string} */
-        let afterContent;
-        const newText = String(args.newText ?? '');
+        let afterContent = beforeContent;
+        const editList = Array.isArray(args.edits)
+          ? /** @type {Array<Record<string, unknown>>} */ (args.edits)
+          : [
+              {
+                oldText: args.oldText,
+                newText: args.newText,
+                replaceAll: args.replaceAll,
+                startLine: args.startLine,
+                endLine: args.endLine,
+              },
+            ];
 
-        if (typeof args.oldText === 'string' && args.oldText.length > 0) {
-          if (!beforeContent.includes(args.oldText)) {
-            throw new Error('oldText not found in file.');
+        // Apply line-range edits bottom-up to preserve line numbers.
+        const lineEdits = editList
+          .filter((e) => typeof e.startLine === 'number' && typeof e.endLine === 'number')
+          .sort((a, b) => Number(b.startLine) - Number(a.startLine));
+        const textEdits = editList.filter((e) => typeof e.oldText === 'string' && e.oldText.length > 0);
+
+        if (lineEdits.length === 0 && textEdits.length === 0) {
+          throw new Error('Provide oldText+newText, startLine+endLine+newText, or edits[].');
+        }
+
+        if (lineEdits.length > 0) {
+          const eol = afterContent.includes('\r\n') ? '\r\n' : '\n';
+          const lines = afterContent.split(/\r?\n/);
+          for (const e of lineEdits) {
+            const startIdx = Math.max(0, Number(e.startLine) - 1);
+            const count = Math.max(0, Number(e.endLine) - Number(e.startLine) + 1);
+            lines.splice(startIdx, count, ...String(e.newText ?? '').split(/\r?\n/));
           }
-          afterContent = beforeContent.replace(args.oldText, () => newText);
-        } else if (typeof args.startLine === 'number' && typeof args.endLine === 'number') {
-          const lines = beforeContent.split(/\r?\n/);
-          const startIdx = Math.max(0, args.startLine - 1);
-          const count = Math.max(0, args.endLine - args.startLine + 1);
-          lines.splice(startIdx, count, ...newText.split(/\r?\n/));
-          afterContent = lines.join('\n');
-        } else {
-          throw new Error('Provide either oldText or startLine+endLine.');
+          afterContent = lines.join(eol);
+        }
+
+        for (const e of textEdits) {
+          afterContent = applyTextEdit(afterContent, String(e.oldText), String(e.newText ?? ''), Boolean(e.replaceAll));
         }
 
         await writeFile(absPath, afterContent, 'utf8');
@@ -522,7 +801,11 @@ export function createFsTools() {
           path: String(args.path || ''),
         });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
-        const guard = checkSecretGuard(relPath, { isWrite: true, shellEnabled: sec.shellEnabled });
+        const guard = checkSecretGuard(relPath, {
+          isWrite: true,
+          shellEnabled: sec.shellEnabled,
+          enabled: sec.secretGuardEnabled !== false,
+        });
         if (guard.blocked) throw new Error(guard.reason);
         await mkdir(absPath, { recursive: true });
         return { ok: true, mount: mount.name, path: relPath };
@@ -555,15 +838,31 @@ export function createFsTools() {
           path: String(args.to || ''),
         });
         if (src.mount.readOnly || dst.mount.readOnly) throw new Error('Mount is read-only.');
-        if (checkSecretGuard(src.relPath, { isWrite: true, shellEnabled: sec.shellEnabled }).blocked) {
+        const sgOpts = { isWrite: true, shellEnabled: sec.shellEnabled, enabled: sec.secretGuardEnabled !== false };
+        if (checkSecretGuard(src.relPath, sgOpts).blocked) {
           throw new Error('Secret Guard blocked source path.');
         }
-        if (checkSecretGuard(dst.relPath, { isWrite: true, shellEnabled: sec.shellEnabled }).blocked) {
+        if (checkSecretGuard(dst.relPath, sgOpts).blocked) {
           throw new Error('Secret Guard blocked destination path.');
         }
         await mkdir(path.dirname(dst.absPath), { recursive: true });
         await rename(src.absPath, dst.absPath);
-        return { ok: true, from: `${src.mount.name}/${src.relPath}`, to: `${dst.mount.name}/${dst.relPath}` };
+        const snap = ctx.snapshots.record({
+          tool: 'move_file',
+          mountName: dst.mount.name,
+          relPath: dst.relPath,
+          absPath: dst.absPath,
+          movedFromAbs: src.absPath,
+          existedBefore: false,
+          beforeContent: null,
+          afterContent: null,
+        });
+        return {
+          ok: true,
+          from: `${src.mount.name}/${src.relPath}`,
+          to: `${dst.mount.name}/${dst.relPath}`,
+          snapshotId: snap.id,
+        };
       },
     },
     {
@@ -585,7 +884,11 @@ export function createFsTools() {
           mustExist: true,
         });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
-        const guard = checkSecretGuard(relPath, { isWrite: true, shellEnabled: sec.shellEnabled });
+        const guard = checkSecretGuard(relPath, {
+          isWrite: true,
+          shellEnabled: sec.shellEnabled,
+          enabled: sec.secretGuardEnabled !== false,
+        });
         if (guard.blocked) throw new Error(guard.reason);
         const st = await stat(absPath);
         const beforeContent = st.isFile() && st.size <= 512 * 1024 ? await readFile(absPath, 'utf8') : null;

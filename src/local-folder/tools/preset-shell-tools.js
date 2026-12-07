@@ -1,9 +1,84 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const MAX_ACTIVE_JOBS = 20;
+
+/**
+ * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, and `LOCAL_MCP_*` / `LBM_*` vars
+ * before spawning child presets or shell jobs.
+ *
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildScrubbedEnv() {
+  /** @type {NodeJS.ProcessEnv} */
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (/(_API_KEY|_SECRET|_TOKEN|^LBM_|^LOCAL_MCP_|^AWS_|^CLOUDFLARE_)/i.test(k)) {
+      continue;
+    }
+    env[k] = v;
+  }
+  return env;
+}
+
+/**
+ * Kills a spawned process tree cleanly on both Windows (`taskkill /T /F`) and POSIX.
+ *
+ * @param {import('node:child_process').ChildProcess} child
+ */
+function killProcessTree(child) {
+  if (!child.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    // Ignore already exited processes.
+  }
+}
+
+/**
+ * Inspects a mounted directory's manifest files (`package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`)
+ * and returns suggested read-only/test/build command presets.
+ *
+ * @param {string} absPath
+ * @returns {Promise<Array<{ name: string, command: string, args: string[] }>>}
+ */
+export async function suggestPresetsForMount(absPath) {
+  /** @type {Array<{ name: string, command: string, args: string[] }>} */
+  const suggestions = [];
+  const pkgPath = path.join(absPath, 'package.json');
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
+      const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? Object.keys(pkg.scripts) : [];
+      for (const s of scripts.slice(0, 6)) {
+        suggestions.push({ name: `npm:${s}`, command: 'npm', args: ['run', s] });
+      }
+    } catch {
+      // Ignore invalid package.json.
+    }
+  }
+  if (existsSync(path.join(absPath, 'Cargo.toml'))) {
+    suggestions.push({ name: 'cargo:test', command: 'cargo', args: ['test'] });
+  }
+  if (existsSync(path.join(absPath, 'pyproject.toml'))) {
+    suggestions.push({ name: 'pytest', command: 'pytest', args: [] });
+  }
+  if (existsSync(path.join(absPath, 'Makefile'))) {
+    suggestions.push({ name: 'make:test', command: 'make', args: ['test'] });
+  }
+  return suggestions;
+}
 
 /**
  * @typedef {Object} CommandPreset
@@ -42,11 +117,7 @@ export function createPresetAndShellTools(options) {
   const stopAllJobs = () => {
     for (const job of jobs.values()) {
       if (job.status === 'running') {
-        try {
-          job._child.kill('SIGTERM');
-        } catch {
-          // Ignore.
-        }
+        killProcessTree(job._child);
         job.status = 'stopped';
       }
     }
@@ -68,7 +139,10 @@ export function createPresetAndShellTools(options) {
         required: ['mount', 'presetId'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Command presets are blocked in Read-Only mode.');
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
         const presetId = String(args.presetId || '').trim();
         const preset = options.getPresets().find((p) => p.id === presetId || p.name === presetId);
         if (!preset) {
@@ -77,12 +151,17 @@ export function createPresetAndShellTools(options) {
         if (preset.mount && preset.mount !== mount.name) {
           throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
         }
-        const cmd =
-          process.platform === 'win32' && (preset.command === 'npm' || preset.command === 'npx')
-            ? `${preset.command}.cmd`
-            : preset.command;
-        const { stdout, stderr } = await execFileAsync(cmd, preset.args, {
+        const env = buildScrubbedEnv();
+        const isWinCmd =
+          process.platform === 'win32' &&
+          (preset.command === 'npm' || preset.command === 'npx' || /\.(cmd|bat)$/i.test(preset.command));
+        const execBin = isWinCmd ? process.env.ComSpec || 'cmd.exe' : preset.command;
+        const execArgs = isWinCmd
+          ? ['/d', '/s', '/c', `${preset.command}${/\.(cmd|bat)$/i.test(preset.command) ? '' : '.cmd'}`, ...preset.args]
+          : preset.args;
+        const { stdout, stderr } = await execFileAsync(execBin, execArgs, {
           cwd: absPath,
+          env,
           shell: false,
           windowsHide: true,
           timeout: 60_000,
@@ -118,6 +197,7 @@ export function createPresetAndShellTools(options) {
         const shellArgs = process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command];
         const { stdout, stderr } = await execFileAsync(shellBin, shellArgs, {
           cwd: absPath,
+          env: buildScrubbedEnv(),
           shell: false,
           windowsHide: true,
           timeout,
@@ -147,11 +227,16 @@ export function createPresetAndShellTools(options) {
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const command = String(args.command || '').trim();
         if (!command) throw new Error('command is required.');
+        const runningCount = Array.from(jobs.values()).filter((j) => j.status === 'running').length;
+        if (runningCount >= MAX_ACTIVE_JOBS) {
+          throw new Error(`Maximum concurrent background jobs (${MAX_ACTIVE_JOBS}) reached.`);
+        }
         const id = `job_${crypto.randomBytes(5).toString('hex')}`;
         const shellBin = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
         const shellArgs = process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command];
         const child = spawn(shellBin, shellArgs, {
           cwd: absPath,
+          env: buildScrubbedEnv(),
           shell: false,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -172,11 +257,23 @@ export function createPresetAndShellTools(options) {
         };
         child.stdout?.on('data', append);
         child.stderr?.on('data', append);
+        child.once('error', (err) => {
+          append(`\n[spawn error] ${err.message}\n`);
+          if (rec.status === 'running') rec.status = 'exited';
+        });
         child.once('exit', (code) => {
           rec.exitCode = code;
           if (rec.status === 'running') rec.status = 'exited';
         });
         jobs.set(id, rec);
+        if (jobs.size > 100) {
+          for (const [oldId, oldJob] of jobs.entries()) {
+            if (oldJob.status !== 'running') {
+              jobs.delete(oldId);
+              if (jobs.size <= 100) break;
+            }
+          }
+        }
         return { ok: true, jobId: id, mount: mount.name };
       },
     },
@@ -210,11 +307,7 @@ export function createPresetAndShellTools(options) {
       handler: async (args) => {
         const job = jobs.get(String(args.jobId || ''));
         if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
-        try {
-          job._child.kill('SIGTERM');
-        } catch {
-          // Ignore.
-        }
+        killProcessTree(job._child);
         job.status = 'stopped';
         return { ok: true, jobId: job.id, status: job.status };
       },

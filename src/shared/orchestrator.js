@@ -9,7 +9,6 @@ import { AuditLog } from './audit-log.js';
 import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
 import { CloudflareManager } from './cloudflare-manager.js';
 import { DashboardServer } from './dashboard-server.js';
-import { DesktopTray } from './desktop-tray.js';
 import { GatewayServer } from './gateway-server.js';
 import { IdleMonitor } from './idle-monitor.js';
 import { KeyringStore } from './keyring-store.js';
@@ -19,6 +18,7 @@ import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
 import { pickFolderNative } from '../local-folder/folder-picker.js';
 import { LocalFolderService } from '../local-folder/service.js';
+import { suggestPresetsForMount } from '../local-folder/tools/preset-shell-tools.js';
 import { DesktopNotifier } from './notifier.js';
 import { OAuthServer } from './oauth-server.js';
 import { PlaywrightManager } from '../local-browser/playwright-manager.js';
@@ -30,7 +30,6 @@ import { mergeUserSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TelemetryTracker } from './telemetry.js';
-import { TokenStore } from './token-store.js';
 import { TrayManager } from './tray-manager.js';
 import { TunnelManager } from './tunnel-manager.js';
 
@@ -63,6 +62,11 @@ export class LocalBrowserMcpOrchestrator {
       funnelEnabled: this.config.funnelEnabled,
       funnelHttpsPort: this.config.funnelHttpsPort,
       funnelPath: this.config.funnelPath,
+      linkMode: this.config.linkMode,
+      tunnelProvider: this.config.tunnelProvider,
+      cloudflareHostname: this.config.cloudflareHostname,
+      tunnelSecrets: this.config.tunnelSecrets,
+      services: this.config.services,
       browserMode: this.config.browserMode,
       headless: this.config.headless,
       sharedBrowserContext: this.config.sharedBrowserContext,
@@ -128,21 +132,39 @@ export class LocalBrowserMcpOrchestrator {
 
     this.llmSecretsStore = new LlmSecretsStore(this.settingsStore);
     this.recipeStore = new RecipeStore(this.config.recipesFile);
-    this.tokenStore = new TokenStore(this.config.tokenFile);
     this.keyringStore = new KeyringStore(this.config.keysFile);
-    this.oauthServer = new OAuthServer({
-      oauthFile: this.config.oauthFile,
-      keyring: this.keyringStore,
-    });
-    this.registry = new ServiceRegistry();
-    this.trayManager = new TrayManager();
-    /** @type {'oauth' | 'token'} */
-    this._linkMode = 'oauth';
     this.rateLimiter = new RateLimiter({
       maxFailures: this.config.rateLimitMaxFailures,
       windowMs: this.config.rateLimitWindowMs,
       lockoutMs: this.config.rateLimitLockoutMs,
     });
+    this.registry = new ServiceRegistry();
+    this.oauthServer = new OAuthServer({
+      oauthFile: this.config.oauthFile,
+      keyring: this.keyringStore,
+      rateLimiter: this.rateLimiter,
+      getAvailableScopes: () => {
+        /** @type {string[]} */
+        const scopes = [];
+        for (const svc of this.registry.list()) {
+          if (svc.getStatus().enabled) {
+            scopes.push(...svc.scopes);
+          }
+        }
+        return scopes.length > 0
+          ? scopes
+          : ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell'];
+      },
+      onPendingAuthCreated: (pending) => {
+        this.notifier.notify(
+          `oauth_${pending.requestId}`,
+          'OAuth Authorization Request',
+          `${pending.clientName} requests access (code ${pending.userCode}). Open Dashboard to approve.`
+        );
+        this._scheduleStateBroadcast();
+      },
+    });
+    this.trayManager = new TrayManager({ log: (msg) => this._log(msg) });
     this.auditLog = new AuditLog({
       maxEntries: 500,
       logDir: this.config.logsDir,
@@ -193,7 +215,7 @@ export class LocalBrowserMcpOrchestrator {
       screenshotGallery: this.screenshotGallery,
       telemetry: this.telemetry,
       recipeStore: this.recipeStore,
-      isPaused: () => this.proxy.isPaused(),
+      isPaused: /** @returns {boolean} */ () => (this.proxy ? this.proxy.isPaused() : false),
     });
 
     this.playwright =
@@ -220,7 +242,7 @@ export class LocalBrowserMcpOrchestrator {
         playwrightNoTabGroup: this.config.playwrightNoTabGroup,
         playwrightOutputDir: this.config.playwrightOutputDir,
         autoRestart: this.config.autoRestartPlaywright,
-        getActiveToken: () => this.tokenStore.getCurrent(),
+        getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
       });
 
     this.tailscale =
@@ -246,25 +268,26 @@ export class LocalBrowserMcpOrchestrator {
     this.idleMonitor = new IdleMonitor({
       timeoutMs: this.config.idleTimeoutMs,
       onIdleTimeout: async () => {
-        this._log('[idle] Inactivity timeout reached — disabling Tailscale Funnel (local server remains running).');
-        this.notifier.notify('idle_off', 'Tailscale Funnel Auto-Off', 'Disabled public Funnel after inactivity.');
+        this._log('[idle] Inactivity timeout reached — disabling public tunnel (local server remains running).');
+        this.notifier.notify('idle_off', 'Public Tunnel Auto-Off', 'Disabled public tunnel after inactivity.');
         try {
-          await this.tailscale.disable();
+          await this.tunnelManager.disable();
           this._funnelOwned = false;
           this._syncTray();
           this.dashboard.broadcastState(await this.getStatusSnapshot(false));
         } catch (err) {
-          this._log(`[idle] Failed to disable Funnel cleanly: ${err instanceof Error ? err.message : String(err)}`);
+          this._log(`[idle] Failed to disable tunnel cleanly: ${err instanceof Error ? err.message : String(err)}`);
         }
       },
     });
 
+    /** @type {AuthProxyServer} */
     this.proxy = new AuthProxyServer({
       host: '127.0.0.1',
       listenPort: 0,
       upstreamPort: this.config.playwrightPort,
       funnelPath: this.config.funnelPath,
-      getActiveToken: () => this.tokenStore.getCurrent(),
+      getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
       getDashboardPort: () => this.dashboard.getPort(),
       getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
       getNavigationTimeoutMs: () => this.settingsStore.get().playwrightNavigationTimeoutMs,
@@ -296,12 +319,13 @@ export class LocalBrowserMcpOrchestrator {
       },
     });
 
+    const initialSettings = this.settingsStore.get();
     this.browserService = new LocalBrowserService({
       playwright: this.playwright,
       proxy: this.proxy,
-      getActiveToken: () => this.tokenStore.getCurrent(),
-      enabled: true,
-      trayEnabled: this.config.trayEnabled,
+      getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
+      enabled: initialSettings.services.browser.enabled,
+      trayEnabled: initialSettings.services.browser.trayEnabled,
       onQuickRestart: () => {
         this.rateLimiter.clearAll();
         this.approvalQueue.rejectAll('Service quick restart.');
@@ -309,9 +333,14 @@ export class LocalBrowserMcpOrchestrator {
       onFullRestart: () => this.playwright.restart(),
     });
     this.folderService = new LocalFolderService({
-      enabled: true,
-      trayEnabled: this.config.trayEnabled,
+      enabled: initialSettings.services.folder.enabled,
+      trayEnabled: initialSettings.services.folder.trayEnabled,
+      readOnly: initialSettings.services.folder.readOnly,
+      secretGuardEnabled: initialSettings.services.folder.secretGuardEnabled,
+      shellEnabled: initialSettings.services.folder.shellEnabled,
+      disabledTools: initialSettings.services.folder.disabledTools,
       auditLog: this.auditLog,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
@@ -323,9 +352,18 @@ export class LocalBrowserMcpOrchestrator {
       keyring: this.keyringStore,
       oauth: this.oauthServer,
       rateLimiter: this.rateLimiter,
+      auditLog: this.auditLog,
+      isPaused: () => this.proxy.isPaused(),
       getPublicBaseUrl: () => this._getPublicBaseUrl(),
       onActivity: () => {
         this.idleMonitor.touch();
+      },
+      onRateLimitLockout: (ip, retryAfterSec) => {
+        this.notifier.notify(
+          'rate_limit',
+          'IP Rate-Limited',
+          `Locked out ${ip} for ${retryAfterSec}s after failed auths.`
+        );
       },
     });
 
@@ -345,16 +383,23 @@ export class LocalBrowserMcpOrchestrator {
           return this.getStatusSnapshot(false, false);
         },
         setFunnelEnabled: async (enabled) => {
+          const s = this.settingsStore.get();
           if (enabled) {
-            await this.tailscale.enable();
-            this._funnelOwned = true;
+            const prov = s.tunnelProvider === 'none' ? 'tailscale' : s.tunnelProvider;
+            await this.tunnelManager.enable(prov, {
+              cloudflareToken: s.tunnelSecrets.cloudflareToken,
+              cloudflareHostname: s.cloudflareHostname || null,
+            });
+            await this.settingsStore.update({ funnelEnabled: true, tunnelProvider: prov });
+            this._funnelOwned = prov === 'tailscale';
             this.idleMonitor.arm();
-            this._log('[tailscale] Funnel enabled.');
+            this._log(`[tunnel] Enabled (${prov}).`);
           } else {
-            await this.tailscale.disable();
+            await this.tunnelManager.disable();
+            await this.settingsStore.update({ funnelEnabled: false });
             this._funnelOwned = false;
             this.idleMonitor.disarm();
-            this._log('[tailscale] Funnel disabled.');
+            this._log('[tunnel] Public tunnel disabled.');
           }
           this._syncTray();
           return this.getStatusSnapshot(false);
@@ -511,13 +556,18 @@ export class LocalBrowserMcpOrchestrator {
           return { found, status };
         },
         extendIdle: async (extraMs) => {
-          if (!this._funnelOwned && !this.tailscale.getLastSnapshot()?.active) {
-            await this.tailscale.enable();
-            this._funnelOwned = true;
+          const s = this.settingsStore.get();
+          if (!this.tunnelManager.getStatus().active) {
+            const prov = s.tunnelProvider === 'none' ? 'tailscale' : s.tunnelProvider;
+            await this.tunnelManager.enable(prov, {
+              cloudflareToken: s.tunnelSecrets.cloudflareToken,
+              cloudflareHostname: s.cloudflareHostname || null,
+            });
+            this._funnelOwned = prov === 'tailscale';
           }
           this.idleMonitor.extend(extraMs);
           this._syncTray();
-          this._log(`[idle] Extended Funnel auto-off timer by +${Math.round(extraMs / 60_000)}m.`);
+          this._log(`[idle] Extended tunnel auto-off timer by +${Math.round(extraMs / 60_000)}m.`);
           return this.getStatusSnapshot(false);
         },
         clearScreenshots: async () => {
@@ -525,9 +575,9 @@ export class LocalBrowserMcpOrchestrator {
           return this.getStatusSnapshot(false);
         },
         rotateToken: async () => {
-          await this.tokenStore.rotate();
-          this._log('[auth] Secret token rotated live (previous URLs immediately return 403).');
-          return this.getStatusSnapshot(false);
+          const rotated = await this.keyringStore.rotateKey();
+          this._log('[auth] Active Master Key rotated live (previous secret immediately returns 403).');
+          return { secret: rotated.secret, status: await this.getStatusSnapshot(false) };
         },
         restartPlaywright: async () => {
           this._log('[playwright] Restarting Playwright MCP...');
@@ -543,27 +593,68 @@ export class LocalBrowserMcpOrchestrator {
           this.auditLog.clear();
           return this.getStatusSnapshot(false);
         },
-        getSharedDashboardState: async () => ({
-          services: this.registry.list().map((s) => s.getStatus()),
-          tunnel: this.tunnelManager.getStatus(),
-          linkMode: this._linkMode,
-          keys: this.keyringStore.listPublicKeys(),
-          pendingOAuth: this.oauthServer.listPendingAuthorizations(),
-          oauthClients: this.oauthServer.listClients(),
-        }),
+        getSharedDashboardState: async () => {
+          const s = this.settingsStore.getPublic();
+          return {
+            settings: s,
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            tunnel: this.tunnelManager.getStatus(),
+            linkMode: s.linkMode,
+            keys: this.keyringStore.listPublicKeys(),
+            pendingOAuth: this.oauthServer.listPendingAuthorizations(),
+            oauthClients: this.oauthServer.listClients(),
+            urls: this._buildServiceUrls(this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
+            startup: getWindowsStartupStatus(),
+            proxy: this.proxy.getStats(),
+            audit: this.auditLog.getRecent(50),
+          };
+        },
         getFolderDashboardState: async () => ({
           services: this.registry.list().map((s) => s.getStatus()),
           mounts: this.folderService.mounts.listMounts(),
           snapshots: this.folderService.snapshots.list(),
           presets: this.folderService.presets,
           readOnly: this.folderService.readOnly,
+          secretGuardEnabled: this.folderService.secretGuardEnabled,
           shellEnabled: this.folderService.shellEnabled,
+          disabledTools: Array.from(this.folderService.disabledTools),
+          availableTools: this.folderService.listActiveTools(),
+          jobs: this.folderService.listJobs(),
+          audit: this.auditLog.getRecent(80).filter((e) => e.transport === 'folder'),
         }),
         updateSharedSettings: async (patch) => {
-          if (patch.linkMode === 'oauth' || patch.linkMode === 'token') {
-            this._linkMode = patch.linkMode;
+          const sPatch = /** @type {Record<string, unknown>} */ ({});
+          if (patch.linkMode === 'oauth' || patch.linkMode === 'token') sPatch.linkMode = patch.linkMode;
+          if (typeof patch.cloudflareHostname === 'string') sPatch.cloudflareHostname = patch.cloudflareHostname;
+          if (typeof patch.cloudflareToken === 'string' || patch.cloudflareToken === null) {
+            sPatch.tunnelSecrets = { cloudflareToken: patch.cloudflareToken };
           }
-          return { linkMode: this._linkMode };
+          if (typeof patch.readOnlyMode === 'boolean') sPatch.readOnlyMode = patch.readOnlyMode;
+          if (typeof patch.notifyEnabled === 'boolean') sPatch.notifyEnabled = patch.notifyEnabled;
+          if (typeof patch.trayEnabled === 'boolean') sPatch.trayEnabled = patch.trayEnabled;
+          const updated = await this.settingsStore.update(sPatch);
+          this.notifier.setEnabled(updated.notifyEnabled);
+          this._syncTray();
+          return { linkMode: updated.linkMode, cloudflareHostname: updated.cloudflareHostname };
+        },
+        setServiceEnabled: async (serviceId, enabled) => {
+          const svc = this.registry.get(serviceId);
+          if (!svc) {
+            const err = new Error(`Unknown service "${serviceId}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
+          /** @type {{ enabled?: boolean }} */ (svc).enabled = enabled;
+          if (enabled) {
+            await svc.start();
+          } else {
+            await svc.stop();
+          }
+          const cur = this.settingsStore.get().services;
+          if (serviceId === 'browser') cur.browser.enabled = enabled;
+          if (serviceId === 'folder') cur.folder.enabled = enabled;
+          await this.settingsStore.update({ services: cur });
+          return { id: serviceId, enabled, status: svc.getStatus() };
         },
         restartService: async (serviceId, mode) => {
           const svc = this.registry.get(serviceId);
@@ -598,139 +689,137 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
+          const cur = this.settingsStore.get().services;
           if (svc === this.browserService) {
             this.browserService.trayEnabled = enabled;
+            cur.browser.trayEnabled = enabled;
           } else if (svc === this.folderService) {
             this.folderService.trayEnabled = enabled;
+            cur.folder.trayEnabled = enabled;
           }
-          await this.trayManager.setServiceTrayEnabled(serviceId, enabled, {
-            id: svc.id,
-            name: svc.name,
-            dashboardUrl: `http://127.0.0.1:${this.dashboard.getPort()}${svc.dashboardPath}`,
-            enabled,
-          });
+          await this.settingsStore.update({ services: cur });
+          await this.trayManager.setServiceTrayEnabled(serviceId, enabled, this._buildTrayConfig(svc));
           return { id: serviceId, trayEnabled: enabled };
         },
-        setTunnelProvider: async (provider) => {
-          const snap = await this.tunnelManager.enable(provider);
+        setTunnelProvider: async (provider, opts = {}) => {
+          const s = this.settingsStore.get();
+          const cfToken =
+            typeof opts.cloudflareToken === 'string' ? opts.cloudflareToken : s.tunnelSecrets.cloudflareToken;
+          const cfHost = typeof opts.cloudflareHostname === 'string' ? opts.cloudflareHostname : s.cloudflareHostname;
+          const snap = await this.tunnelManager.enable(provider, {
+            cloudflareToken: cfToken,
+            cloudflareHostname: cfHost || null,
+          });
           this._funnelOwned = provider === 'tailscale' && snap.active;
+          await this.settingsStore.update({
+            tunnelProvider: provider,
+            funnelEnabled: provider !== 'none',
+            ...(typeof opts.cloudflareHostname === 'string' ? { cloudflareHostname: opts.cloudflareHostname } : {}),
+            ...(typeof opts.cloudflareToken === 'string'
+              ? { tunnelSecrets: { cloudflareToken: opts.cloudflareToken } }
+              : {}),
+          });
+          if (snap.active) this.idleMonitor.arm();
+          else this.idleMonitor.disarm();
+          this._syncTray();
           return snap;
         },
-        decideOAuth: async (requestId, approve) => {
+        decideOAuth: async (requestId, approve, grantedScopes) => {
           if (approve) {
-            const res = this.oauthServer.approvePendingAuthorization(requestId);
+            const res = this.oauthServer.approvePendingAuthorization(requestId, grantedScopes);
             return { ok: Boolean(res), approved: true };
           }
           const denied = this.oauthServer.denyPendingAuthorization(requestId);
           return { ok: denied, approved: false };
         },
         revokeOAuthClient: async (clientId) => {
-          const revoked = await this.oauthServer.revokeClient(clientId);
-          return { revoked };
+          await this.oauthServer.revokeClient(clientId);
+          return { revoked: true };
         },
-        rotateKeyringKey: async (keyId) => {
+        rotateKeyringKey: async (keyId, revokeOAuth = false) => {
           const targetId = keyId || this.keyringStore.getActiveKey().id;
           const rotated = await this.keyringStore.rotateKey(targetId);
-          return { id: rotated.id, name: rotated.name };
+          if (revokeOAuth) {
+            await this.oauthServer.revokeAllSessions();
+          }
+          return { id: rotated.id, name: rotated.name, secret: rotated.secret };
         },
-        addKeyringKey: async (name, allowedServices) => {
+        addKeyringKey: async (name, allowedServices, allowedScopes = null) => {
           const entry = await this.keyringStore.createKey({
             name,
             allowedServices: allowedServices ?? null,
+            allowedScopes: allowedScopes ?? null,
           });
-          return { id: entry.id, name: entry.name };
+          return { id: entry.id, name: entry.name, secret: entry.secret };
+        },
+        setActiveKeyringKey: async (keyId) => {
+          const active = await this.keyringStore.setActiveKey(keyId);
+          return { id: active.id, name: active.name };
+        },
+        deleteKeyringKey: async (keyId) => {
+          await this.keyringStore.deleteKey(keyId);
+          return { deleted: true };
         },
         pickFolderMount: async () => {
           const chosen = await pickFolderNative();
           if (!chosen) return { cancelled: true };
-          const mount = await this.folderService.mounts.addMount(chosen);
+          const mount = this.folderService.mounts.addMount(chosen);
+          await this._persistFolderSettings();
           return { cancelled: false, mount };
         },
         addFolderMount: async (dirPath, readOnly = false) => {
-          const mount = await this.folderService.mounts.addMount(dirPath, { readOnly });
+          const mount = this.folderService.mounts.addMount(dirPath, { readOnly });
+          await this._persistFolderSettings();
           return { mount };
         },
         removeFolderMount: async (name) => {
           const removed = this.folderService.mounts.removeMount(name);
+          await this._persistFolderSettings();
           return { removed };
         },
         updateFolderSecurity: async (patch) => {
           if (typeof patch.readOnly === 'boolean') this.folderService.readOnly = patch.readOnly;
+          if (typeof patch.secretGuardEnabled === 'boolean') {
+            this.folderService.secretGuardEnabled = patch.secretGuardEnabled;
+          }
           if (typeof patch.shellEnabled === 'boolean') this.folderService.shellEnabled = patch.shellEnabled;
+          if (Array.isArray(patch.disabledTools)) {
+            this.folderService.disabledTools = new Set(patch.disabledTools.map(String));
+          }
+          await this._persistFolderSettings();
+          this.folderService.notifyToolsListChanged();
           return {
             readOnly: this.folderService.readOnly,
+            secretGuardEnabled: this.folderService.secretGuardEnabled,
             shellEnabled: this.folderService.shellEnabled,
+            disabledTools: Array.from(this.folderService.disabledTools),
           };
         },
-        revertFolderSnapshot: async (id) => {
-          return this.folderService.snapshots.revert(id);
+        updateFolderPresets: async (presets) => {
+          this.folderService.presets = Array.isArray(presets)
+            ? /** @type {import('../local-folder/tools/preset-shell-tools.js').CommandPreset[]} */ (
+                /** @type {unknown} */ (presets)
+              )
+            : [];
+          await this._persistFolderSettings();
+          this.folderService.notifyToolsListChanged();
+          return { presets: this.folderService.presets };
+        },
+        suggestFolderPresets: async (mountName) => {
+          const m = this.folderService.mounts.getMount(mountName);
+          if (!m) throw new Error(`Unknown mount "${mountName}".`);
+          return { suggestions: await suggestPresetsForMount(m.rootPath) };
+        },
+        stopFolderJob: async (jobId) => {
+          return this.folderService.callTool('stop_job', { jobId }, { scopes: ['folder:shell'] });
+        },
+        revertFolderSnapshot: async (id, force = false) => {
+          return this.folderService.snapshots.revert(id, {
+            force,
+            verifyPath: (absPath, mountName) => this.folderService.mounts.verifyWithinMount(absPath, mountName),
+          });
         },
         requestShutdown: async () => {
-          try {
-            await this.stop();
-          } finally {
-            this._onShutdown();
-          }
-        },
-      },
-    });
-
-    this.tray = new DesktopTray({
-      enabled: this.config.trayEnabled,
-      log: (msg) => this._log(msg),
-      callbacks: {
-        onOpenDashboard: async () => {
-          try {
-            await open(`http://127.0.0.1:${this.dashboard.getPort()}`);
-          } catch {
-            // Ignore browser launch errors.
-          }
-        },
-        onTogglePause: () => {
-          const next = !this.proxy.isPaused();
-          this.proxy.setPaused(next);
-          this._log(`[tray] Kill-Switch ${next ? 'ENGAGED' : 'RELEASED'}.`);
-        },
-        onToggleReadOnly: async () => {
-          const next = !this.settingsStore.get().readOnlyMode;
-          await this.settingsStore.update({ readOnlyMode: next });
-          this._syncTray();
-          this._scheduleStateBroadcast();
-          this._log(`[tray] Read-Only Mode ${next ? 'ON' : 'OFF'}.`);
-        },
-        onToggleFunnel: async () => {
-          try {
-            const active = Boolean(this.tailscale.getLastSnapshot()?.active);
-            if (active) {
-              await this.tailscale.disable();
-              this._funnelOwned = false;
-              this.idleMonitor.disarm();
-            } else {
-              await this.tailscale.enable();
-              this._funnelOwned = true;
-              this.idleMonitor.arm();
-            }
-            this._syncTray();
-            this._scheduleStateBroadcast();
-          } catch (err) {
-            this._log(`[tray] Funnel toggle failed: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        },
-        onExtendFunnel30m: async () => {
-          try {
-            if (!this._funnelOwned && !this.tailscale.getLastSnapshot()?.active) {
-              await this.tailscale.enable();
-              this._funnelOwned = true;
-            }
-            this.idleMonitor.extend(30 * 60_000);
-            this._syncTray();
-            this._scheduleStateBroadcast();
-            this._log('[tray] Extended Funnel timer by +30m.');
-          } catch (err) {
-            this._log(`[tray] Extend Funnel failed: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        },
-        onQuit: async () => {
           try {
             await this.stop();
           } finally {
@@ -778,14 +867,152 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
+   * Builds per-service `ServiceTrayConfig` wired to orchestrator actions.
+   *
+   * @param {import('./service-plugin.js').McpServicePlugin} svc
+   * @returns {import('./tray-manager.js').ServiceTrayConfig}
+   */
+  _buildTrayConfig(svc) {
+    const dashPort = this.dashboard.getPort();
+    const s = this.settingsStore.get();
+    return {
+      id: svc.id,
+      name: svc.name,
+      dashboardUrl: `http://127.0.0.1:${dashPort}${svc.dashboardPath}`,
+      enabled: this.config.trayEnabled && svc.getStatus().trayEnabled,
+      initialState: {
+        paused: this.proxy.isPaused(),
+        readOnlyMode: svc.id === 'folder' ? this.folderService.readOnly || s.readOnlyMode : s.readOnlyMode,
+        funnelActive: Boolean(this.tunnelManager.getStatus().active),
+      },
+      callbacks: {
+        onOpenDashboard: async () => {
+          await open(`http://127.0.0.1:${this.dashboard.getPort()}${svc.dashboardPath}`).catch(() => {});
+        },
+        onOpenSharedSettings: async () => {
+          await open(`http://127.0.0.1:${this.dashboard.getPort()}/`).catch(() => {});
+        },
+        onTogglePause: () => {
+          const next = !this.proxy.isPaused();
+          this.proxy.setPaused(next);
+          this._syncTray();
+          this._scheduleStateBroadcast();
+        },
+        onToggleReadOnly: async () => {
+          if (svc.id === 'folder') {
+            this.folderService.readOnly = !this.folderService.readOnly;
+            await this._persistFolderSettings();
+            this.folderService.notifyToolsListChanged();
+          } else {
+            const next = !this.settingsStore.get().readOnlyMode;
+            await this.settingsStore.update({ readOnlyMode: next });
+          }
+          this._syncTray();
+          this._scheduleStateBroadcast();
+        },
+        onToggleFunnel: async () => {
+          const cur = this.settingsStore.get();
+          if (this.tunnelManager.getStatus().active) {
+            await this.tunnelManager.disable();
+            this._funnelOwned = false;
+            this.idleMonitor.disarm();
+          } else {
+            const prov = cur.tunnelProvider === 'none' ? 'tailscale' : cur.tunnelProvider;
+            await this.tunnelManager.enable(prov, {
+              cloudflareToken: cur.tunnelSecrets.cloudflareToken,
+              cloudflareHostname: cur.cloudflareHostname || null,
+            });
+            this._funnelOwned = prov === 'tailscale';
+            this.idleMonitor.arm();
+          }
+          this._syncTray();
+          this._scheduleStateBroadcast();
+        },
+        onQuickRestart: async () => {
+          await svc.quickRestart();
+          this._scheduleStateBroadcast();
+        },
+        onExtendFunnel30m: async () => {
+          this.idleMonitor.extend(30 * 60_000);
+          this._syncTray();
+          this._scheduleStateBroadcast();
+        },
+        onQuit: async () => {
+          try {
+            await this.stop();
+          } finally {
+            this._onShutdown();
+          }
+        },
+      },
+    };
+  }
+
+  /**
+   * Persists current `folderService` mounts, presets, and security flags to `config.json`.
+   */
+  async _persistFolderSettings() {
+    const cur = this.settingsStore.get().services;
+    cur.folder = {
+      enabled: this.folderService.enabled,
+      trayEnabled: this.folderService.trayEnabled,
+      readOnly: this.folderService.readOnly,
+      secretGuardEnabled: this.folderService.secretGuardEnabled,
+      shellEnabled: this.folderService.shellEnabled,
+      mounts: this.folderService.mounts.listMounts().map((m) => ({
+        name: m.name,
+        path: m.rootPath,
+        readOnly: m.readOnly,
+      })),
+      presets: this.folderService.presets.map((p) => ({
+        name: p.name,
+        command: p.command,
+        args: p.args,
+        ...(p.mount ? { mountName: p.mount } : {}),
+      })),
+      disabledTools: Array.from(this.folderService.disabledTools),
+    };
+    await this.settingsStore.update({ services: cur });
+  }
+
+  /**
+   * Builds local and public connector URLs respecting `linkMode` and active tunnel base URL.
+   *
+   * @param {string} activeSecret
+   * @returns {Record<string, string | null>}
+   */
+  _buildServiceUrls(activeSecret) {
+    const gatewayPort = this.gateway.port || this.proxy.getPort();
+    const localBase = `http://127.0.0.1:${gatewayPort}`;
+    const publicBase = this._getPublicBaseUrl();
+    const linkMode = this.settingsStore.get().linkMode;
+    const tokenSuffix = linkMode === 'token' && activeSecret ? `/${activeSecret}` : '';
+    return {
+      dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
+      publicBase,
+      publicMcp: publicBase ? `${publicBase}/browser/mcp${tokenSuffix}` : null,
+      publicSse: publicBase ? `${publicBase}/browser/sse${tokenSuffix}` : null,
+      folderPublicMcp: publicBase ? `${publicBase}/folder/mcp${tokenSuffix}` : null,
+      folderPublicSse: publicBase ? `${publicBase}/folder/sse${tokenSuffix}` : null,
+      localMcp: `${localBase}/browser/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+      localSse: `${localBase}/browser/sse${activeSecret ? `/${activeSecret}` : ''}`,
+      browserLocalMcp: `${localBase}/browser/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+      folderLocalMcp: `${localBase}/folder/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+      localFolderMcp: `${localBase}/folder/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+    };
+  }
+
+  /**
    * Synchronizes system tray menu items with live state.
    */
   _syncTray() {
-    this.tray.updateState({
+    const s = this.settingsStore.get();
+    const tunnelActive = Boolean(this.tunnelManager.getStatus().active);
+    this.trayManager.updateAllStates((svcId) => ({
       paused: this.proxy.isPaused(),
-      readOnlyMode: this.settingsStore.get().readOnlyMode,
-      funnelActive: Boolean(this.tailscale.getLastSnapshot()?.active),
-    });
+      readOnlyMode: svcId === 'folder' ? this.folderService.readOnly || s.readOnlyMode : s.readOnlyMode,
+      funnelActive: tunnelActive,
+    }));
   }
 
   /**
@@ -836,11 +1063,8 @@ export class LocalBrowserMcpOrchestrator {
     const tsSnapshot = refreshTailscale
       ? await this.tailscale.getStatus()
       : (this.tailscale.getLastSnapshot() ?? (await this.tailscale.getStatus()));
-    const activeSecret =
-      this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : this.tokenStore.getCurrent();
-    const publicUrls = this.tailscale.buildPublicUrls(activeSecret);
+    const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
     const gatewayPort = this.gateway.port || this.proxy.getPort();
-    const localBase = `http://127.0.0.1:${gatewayPort}`;
     const cachedAgent = !refreshAgent ? this.llmRouter.getLastProbeSummary() : null;
     const agentSummary = cachedAgent ?? (await this.llmRouter.probeAll({ force: false }));
 
@@ -851,25 +1075,20 @@ export class LocalBrowserMcpOrchestrator {
       services: this.registry.list().map((s) => s.getStatus()),
       tunnel: this.tunnelManager.getStatus(),
       playwright: this.playwright.getSnapshot(),
-      proxy: this.proxy.getStats(),
+      proxy: { ...this.proxy.getStats(), port: gatewayPort },
       tailscale: tsSnapshot,
       startup: getWindowsStartupStatus(),
       idle: this.idleMonitor.getSnapshot(),
       rateLimit: this.rateLimiter.getSummary(),
       approvals: this.approvalQueue.getPending(),
+      pendingOAuth: this.oauthServer.listPendingAuthorizations(),
+      oauthClients: this.oauthServer.listClients(),
+      keys: this.keyringStore.listPublicKeys(),
       telemetry: this.telemetry.getSnapshot(),
       screenshots: this.screenshotGallery.list(),
       agent: agentSummary,
       syntheticTools: this.proxy.getSyntheticToolsStatus(Boolean(agentSummary?.available)),
-      urls: {
-        dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
-        publicBase: publicUrls.baseUrl,
-        publicMcp: publicUrls.mcpUrl,
-        publicSse: publicUrls.sseUrl,
-        localMcp: `${localBase}/browser/mcp/${activeSecret}`,
-        localSse: `${localBase}/browser/sse/${activeSecret}`,
-        localFolderMcp: `${localBase}/folder/mcp/${activeSecret}`,
-      },
+      urls: this._buildServiceUrls(activeSecret),
       audit: this.auditLog.getRecent(150),
     };
   }
@@ -886,14 +1105,39 @@ export class LocalBrowserMcpOrchestrator {
 
     await this.auditLog.init();
     await this.recipeStore.load();
-    const { token: primaryToken, created } = await this.tokenStore.ensure();
-    await this.keyringStore.ensure(primaryToken);
+    await this.settingsStore.load();
+    const { created } = await this.keyringStore.ensure();
     await this.oauthServer.load();
     this._log(
       created
-        ? `[auth] Generated new 256-bit secret token in ${this.config.tokenFile}`
-        : `[auth] Loaded persistent secret token from ${this.config.tokenFile}`
+        ? `[auth] Generated new 256-bit Master Key in ${this.config.keysFile}`
+        : `[auth] Loaded persistent Master Keyring from ${this.config.keysFile}`
     );
+
+    // Hydrate persisted Local Folder mounts, presets, and security flags
+    const loadedSettings = this.settingsStore.get();
+    this.browserService.enabled = loadedSettings.services.browser.enabled;
+    this.browserService.trayEnabled = loadedSettings.services.browser.trayEnabled;
+    this.folderService.enabled = loadedSettings.services.folder.enabled;
+    this.folderService.trayEnabled = loadedSettings.services.folder.trayEnabled;
+    this.folderService.readOnly = loadedSettings.services.folder.readOnly;
+    this.folderService.secretGuardEnabled = loadedSettings.services.folder.secretGuardEnabled;
+    this.folderService.shellEnabled = loadedSettings.services.folder.shellEnabled;
+    this.folderService.disabledTools = new Set(loadedSettings.services.folder.disabledTools);
+    for (const m of loadedSettings.services.folder.mounts) {
+      try {
+        this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
+      } catch {
+        // Skip missing/unavailable mount path on startup.
+      }
+    }
+    this.folderService.presets = loadedSettings.services.folder.presets.map((p, idx) => ({
+      id: `preset_${idx}_${p.name}`,
+      name: p.name,
+      command: p.command,
+      args: p.args,
+      mount: p.mountName ?? null,
+    }));
 
     const assertNotStopping = () => {
       if (this._stopping) {
@@ -922,24 +1166,29 @@ export class LocalBrowserMcpOrchestrator {
       this._log(`[dashboard] Unified loopback dashboard listening on http://127.0.0.1:${dashPort}`);
       assertNotStopping();
 
-      if (this.config.funnelEnabled) {
-        const tsSnap = await this.tailscale.enable();
-        this._funnelOwned = true;
+      if (this.config.funnelEnabled && loadedSettings.tunnelProvider !== 'none') {
+        const prov = loadedSettings.tunnelProvider || 'tailscale';
+        const tSnap = await this.tunnelManager.enable(prov, {
+          cloudflareToken: loadedSettings.tunnelSecrets.cloudflareToken,
+          cloudflareHostname: loadedSettings.cloudflareHostname || null,
+        });
+        this._funnelOwned = prov === 'tailscale' && tSnap.active;
         assertNotStopping();
         this.idleMonitor.arm();
-        const mountDesc = `${tsSnap.dnsName ?? '<tailnet-host>'}:${this.config.funnelHttpsPort}${this.config.funnelPath || '/'}`;
-        this._log(`[tailscale] Funnel active at https://${mountDesc} -> http://127.0.0.1:${gatewayPort}`);
+        this._log(
+          `[tunnel] ${prov} active at ${tSnap.publicBaseUrl ?? '<pending>'} -> http://127.0.0.1:${gatewayPort}`
+        );
       } else {
         await this.tailscale.getStatus();
         assertNotStopping();
-        this._log('[tailscale] Funnel skipped (--no-funnel). Running in local-only mode.');
+        this._log('[tunnel] Public tunnel skipped (--no-funnel or provider=none). Running in local-only mode.');
       }
 
-      await this.tray.start({
-        paused: this.proxy.isPaused(),
-        readOnlyMode: this.settingsStore.get().readOnlyMode,
-        funnelActive: Boolean(this.tailscale.getLastSnapshot()?.active),
-      });
+      if (this.config.trayEnabled) {
+        for (const svc of this.registry.list()) {
+          await this.trayManager.registerService(this._buildTrayConfig(svc));
+        }
+      }
       assertNotStopping();
 
       await this._writeStateFile();
@@ -1036,15 +1285,14 @@ export class LocalBrowserMcpOrchestrator {
     }
 
     await this.trayManager.stopAll();
-    await this.tray.stop();
 
-    if (this._funnelOwned) {
+    if (this._funnelOwned || this.tunnelManager.getStatus().active) {
       this._funnelOwned = false;
       try {
-        await this.tailscale.disable();
-        this._log('[tailscale] Funnel mount disabled cleanly.');
+        await this.tunnelManager.disable();
+        this._log('[tunnel] Public tunnel disabled cleanly.');
       } catch (err) {
-        this._log(`[tailscale] Warning while disabling Funnel: ${err instanceof Error ? err.message : String(err)}`);
+        this._log(`[tunnel] Warning while disabling tunnel: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 

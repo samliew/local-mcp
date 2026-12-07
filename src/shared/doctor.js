@@ -1,6 +1,5 @@
 // @ts-check
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import sharp from 'sharp';
 import { LlmProviderRouter } from '../local-browser/llm-providers.js';
@@ -8,7 +7,7 @@ import { LlmSecretsStore } from '../local-browser/llm-secrets-store.js';
 import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
-import { isValidTokenFormat } from './token-store.js';
+import { isValidTokenFormat, KeyringStore } from './keyring-store.js';
 
 /**
  * @typedef {'pass' | 'warn' | 'fail'} DoctorStatus
@@ -90,29 +89,30 @@ export async function runDoctor(config, deps = {}) {
     });
   }
 
-  // 4. Token file check
-  if (existsSync(config.tokenFile)) {
+  // 4. Keyring check
+  if (existsSync(config.keysFile)) {
     try {
-      const raw = (await readFile(config.tokenFile, 'utf8')).trim();
+      const keyring = new KeyringStore(config.keysFile);
+      const { activeKey } = await keyring.ensure();
       checks.push({
-        name: 'Secret token',
-        status: isValidTokenFormat(raw) ? 'pass' : 'warn',
-        detail: isValidTokenFormat(raw)
-          ? `Valid 256-bit token present at ${config.tokenFile}`
-          : `Token file exists but has invalid format (will regenerate on start)`,
+        name: 'Master Keyring',
+        status: isValidTokenFormat(activeKey.secret) ? 'pass' : 'warn',
+        detail: isValidTokenFormat(activeKey.secret)
+          ? `Valid Master Key (${keyring.keys.length} key(s)) present at ${config.keysFile}`
+          : `Keyring exists at ${config.keysFile} but active key has invalid format`,
       });
     } catch (err) {
       checks.push({
-        name: 'Secret token',
+        name: 'Master Keyring',
         status: 'fail',
-        detail: `Unreadable token file: ${err instanceof Error ? err.message : String(err)}`,
+        detail: `Unreadable keyring file: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
   } else {
     checks.push({
-      name: 'Secret token',
+      name: 'Master Keyring',
       status: 'pass',
-      detail: `Not yet initialized (will auto-generate at ${config.tokenFile} on first start)`,
+      detail: `Not yet initialized (will auto-generate at ${config.keysFile} on first start)`,
     });
   }
 
@@ -212,7 +212,7 @@ export async function runDoctor(config, deps = {}) {
  */
 export function formatDoctorReport(report) {
   const icons = { pass: '[PASS]', warn: '[WARN]', fail: '[FAIL]' };
-  const lines = ['Local Browser MCP — Doctor Diagnostics', '--------------------------------------'];
+  const lines = ['Local MCP — Doctor Diagnostics', '------------------------------'];
   for (const c of report.checks) {
     lines.push(`${icons[c.status]} ${c.name}: ${c.detail}`);
   }

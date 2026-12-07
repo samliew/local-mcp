@@ -39,19 +39,25 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<{ services: import('./service-plugin.js').ServiceHealthStatus[], tunnel: import('./tunnel-manager.js').TunnelStatusSnapshot, linkMode: 'oauth' | 'token', keys: import('./keyring-store.js').PublicKeyringEntry[], pendingOAuth: import('./oauth-server.js').PendingAuthorization[], oauthClients: Array<import('./oauth-server.js').OAuthClientRecord & { activeTokens: number }> }>} [getSharedDashboardState]
  * @property {() => Promise<{ services: import('./service-plugin.js').ServiceHealthStatus[], mounts: import('../local-folder/mount-manager.js').FolderMount[], snapshots: import('../local-folder/snapshot-store.js').FileSnapshotRecord[], presets: import('../local-folder/tools/preset-shell-tools.js').CommandPreset[], readOnly: boolean, shellEnabled: boolean }>} [getFolderDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
+ * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
  * @property {(mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartAllServices]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceTrayEnabled]
- * @property {(provider: import('./tunnel-manager.js').TunnelProvider) => Promise<Record<string, unknown>>} [setTunnelProvider]
- * @property {(requestId: string, approve: boolean) => Promise<Record<string, unknown>>} [decideOAuth]
+ * @property {(provider: import('./tunnel-manager.js').TunnelProvider, opts?: { cloudflareToken?: string, cloudflareHostname?: string }) => Promise<Record<string, unknown>>} [setTunnelProvider]
+ * @property {(requestId: string, approve: boolean, grantedScopes?: string[]) => Promise<Record<string, unknown>>} [decideOAuth]
  * @property {(clientId: string) => Promise<Record<string, unknown>>} [revokeOAuthClient]
- * @property {(keyId?: string) => Promise<Record<string, unknown>>} [rotateKeyringKey]
- * @property {(name: string, allowedServices?: string[] | null) => Promise<Record<string, unknown>>} [addKeyringKey]
+ * @property {(keyId?: string, revokeOAuth?: boolean) => Promise<Record<string, unknown>>} [rotateKeyringKey]
+ * @property {(name: string, allowedServices?: string[] | null, allowedScopes?: string[] | null) => Promise<Record<string, unknown>>} [addKeyringKey]
+ * @property {(keyId: string) => Promise<Record<string, unknown>>} [setActiveKeyringKey]
+ * @property {(keyId: string) => Promise<Record<string, unknown>>} [deleteKeyringKey]
  * @property {() => Promise<Record<string, unknown>>} [pickFolderMount]
  * @property {(dirPath: string, readOnly?: boolean) => Promise<Record<string, unknown>>} [addFolderMount]
  * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
- * @property {(patch: { readOnly?: boolean, shellEnabled?: boolean }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
- * @property {(id: string) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
+ * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, shellEnabled?: boolean, disabledTools?: string[] }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
+ * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
+ * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
+ * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
+ * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
  * @property {() => Promise<void>} requestShutdown
  */
 
@@ -389,14 +395,18 @@ export class DashboardServer {
         }
       }
       if (method === 'GET' && pathname === '/assets/common.css') {
-        const css = await readFile(COMMON_CSS_PATH, 'utf8');
-        res.writeHead(200, {
-          'content-type': 'text/css; charset=utf-8',
-          'content-length': String(Buffer.byteLength(css)),
-          'cache-control': 'no-cache',
-          'x-content-type-options': 'nosniff',
-        });
-        res.end(css);
+        try {
+          const css = await readFile(COMMON_CSS_PATH, 'utf8');
+          res.writeHead(200, {
+            'content-type': 'text/css; charset=utf-8',
+            'content-length': String(Buffer.byteLength(css)),
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(css);
+        } catch {
+          sendJson(res, 404, { error: 'common.css not found. Run npm run build.' });
+        }
         return;
       }
 
@@ -513,9 +523,9 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/qr') {
         const target = parsedUrl.searchParams.get('target') || 'publicMcp';
-        const allowedTargets = new Set(['publicMcp', 'publicSse', 'localMcp']);
+        const allowedTargets = new Set(['publicMcp', 'publicSse', 'localMcp', 'folderPublicMcp', 'folderLocalMcp']);
         if (!allowedTargets.has(target)) {
-          sendJson(res, 400, { error: 'Invalid QR target. Use publicMcp, publicSse, or localMcp.' });
+          sendJson(res, 400, { error: 'Invalid QR target.' });
           return;
         }
         const status = await this._controller.getStatusSnapshot();
@@ -544,7 +554,7 @@ export class DashboardServer {
           : /** @type {Record<string, unknown>} */ ((await this._controller.getStatusSnapshot()).settings ?? {});
         const body = `${JSON.stringify(data, null, 2)}\n`;
         const date = new Date().toISOString().slice(0, 10);
-        const filename = `local-browser-mcp-settings-${date}.json`;
+        const filename = `local-mcp-settings-${date}.json`;
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           'content-disposition': `attachment; filename="${filename}"`,
@@ -559,7 +569,7 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/audit/export') {
         const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
         const body = this._auditLog.exportEntries(format);
-        const filename = `local-browser-mcp-audit.${format}`;
+        const filename = `local-mcp-audit.${format}`;
         res.writeHead(200, {
           'content-type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',
           'content-disposition': `attachment; filename="${filename}"`,
@@ -720,9 +730,10 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/token/rotate') {
-        const status = await this._controller.rotateToken();
+        const rotated = await this._controller.rotateToken();
+        const status = await this._controller.getStatusSnapshot();
         this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
+        sendJson(res, 200, { ok: true, secret: rotated.secret ?? null, status });
         return;
       }
 
@@ -762,7 +773,26 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
-        sendJson(res, 200, { ok: true, result: await this._controller.updateSharedSettings(body) });
+        const result = await this._controller.updateSharedSettings(body);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      const svcEnableMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/enable$/.exec(pathname) : null;
+      if (svcEnableMatch) {
+        if (!this._controller.setServiceEnabled) {
+          sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+          return;
+        }
+        const result = await this._controller.setServiceEnabled(svcEnableMatch[1], body.enabled);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -773,7 +803,9 @@ export class DashboardServer {
         }
         const body = await readJsonBody(req);
         const mode = body.mode === 'full' ? 'full' : 'quick';
-        sendJson(res, 200, { ok: true, result: await this._controller.restartAllServices(mode) });
+        const result = await this._controller.restartAllServices(mode);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -785,7 +817,9 @@ export class DashboardServer {
         }
         const body = await readJsonBody(req);
         const mode = body.mode === 'full' ? 'full' : 'quick';
-        sendJson(res, 200, { ok: true, result: await this._controller.restartService(svcRestartMatch[1], mode) });
+        const result = await this._controller.restartService(svcRestartMatch[1], mode);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -800,10 +834,9 @@ export class DashboardServer {
           sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
           return;
         }
-        sendJson(res, 200, {
-          ok: true,
-          result: await this._controller.setServiceTrayEnabled(svcTrayMatch[1], body.enabled),
-        });
+        const result = await this._controller.setServiceTrayEnabled(svcTrayMatch[1], body.enabled);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -823,7 +856,13 @@ export class DashboardServer {
           sendJson(res, 400, { error: 'Invalid tunnel provider.' });
           return;
         }
-        sendJson(res, 200, { ok: true, result: await this._controller.setTunnelProvider(provider) });
+        const opts = {
+          cloudflareToken: typeof body.cloudflareToken === 'string' ? body.cloudflareToken : undefined,
+          cloudflareHostname: typeof body.cloudflareHostname === 'string' ? body.cloudflareHostname : undefined,
+        };
+        const result = await this._controller.setTunnelProvider(provider, opts);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -838,10 +877,10 @@ export class DashboardServer {
           sendJson(res, 400, { error: 'Missing boolean "approve" field.' });
           return;
         }
-        sendJson(res, 200, {
-          ok: true,
-          result: await this._controller.decideOAuth(oauthDecideMatch[1], body.approve),
-        });
+        const grantedScopes = Array.isArray(body.grantedScopes) ? body.grantedScopes.map(String) : undefined;
+        const result = await this._controller.decideOAuth(oauthDecideMatch[1], body.approve, grantedScopes);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -852,7 +891,9 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'OAuth server is not enabled.' });
           return;
         }
-        sendJson(res, 200, { ok: true, result: await this._controller.revokeOAuthClient(oauthRevokeMatch[1]) });
+        const result = await this._controller.revokeOAuthClient(oauthRevokeMatch[1]);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -863,7 +904,10 @@ export class DashboardServer {
         }
         const body = await readJsonBody(req);
         const keyId = typeof body.keyId === 'string' ? body.keyId : undefined;
-        sendJson(res, 200, { ok: true, result: await this._controller.rotateKeyringKey(keyId) });
+        const revokeOAuth = Boolean(body.revokeOAuth);
+        const result = await this._controller.rotateKeyringKey(keyId, revokeOAuth);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -875,7 +919,42 @@ export class DashboardServer {
         const body = await readJsonBody(req);
         const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Master Key';
         const allowedServices = Array.isArray(body.allowedServices) ? body.allowedServices.map((s) => String(s)) : null;
-        sendJson(res, 200, { ok: true, result: await this._controller.addKeyringKey(name, allowedServices) });
+        const allowedScopes = Array.isArray(body.allowedScopes) ? body.allowedScopes.map((s) => String(s)) : null;
+        const result = await this._controller.addKeyringKey(name, allowedServices, allowedScopes);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/keyring/active') {
+        if (!this._controller.setActiveKeyringKey) {
+          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
+          sendJson(res, 400, { error: 'Missing "keyId" field.' });
+          return;
+        }
+        const result = await this._controller.setActiveKeyringKey(body.keyId.trim());
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/keyring/delete') {
+        if (!this._controller.deleteKeyringKey) {
+          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
+          sendJson(res, 400, { error: 'Missing "keyId" field.' });
+          return;
+        }
+        const result = await this._controller.deleteKeyringKey(body.keyId.trim());
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -884,7 +963,9 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
           return;
         }
-        sendJson(res, 200, { ok: true, result: await this._controller.pickFolderMount() });
+        const result = await this._controller.pickFolderMount();
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -898,10 +979,9 @@ export class DashboardServer {
           sendJson(res, 400, { error: 'Missing "path" field.' });
           return;
         }
-        sendJson(res, 200, {
-          ok: true,
-          result: await this._controller.addFolderMount(body.path.trim(), Boolean(body.readOnly)),
-        });
+        const result = await this._controller.addFolderMount(body.path.trim(), Boolean(body.readOnly));
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -915,7 +995,9 @@ export class DashboardServer {
           sendJson(res, 400, { error: 'Missing "name" field.' });
           return;
         }
-        sendJson(res, 200, { ok: true, result: await this._controller.removeFolderMount(body.name.trim()) });
+        const result = await this._controller.removeFolderMount(body.name.trim());
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -925,11 +1007,56 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
-        /** @type {{ readOnly?: boolean, shellEnabled?: boolean }} */
+        /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, shellEnabled?: boolean, disabledTools?: string[] }} */
         const patch = {};
         if (typeof body.readOnly === 'boolean') patch.readOnly = body.readOnly;
+        if (typeof body.secretGuardEnabled === 'boolean') patch.secretGuardEnabled = body.secretGuardEnabled;
         if (typeof body.shellEnabled === 'boolean') patch.shellEnabled = body.shellEnabled;
-        sendJson(res, 200, { ok: true, result: await this._controller.updateFolderSecurity(patch) });
+        if (Array.isArray(body.disabledTools)) patch.disabledTools = body.disabledTools.map(String);
+        const result = await this._controller.updateFolderSecurity(patch);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/presets') {
+        if (!this._controller.updateFolderPresets) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.presets)) {
+          sendJson(res, 400, { error: 'Missing "presets" array.' });
+          return;
+        }
+        const result = await this._controller.updateFolderPresets(
+          /** @type {Array<Record<string, unknown>>} */ (body.presets)
+        );
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/folder/presets/suggest') {
+        if (!this._controller.suggestFolderPresets) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const mountName = parsedUrl.searchParams.get('mount') || '';
+        sendJson(res, 200, { ok: true, result: await this._controller.suggestFolderPresets(mountName) });
+        return;
+      }
+
+      const folderJobStopMatch =
+        method === 'POST' ? /^\/api\/folder\/jobs\/([A-Za-z0-9_-]+)\/stop$/.exec(pathname) : null;
+      if (folderJobStopMatch) {
+        if (!this._controller.stopFolderJob) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const result = await this._controller.stopFolderJob(folderJobStopMatch[1]);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 
@@ -940,7 +1067,10 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
           return;
         }
-        sendJson(res, 200, { ok: true, result: await this._controller.revertFolderSnapshot(folderSnapMatch[1]) });
+        const body = await readJsonBody(req);
+        const result = await this._controller.revertFolderSnapshot(folderSnapMatch[1], Boolean(body.force));
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
         return;
       }
 

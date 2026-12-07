@@ -6,7 +6,7 @@ import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanCo
 import { isVisionCapableModel } from './llm-providers.js';
 import { ALLOWED_IMAGE_MIME_TYPES, inlineSavedSnapshotsInText, optimizeScreenshotBuffer } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
-import { redactToken } from '../shared/token-store.js';
+import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
 const MAX_OBSERVATION_CHARS = 3_000;

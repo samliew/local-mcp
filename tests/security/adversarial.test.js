@@ -23,7 +23,7 @@ import { parseProxyPath } from '../../src/local-browser/browser-proxy.js';
 import { extractClientIp } from '../../src/shared/rate-limiter.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
 import { buildStartupVbsContent } from '../../src/shared/startup-installer.js';
-import { generateToken, redactToken, verifyToken } from '../../src/shared/token-store.js';
+import { generateToken, redactToken, verifyToken } from '../../src/shared/keyring-store.js';
 
 describe('Adversarial Security Suite', () => {
   it('blocks SSRF bypass vectors including protocol-relative, hex IPv6-mapped IPv4, trailing dot, multicast, and DNS SSRF', async () => {

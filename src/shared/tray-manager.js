@@ -7,6 +7,8 @@ import { DesktopTray } from './desktop-tray.js';
  * @property {string} name - Display name ('Local Browser', 'Local Folder').
  * @property {string} dashboardUrl - Direct loopback URL (e.g. 'http://127.0.0.1:8933/browser').
  * @property {boolean} enabled - Whether this service's tray icon is enabled.
+ * @property {import('./desktop-tray.js').TrayCallbacks} [callbacks]
+ * @property {import('./desktop-tray.js').TrayState} [initialState]
  */
 
 /**
@@ -16,7 +18,8 @@ import { DesktopTray } from './desktop-tray.js';
 export class TrayManager {
   /**
    * @param {{
-   *   trayFactory?: (config: ServiceTrayConfig) => { start: () => Promise<boolean>, stop: () => Promise<void> },
+   *   trayFactory?: (config: ServiceTrayConfig) => { start: () => Promise<boolean>, stop: () => Promise<void>, updateState?: (s: import('./desktop-tray.js').TrayState) => void },
+   *   log?: (msg: string) => void,
    * }} [options]
    */
   constructor(options = {}) {
@@ -25,28 +28,34 @@ export class TrayManager {
       ((cfg) => {
         const dt = new DesktopTray({
           enabled: cfg.enabled,
-          callbacks: {
+          serviceId: cfg.id,
+          serviceName: cfg.name,
+          callbacks: cfg.callbacks ?? {
             onOpenDashboard: () => {},
             onToggleFunnel: () => {},
             onTogglePause: () => {},
             onToggleReadOnly: () => {},
             onQuit: () => {},
           },
+          log: options.log,
         });
         return {
           start: async () => {
-            await dt.start({
-              funnelActive: false,
-              paused: false,
-              readOnlyMode: false,
-            });
+            await dt.start(
+              cfg.initialState ?? {
+                funnelActive: false,
+                paused: false,
+                readOnlyMode: false,
+              }
+            );
             return true;
           },
           stop: () => dt.stop(),
+          updateState: (s) => dt.updateState(s),
         };
       });
 
-    /** @type {Map<string, { config: ServiceTrayConfig, tray: { start: () => Promise<boolean>, stop: () => Promise<void> } }>} */
+    /** @type {Map<string, { config: ServiceTrayConfig, tray: { start: () => Promise<boolean>, stop: () => Promise<void>, updateState?: (s: import('./desktop-tray.js').TrayState) => void } }>} */
     this._trays = new Map();
   }
 
@@ -95,6 +104,18 @@ export class TrayManager {
    */
   listActiveTrayServiceIds() {
     return Array.from(this._trays.keys());
+  }
+
+  /**
+   * Updates tray state on all active trays (or per-service state resolver).
+   *
+   * @param {import('./desktop-tray.js').TrayState | ((serviceId: string) => import('./desktop-tray.js').TrayState)} stateOrFn
+   */
+  updateAllStates(stateOrFn) {
+    for (const [id, entry] of this._trays.entries()) {
+      const next = typeof stateOrFn === 'function' ? stateOrFn(id) : stateOrFn;
+      entry.tray.updateState?.(next);
+    }
   }
 
   /**
