@@ -506,3 +506,77 @@ test('extractReadableContent converts HTML articles into clean Markdown and stri
   assert.match(plain.text, /Getting Started/);
   assert.doesNotMatch(plain.text, /```/);
 });
+
+test('search_files uses ripgrep with Secret Guard and file_outline/read_symbol extract AST symbols', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-codeintel-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(path.join(dir, '.env'), 'API_KEY=secret_needle_123\n', 'utf8');
+  await writeFile(
+    path.join(dir, 'sample.ts'),
+    [
+      'export interface User { id: string; }',
+      'export class Greeter {',
+      '  greet(name: string) {',
+      '    return `hello ${name}`;',
+      '  }',
+      '}',
+      'export function sum(a: number, b: number) {',
+      '  return a + b;',
+      '}',
+    ].join('\n'),
+    'utf8'
+  );
+  await writeFile(
+    path.join(dir, 'README.md'),
+    '# Title\nIntro\n## Setup\nRun npm start\n```js\n# not a heading\n```\n## Usage\nDone\n',
+    'utf8'
+  );
+
+  const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+  await svc.start();
+  const mount = svc.mounts.addMount(dir);
+  const auth = { scopes: ['folder:read'] };
+
+  // Ripgrep finds sample.ts and never leaks .env
+  const searchRes = /** @type {any} */ (
+    await svc.callTool('search_files', { mount: mount.name, query: 'secret_needle_123' }, auth)
+  );
+  assert.equal(searchRes.engine, 'ripgrep');
+  assert.equal(searchRes.hits.length, 0);
+
+  const codeSearch = /** @type {any} */ (
+    await svc.callTool('search_files', { mount: mount.name, query: 'greet', contextLines: 1 }, auth)
+  );
+  assert.equal(codeSearch.engine, 'ripgrep');
+  assert.equal(codeSearch.hits.length, 1);
+  assert.equal(codeSearch.hits[0].path, 'sample.ts');
+  assert.ok(Array.isArray(codeSearch.hits[0].context) && codeSearch.hits[0].context.length >= 2);
+
+  // AST file_outline + read_symbol on TypeScript
+  const outlineRes = /** @type {any} */ (
+    await svc.callTool('file_outline', { mount: mount.name, path: 'sample.ts' }, auth)
+  );
+  assert.ok(outlineRes.symbols.some((/** @type {any} */ s) => s.name === 'Greeter.greet' && s.kind === 'method'));
+
+  const symRes = /** @type {any} */ (
+    await svc.callTool('read_symbol', { mount: mount.name, path: 'sample.ts', symbol: 'sum' }, auth)
+  );
+  assert.equal(symRes.matches.length, 1);
+  assert.equal(symRes.matches[0].startLine, 7);
+  assert.equal(symRes.matches[0].endLine, 9);
+  assert.match(symRes.matches[0].content, /return a \+ b;/);
+
+  // Markdown heading outline skips fenced code blocks and read_symbol returns section body
+  const mdOutline = /** @type {any} */ (
+    await svc.callTool('file_outline', { mount: mount.name, path: 'README.md' }, auth)
+  );
+  assert.ok(!mdOutline.symbols.some((/** @type {any} */ s) => s.name.includes('not a heading')));
+  const mdSection = /** @type {any} */ (
+    await svc.callTool('read_symbol', { mount: mount.name, path: 'README.md', symbol: 'Setup' }, auth)
+  );
+  assert.equal(mdSection.matches.length, 1);
+  assert.match(mdSection.matches[0].content, /Run npm start/);
+  assert.doesNotMatch(mdSection.matches[0].content, /Done/);
+});

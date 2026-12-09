@@ -18,6 +18,7 @@ import { applyPatch, createTwoFilesPatch } from 'diff';
 import ignore from 'ignore';
 import { glob, isDynamicPattern } from 'tinyglobby';
 import { checkSecretGuard } from '../secret-guard.js';
+import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
 
 /**
  * @typedef {Object} FolderToolContext
@@ -113,29 +114,6 @@ async function loadGitignoreFilter(rootPath) {
   } catch {
     return () => false;
   }
-}
-
-/**
- * Extracts a lightweight structural outline (JS/TS, Python, Go, Rust, Markdown, JSON) from a file.
- *
- * @param {string} content
- * @param {string} [filePath]
- * @returns {Array<{ line: number, text: string }>}
- */
-function extractOutline(content, filePath = '') {
-  const lines = content.split(/\r?\n/);
-  /** @type {Array<{ line: number, text: string }>} */
-  const out = [];
-  const isJson = filePath.toLowerCase().endsWith('.json');
-  const symbolRe =
-    /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+|class\s+\w+|interface\s+\w+|type\s+\w+\s*=|enum\s+\w+|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?\(|def\s+\w+|func\s+(?:\([^)]*\)\s*)?\w+|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+\w+|#{1,6}\s+.+)/;
-  const jsonKeyRe = /^\s{0,2}"([^"]{1,80})"\s*:/;
-  for (let i = 0; i < lines.length; i++) {
-    if (isJson ? jsonKeyRe.test(lines[i]) : symbolRe.test(lines[i])) {
-      out.push({ line: i + 1, text: lines[i].trim().slice(0, 120) });
-    }
-  }
-  return out;
 }
 
 /**
@@ -502,7 +480,44 @@ export function createFsTools() {
           throw new Error(`File exceeds maximum safe outline size (${MAX_SAFE_READ_BYTES} bytes).`);
         }
         const content = await readFile(absPath, 'utf8');
-        return { mount: mount.name, path: relPath, symbols: extractOutline(content, relPath) };
+        return { mount: mount.name, path: relPath, symbols: extractAstOutline(content, relPath) };
+      },
+    },
+    {
+      name: 'read_symbol',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description:
+        'Read the exact source lines of a named symbol (function, class, method, type, or Markdown heading) without reading the entire file.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          path: { type: 'string' },
+          symbol: { type: 'string' },
+        },
+        required: ['path', 'symbol'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+          mount: typeof args.mount === 'string' ? args.mount : undefined,
+          path: String(args.path || ''),
+          mustExist: true,
+        });
+        const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
+        if (guard.blocked) throw new Error(guard.reason);
+        const symbol = String(args.symbol || '').trim();
+        if (!symbol) throw new Error('symbol is required.');
+        const st = await stat(absPath);
+        if (st.size > MAX_SAFE_READ_BYTES) {
+          throw new Error(`File exceeds maximum safe symbol read size (${MAX_SAFE_READ_BYTES} bytes).`);
+        }
+        const rawBuf = await readFile(absPath);
+        if (rawBuf.includes(0)) throw new Error('Cannot read symbols from binary file (contains NUL bytes).');
+        const content = utf8FatalDecoder.decode(rawBuf);
+        const matches = extractSymbolBodies(content, relPath, symbol);
+        return { mount: mount.name, path: relPath, symbol, matches };
       },
     },
     {
@@ -703,6 +718,21 @@ export function createFsTools() {
         }
         const needle = caseSensitive ? query : query.toLowerCase();
         const maxResults = Math.min(100, Math.max(1, Number(args.maxResults) || 30));
+        const rgHits = await searchWithRipgrep({
+          mountRoot: mount.rootPath,
+          searchRoot: absPath,
+          query,
+          isRegex,
+          caseSensitive,
+          contextLines,
+          maxResults,
+          secretGuardEnabled: sgEnabled,
+          ignoredDirs: IGNORED_DIRS,
+          timeoutMs: WALK_TIMEOUT_MS,
+        });
+        if (rgHits !== null) {
+          return { mount: mount.name, hits: rgHits, engine: 'ripgrep' };
+        }
         const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {Array<{ path: string, line: number, text: string, context?: string[] }>} */
         const hits = [];
