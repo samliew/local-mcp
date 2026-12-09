@@ -1421,11 +1421,18 @@ export class LlmProviderRouter {
    * @returns {Promise<LlmCompletionResponse>}
    */
   async completeWithFallback(request, callerSignal) {
-    const candidates = await this.resolveCandidates();
+    let candidates = await this.resolveCandidates();
     if (candidates.length === 0) {
       throw new Error(
         'No enabled local LLM runner or configured cloud fallback provider is available. Start LM Studio/Ollama or configure a cloud API key in the Dashboard.'
       );
+    }
+    if (request.preferVision) {
+      const vision = candidates.filter((c) => VISION_MODEL_RE.test(c.model));
+      const nonVision = candidates.filter((c) => !VISION_MODEL_RE.test(c.model));
+      if (vision.length > 0 && nonVision.length > 0) {
+        candidates = [...vision, ...nonVision];
+      }
     }
 
     /** @type {LlmAttemptRecord[]} */

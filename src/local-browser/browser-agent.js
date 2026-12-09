@@ -1790,6 +1790,22 @@ export class BrowserTaskAgent {
           _skipFastPath: true,
         },
       });
+      if (!taskRes.isError && extractJs && !ctx.signal?.aborted && !this._isPaused()) {
+        const evalRes = await this._executeGuardedTool({
+          toolName: 'browser_evaluate',
+          rawArgs: { function: extractJs },
+          secrets,
+          clientIp: ctx.clientIp,
+          activeToken: ctx.activeToken,
+          upstreamCall: ctx.upstreamCall,
+          signal: ctx.signal,
+          transportLabel: 'batch',
+          auditNote: 'Final extractJs via browser_batch_steps fallback',
+        });
+        if (evalRes.text) {
+          taskRes.content.push({ type: 'text', text: `extractJs:\n${evalRes.text}` });
+        }
+      }
       if (!taskRes.isError && includeFinalSnapshot) {
         const contentArr = /** @type {Array<Record<string, unknown>>} */ (taskRes.content);
         const hasImage = contentArr.some((c) => c.type === 'image');

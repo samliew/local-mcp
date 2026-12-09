@@ -108,9 +108,11 @@ function printReadyBanner(snap, daemonLogFile = null, redactSecrets = false) {
  * @returns {Promise<void>}
  */
 async function launchDaemon(config, rawArgv) {
-  const existing = await callDashboardApi(config.dashboardPort, '/api/status', 'GET');
+  const existingState = await readStateFile(config.stateFile);
+  const checkPort = existingState?.dashboardPort ?? config.dashboardPort;
+  const existing = await callDashboardApi(checkPort, '/api/status', 'GET');
   if (existing.reachable && existing.ok) {
-    throw new Error(`Local Browser MCP is already running on http://127.0.0.1:${config.dashboardPort}.`);
+    throw new Error(`Local MCP is already running on http://127.0.0.1:${checkPort}.`);
   }
 
   await mkdir(config.logsDir, { recursive: true, mode: 0o700 });
@@ -174,7 +176,11 @@ async function launchDaemon(config, rawArgv) {
     }
   }
 
-  child.unref();
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // Ignore if already exited.
+  }
   throw new Error(`Timed out waiting for background daemon to become ready. Inspect ${logFile} for details.`);
 }
 
@@ -310,12 +316,19 @@ async function main() {
         throw new Error(`Failed to shut down running instance: ${errMsg}`);
       }
       const stopDeadline = Date.now() + 5_000;
+      let stillAlive = true;
       while (Date.now() < stopDeadline) {
         await new Promise((r) => setTimeout(r, 150));
         const probe = await callDashboardApi(dashPort, '/api/status', 'GET');
-        if (!probe.reachable) break;
+        if (!probe.reachable) {
+          stillAlive = false;
+          break;
+        }
       }
-      console.log('Shutdown signal delivered to running Local Browser MCP instance.');
+      if (stillAlive) {
+        throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);
+      }
+      console.log('Shutdown signal delivered to running Local MCP instance.');
       return;
     }
 

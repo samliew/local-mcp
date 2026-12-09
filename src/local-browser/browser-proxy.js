@@ -257,9 +257,10 @@ export function inspectRpcBatch(bodyText) {
  *
  * @param {string} publicPrefix
  * @param {string} token
+ * @param {(sessionId: string) => void} [onEndpointSession]
  * @returns {Transform}
  */
-export function createSseEndpointRewriter(publicPrefix, token) {
+export function createSseEndpointRewriter(publicPrefix, token, onEndpointSession) {
   const decoder = new StringDecoder('utf8');
   let remainder = '';
   let inEndpointEvent = false;
@@ -287,6 +288,14 @@ export function createSseEndpointRewriter(publicPrefix, token) {
       if (match) {
         const endpointPath = match[1];
         const query = match[2] ?? '';
+        if (onEndpointSession && query) {
+          try {
+            const sid = new URLSearchParams(query.slice(1)).get('sessionId');
+            if (sid) onEndpointSession(sid);
+          } catch {
+            // Ignore malformed query.
+          }
+        }
         const tokenSeg = token ? `/${encodeURIComponent(token)}` : '';
         return `data: ${publicPrefix}${endpointPath}${tokenSeg}${query}`;
       }
@@ -527,10 +536,14 @@ export class AuthProxyServer {
     /** @type {Buffer | null} */
     this._lastInitBody = null;
     this._lastInitAccept = 'application/json, text/event-stream';
+    /** @type {Map<string, { body: Buffer, accept: string }>} */
+    this._sessionInitCache = new Map();
     /** @type {Map<string, string>} */
     this._sessionMap = new Map();
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
+    /** @type {Map<string, http.ServerResponse>} */
+    this._legacySseSessions = new Map();
   }
 
   /**
@@ -790,20 +803,49 @@ export class AuthProxyServer {
   }
 
   /**
+   * Builds the list of synthetic tools to inject into `tools/list` responses.
+   *
+   * @returns {Promise<Array<Record<string, unknown>>>}
+   */
+  async _buildInjectedTools() {
+    /** @type {Array<Record<string, unknown>>} */
+    const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
+    if (this._browserAgent) {
+      injected.push(
+        BROWSER_BATCH_STEPS_TOOL,
+        BROWSER_INSPECT_PAGE_TOOL,
+        BROWSER_EXTRACT_TOOL,
+        BROWSER_SCROLL_CAPTURE_TOOL
+      );
+      if (this._llmRouter && this._isAgentEnabled()) {
+        const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
+        if (hasProvider) {
+          injected.push(BROWSER_RUN_TASK_TOOL);
+        }
+      }
+    }
+    return injected;
+  }
+
+  /**
    * Re-initializes a fresh upstream MCP session using the cached `initialize` payload
    * and returns the new upstream `Mcp-Session-Id`.
    *
+   * @param {string | null} [clientSessionId]
    * @param {AbortSignal} [signal]
    * @returns {Promise<string | null>}
    */
-  async _reinitializeUpstreamSession(signal) {
-    if (!this._lastInitBody) return null;
+  async _reinitializeUpstreamSession(clientSessionId = null, signal = undefined) {
+    const cached =
+      (clientSessionId ? this._sessionInitCache.get(clientSessionId) : null) ??
+      (this._lastInitBody ? { body: this._lastInitBody, accept: this._lastInitAccept } : null);
+    if (!cached) return null;
     try {
       const initRes = await this._internalUpstreamPost(
-        this._lastInitBody,
+        cached.body,
         {
           'content-type': 'application/json',
-          accept: this._lastInitAccept,
+          accept: cached.accept,
         },
         { signal, timeoutMs: 15_000 }
       );
@@ -820,7 +862,7 @@ export class AuthProxyServer {
         notifBody,
         {
           'content-type': 'application/json',
-          accept: this._lastInitAccept,
+          accept: cached.accept,
           'mcp-session-id': newSessionId,
         },
         { signal, timeoutMs: 10_000 }
@@ -845,7 +887,7 @@ export class AuthProxyServer {
       return existing;
     }
     const promise = (async () => {
-      const newId = await this._reinitializeUpstreamSession(signal);
+      const newId = await this._reinitializeUpstreamSession(clientSessionId, signal);
       if (newId) {
         this._setSessionMapping(clientSessionId, newId);
         this._telemetry?.recordSessionRecovered();
@@ -1227,15 +1269,36 @@ export class AuthProxyServer {
     const clientSessionId = Array.isArray(rawClientSession) ? rawClientSession[0] : (rawClientSession ?? null);
     const mappedSessionId = clientSessionId ? (this._sessionMap.get(clientSessionId) ?? clientSessionId) : null;
 
-    const shouldInterceptPostResponse =
-      parsed.endpoint === 'mcp' &&
+    const legacySseSessionId =
+      parsed.endpoint === 'messages' && parsed.search
+        ? new URLSearchParams(parsed.search.slice(1)).get('sessionId')
+        : null;
+    const legacySseTarget = legacySseSessionId ? (this._legacySseSessions.get(legacySseSessionId) ?? null) : null;
+    const isLocalLegacySseIntercept =
+      parsed.endpoint === 'messages' &&
       httpMethod === 'POST' &&
       bodyBuf !== null &&
-      (batchInfo.hasInitialize ||
-        batchInfo.hasToolsList ||
-        batchInfo.hasToolsCall ||
-        batchInfo.hasResourceMethod ||
-        (Boolean(clientSessionId) && this._isSessionRecoveryEnabled()));
+      legacySseTarget !== null &&
+      !legacySseTarget.writableEnded &&
+      !legacySseTarget.destroyed &&
+      !batchInfo.isBatch &&
+      (batchInfo.hasResourceMethod ||
+        (rpcInfo.rpcMethod === 'tools/call' &&
+          ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
+            ((rpcInfo.toolName === 'browser_run_task' ||
+              (rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
+              Boolean(this._browserAgent)))));
+
+    const shouldInterceptPostResponse =
+      isLocalLegacySseIntercept ||
+      (parsed.endpoint === 'mcp' &&
+        httpMethod === 'POST' &&
+        bodyBuf !== null &&
+        (batchInfo.hasInitialize ||
+          batchInfo.hasToolsList ||
+          batchInfo.hasToolsCall ||
+          batchInfo.hasResourceMethod ||
+          (Boolean(clientSessionId) && this._isSessionRecoveryEnabled())));
 
     let finished = false;
     const markDone = () => {
@@ -1288,7 +1351,7 @@ export class AuthProxyServer {
         }
 
         if (
-          parsed.endpoint === 'mcp' &&
+          (parsed.endpoint === 'mcp' || isLocalLegacySseIntercept) &&
           !batchInfo.isBatch &&
           (rpcInfo.rpcMethod === 'resources/list' ||
             rpcInfo.rpcMethod === 'resources/read' ||
@@ -1306,6 +1369,7 @@ export class AuthProxyServer {
           if (singleRpc) {
             const handled = await this._handleMcpResourceRpc({
               res,
+              sseTargetRes: isLocalLegacySseIntercept ? legacySseTarget : null,
               rpcReq: singleRpc,
               rpcMethod: rpcInfo.rpcMethod,
               clientSessionId,
@@ -1323,7 +1387,7 @@ export class AuthProxyServer {
         }
 
         if (
-          parsed.endpoint === 'mcp' &&
+          (parsed.endpoint === 'mcp' || isLocalLegacySseIntercept) &&
           !batchInfo.isBatch &&
           rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
@@ -1344,6 +1408,7 @@ export class AuthProxyServer {
             await this._handleSyntheticAgentToolCall({
               req,
               res,
+              sseTargetRes: isLocalLegacySseIntercept ? legacySseTarget : null,
               rpcReq: singleRpc,
               syntheticToolName: /** @type {any} */ (rpcInfo.toolName),
               clientSessionId,
@@ -1494,14 +1559,108 @@ export class AuthProxyServer {
         /** @type {import('node:stream').Transform | null} */
         let activeTransform = null;
 
+        /** @type {string | null} */
+        let registeredLegacySessionId = null;
         if (isSse && parsed.endpoint === 'sse') {
-          const rewriter = createSseEndpointRewriter(publicPrefix, sseRewriteToken);
-          activeTransform = rewriter;
+          const rewriter = createSseEndpointRewriter(publicPrefix, sseRewriteToken, (sid) => {
+            registeredLegacySessionId = sid;
+            if (this._legacySseSessions.size >= 100) {
+              const oldest = this._legacySseSessions.keys().next().value;
+              if (oldest !== undefined) this._legacySseSessions.delete(oldest);
+            }
+            this._legacySseSessions.set(sid, res);
+          });
+          let sseRemainder = '';
+          const sseDecoder = new StringDecoder('utf8');
+          let sseQueue = Promise.resolve();
+          const msgTransformer = new Transform({
+            decodeStrings: false,
+            transform(chunk, _enc, cb) {
+              const str =
+                typeof chunk === 'string'
+                  ? chunk
+                  : sseDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+              sseRemainder += str;
+              const frames = sseRemainder.split(/\r?\n\r?\n/);
+              sseRemainder = frames.pop() ?? '';
+              sseQueue = sseQueue
+                .then(async () => {
+                  for (const frame of frames) {
+                    const outFrame = await transformLegacySseFrame(frame);
+                    if (outFrame && !msgTransformer.destroyed) {
+                      msgTransformer.push(`${outFrame}\n\n`, 'utf8');
+                    }
+                  }
+                })
+                .catch(() => {});
+              void sseQueue.then(
+                () => cb(),
+                () => cb()
+              );
+            },
+            flush(cb) {
+              const tail = sseRemainder + sseDecoder.end();
+              sseQueue = sseQueue
+                .then(async () => {
+                  if (tail.trim()) {
+                    const outFrame = await transformLegacySseFrame(tail);
+                    if (outFrame && !msgTransformer.destroyed) {
+                      msgTransformer.push(`${outFrame}\n\n`, 'utf8');
+                    }
+                  }
+                })
+                .catch(() => {});
+              void sseQueue.then(
+                () => cb(),
+                () => cb()
+              );
+            },
+          });
+          const transformLegacySseFrame = async (/** @type {string} */ frame) => {
+            if (!frame.includes('data:')) return frame;
+            const lines = frame.split(/\r?\n/);
+            const isMessageEvent =
+              lines.some((l) => l.trim() === 'event: message') || !lines.some((l) => l.trim().startsWith('event:'));
+            if (!isMessageEvent) return frame;
+            const dataIdx = lines.findIndex((l) => l.startsWith('data:'));
+            if (dataIdx === -1) return frame;
+            const jsonStr = lines[dataIdx].slice(5).trim();
+            if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return frame;
+            try {
+              const parsedObj = JSON.parse(jsonStr);
+              const isToolsList =
+                parsedObj &&
+                typeof parsedObj === 'object' &&
+                !Array.isArray(parsedObj) &&
+                Array.isArray(parsedObj.result?.tools);
+              const extraTools = isToolsList ? await this._buildInjectedTools() : undefined;
+              const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
+              const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
+                readOnlyMode: this._getPolicy().readOnlyMode,
+                rpcMethod: isToolsList ? 'tools/list' : 'tools/call',
+                toolName: null,
+                screenshotOptions: this._getScreenshotOptions(),
+                gallery: this._screenshotGallery,
+                extraTools,
+                allowedRoots: [outputDir],
+                isBatch: Array.isArray(parsedObj),
+              });
+              if (transformed.modified) {
+                lines[dataIdx] = `data: ${transformed.text}`;
+                return lines.join('\n');
+              }
+            } catch {
+              // Pass through unchanged on parse/transform failure.
+            }
+            return frame;
+          };
+          activeTransform = msgTransformer;
           rewriter.on('error', handleStreamError);
+          msgTransformer.on('error', handleStreamError);
           upstreamRes.on('data', () => {
             this._onActivity();
           });
-          upstreamRes.pipe(rewriter).pipe(res);
+          upstreamRes.pipe(rewriter).pipe(msgTransformer).pipe(res);
         } else if (shouldCompress && clientEncoding) {
           let beforeBytes = 0;
           let afterBytes = 0;
@@ -1539,6 +1698,9 @@ export class AuthProxyServer {
           recordAudit(isSse ? 'SSE stream' : null);
         });
         res.once('close', () => {
+          if (registeredLegacySessionId) {
+            this._legacySseSessions.delete(registeredLegacySessionId);
+          }
           if (!res.writableEnded) {
             upstreamRes.destroy();
             if (activeTransform && !activeTransform.destroyed) {
@@ -1654,7 +1816,7 @@ export class AuthProxyServer {
      * Executes one upstream POST attempt and returns buffered status/headers/body.
      *
      * @param {string | null} sessionId
-     * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer }>}
+     * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer, streamed?: boolean }>}
      */
     const executeAttempt = (sessionId) =>
       new Promise((resolve, reject) => {
@@ -1672,10 +1834,111 @@ export class AuthProxyServer {
             headers,
           },
           async (upstreamRes) => {
+            const upstreamStatus = upstreamRes.statusCode ?? 502;
+            const upstreamCt = String(upstreamRes.headers['content-type'] || '').toLowerCase();
+            if (upstreamStatus === 200 && upstreamCt.includes('text/event-stream')) {
+              try {
+                /** @type {http.OutgoingHttpHeaders} */
+                const sseOutHeaders = {};
+                for (const [k, v] of Object.entries(upstreamRes.headers)) {
+                  const lower = k.toLowerCase();
+                  if (v === undefined || HOP_BY_HOP_HEADERS.has(lower) || lower === 'content-length') continue;
+                  sseOutHeaders[lower] = v;
+                }
+                if (clientSessionId) sseOutHeaders['mcp-session-id'] = clientSessionId;
+                sseOutHeaders['cache-control'] = 'no-cache, no-transform';
+                sseOutHeaders['x-accel-buffering'] = 'no';
+                res.setTimeout(0);
+                if (!res.headersSent && !res.destroyed) {
+                  res.writeHead(200, sseOutHeaders);
+                  res.flushHeaders();
+                }
+
+                const extraTools =
+                  batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'
+                    ? await this._buildInjectedTools()
+                    : undefined;
+                const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
+                const decoder = new StringDecoder('utf8');
+                let rem = '';
+                let bytesSavedTotal = 0;
+
+                const processFrame = async (/** @type {string} */ frame) => {
+                  if (!frame.trim() || res.writableEnded || res.destroyed) return;
+                  const lines = frame.split(/\r?\n/);
+                  const dataIdx = lines.findIndex((l) => l.startsWith('data:'));
+                  if (dataIdx !== -1) {
+                    const jsonStr = lines[dataIdx].slice(5).trim();
+                    if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
+                      const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
+                        readOnlyMode: policy.readOnlyMode,
+                        rpcMethod: rpcInfo.rpcMethod,
+                        toolName: rpcInfo.toolName,
+                        screenshotOptions: this._getScreenshotOptions(),
+                        gallery: this._screenshotGallery,
+                        extraTools,
+                        allowedRoots: [outputDir],
+                        isBatch: batchInfo?.isBatch ?? false,
+                      });
+                      bytesSavedTotal += transformed.bytesSaved;
+                      if (transformed.modified) {
+                        lines[dataIdx] = `data: ${transformed.text}`;
+                      }
+                    }
+                  }
+                  if (!res.writableEnded && !res.destroyed) {
+                    res.write(`${lines.join('\n')}\n\n`);
+                  }
+                };
+
+                let frameQueue = Promise.resolve();
+                upstreamRes.on('data', (chunk) => {
+                  this._onActivity();
+                  const str =
+                    typeof chunk === 'string'
+                      ? chunk
+                      : decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                  rem += str;
+                  const frames = rem.split(/\r?\n\r?\n/);
+                  rem = frames.pop() ?? '';
+                  frameQueue = frameQueue
+                    .then(async () => {
+                      for (const f of frames) {
+                        await processFrame(f);
+                      }
+                    })
+                    .catch(() => {});
+                });
+                upstreamRes.on('end', () => {
+                  const tail = rem + decoder.end();
+                  frameQueue = frameQueue
+                    .then(async () => {
+                      if (tail.trim()) await processFrame(tail);
+                      if (bytesSavedTotal > 0) this._telemetry?.recordScreenshotSavings(bytesSavedTotal);
+                      if (!res.writableEnded && !res.destroyed) res.end();
+                    })
+                    .catch(() => {
+                      if (!res.writableEnded && !res.destroyed) res.end();
+                    });
+                  void frameQueue.then(() => {
+                    if (entry) this._inFlight.delete(entry);
+                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
+                  });
+                });
+                upstreamRes.on('error', (err) => {
+                  if (entry) this._inFlight.delete(entry);
+                  reject(err);
+                });
+              } catch (err) {
+                if (entry) this._inFlight.delete(entry);
+                reject(err);
+              }
+              return;
+            }
             try {
               const buf = await readStreamBuffer(upstreamRes, MAX_TRANSFORM_RESPONSE_BYTES);
               if (entry) this._inFlight.delete(entry);
-              resolve({ statusCode: upstreamRes.statusCode ?? 502, headers: upstreamRes.headers, body: buf });
+              resolve({ statusCode: upstreamStatus, headers: upstreamRes.headers, body: buf, streamed: false });
             } catch (err) {
               if (entry) this._inFlight.delete(entry);
               reject(err);
@@ -1709,7 +1972,7 @@ export class AuthProxyServer {
         upstreamReq.end(bodyBuf);
       });
 
-    /** @type {{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer }} */
+    /** @type {{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer, streamed?: boolean }} */
     let upstream;
     let recoveredSession = false;
 
@@ -1757,6 +2020,57 @@ export class AuthProxyServer {
         activeToken
       );
       return;
+    }
+
+    if (upstream.streamed) {
+      const respSid = upstream.headers['mcp-session-id'];
+      const sidStr = Array.isArray(respSid) ? respSid[0] : respSid;
+      if (batchInfo?.hasInitialize && sidStr) {
+        if (this._sessionInitCache.size >= 100) {
+          const oldest = this._sessionInitCache.keys().next().value;
+          if (oldest !== undefined) this._sessionInitCache.delete(oldest);
+        }
+        const acceptStr =
+          typeof req.headers.accept === 'string' && req.headers.accept
+            ? req.headers.accept
+            : 'application/json, text/event-stream';
+        this._sessionInitCache.set(sidStr, { body: Buffer.from(bodyBuf), accept: acceptStr });
+      }
+      const durationMs = Date.now() - startedAt;
+      this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
+      this._auditLog.record(
+        {
+          clientIp,
+          httpMethod,
+          transport: 'mcp',
+          path: rawUrl,
+          rpcMethod: rpcInfo.rpcMethod,
+          toolName: rpcInfo.toolName,
+          argsSummary: rpcInfo.argsSummary,
+          statusCode: upstream.statusCode,
+          durationMs,
+          outcome: 'allowed',
+          note: recoveredSession ? 'Session auto-recovered (SSE stream)' : 'SSE stream',
+        },
+        activeToken
+      );
+      return;
+    }
+
+    if (batchInfo?.hasInitialize && upstream.statusCode >= 200 && upstream.statusCode < 300) {
+      const respSid = upstream.headers['mcp-session-id'];
+      const sidStr = Array.isArray(respSid) ? respSid[0] : respSid;
+      if (sidStr) {
+        if (this._sessionInitCache.size >= 100) {
+          const oldest = this._sessionInitCache.keys().next().value;
+          if (oldest !== undefined) this._sessionInitCache.delete(oldest);
+        }
+        const acceptStr =
+          typeof req.headers.accept === 'string' && req.headers.accept
+            ? req.headers.accept
+            : 'application/json, text/event-stream';
+        this._sessionInitCache.set(sidStr, { body: Buffer.from(bodyBuf), accept: acceptStr });
+      }
     }
 
     if (res.writableEnded || res.destroyed) {
@@ -1918,6 +2232,7 @@ export class AuthProxyServer {
    *
    * @param {{
    *   res: http.ServerResponse,
+   *   sseTargetRes?: http.ServerResponse | null,
    *   rpcReq: Record<string, unknown>,
    *   rpcMethod: string,
    *   clientSessionId: string | null,
@@ -1933,6 +2248,7 @@ export class AuthProxyServer {
   async _handleMcpResourceRpc(ctx) {
     const {
       res,
+      sseTargetRes = null,
       rpcReq,
       rpcMethod,
       clientSessionId,
@@ -2007,6 +2323,33 @@ export class AuthProxyServer {
     }
 
     if (!rpcResponse) return false;
+
+    if (sseTargetRes && !sseTargetRes.writableEnded && !sseTargetRes.destroyed) {
+      sseTargetRes.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(202);
+        res.end();
+      }
+      const durationMs = Date.now() - startedAt;
+      this._telemetry?.recordRequest(durationMs, null);
+      this._auditLog.record(
+        {
+          clientIp,
+          httpMethod,
+          transport: 'messages',
+          path: rawUrl,
+          rpcMethod,
+          toolName: null,
+          argsSummary: typeof params.uri === 'string' ? params.uri : '',
+          statusCode: 202,
+          durationMs,
+          outcome: 'error' in rpcResponse ? 'error' : 'allowed',
+          note: 'Served local MCP App resource (legacy SSE)',
+        },
+        activeToken
+      );
+      return true;
+    }
 
     let outBuf = Buffer.from(JSON.stringify(rpcResponse), 'utf8');
     /** @type {http.OutgoingHttpHeaders} */
@@ -2195,6 +2538,7 @@ export class AuthProxyServer {
    * @param {{
    *   req: http.IncomingMessage,
    *   res: http.ServerResponse,
+   *   sseTargetRes?: http.ServerResponse | null,
    *   rpcReq: Record<string, unknown>,
    *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_inspect_page' | 'browser_extract' | 'browser_scroll_capture' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot',
    *   clientSessionId: string | null,
@@ -2214,6 +2558,7 @@ export class AuthProxyServer {
     const {
       req,
       res,
+      sseTargetRes = null,
       rpcReq,
       syntheticToolName,
       clientSessionId,
@@ -2263,7 +2608,13 @@ export class AuthProxyServer {
       };
       const acceptHdr = String(req.headers.accept ?? '').toLowerCase();
       const wantsSse = acceptHdr.includes('text/event-stream');
-      if (wantsSse) {
+      if (sseTargetRes && !sseTargetRes.writableEnded && !sseTargetRes.destroyed) {
+        sseTargetRes.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
+        if (!res.writableEnded && !res.destroyed) {
+          res.writeHead(202);
+          res.end();
+        }
+      } else if (wantsSse) {
         /** @type {http.OutgoingHttpHeaders} */
         const sseHeaders = {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -2308,16 +2659,23 @@ export class AuthProxyServer {
     const progressToken = meta.progressToken ?? null;
 
     const acceptHdr = String(req.headers.accept ?? '').toLowerCase();
-    const wantsSse = acceptHdr.includes('text/event-stream');
+    const wantsSse = Boolean(sseTargetRes) || acceptHdr.includes('text/event-stream');
 
     const abortController = new AbortController();
     this._activeAgentControllers.add(abortController);
     const onClose = () => {
-      if (!res.writableEnded) {
+      if (!sseTargetRes && !res.writableEnded) {
         abortController.abort(new Error('Client disconnected'));
       }
     };
     res.once('close', onClose);
+    if (sseTargetRes) {
+      sseTargetRes.once('close', () => {
+        if (!sseTargetRes.writableEnded) {
+          abortController.abort(new Error('Legacy SSE client disconnected'));
+        }
+      });
+    }
 
     let activeUpstreamSession = mappedSessionId;
     let recoveredSession = false;
@@ -2375,7 +2733,12 @@ export class AuthProxyServer {
       return this._parseMcpRpcResponse(resp.body, String(resp.headers['content-type'] ?? 'application/json'));
     };
 
-    if (wantsSse && !res.headersSent) {
+    if (sseTargetRes && !sseTargetRes.writableEnded && !sseTargetRes.destroyed) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(202);
+        res.end();
+      }
+    } else if (wantsSse && !res.headersSent) {
       /** @type {http.OutgoingHttpHeaders} */
       const sseHeaders = {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -2404,7 +2767,8 @@ export class AuthProxyServer {
           /** @type {{ step: number, maxSteps: number, message: string }} */ { step, maxSteps, message }
         ) => {
           this._onActivity();
-          if (wantsSse && !res.writableEnded && !res.destroyed) {
+          const targetStream = sseTargetRes ?? res;
+          if (wantsSse && !targetStream.writableEnded && !targetStream.destroyed) {
             const notif = {
               jsonrpc: '2.0',
               method: 'notifications/progress',
@@ -2416,7 +2780,7 @@ export class AuthProxyServer {
               },
             };
             try {
-              res.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
+              targetStream.write(`event: message\ndata: ${JSON.stringify(notif)}\n\n`);
             } catch {
               // Ignore write failures if client disconnected mid-stream.
             }
@@ -2435,7 +2799,8 @@ export class AuthProxyServer {
                 : browserAgent.runTask(runCtx)
       );
 
-      if (res.writableEnded || res.destroyed) return;
+      const targetStream = sseTargetRes ?? res;
+      if (targetStream.writableEnded || targetStream.destroyed) return;
 
       const rpcResponse = {
         jsonrpc: '2.0',
@@ -2443,7 +2808,9 @@ export class AuthProxyServer {
         result,
       };
 
-      if (wantsSse) {
+      if (sseTargetRes) {
+        sseTargetRes.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
+      } else if (wantsSse) {
         res.write(`event: message\ndata: ${JSON.stringify(rpcResponse)}\n\n`);
         res.end();
       } else {
