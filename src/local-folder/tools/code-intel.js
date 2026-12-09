@@ -43,6 +43,7 @@ const MD_EXTS = new Set(['.md', '.mdx', '.markdown']);
  *   secretGuardEnabled: boolean,
  *   ignoredDirs?: Iterable<string>,
  *   timeoutMs?: number,
+ *   signal?: AbortSignal,
  * }} opts
  * @returns {Promise<RipgrepSearchHit[] | null>}
  */
@@ -90,6 +91,7 @@ export async function searchWithRipgrep(opts) {
       cwd: opts.searchRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(opts.signal ? { signal: opts.signal } : {}),
     });
 
     const timeoutMs = opts.timeoutMs ?? 5_000;

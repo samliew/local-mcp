@@ -1,7 +1,7 @@
-// @ts-check
+﻿// @ts-check
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -78,4 +78,55 @@ test('tools expose outputSchema and return schema-valid structuredContent (valid
     arguments: { mount: mountName, path: 'a.js', oldText: 'return 1', newText: 'return 2' },
   });
   assert.equal(/** @type {any} */ (ef.structuredContent).ok, true);
+});
+
+test('progress notifications stream during find_files and cancellation aborts in-flight calls', async (t) => {
+  const { client, svc, dir, mountName } = await connectSdkClient(t);
+  await mkdir(path.join(dir, 'many'));
+  await Promise.all(
+    Array.from({ length: 1200 }, (_, i) => writeFile(path.join(dir, 'many', `f${i}.txt`), 'x', 'utf8'))
+  );
+  /** @type {number[]} */
+  const seen = [];
+  const res = await client.callTool(
+    { name: 'find_files', arguments: { mount: mountName, pattern: 'zzz-no-match' } },
+    undefined,
+    { onprogress: (p) => seen.push(p.progress) }
+  );
+  assert.ok(!res.isError);
+  assert.ok(seen.length >= 2, `expected >=2 progress events, got ${seen.length}`);
+  assert.deepEqual(seen.slice(0, 2), [500, 1000]);
+
+  // Pre-aborted request yields a cancelled error without leaking in-flight state.
+  const ac = new AbortController();
+  ac.abort();
+  const reply = await svc._dispatchRpc(
+    {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'find_files', arguments: { mount: mountName, pattern: 'f' } },
+    },
+    { method: 'token', scopes: ['folder:read'] },
+    '127.0.0.1',
+    'POST',
+    '/folder/mcp',
+    { sessionKey: 's', signal: ac.signal }
+  );
+  assert.equal(/** @type {any} */ (reply).result.isError, true);
+  assert.match(/** @type {any} */ (reply).result.content[0].text, /cancelled/i);
+  assert.equal(svc._inflight.size, 0);
+
+  // notifications/cancelled aborts the matching in-flight controller.
+  const controller = new AbortController();
+  svc._inflight.set('s:9', controller);
+  await svc._dispatchRpc(
+    { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9 } },
+    { method: 'token', scopes: ['folder:read'] },
+    '127.0.0.1',
+    'POST',
+    '/folder/mcp',
+    { sessionKey: 's' }
+  );
+  assert.equal(controller.signal.aborted, true);
 });

@@ -25,6 +25,8 @@ import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './cod
  * @property {import('../mount-manager.js').MountManager} mounts
  * @property {import('../snapshot-store.js').SnapshotStore} snapshots
  * @property {() => { readOnly: boolean, shellEnabled: boolean, secretGuardEnabled?: boolean }} getSecurity
+ * @property {AbortSignal} [signal] Aborted when the client cancels the request or disconnects.
+ * @property {(progress: number, total?: number, message?: string) => void} [reportProgress] Emits `notifications/progress` when the client sent a progressToken.
  */
 
 /**
@@ -600,6 +602,7 @@ export function createFsTools() {
             if (matches.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const full = path.join(dir, e.name);
+            if (ctx.signal?.aborted) throw new Error('Request cancelled.');
             const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
             if (!safe.ok) continue;
             const childRel = rel ? `${rel}/${e.name}` : e.name;
@@ -610,6 +613,7 @@ export function createFsTools() {
               await walk(safe.realPath, childRel, depth + 1);
             } else {
               filesScanned += 1;
+              if (filesScanned % 500 === 0) ctx.reportProgress?.(filesScanned, undefined, 'Scanning files');
               if (!needle || childRel.toLowerCase().includes(needle)) {
                 matches.push(safe.canonicalRel || childRel);
               }
@@ -729,7 +733,9 @@ export function createFsTools() {
           secretGuardEnabled: sgEnabled,
           ignoredDirs: IGNORED_DIRS,
           timeoutMs: WALK_TIMEOUT_MS,
+          signal: ctx.signal,
         });
+        if (ctx.signal?.aborted) throw new Error('Request cancelled.');
         if (rgHits !== null) {
           return { mount: mount.name, hits: rgHits, engine: 'ripgrep' };
         }

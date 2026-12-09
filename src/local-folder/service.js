@@ -11,6 +11,42 @@ import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createWebTools } from './tools/web-tools.js';
 
+/**
+ * Per-request transport hooks threaded into JSON-RPC dispatch.
+ *
+ * @typedef {Object} RpcContext
+ * @property {string} [sessionKey] Stable per-client key used to match `notifications/cancelled` to in-flight calls.
+ * @property {AbortSignal} [signal] Aborted when the HTTP connection closes before a reply is sent.
+ * @property {(message: Record<string, unknown>) => void} [notify] Pushes a server notification to the requesting client.
+ */
+
+/**
+ * Rejects as soon as `signal` aborts, otherwise settles with `promise`.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} signal
+ * @returns {Promise<T>}
+ */
+function raceAbort(promise, signal) {
+  promise.catch(() => {});
+  if (signal.aborted) return Promise.reject(new Error('Request cancelled.'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error('Request cancelled.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      }
+    );
+  });
+}
+
 /** MCP protocol revisions this server can speak, newest first. */
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -124,6 +160,8 @@ export class LocalFolderService {
     this._auditLog = options.auditLog ?? null;
     /** @type {Map<string, import('node:http').ServerResponse>} */
     this._sseClients = new Map();
+    /** @type {Map<string, AbortController>} */
+    this._inflight = new Map();
 
     const {
       tools: presetShellTools,
@@ -300,9 +338,10 @@ export class LocalFolderService {
    * @param {string} name
    * @param {Record<string, unknown>} args
    * @param {{ scopes: string[] }} authContext
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
    * @returns {Promise<unknown>}
    */
-  async callTool(name, args, authContext) {
+  async callTool(name, args, authContext, runtime = {}) {
     const tool = this._tools.get(name);
     if (!tool) {
       throw new Error(`Unknown tool "${name}".`);
@@ -323,7 +362,7 @@ export class LocalFolderService {
     if (!this.shellEnabled && tool.category === 'shell') {
       throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
     }
-    const result = await tool.handler(args, {
+    const running = tool.handler(args, {
       mounts: this.mounts,
       snapshots: this.snapshots,
       getSecurity: () => ({
@@ -331,7 +370,10 @@ export class LocalFolderService {
         shellEnabled: this.shellEnabled,
         secretGuardEnabled: this.secretGuardEnabled,
       }),
+      ...(runtime.signal ? { signal: runtime.signal } : {}),
+      ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
     });
+    const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
     if (name === 'read_file' || name === 'read_files' || name === 'file_outline' || name === 'read_symbol') {
       this._telemetry.filesRead += 1;
     } else if (tool.category === 'write') {
@@ -350,13 +392,20 @@ export class LocalFolderService {
    * @param {string} clientIp
    * @param {string} httpMethod
    * @param {string} rawPath
+   * @param {RpcContext} [rpcCtx]
    * @returns {Promise<Record<string, unknown> | null>}
    */
-  async _dispatchRpc(rpc, authContext, clientIp, httpMethod, rawPath) {
+  async _dispatchRpc(rpc, authContext, clientIp, httpMethod, rawPath, rpcCtx = {}) {
     const id = rpc.id ?? null;
     const method = String(rpc.method || '');
     const params = /** @type {Record<string, unknown>} */ (rpc.params ?? {});
     const isNotification = rpc.id === undefined;
+
+    if (method === 'notifications/cancelled') {
+      const key = `${rpcCtx.sessionKey ?? ''}:${String(params.requestId)}`;
+      this._inflight.get(key)?.abort();
+      return null;
+    }
 
     if (isNotification || method === 'notifications/initialized') {
       return null;
@@ -392,8 +441,30 @@ export class LocalFolderService {
       const startedAt = Date.now();
       const toolName = String(params.name || '');
       const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      const abort = new AbortController();
+      const inflightKey = id === null ? null : `${rpcCtx.sessionKey ?? ''}:${String(id)}`;
+      if (inflightKey) this._inflight.set(inflightKey, abort);
+      rpcCtx.signal?.addEventListener('abort', () => abort.abort(), { once: true });
+      if (rpcCtx.signal?.aborted) abort.abort();
+      const progressToken = /** @type {{ progressToken?: string | number } | undefined} */ (params._meta)
+        ?.progressToken;
+      /** @type {((progress: number, total?: number, message?: string) => void) | undefined} */
+      const progress =
+        progressToken === undefined || !rpcCtx.notify
+          ? undefined
+          : (value, total, message) =>
+              rpcCtx.notify?.({
+                jsonrpc: '2.0',
+                method: 'notifications/progress',
+                params: {
+                  progressToken,
+                  progress: value,
+                  ...(total === undefined ? {} : { total }),
+                  ...(message ? { message } : {}),
+                },
+              });
       try {
-        const result = await this.callTool(toolName, toolArgs, authContext);
+        const result = await this.callTool(toolName, toolArgs, authContext, { signal: abort.signal, progress });
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
         this._auditLog?.record({
@@ -448,6 +519,8 @@ export class LocalFolderService {
             isError: true,
           },
         };
+      } finally {
+        if (inflightKey) this._inflight.delete(inflightKey);
       }
     }
 
@@ -645,15 +718,53 @@ export class LocalFolderService {
       return;
     }
 
+    const sessionKey = sseSessionId ?? authContext.keyId ?? clientIp;
+    const wantsStream =
+      !sseRes &&
+      String(req.headers.accept ?? '').includes('text/event-stream') &&
+      /** @type {{ params?: { _meta?: { progressToken?: unknown } } }} */ (parsed).params?._meta?.progressToken !==
+        undefined;
+    let streaming = false;
+    const connectionAbort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) connectionAbort.abort();
+    });
+    /** @param {Record<string, unknown>} msg */
+    const notify = (msg) => {
+      try {
+        if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+          sseRes.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+          return;
+        }
+        if (!wantsStream || res.writableEnded || res.destroyed) return;
+        if (!streaming) {
+          streaming = true;
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+        }
+        res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+      } catch {
+        // Client went away; the abort signal handles cleanup.
+      }
+    };
     const reply = await this._dispatchRpc(
       /** @type {Record<string, unknown>} */ (parsed),
       authContext,
       clientIp,
       httpMethod,
-      `/folder${subPath}`
+      `/folder${subPath}`,
+      { sessionKey, signal: connectionAbort.signal, notify }
     );
     if (!reply) {
       res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (streaming && !res.writableEnded) {
+      res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
       res.end();
       return;
     }
