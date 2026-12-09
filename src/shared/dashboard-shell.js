@@ -77,31 +77,34 @@ export function renderDashboardShell(options) {
   <div class="container">
     <header class="topbar">
       <div class="brand-switcher">
-        <button
-          type="button"
-          id="brand-switcher-btn"
-          class="brand-h1-btn"
-          aria-haspopup="menu"
-          aria-expanded="false"
-        >
-          <h1 style="margin:0;font-size:inherit;font-weight:inherit;">${escapeHtml(activeItem?.label ?? 'Local MCP')}</h1>
-          <span class="chevron" aria-hidden="true">▼</span>
-        </button>
+        <h1 class="brand-h1">
+          <button
+            type="button"
+            id="brand-switcher-btn"
+            class="brand-h1-btn"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="brand-switcher-menu"
+          >
+            <span>${escapeHtml(activeItem?.label ?? 'Local MCP')}</span>
+            <span class="chevron" aria-hidden="true">▼</span>
+          </button>
+        </h1>
         <div id="brand-switcher-menu" class="brand-menu" role="menu">
           ${menuItemsHtml}
         </div>
       </div>
       <div class="topbar-actions">
-        <span class="pill" id="shell-sse-pill"><span id="shell-sse-label">Connecting…</span></span>${topbarActions}
+        <span class="pill" id="shell-sse-pill" role="status" aria-live="polite"><span id="shell-sse-label">Connecting…</span></span>${topbarActions}
       </div>
     </header>
     <main>
-      <div id="global-paused-banner" class="banner${options.paused ? ' show' : ''}">
+      <div id="global-paused-banner" role="alert" class="banner${options.paused ? ' show' : ''}">
         <span>Local MCP is stopped — incoming MCP requests are blocked (HTTP 503) while background services remain running.</span>
         <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Start Local MCP and resume accepting incoming MCP requests.">Start Local MCP</button>
       </div>
-      <div id="global-oauth-banner" class="card" style="display:none;border-color:var(--accent);"></div>
-      <div id="global-approval-banner" class="card" style="display:none;border-color:var(--amber);"></div>
+      <div id="global-oauth-banner" role="status" aria-live="polite" class="card banner-card banner-accent"></div>
+      <div id="global-approval-banner" role="alert" class="card banner-card banner-warn"></div>
       ${options.bodyHtml}
     </main>
   </div>
@@ -112,15 +115,48 @@ export function renderDashboardShell(options) {
       const btn = document.getElementById('brand-switcher-btn');
       const menu = document.getElementById('brand-switcher-menu');
       if (btn && menu) {
+        const getMenuItems = () => Array.from(menu.querySelectorAll('[role="menuitem"]'));
+        const closeMenu = (restoreFocus) => {
+          menu.classList.remove('open');
+          btn.setAttribute('aria-expanded', 'false');
+          if (restoreFocus) btn.focus();
+        };
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const open = menu.classList.toggle('open');
           btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (open) {
+            const first = getMenuItems()[0];
+            if (first instanceof HTMLElement) first.focus();
+          }
         });
-        document.addEventListener('click', () => {
-          menu.classList.remove('open');
-          btn.setAttribute('aria-expanded', 'false');
+        btn.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            menu.classList.add('open');
+            btn.setAttribute('aria-expanded', 'true');
+            const items = getMenuItems();
+            const target = e.key === 'ArrowUp' ? items[items.length - 1] : items[0];
+            if (target instanceof HTMLElement) target.focus();
+          }
         });
+        menu.addEventListener('keydown', (e) => {
+          const items = getMenuItems();
+          const idx = items.indexOf(document.activeElement);
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            closeMenu(true);
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            const next = items[(idx + 1) % items.length];
+            if (next instanceof HTMLElement) next.focus();
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            const prev = items[(idx - 1 + items.length) % items.length];
+            if (prev instanceof HTMLElement) prev.focus();
+          }
+        });
+        document.addEventListener('click', () => closeMenu(false));
       }
 
       window.escapeHtml = function (str) {
@@ -132,13 +168,38 @@ export function renderDashboardShell(options) {
           .replace(/'/g, '&#39;');
       };
 
-      window.showToast = function (msg) {
+      window.showToast = function (msg, opts) {
         const el = document.getElementById('toast');
         if (!el) return;
-        el.textContent = String(msg ?? '');
-        el.classList.add('show');
+        const type = opts && opts.type ? opts.type : 'info';
+        const durationMs =
+          opts && typeof opts.durationMs === 'number'
+            ? opts.durationMs
+            : type === 'error'
+              ? 10000
+              : 3200;
+        el.innerHTML = '';
+        const wrap = document.createElement('div');
+        wrap.className = 'toast-inner';
+        const span = document.createElement('span');
+        span.textContent = String(msg ?? '');
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'toast-close';
+        closeBtn.setAttribute('aria-label', 'Dismiss notification');
+        closeBtn.textContent = '×';
+        closeBtn.addEventListener('click', () => {
+          clearTimeout(window.__toastTimer);
+          el.classList.remove('show');
+        });
+        wrap.appendChild(span);
+        wrap.appendChild(closeBtn);
+        el.appendChild(wrap);
+        el.className = 'toast show' + (type === 'error' ? ' error' : type === 'success' ? ' success' : '');
         clearTimeout(window.__toastTimer);
-        window.__toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+        if (durationMs > 0) {
+          window.__toastTimer = setTimeout(() => el.classList.remove('show'), durationMs);
+        }
       };
 
       window.lmcpPostJson = async function (url, body) {
@@ -252,6 +313,7 @@ export function renderDashboardShell(options) {
 
         document.addEventListener('pointerdown', (ev) => {
           if (ev.button && ev.button !== 0) return;
+          if (ev.pointerType !== 'touch') return;
           const btn = ev.target instanceof Element ? ev.target.closest('button, .btn') : null;
           if (!btn) {
             hideTooltip();
@@ -323,35 +385,35 @@ export function renderDashboardShell(options) {
         const box = document.getElementById('global-oauth-banner');
         if (!box) return;
         if (!Array.isArray(pendingOAuth) || pendingOAuth.length === 0) {
-          box.style.display = 'none';
+          box.classList.remove('show');
           box.innerHTML = '';
           return;
         }
-        box.style.display = 'block';
+        box.classList.add('show');
         box.innerHTML =
-          '<h2 style="color:var(--accent);">Pending OAuth 2.1 Sign-In Requests (' + pendingOAuth.length + ')</h2>' +
+          '<h2 class="text-accent">Pending OAuth 2.1 Sign-In Requests (' + pendingOAuth.length + ')</h2>' +
           pendingOAuth
             .map((p) => {
               const reqId = window.escapeHtml(p.requestId);
               const scopes = (p.requestedScopes || [])
                 .map(
                   (s) =>
-                    '<label class="pill" style="cursor:pointer;"><input type="checkbox" class="oauth-scope-cb" data-request-id="' +
+                    '<label class="pill cursor-pointer"><input type="checkbox" class="oauth-scope-cb w-auto" data-request-id="' +
                     reqId +
                     '" value="' +
                     window.escapeHtml(s) +
-                    '" checked style="width:auto;" /> ' +
+                    '" checked /> ' +
                     window.escapeHtml(s) +
                     '</label>'
                 )
                 .join(' ');
               return (
-                '<div class="row" style="justify-content:space-between;padding:8px 0;border-top:1px solid var(--border);">' +
+                '<div class="row banner-row">' +
                 '<div><strong>' +
                 window.escapeHtml(p.clientName) +
                 '</strong> <span class="pill info mono">' +
                 window.escapeHtml(p.userCode) +
-                '</span><div class="row" style="margin-top:6px;">' +
+                '</span><div class="row mt-6">' +
                 scopes +
                 '</div></div>' +
                 '<div class="row">' +
@@ -371,18 +433,18 @@ export function renderDashboardShell(options) {
         const box = document.getElementById('global-approval-banner');
         if (!box) return;
         if (!Array.isArray(pendingApprovals) || pendingApprovals.length === 0) {
-          box.style.display = 'none';
+          box.classList.remove('show');
           box.innerHTML = '';
           return;
         }
-        box.style.display = 'block';
+        box.classList.add('show');
         box.innerHTML =
-          '<h2 style="color:var(--amber);">Pending Tool Approvals (' + pendingApprovals.length + ')</h2>' +
+          '<h2 class="text-amber">Pending Tool Approvals (' + pendingApprovals.length + ')</h2>' +
           pendingApprovals
             .map((a) => {
               const id = window.escapeHtml(a.id);
               return (
-                '<div class="row" style="justify-content:space-between;padding:8px 0;border-top:1px solid var(--border);">' +
+                '<div class="row banner-row">' +
                 '<div><strong class="mono">' +
                 window.escapeHtml(a.toolName) +
                 '</strong> <span class="muted">' +

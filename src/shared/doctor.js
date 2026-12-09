@@ -137,10 +137,13 @@ export async function runDoctor(config, deps = {}) {
     });
   const tsSnap = await ts.getStatus();
   if (!tsSnap.available) {
+    const needsTailscale = config.funnelEnabled && config.tunnelProvider === 'tailscale';
     checks.push({
       name: 'Tailscale Funnel',
-      status: config.funnelEnabled ? 'fail' : 'warn',
-      detail: `Tailscale CLI unavailable: ${tsSnap.error ?? 'unknown error'}`,
+      status: needsTailscale ? 'fail' : 'warn',
+      detail: needsTailscale
+        ? `Tailscale CLI unavailable: ${tsSnap.error ?? 'unknown error'}`
+        : `Tailscale CLI unavailable (active tunnelProvider: ${config.tunnelProvider || 'none'})`,
     });
   } else if (tsSnap.conflict) {
     checks.push({

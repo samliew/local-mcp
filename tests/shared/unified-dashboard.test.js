@@ -187,7 +187,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     proxy: { paused: true },
   });
   assert.match(folderStoppedHtml, /id="folder-svc-status">STOPPED</);
-  assert.match(folderStoppedHtml, /id="global-paused-banner" class="banner show"/);
+  assert.match(folderStoppedHtml, /id="global-paused-banner"[^>]*class="banner show"/);
   assert.match(sharedHtml, /id="global-paused-banner"/);
   assert.match(browserHtml, /id="global-paused-banner"/);
   assert.match(browserHtml, /Local MCP is stopped/);

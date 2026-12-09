@@ -1,6 +1,6 @@
 // @ts-check
 import http from 'node:http';
-import { extractClientIp, isLoopbackAddress } from './rate-limiter.js';
+import { extractClientIp } from './rate-limiter.js';
 
 /**
  * Root loopback HTTP gateway (`127.0.0.1:8932`) for `local-mcp`.
@@ -350,15 +350,9 @@ export class GatewayServer {
   _resolveOrigin(req) {
     const pub = this._getPublicBaseUrl();
     if (pub) return pub.replace(/\/+$/, '');
-    const trustForwarded = isLoopbackAddress(req.socket?.remoteAddress || '');
-    const rawProto = trustForwarded ? String(req.headers['x-forwarded-proto'] || 'http') : 'http';
-    const protoCandidate = rawProto.split(',')[0].trim().toLowerCase();
-    const proto = protoCandidate === 'https' ? 'https' : 'http';
-    const rawHost = trustForwarded
-      ? String(req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${this.port}`)
-      : String(req.headers.host || `127.0.0.1:${this.port}`);
+    const rawHost = String(req.headers.host || `127.0.0.1:${this.port}`);
     const hostCandidate = rawHost.split(',')[0].trim();
     const host = /^[a-z0-9.\-:[\]]+$/i.test(hostCandidate) ? hostCandidate : `127.0.0.1:${this.port}`;
-    return `${proto}://${host}`;
+    return `http://${host}`;
   }
 }

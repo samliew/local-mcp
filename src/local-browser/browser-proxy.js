@@ -1285,8 +1285,9 @@ export class AuthProxyServer {
       (batchInfo.hasResourceMethod ||
         (rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
-            ((rpcInfo.toolName === 'browser_run_task' ||
-              (rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
+            ((rpcInfo.toolName === 'browser_run_task'
+              ? this._isAgentEnabled()
+              : Boolean(rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
               Boolean(this._browserAgent)))));
 
     const shouldInterceptPostResponse =
@@ -1870,24 +1871,42 @@ export class AuthProxyServer {
                   if (dataIdx !== -1) {
                     const jsonStr = lines[dataIdx].slice(5).trim();
                     if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
-                      const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
-                        readOnlyMode: policy.readOnlyMode,
-                        rpcMethod: rpcInfo.rpcMethod,
-                        toolName: rpcInfo.toolName,
-                        screenshotOptions: this._getScreenshotOptions(),
-                        gallery: this._screenshotGallery,
-                        extraTools,
-                        allowedRoots: [outputDir],
-                        isBatch: batchInfo?.isBatch ?? false,
-                      });
-                      bytesSavedTotal += transformed.bytesSaved;
-                      if (transformed.modified) {
-                        lines[dataIdx] = `data: ${transformed.text}`;
+                      try {
+                        const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
+                          readOnlyMode: policy.readOnlyMode,
+                          rpcMethod: rpcInfo.rpcMethod,
+                          toolName: rpcInfo.toolName,
+                          screenshotOptions: this._getScreenshotOptions(),
+                          gallery: this._screenshotGallery,
+                          extraTools,
+                          allowedRoots: [outputDir],
+                          isBatch: batchInfo?.isBatch ?? false,
+                        });
+                        bytesSavedTotal += transformed.bytesSaved;
+                        if (transformed.modified) {
+                          lines[dataIdx] = `data: ${transformed.text}`;
+                        }
+                      } catch {
+                        // Fall back to forwarding the untransformed frame on parse/transform failure.
                       }
                     }
                   }
                   if (!res.writableEnded && !res.destroyed) {
-                    res.write(`${lines.join('\n')}\n\n`);
+                    const ok = res.write(`${lines.join('\n')}\n\n`);
+                    if (!ok && !upstreamRes.destroyed) {
+                      upstreamRes.pause();
+                      await /** @type {Promise<void>} */ (
+                        new Promise((r) => {
+                          if (res.writableEnded || res.destroyed) {
+                            r();
+                            return;
+                          }
+                          res.once('drain', r);
+                          res.once('close', r);
+                        })
+                      );
+                      if (!upstreamRes.destroyed) upstreamRes.resume();
+                    }
                   }
                 };
 
@@ -2034,7 +2053,8 @@ export class AuthProxyServer {
           typeof req.headers.accept === 'string' && req.headers.accept
             ? req.headers.accept
             : 'application/json, text/event-stream';
-        this._sessionInitCache.set(sidStr, { body: Buffer.from(bodyBuf), accept: acceptStr });
+        const initBuf = this._lastInitBody ? Buffer.from(this._lastInitBody) : Buffer.from(bodyBuf);
+        this._sessionInitCache.set(sidStr, { body: initBuf, accept: acceptStr });
       }
       const durationMs = Date.now() - startedAt;
       this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
@@ -2069,7 +2089,8 @@ export class AuthProxyServer {
           typeof req.headers.accept === 'string' && req.headers.accept
             ? req.headers.accept
             : 'application/json, text/event-stream';
-        this._sessionInitCache.set(sidStr, { body: Buffer.from(bodyBuf), accept: acceptStr });
+        const initBuf = this._lastInitBody ? Buffer.from(this._lastInitBody) : Buffer.from(bodyBuf);
+        this._sessionInitCache.set(sidStr, { body: initBuf, accept: acceptStr });
       }
     }
 
@@ -2578,11 +2599,20 @@ export class AuthProxyServer {
       !isInspectorTool &&
       (!this._browserAgent || (syntheticToolName === 'browser_run_task' && !this._isAgentEnabled()))
     ) {
-      sendJson(res, 200, {
+      const errPayload = {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,
         error: { code: -32601, message: `Tool "${syntheticToolName}" is disabled by operator.` },
-      });
+      };
+      if (sseTargetRes && !sseTargetRes.writableEnded && !sseTargetRes.destroyed) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.writeHead(202);
+          res.end();
+        }
+        sseTargetRes.write(`event: message\ndata: ${JSON.stringify(errPayload)}\n\n`);
+      } else {
+        sendJson(res, 200, errPayload);
+      }
       return;
     }
 
@@ -2669,12 +2699,13 @@ export class AuthProxyServer {
       }
     };
     res.once('close', onClose);
+    const onSseClose = () => {
+      if (sseTargetRes && !sseTargetRes.writableEnded) {
+        abortController.abort(new Error('Legacy SSE client disconnected'));
+      }
+    };
     if (sseTargetRes) {
-      sseTargetRes.once('close', () => {
-        if (!sseTargetRes.writableEnded) {
-          abortController.abort(new Error('Legacy SSE client disconnected'));
-        }
-      });
+      sseTargetRes.once('close', onSseClose);
     }
 
     let activeUpstreamSession = mappedSessionId;
@@ -2866,12 +2897,14 @@ export class AuthProxyServer {
       );
     } catch (err) {
       const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
-      if (!res.writableEnded && !res.destroyed) {
-        const errPayload = {
-          jsonrpc: '2.0',
-          id: rpcReq.id ?? null,
-          error: { code: -32603, message: msg },
-        };
+      const errPayload = {
+        jsonrpc: '2.0',
+        id: rpcReq.id ?? null,
+        error: { code: -32603, message: msg },
+      };
+      if (sseTargetRes && !sseTargetRes.writableEnded && !sseTargetRes.destroyed) {
+        sseTargetRes.write(`event: message\ndata: ${JSON.stringify(errPayload)}\n\n`);
+      } else if (!res.writableEnded && !res.destroyed) {
         if (wantsSse) {
           res.write(`event: message\ndata: ${JSON.stringify(errPayload)}\n\n`);
           res.end();
@@ -2897,6 +2930,7 @@ export class AuthProxyServer {
       );
     } finally {
       res.off('close', onClose);
+      sseTargetRes?.off('close', onSseClose);
       this._activeAgentControllers.delete(abortController);
     }
   }

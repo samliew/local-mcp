@@ -313,8 +313,10 @@ export function extractToolCallItems(rawBody) {
           if (typeof args[key] === 'string' && args[key].trim().length > 0) {
             let val = args[key].trim();
             if (secretsMap) {
-              val = val.replace(/\{\{([A-Za-z0-9_.-]+)\}\}/g, (match, k) =>
-                typeof secretsMap[k] === 'string' ? secretsMap[k] : match
+              val = val.replace(/\{\{([^{}]+)\}\}/g, (match, k) =>
+                Object.prototype.hasOwnProperty.call(secretsMap, k) && typeof secretsMap[k] === 'string'
+                  ? secretsMap[k]
+                  : match
               );
             }
             urls.push(val);

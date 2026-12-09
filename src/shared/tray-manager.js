@@ -59,6 +59,7 @@ export class TrayManager {
     this._trays = new Map();
     /** @type {Map<string, Promise<unknown>>} */
     this._serviceLocks = new Map();
+    this._stopping = false;
   }
 
   /**
@@ -92,12 +93,17 @@ export class TrayManager {
         return;
       }
 
+      if (this._stopping) return;
       if (existing) return;
       if (!config) {
         throw new Error(`Cannot enable tray for "${serviceId}" without ServiceTrayConfig.`);
       }
       const tray = this._trayFactory({ ...config, enabled: true });
       await tray.start();
+      if (this._stopping) {
+        await tray.stop().catch(() => {});
+        return;
+      }
       this._trays.set(serviceId, { config: { ...config, enabled: true }, tray });
     });
     const tracked = next.catch(() => {});
@@ -138,6 +144,8 @@ export class TrayManager {
    * @returns {Promise<void>}
    */
   async stopAll() {
+    this._stopping = true;
+    await Promise.allSettled(Array.from(this._serviceLocks.values()));
     const entries = Array.from(this._trays.values());
     this._trays.clear();
     await Promise.all(entries.map((e) => e.tray.stop()));

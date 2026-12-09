@@ -1428,8 +1428,8 @@ export class LlmProviderRouter {
       );
     }
     if (request.preferVision) {
-      const vision = candidates.filter((c) => VISION_MODEL_RE.test(c.model));
-      const nonVision = candidates.filter((c) => !VISION_MODEL_RE.test(c.model));
+      const vision = candidates.filter((c) => isVisionCapableModel(c.id, c.model));
+      const nonVision = candidates.filter((c) => !isVisionCapableModel(c.id, c.model));
       if (vision.length > 0 && nonVision.length > 0) {
         candidates = [...vision, ...nonVision];
       }

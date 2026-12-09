@@ -50,7 +50,7 @@ function unquoteGitPath(raw) {
  * @returns {string}
  */
 function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
-  if (!secretGuardEnabled || !diffText.includes('diff --git ')) return diffText;
+  if (!secretGuardEnabled) return diffText;
   const blocks = diffText.split(/(?=^diff --git )/m);
   return blocks
     .filter((block) => {
@@ -68,6 +68,19 @@ function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
       }
       // Fail closed if diff header cannot be parsed cleanly.
       return false;
+    })
+    .map((block) => {
+      if (block.startsWith('diff --git ')) return block;
+      return block
+        .split(/\r?\n/)
+        .filter((line) => {
+          const statMatch = /^\s*(.+?)\s+\|\s+(?:\d+|Bin)\b/.exec(line);
+          if (!statMatch) return true;
+          const filePart = statMatch[1].trim();
+          const renameParts = filePart.split(' => ').map((p) => p.trim());
+          return renameParts.every((p) => !checkSecretGuard(unquoteGitPath(p)).blocked);
+        })
+        .join('\n');
     })
     .join('');
 }
@@ -93,14 +106,17 @@ export function createGitTools() {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const raw = await runGit(absPath, ['status', '--short', '--branch']);
+        const raw = await runGit(absPath, ['status', '--short', '--branch', '--', '.']);
         const output = sgEnabled
           ? raw
               .split(/\r?\n/)
               .filter((line) => {
                 if (!line || line.startsWith('##')) return true;
                 const parts = line.slice(3).trim().split(' -> ');
-                return parts.every((p) => !checkSecretGuard(unquoteGitPath(p)).blocked);
+                return parts.every((p) => {
+                  const clean = unquoteGitPath(p);
+                  return !clean.startsWith('../') && !clean.startsWith('..\\') && !checkSecretGuard(clean).blocked;
+                });
               })
               .join('\n')
           : raw;
@@ -195,7 +211,16 @@ export function createGitTools() {
             throw new Error('Secret Guard blocked git_show on sensitive path.');
           }
         }
-        const rawOutput = await runGit(absPath, ['show', '--no-ext-diff', '--stat', '--patch', ref]);
+        const rawOutput = await runGit(absPath, [
+          'show',
+          '--no-ext-diff',
+          '--stat',
+          '--patch',
+          '--relative',
+          ref,
+          '--',
+          '.',
+        ]);
         const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
         return { mount: mount.name, output: output.slice(0, 64 * 1024) };
       },

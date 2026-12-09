@@ -2,15 +2,50 @@
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
 
 /**
+ * Linear-time removal of `<tagName ...>...</tagName>` blocks without backtracking ReDoS.
+ *
+ * @param {string} html
+ * @param {string} tagName
+ * @returns {string}
+ */
+function stripHtmlBlockTag(html, tagName) {
+  const lower = html.toLowerCase();
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}>`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openToken, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = lower[start + openToken.length] || '';
+    if (nextChar && !/[\s>/]/.test(nextChar)) {
+      out += html.slice(cursor, start + openToken.length);
+      cursor = start + openToken.length;
+      continue;
+    }
+    out += html.slice(cursor, start) + ' ';
+    const end = lower.indexOf(closeToken, start + openToken.length);
+    if (end === -1) {
+      break;
+    }
+    cursor = end + closeToken.length;
+  }
+  return out;
+}
+
+/**
  * Strips HTML tags and scripts/styles into compact readable text.
  *
  * @param {string} html
  * @returns {string}
  */
 function htmlToText(html) {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+  const withoutScripts = stripHtmlBlockTag(html, 'script');
+  const withoutStyles = stripHtmlBlockTag(withoutScripts, 'style');
+  return withoutStyles
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -46,7 +81,7 @@ export function createWebTools() {
           headers: { 'user-agent': 'local-mcp-folder/0.5' },
         });
         const bodyStr = res.body.toString('utf8');
-        const text = res.contentType.includes('text/html') ? htmlToText(bodyStr) : bodyStr;
+        const text = res.contentType.toLowerCase().includes('text/html') ? htmlToText(bodyStr) : bodyStr;
         return {
           url: res.finalUrl,
           status: res.status,

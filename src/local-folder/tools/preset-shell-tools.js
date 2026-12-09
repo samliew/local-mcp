@@ -4,13 +4,11 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
-const execFileAsync = promisify(execFile);
 const MAX_ACTIVE_JOBS = 20;
 
 /**
- * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, and `LOCAL_MCP_*` / `LBM_*` vars
+ * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, passwords, and cloud/MCP vars
  * before spawning child presets or shell jobs.
  *
  * @returns {NodeJS.ProcessEnv}
@@ -20,12 +18,80 @@ export function buildScrubbedEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (/(_API_KEY|_SECRET|_TOKEN|^LBM_|^LOCAL_MCP_|^AWS_|^CLOUDFLARE_)/i.test(k)) {
+    if (
+      /(_API_KEY|_SECRET|_TOKEN|_PASSWORD|_CREDENTIALS|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$)/i.test(
+        k
+      )
+    ) {
       continue;
     }
     env[k] = v;
   }
   return env;
+}
+
+/**
+ * Executes a child process with full process-tree termination on timeout and capped output buffers.
+ *
+ * @param {string} bin
+ * @param {string[]} args
+ * @param {{ cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffer: number }} opts
+ * @returns {Promise<{ stdout: string, stderr: string }>}
+ */
+function spawnWithTreeTimeout(bin, args, opts) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+    let stdout = '';
+    let stderr = '';
+    let totalBytes = 0;
+    let settled = false;
+    /** @param {Error | null} err */
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve({ stdout, stderr });
+    };
+    const timer = setTimeout(() => {
+      killProcessTree(child);
+      finish(new Error(`Command timed out after ${opts.timeoutMs}ms`));
+    }, opts.timeoutMs);
+    timer.unref?.();
+
+    child.stdout?.on('data', (chunk) => {
+      const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      totalBytes += Buffer.byteLength(s, 'utf8');
+      if (totalBytes > opts.maxBuffer) {
+        killProcessTree(child);
+        finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
+        return;
+      }
+      stdout += s;
+    });
+    child.stderr?.on('data', (chunk) => {
+      const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      totalBytes += Buffer.byteLength(s, 'utf8');
+      if (totalBytes > opts.maxBuffer) {
+        killProcessTree(child);
+        finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
+        return;
+      }
+      stderr += s;
+    });
+    child.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    child.on('close', (code) => {
+      if (code === 0) finish(null);
+      else
+        finish(new Error(`Command exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`));
+    });
+  });
 }
 
 /**
@@ -201,12 +267,10 @@ export function createPresetAndShellTools(options) {
             ];
           }
         }
-        const { stdout, stderr } = await execFileAsync(execBin, execArgs, {
+        const { stdout, stderr } = await spawnWithTreeTimeout(execBin, execArgs, {
           cwd: absPath,
           env,
-          shell: false,
-          windowsHide: true,
-          timeout: 60_000,
+          timeoutMs: 60_000,
           maxBuffer: 2 * 1024 * 1024,
         });
         return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
@@ -238,12 +302,10 @@ export function createPresetAndShellTools(options) {
         const timeout = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 30_000));
         const shellBin = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
         const shellArgs = process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command];
-        const { stdout, stderr } = await execFileAsync(shellBin, shellArgs, {
+        const { stdout, stderr } = await spawnWithTreeTimeout(shellBin, shellArgs, {
           cwd: absPath,
           env: buildScrubbedEnv(),
-          shell: false,
-          windowsHide: true,
-          timeout,
+          timeoutMs: timeout,
           maxBuffer: 2 * 1024 * 1024,
         });
         return { ok: true, mount: mount.name, stdout, stderr };

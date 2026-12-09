@@ -42,7 +42,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
  * @property {(mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartAllServices]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceTrayEnabled]
- * @property {(provider: import('./tunnel-manager.js').TunnelProvider, opts?: { cloudflareToken?: string, cloudflareHostname?: string }) => Promise<Record<string, unknown>>} [setTunnelProvider]
+ * @property {(provider: import('./tunnel-manager.js').TunnelProvider, opts?: { cloudflareToken?: string, clearCloudflareToken?: boolean, cloudflareHostname?: string }) => Promise<Record<string, unknown>>} [setTunnelProvider]
  * @property {(requestId: string, approve: boolean, grantedScopes?: string[]) => Promise<Record<string, unknown>>} [decideOAuth]
  * @property {(clientId: string) => Promise<Record<string, unknown>>} [revokeOAuthClient]
  * @property {(keyId?: string, revokeOAuth?: boolean) => Promise<Record<string, unknown>>} [rotateKeyringKey]
@@ -900,7 +900,11 @@ export class DashboardServer {
           return;
         }
         const opts = {
-          cloudflareToken: typeof body.cloudflareToken === 'string' ? body.cloudflareToken : undefined,
+          cloudflareToken:
+            typeof body.cloudflareToken === 'string' && body.cloudflareToken.trim().length > 0
+              ? body.cloudflareToken.trim()
+              : undefined,
+          clearCloudflareToken: body.clearCloudflareToken === true,
           cloudflareHostname: typeof body.cloudflareHostname === 'string' ? body.cloudflareHostname : undefined,
         };
         const result = await this._controller.setTunnelProvider(provider, opts);

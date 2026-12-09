@@ -1,5 +1,5 @@
 // Shared design system for Local MCP unified dashboard.
-// All font sizes MUST remain >= 14px for operator readability.
+// All font sizes MUST remain >= 12px for operator readability.
 
 :root {
   --bg: #0b0e14;
@@ -71,6 +71,18 @@ a {
 .brand-switcher {
   position: relative;
   display: inline-block;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.brand-h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
 }
 
 .brand-h1-btn {
@@ -158,7 +170,7 @@ a {
 // Cards & grids
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 16px;
   margin-bottom: 18px;
 }
@@ -319,7 +331,6 @@ textarea {
   width: 100%;
 
   &:focus {
-    outline: none;
     border-color: var(--accent);
   }
 }
@@ -457,33 +468,6 @@ table {
   }
 }
 
-.approval-box {
-  display: none;
-  background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.6);
-  border-radius: var(--radius);
-  padding: 14px 16px;
-  margin-bottom: 16px;
-
-  &.show {
-    display: block;
-  }
-}
-
-.approval-item {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 0;
-  border-top: 1px solid rgba(245, 158, 11, 0.25);
-
-  &:first-of-type {
-    border-top: 0;
-  }
-}
-
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -518,7 +502,7 @@ table {
 
 .setup-steps {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   gap: 12px;
   margin-top: 12px;
 }
@@ -536,10 +520,6 @@ table {
   &.done {
     border-color: rgba(34, 197, 94, 0.5);
     background: rgba(34, 197, 94, 0.06);
-  }
-
-  &.skipped {
-    opacity: 0.6;
   }
 }
 
@@ -617,8 +597,14 @@ details.sec-details {
     color: var(--muted);
   }
 
-  &:not([open]) > summary.section-summary .chevron {
-    transform: rotate(-90deg);
+  &:not([open]) > summary.section-summary {
+    .chevron {
+      transform: rotate(-90deg);
+    }
+
+    .controls {
+      display: none;
+    }
   }
 }
 
@@ -689,7 +675,9 @@ details.sec-details {
   gap: 6px;
 
   &.disabled {
-    opacity: 0.55;
+    border-color: rgba(147, 163, 186, 0.25);
+    background: rgba(11, 14, 20, 0.65);
+    color: var(--muted);
   }
 }
 
@@ -751,6 +739,11 @@ details.sec-details {
       }
     }
   }
+}
+
+.switch:has(input:focus-visible) .slider {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .slider {
@@ -953,6 +946,12 @@ details.sec-details {
   margin-bottom: 8px;
 }
 
+@media (max-width: 640px) {
+  .url-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .url-label {
   font-size: 14px;
   color: var(--muted);
@@ -1065,6 +1064,11 @@ pre.snippet {
   border-radius: var(--radius-sm);
   overflow: hidden;
   cursor: pointer;
+  padding: 0;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   transition: border-color 0.12s ease;
 
   &:hover {
@@ -1094,7 +1098,7 @@ pre.snippet {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  z-index: 40;
+  z-index: 150;
   cursor: zoom-out;
 
   &.show {
@@ -1107,6 +1111,19 @@ pre.snippet {
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
   }
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  font-size: 16px;
+  cursor: pointer;
 }
 
 .tool-chips {
@@ -1144,7 +1161,7 @@ pre.snippet {
   font-size: 12px;
 
   &.excluded {
-    opacity: 0.65;
+    color: var(--muted);
   }
 
   .pill {
@@ -1172,56 +1189,113 @@ pre.snippet {
   background: var(--bg);
 }
 
-// Shared collapsible sections
-.section {
-  margin-bottom: 18px;
-}
+// Utility & banner classes
+.banner-card {
+  display: none;
 
-details.sec-details {
-  > summary.section-summary {
-    list-style: none;
-    cursor: pointer;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
-    justify-content: space-between;
-    user-select: none;
-
-    &::-webkit-details-marker {
-      display: none;
-    }
-
-    .chevron {
-      display: inline-block;
-      transition: transform 0.15s;
-      font-size: 14px;
-      color: var(--muted);
-    }
+  &.show {
+    display: block;
   }
 
-  &:not([open]) > summary.section-summary {
-    .chevron {
-      transform: rotate(-90deg);
-    }
+  &.banner-accent {
+    border-color: var(--accent);
+  }
 
-    .controls {
-      display: none;
-    }
+  &.banner-warn {
+    border-color: var(--amber);
   }
 }
 
-.summary-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 700;
+.banner-row {
+  justify-content: space-between;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.text-accent {
   color: var(--accent);
-  text-transform: uppercase;
-  font-size: 14px;
-  letter-spacing: 0.06em;
 }
 
-.sec-body {
-  margin-top: 12px;
+.text-amber {
+  color: var(--amber);
+}
+
+.text-muted {
+  color: var(--muted);
+}
+
+.mt-6 {
+  margin-top: 6px;
+}
+
+.mt-8 {
+  margin-top: 8px;
+}
+
+.mt-10 {
+  margin-top: 10px;
+}
+
+.mt-14 {
+  margin-top: 14px;
+}
+
+.mb-12 {
+  margin-bottom: 12px;
+}
+
+.w-auto {
+  width: auto;
+}
+
+.cursor-pointer {
+  cursor: pointer;
+}
+
+.qr-placeholder {
+  color: #1e293b;
+  font-size: 13px;
+  padding: 12px 6px;
+}
+
+.qr-caption {
+  color: #334155;
+  font-size: 13px;
+  margin-top: 6px;
+  font-weight: 600;
+}
+
+.preset-editable {
+  cursor: pointer;
+  border-bottom: 1px dashed var(--muted);
+  background: none;
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  text-align: left;
+}
+
+.grid-2col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.toast-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toast-close {
+  background: none;
+  border: 0;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
 }

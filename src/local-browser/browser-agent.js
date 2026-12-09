@@ -1806,7 +1806,7 @@ export class BrowserTaskAgent {
           taskRes.content.push({ type: 'text', text: `extractJs:\n${evalRes.text}` });
         }
       }
-      if (!taskRes.isError && includeFinalSnapshot) {
+      if (!taskRes.isError && includeFinalScreenshot) {
         const contentArr = /** @type {Array<Record<string, unknown>>} */ (taskRes.content);
         const hasImage = contentArr.some((c) => c.type === 'image');
         if (!hasImage && !ctx.signal?.aborted && !this._isPaused()) {
@@ -2183,12 +2183,36 @@ export class BrowserTaskAgent {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
     }
-    const up = await ctx.upstreamCall({
-      jsonrpc: '2.0',
-      id: this._nextId(),
-      method: 'tools/call',
-      params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
-    });
+    /** @type {Record<string, unknown>} */
+    let up;
+    try {
+      up = await ctx.upstreamCall({
+        jsonrpc: '2.0',
+        id: this._nextId(),
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
+      });
+    } catch (err) {
+      const evalDurationMs = Date.now() - evalStartedAt;
+      const msg = redactSecretsInText(err instanceof Error ? err.message : String(err), {}, ctx.activeToken);
+      this._auditLog.record(
+        {
+          clientIp: ctx.clientIp,
+          httpMethod: 'POST',
+          transport: 'agent',
+          path: '/mcp',
+          rpcMethod: 'tools/call',
+          toolName: 'browser_evaluate',
+          argsSummary: 'browser_extract DOM extractor',
+          statusCode: 502,
+          durationMs: evalDurationMs,
+          outcome: 'error',
+          note: `browser_extract error: ${msg}`,
+        },
+        ctx.activeToken
+      );
+      return { isError: true, content: [{ type: 'text', text: `browser_extract failed: ${msg}` }] };
+    }
     const evalDurationMs = Date.now() - evalStartedAt;
     this._telemetry?.recordRequest(evalDurationMs, 'browser_evaluate');
     this._auditLog.record(
@@ -2311,12 +2335,36 @@ export class BrowserTaskAgent {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
     }
-    const scrollResp = await ctx.upstreamCall({
-      jsonrpc: '2.0',
-      id: this._nextId(),
-      method: 'tools/call',
-      params: { name: 'browser_evaluate', arguments: { function: scrollFn } },
-    });
+    /** @type {Record<string, unknown>} */
+    let scrollResp;
+    try {
+      scrollResp = await ctx.upstreamCall({
+        jsonrpc: '2.0',
+        id: this._nextId(),
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { function: scrollFn } },
+      });
+    } catch (err) {
+      const scrollDurationMs = Date.now() - scrollStartedAt;
+      const msg = redactSecretsInText(err instanceof Error ? err.message : String(err), {}, ctx.activeToken);
+      this._auditLog.record(
+        {
+          clientIp: ctx.clientIp,
+          httpMethod: 'POST',
+          transport: 'agent',
+          path: '/mcp',
+          rpcMethod: 'tools/call',
+          toolName: 'browser_evaluate',
+          argsSummary: `browser_scroll_capture (${steps} steps)`,
+          statusCode: 502,
+          durationMs: scrollDurationMs,
+          outcome: 'error',
+          note: `browser_scroll_capture error: ${msg}`,
+        },
+        ctx.activeToken
+      );
+      return { isError: true, content: [{ type: 'text', text: `browser_scroll_capture failed: ${msg}` }] };
+    }
     const scrollDurationMs = Date.now() - scrollStartedAt;
     this._telemetry?.recordRequest(scrollDurationMs, 'browser_evaluate');
     this._auditLog.record(
@@ -3072,7 +3120,12 @@ export class BrowserTaskAgent {
           const latencyMs = Date.now() - execStart;
           const obsSummary = truncateText(execRes.text, MAX_OBSERVATION_CHARS);
 
-          if (execRes.ok && call.name !== 'browser_snapshot' && call.name !== 'browser_take_screenshot') {
+          if (
+            execRes.ok &&
+            call.name !== 'browser_snapshot' &&
+            call.name !== 'browser_take_screenshot' &&
+            call.name !== 'browser_fill_form'
+          ) {
             const rawRef = typeof call.arguments.ref === 'string' ? call.arguments.ref : '';
             const matchedNode = rawRef ? findNodeByRef(snapshotBeforeAction, rawRef) : null;
             if (!rawRef || (matchedNode && matchedNode.name)) {

@@ -45,6 +45,8 @@ export class SnapshotStore {
     this.maxBytes = options.maxBytes ?? 20 * 1024 * 1024;
     /** @type {FileSnapshotRecord[]} */
     this._entries = [];
+    /** @type {Set<string>} */
+    this._reverting = new Set();
   }
 
   /**
@@ -131,6 +133,9 @@ export class SnapshotStore {
    * @returns {Promise<{ ok: true, id: string, action: 'restored' | 'deleted' | 'moved_back' }>}
    */
   async revert(id, options = {}) {
+    if (this._reverting.has(id)) {
+      throw new Error(`Snapshot "${id}" revert is already in progress.`);
+    }
     const rec = this.get(id);
     if (!rec) {
       throw new Error(`Snapshot "${id}" not found.`);
@@ -139,71 +144,84 @@ export class SnapshotStore {
       throw new Error(`Snapshot "${id}" was already reverted.`);
     }
 
-    if (options.verifyPath) {
-      await options.verifyPath(rec.absPath, rec.mountName);
-      if (rec.movedFromAbs) {
-        await options.verifyPath(rec.movedFromAbs, rec.movedFromMountName || rec.mountName);
-      }
-    } else {
-      try {
-        const lst = await lstat(rec.absPath);
-        if (lst.isSymbolicLink()) {
-          throw new Error('Blocked revert on symbolic link.');
+    this._reverting.add(id);
+    try {
+      if (options.verifyPath) {
+        await options.verifyPath(rec.absPath, rec.mountName);
+        if (rec.movedFromAbs) {
+          await options.verifyPath(rec.movedFromAbs, rec.movedFromMountName || rec.mountName);
         }
-      } catch (err) {
-        if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') throw err;
+      } else {
+        for (const p of rec.movedFromAbs ? [rec.absPath, rec.movedFromAbs] : [rec.absPath]) {
+          try {
+            const lst = await lstat(p);
+            if (lst.isSymbolicLink()) {
+              throw new Error('Blocked revert on symbolic link.');
+            }
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') throw err;
+          }
+        }
       }
-    }
 
-    if (rec.tool === 'move_file' && rec.movedFromAbs) {
-      if (!existsSync(rec.absPath)) {
-        throw new Error('Conflict: moved destination file no longer exists.');
+      if (rec.tool === 'move_file' && rec.movedFromAbs) {
+        if (!existsSync(rec.absPath)) {
+          throw new Error('Conflict: moved destination file no longer exists.');
+        }
+        if (!options.force && rec.afterSha256 !== null) {
+          const current = await readFile(rec.absPath, 'utf8');
+          if (sha256(current) !== rec.afterSha256) {
+            throw new Error('Conflict: moved file was modified externally. Pass force=true to revert anyway.');
+          }
+        }
+        if (!options.force && existsSync(rec.movedFromAbs)) {
+          throw new Error('Conflict: source path already exists. Pass force=true to overwrite.');
+        }
+        await mkdir(path.dirname(rec.movedFromAbs), { recursive: true });
+        try {
+          await rename(rec.absPath, rec.movedFromAbs);
+        } catch (err) {
+          if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'EXDEV') {
+            await copyFile(rec.absPath, rec.movedFromAbs);
+            await unlink(rec.absPath);
+          } else {
+            throw err;
+          }
+        }
+        rec.reverted = true;
+        return { ok: true, id: rec.id, action: 'moved_back' };
       }
-      if (!options.force && existsSync(rec.movedFromAbs)) {
-        throw new Error('Conflict: source path already exists. Pass force=true to overwrite.');
+
+      if (rec.existedBefore && rec.beforeContent === null) {
+        throw new Error('Cannot revert: original content was not captured (file exceeded 512 KB or was binary).');
       }
-      await mkdir(path.dirname(rec.movedFromAbs), { recursive: true });
-      try {
-        await rename(rec.absPath, rec.movedFromAbs);
-      } catch (err) {
-        if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'EXDEV') {
-          await copyFile(rec.absPath, rec.movedFromAbs);
+
+      if (!options.force && rec.afterSha256 !== null) {
+        if (!existsSync(rec.absPath)) {
+          throw new Error('Conflict: file was deleted externally since this edit. Pass force=true to restore anyway.');
+        }
+        const current = await readFile(rec.absPath, 'utf8');
+        if (sha256(current) !== rec.afterSha256) {
+          throw new Error('Conflict: file was modified externally since this edit. Pass force=true to overwrite.');
+        }
+      } else if (!options.force && rec.afterSha256 === null && rec.existedBefore && existsSync(rec.absPath)) {
+        throw new Error('Conflict: file was recreated at this path. Pass force=true to overwrite.');
+      }
+
+      if (rec.existedBefore && rec.beforeContent !== null) {
+        await mkdir(path.dirname(rec.absPath), { recursive: true });
+        await writeFile(rec.absPath, rec.beforeContent, 'utf8');
+        rec.reverted = true;
+        return { ok: true, id: rec.id, action: 'restored' };
+      } else {
+        if (existsSync(rec.absPath)) {
           await unlink(rec.absPath);
-        } else {
-          throw err;
         }
+        rec.reverted = true;
+        return { ok: true, id: rec.id, action: 'deleted' };
       }
-      rec.reverted = true;
-      return { ok: true, id: rec.id, action: 'moved_back' };
-    }
-
-    if (rec.existedBefore && rec.beforeContent === null) {
-      throw new Error('Cannot revert: original content was not captured (file exceeded 512 KB or was binary).');
-    }
-
-    if (!options.force && rec.afterSha256 !== null) {
-      if (!existsSync(rec.absPath)) {
-        throw new Error('Conflict: file was deleted externally since this edit. Pass force=true to restore anyway.');
-      }
-      const current = await readFile(rec.absPath, 'utf8');
-      if (sha256(current) !== rec.afterSha256) {
-        throw new Error('Conflict: file was modified externally since this edit. Pass force=true to overwrite.');
-      }
-    } else if (!options.force && rec.afterSha256 === null && rec.existedBefore && existsSync(rec.absPath)) {
-      throw new Error('Conflict: file was recreated at this path. Pass force=true to overwrite.');
-    }
-
-    if (rec.existedBefore && rec.beforeContent !== null) {
-      await mkdir(path.dirname(rec.absPath), { recursive: true });
-      await writeFile(rec.absPath, rec.beforeContent, 'utf8');
-      rec.reverted = true;
-      return { ok: true, id: rec.id, action: 'restored' };
-    } else {
-      if (existsSync(rec.absPath)) {
-        await unlink(rec.absPath);
-      }
-      rec.reverted = true;
-      return { ok: true, id: rec.id, action: 'deleted' };
+    } finally {
+      this._reverting.delete(id);
     }
   }
 }

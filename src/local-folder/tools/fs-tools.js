@@ -368,8 +368,25 @@ export function createFsTools() {
         }
         const raw = await readFile(absPath, 'utf8');
         const lines = raw.split(/\r?\n/);
-        const start = Math.max(1, Number(args.startLine) || 1);
-        const requestedEnd = Math.min(lines.length, Number(args.endLine) || lines.length);
+        let start = 1;
+        if (args.startLine !== undefined) {
+          const n = Number(args.startLine);
+          if (!Number.isInteger(n) || n < 1) {
+            throw new Error('startLine must be a positive integer >= 1.');
+          }
+          start = n;
+        }
+        let requestedEnd = lines.length;
+        if (args.endLine !== undefined) {
+          const n = Number(args.endLine);
+          if (!Number.isInteger(n) || n < 1) {
+            throw new Error('endLine must be a positive integer >= 1.');
+          }
+          if (n < start) {
+            throw new Error(`endLine (${n}) must be >= startLine (${start}).`);
+          }
+          requestedEnd = Math.min(lines.length, n);
+        }
         const cappedEnd = Math.min(requestedEnd, start + READ_FILE_MAX_LINES - 1);
         /** @type {string[]} */
         const outLines = [];
@@ -536,7 +553,15 @@ export function createFsTools() {
           ) {
             return;
           }
-          const entries = await readdir(dir, { withFileTypes: true });
+          /** @type {import('node:fs').Dirent[]} */
+          let entries;
+          try {
+            entries = await readdir(dir, { withFileTypes: true });
+          } catch (err) {
+            const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT') return;
+            throw err;
+          }
           for (const e of entries) {
             if (matches.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
@@ -592,8 +617,63 @@ export function createFsTools() {
           if (query.length > 256) {
             throw new Error('Regex query exceeds maximum length (256 characters).');
           }
-          if (/(\([^)]*[+*|][^)]*\))[+*?{]/.test(query)) {
-            throw new Error('Potentially catastrophic nested-quantifier regex rejected.');
+          if (/\\[1-9]/.test(query) || /\(\?[=!<]/.test(query)) {
+            throw new Error('Regex backreferences and lookarounds are not supported in search_files.');
+          }
+          // Structural nested/adjacent quantifier check to prevent catastrophic ReDoS.
+          /** @type {boolean[]} */
+          const groupHasQuantOrAlt = [];
+          let inCharClass = false;
+          let escaped = false;
+          let prevWasQuantifier = false;
+          for (let qi = 0; qi < query.length; qi++) {
+            const ch = query[qi];
+            if (escaped) {
+              escaped = false;
+              prevWasQuantifier = false;
+              continue;
+            }
+            if (ch === '\\') {
+              escaped = true;
+              continue;
+            }
+            if (inCharClass) {
+              if (ch === ']') inCharClass = false;
+              continue;
+            }
+            if (ch === '[') {
+              inCharClass = true;
+              prevWasQuantifier = false;
+              continue;
+            }
+            if (ch === '(') {
+              groupHasQuantOrAlt.push(false);
+              prevWasQuantifier = false;
+              continue;
+            }
+            if (ch === ')') {
+              const innerComplex = groupHasQuantOrAlt.pop() ?? false;
+              const nextCh = query[qi + 1] || '';
+              const nextIsQuant = nextCh === '*' || nextCh === '+' || nextCh === '?' || nextCh === '{';
+              if (innerComplex && nextIsQuant) {
+                throw new Error('Potentially catastrophic nested-quantifier regex rejected.');
+              }
+              if (innerComplex && groupHasQuantOrAlt.length > 0) {
+                groupHasQuantOrAlt[groupHasQuantOrAlt.length - 1] = true;
+              }
+              prevWasQuantifier = false;
+              continue;
+            }
+            const isQuant = ch === '*' || ch === '+' || ch === '{';
+            if (isQuant || ch === '|') {
+              for (let g = 0; g < groupHasQuantOrAlt.length; g++) {
+                groupHasQuantOrAlt[g] = true;
+              }
+            }
+            if (isQuant && prevWasQuantifier) {
+              throw new Error('Adjacent unbounded quantifiers in regex rejected.');
+            }
+            prevWasQuantifier = isQuant;
           }
           try {
             regex = new RegExp(query, caseSensitive ? '' : 'i');
@@ -621,7 +701,15 @@ export function createFsTools() {
           ) {
             return;
           }
-          const entries = await readdir(dir, { withFileTypes: true });
+          /** @type {import('node:fs').Dirent[]} */
+          let entries;
+          try {
+            entries = await readdir(dir, { withFileTypes: true });
+          } catch (err) {
+            const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT') return;
+            throw err;
+          }
           for (const e of entries) {
             if (hits.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
@@ -645,7 +733,7 @@ export function createFsTools() {
                 for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
                   if (Date.now() > deadline) return;
                   const matched = regex
-                    ? regex.test(lines[i])
+                    ? lines[i].length <= 16_384 && regex.test(lines[i])
                     : (caseSensitive ? lines[i] : lines[i].toLowerCase()).includes(needle);
                   if (matched) {
                     /** @type {{ path: string, line: number, text: string, context?: string[] }} */
@@ -823,7 +911,16 @@ export function createFsTools() {
         if (st.size > MAX_SAFE_READ_BYTES) {
           throw new Error(`File exceeds maximum safe edit size (${MAX_SAFE_READ_BYTES} bytes).`);
         }
-        const beforeContent = await readFile(absPath, 'utf8');
+        const rawBuf = await readFile(absPath);
+        if (rawBuf.includes(0)) {
+          throw new Error('Cannot edit binary file (contains NUL bytes).');
+        }
+        let beforeContent;
+        try {
+          beforeContent = new TextDecoder('utf-8', { fatal: true }).decode(rawBuf);
+        } catch {
+          throw new Error('Cannot edit non-UTF-8 binary file.');
+        }
         let afterContent = beforeContent;
         const editList = Array.isArray(args.edits)
           ? /** @type {Array<Record<string, unknown>>} */ (args.edits)
@@ -843,6 +940,12 @@ export function createFsTools() {
           const hasText = typeof e.oldText === 'string' && e.oldText.length > 0;
           if (!hasLine && !hasText) {
             throw new Error('Each edit entry must provide oldText+newText or startLine+endLine+newText.');
+          }
+          if (hasLine && hasText) {
+            throw new Error('An edit entry cannot combine startLine/endLine with oldText.');
+          }
+          if (typeof e.newText !== 'string') {
+            throw new Error('Each edit entry must provide a string newText.');
           }
         }
         const lineEdits = editList

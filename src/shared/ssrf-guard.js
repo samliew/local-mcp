@@ -362,6 +362,11 @@ function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes) {
           });
         });
         incoming.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
+        incoming.on('close', () => {
+          if (!aborted && !settled && !incoming.complete) {
+            done(new Error('Response stream closed prematurely'));
+          }
+        });
       }
     );
 

@@ -96,7 +96,7 @@ export class CloudflareManager {
    */
   async ensureBinary() {
     const resolved = this.resolveBinary();
-    if (existsSync(resolved) || !this.binDir || this._hasCustomSpawn) {
+    if ((path.isAbsolute(resolved) && existsSync(resolved)) || !this.binDir || this._hasCustomSpawn) {
       return resolved;
     }
 

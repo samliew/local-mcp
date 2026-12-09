@@ -61,8 +61,12 @@ function selectTab(tab) {
   for (const t of tabs) {
     const btn = $(`tab-btn-${t}`);
     const panel = $(`panel-${t}`);
-    if (btn) btn.classList.toggle('active', t === tab);
-    if (panel) panel.classList.toggle('hidden', t !== tab);
+    const active = t === tab;
+    if (btn) {
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+    if (panel) panel.classList.toggle('hidden', !active);
   }
   if (tab === 'shots') {
     void loadLatestScreenshots();

@@ -135,6 +135,19 @@ describe('Dashboard UI markup and inline script contract', () => {
     for (const m of fontMatches) {
       assert.ok(Number(m[1]) >= 12, `Expected font-size >= 12px, found ${m[0]}`);
     }
+    assert.match(commonCss, /\.lightbox\s*\{[^}]*z-index:\s*150/s);
+    assert.ok(
+      !fs
+        .readFileSync(path.join(process.cwd(), 'src/shared/shared-dashboard-view.js'), 'utf8')
+        .includes('location.reload()'),
+      'shared-dashboard-view.js should update in place instead of calling location.reload()'
+    );
+    assert.ok(
+      !fs
+        .readFileSync(path.join(process.cwd(), 'src/local-folder/dashboard-view.js'), 'utf8')
+        .includes('location.reload()'),
+      'local-folder/dashboard-view.js should update in place instead of calling location.reload()'
+    );
     assert.match(html, /id="shots-empty" class="meta"/);
     assert.match(html, /grid-template-columns:repeat\(auto-fit, minmax\(160px, 1fr\)\)/);
 

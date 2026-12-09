@@ -617,8 +617,12 @@ export class LocalBrowserMcpOrchestrator {
         },
         setTunnelProvider: async (provider, opts = {}) => {
           const s = this.settingsStore.get();
-          const cfToken =
-            typeof opts.cloudflareToken === 'string' ? opts.cloudflareToken : s.tunnelSecrets.cloudflareToken;
+          const hasNonEmptyToken = typeof opts.cloudflareToken === 'string' && opts.cloudflareToken.trim().length > 0;
+          const cfToken = hasNonEmptyToken
+            ? String(opts.cloudflareToken).trim()
+            : opts.clearCloudflareToken
+              ? ''
+              : s.tunnelSecrets.cloudflareToken;
           const cfHost = typeof opts.cloudflareHostname === 'string' ? opts.cloudflareHostname : s.cloudflareHostname;
           const snap = await this.tunnelManager.enable(provider, {
             cloudflareToken: cfToken,
@@ -629,9 +633,11 @@ export class LocalBrowserMcpOrchestrator {
             tunnelProvider: provider,
             funnelEnabled: provider !== 'none',
             ...(typeof opts.cloudflareHostname === 'string' ? { cloudflareHostname: opts.cloudflareHostname } : {}),
-            ...(typeof opts.cloudflareToken === 'string'
-              ? { tunnelSecrets: { cloudflareToken: opts.cloudflareToken } }
-              : {}),
+            ...(hasNonEmptyToken
+              ? { tunnelSecrets: { cloudflareToken: String(opts.cloudflareToken).trim() } }
+              : opts.clearCloudflareToken
+                ? { tunnelSecrets: { cloudflareToken: '' } }
+                : {}),
           });
           if (snap.active) this.idleMonitor.arm();
           else this.idleMonitor.disarm();
@@ -1085,14 +1091,18 @@ export class LocalBrowserMcpOrchestrator {
             await this.tunnelManager.disable();
             this._funnelOwned = false;
             this.idleMonitor.disarm();
+            await this.settingsStore.update({ funnelEnabled: false });
           } else {
             const prov = cur.tunnelProvider === 'none' ? 'tailscale' : cur.tunnelProvider;
-            await this.tunnelManager.enable(prov, {
+            const snap = await this.tunnelManager.enable(prov, {
               cloudflareToken: cur.tunnelSecrets.cloudflareToken,
               cloudflareHostname: cur.cloudflareHostname || null,
             });
-            this._funnelOwned = prov === 'tailscale';
-            this.idleMonitor.arm();
+            this._funnelOwned = prov === 'tailscale' && snap.active;
+            if (snap.active) {
+              this.idleMonitor.arm();
+            }
+            await this.settingsStore.update({ funnelEnabled: snap.active, tunnelProvider: prov });
           }
           this._syncTray();
           this._scheduleStateBroadcast();

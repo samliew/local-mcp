@@ -162,21 +162,21 @@ export function renderDashboardHtml(navItems) {
               </div>
               <div class="meta" id="mounts-meta"></div>
 
-              <div class="tabs">
-                <button type="button" class="btn tab active" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
-                <button type="button" class="btn tab" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
-                <button type="button" class="btn tab" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" class="btn tab" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL Test</button>
+              <div class="tabs" role="tablist" aria-label="Client configuration snippets">
+                <button type="button" role="tab" aria-selected="true" class="btn tab active" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
+                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
+                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
+                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL Test</button>
                 <button type="button" id="btn-copy-snippet" class="btn primary" style="margin-left:auto;" data-tooltip="Copy the currently selected connection snippet (with unmasked token).">Copy Snippet</button>
               </div>
               <pre id="snippet-box" class="snippet"></pre>
             </div>
             <div class="qr-box">
               <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-              <div id="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:14px;font-weight:600;text-align:center;">
+              <div id="qr-placeholder" class="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
                 Token hidden
               </div>
-              <div style="color:#0f172a;font-size:14px;font-weight:700;margin-top:6px;">Scan for Public MCP URL</div>
+              <div class="qr-caption">Scan for Public MCP URL</div>
             </div>
           </div>
         </div>
@@ -462,7 +462,7 @@ export function renderDashboardHtml(navItems) {
         </summary>
         <div class="sec-body">
           <div class="controls" style="margin:0 0 12px;">
-            <input id="search-audit" type="text" placeholder="Search tool, args, IP..." style="flex:1;min-width:200px;width:auto;" />
+            <input id="search-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto" style="flex:1;min-width:200px;" />
             <select id="filter-outcome" aria-label="Filter outcome" style="width:auto;">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
@@ -499,7 +499,10 @@ export function renderDashboardHtml(navItems) {
         </div>
       </details>
     </div>
-  <div id="lightbox" class="lightbox"><img id="lightbox-img" alt="Zoomed screenshot" /></div>
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <button type="button" id="lightbox-close" class="lightbox-close" aria-label="Close screenshot preview">×</button>
+    <img id="lightbox-img" alt="Zoomed screenshot" />
+  </div>
   `;
 
   const scriptHtml = `<script>
@@ -624,21 +627,14 @@ export function renderDashboardHtml(navItems) {
         custom_cloud: 'fast-model',
       };
 
-      function showToast(msg, opts) {
-        const type = opts?.type || 'info';
-        const durationMs = typeof opts?.durationMs === 'number'
-          ? opts.durationMs
-          : (type === 'error' ? 10000 : 2800);
-        const el = $('toast');
-        if (!el) return;
-        el.textContent = String(msg ?? '');
-        el.className = 'toast show' + (type === 'error' ? ' error' : (type === 'success' ? ' success' : ''));
-        clearTimeout(showToast._t);
-        clearTimeout(window.__toastTimer);
-        if (durationMs > 0) {
-          showToast._t = setTimeout(() => el.classList.remove('show'), durationMs);
+      const showToast = (msg, opts) => {
+        if (typeof window.showToast === 'function') {
+          window.showToast(msg, opts);
+          return;
         }
-      }
+        const el = $('toast');
+        if (el) el.textContent = String(msg ?? '');
+      };
 
       function showTestResult(ok, text) {
         const box = $('agent-test-result');
@@ -831,6 +827,21 @@ export function renderDashboardHtml(navItems) {
         return Math.round(n / 1024) + ' KB';
       }
 
+      let lastLightboxTrigger = null;
+      function openLightbox(shotId, triggerEl) {
+        lastLightboxTrigger = triggerEl || document.activeElement;
+        $('lightbox-img').src = '/api/screenshots/' + encodeURIComponent(shotId);
+        $('lightbox').classList.add('show');
+        $('lightbox-close')?.focus();
+      }
+      function closeLightbox() {
+        const lb = $('lightbox');
+        if (!lb || !lb.classList.contains('show')) return;
+        lb.classList.remove('show');
+        if (lastLightboxTrigger instanceof HTMLElement) lastLightboxTrigger.focus();
+        lastLightboxTrigger = null;
+      }
+
       function renderScreenshots() {
         const strip = $('shots-strip');
         const emptyEl = $('shots-empty');
@@ -848,16 +859,14 @@ export function renderDashboardHtml(navItems) {
         strip.innerHTML = screenshots.map((s) => {
           const pct = s.originalBytes > 0 ? Math.round((s.savedBytes / s.originalBytes) * 100) : 0;
           const badge = pct > 0 ? ' (-' + pct + '%)' : '';
-          return '<div class="shot-card" data-shot-id="' + escapeHtml(s.id) + '">'
+          return '<button type="button" class="shot-card" data-shot-id="' + escapeHtml(s.id) + '" aria-label="Preview screenshot from ' + escapeHtml(s.toolName) + '">'
             + '<img src="/api/screenshots/' + encodeURIComponent(s.id) + '" alt="' + escapeHtml(s.toolName) + '" loading="lazy" />'
             + '<div class="shot-meta"><div><strong>' + escapeHtml(String(s.timestamp || '').slice(11, 19)) + '</strong> • ' + escapeHtml(fmtBytes(s.optimizedBytes)) + escapeHtml(badge) + '</div>'
-            + '<div class="mono">' + escapeHtml(s.toolName) + '</div></div></div>';
+            + '<div class="mono">' + escapeHtml(s.toolName) + '</div></div></button>';
         }).join('');
         strip.querySelectorAll('.shot-card').forEach((card) => {
           card.addEventListener('click', () => {
-            const id = card.getAttribute('data-shot-id');
-            $('lightbox-img').src = '/api/screenshots/' + encodeURIComponent(id);
-            $('lightbox').classList.add('show');
+            openLightbox(card.getAttribute('data-shot-id'), card);
           });
         });
       }
@@ -1239,9 +1248,9 @@ export function renderDashboardHtml(navItems) {
               if (p.id === 'custom_local') {
                 cardControlsHtml +=
                   '<div class="card-field"><label>Base URL</label>'
-                  + '<input type="text" data-setting-input="agentCustomLocalUrl" value="' + escapeHtml(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
+                  + '<input type="text" aria-label="Custom local base URL" data-setting-input="agentCustomLocalUrl" value="' + escapeHtml(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
                   + '<div class="card-field"><label>Model</label>'
-                  + '<input type="text" data-setting-input="agentCustomLocalModel" value="' + escapeHtml(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
+                  + '<input type="text" aria-label="Custom local model" data-setting-input="agentCustomLocalModel" value="' + escapeHtml(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
               }
             } else {
               const settingKey = CLOUD_MODEL_SETTING_KEY[p.id];
@@ -1249,21 +1258,21 @@ export function renderDashboardHtml(navItems) {
               if (p.id === 'custom_cloud') {
                 cardControlsHtml +=
                   '<div class="card-field"><label>Base URL</label>'
-                  + '<input type="text" data-setting-input="agentCustomCloudUrl" value="' + escapeHtml(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
+                  + '<input type="text" aria-label="Custom cloud base URL" data-setting-input="agentCustomCloudUrl" value="' + escapeHtml(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
               }
               if (p.id === 'google_vertex') {
                 cardControlsHtml +=
-                  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">'
+                  '<div class="grid-2col">'
                   + '<div class="card-field"><label>Project ID</label>'
-                  + '<input type="text" data-setting-input="agentVertexProject" value="' + escapeHtml(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
+                  + '<input type="text" aria-label="Vertex Project ID" data-setting-input="agentVertexProject" value="' + escapeHtml(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
                   + '<div class="card-field"><label>Region</label>'
-                  + '<input type="text" data-setting-input="agentVertexLocation" value="' + escapeHtml(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
+                  + '<input type="text" aria-label="Vertex Region" data-setting-input="agentVertexLocation" value="' + escapeHtml(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
                   + '</div>';
               }
               if (settingKey) {
                 cardControlsHtml +=
                   '<div class="card-field"><label>Model</label>'
-                  + '<input type="text" data-cloud-model="' + escapeHtml(p.id) + '" data-setting-input="' + escapeHtml(settingKey) + '" value="' + escapeHtml(currentModel) + '" placeholder="' + escapeHtml(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
+                  + '<input type="text" aria-label="' + escapeHtml(p.name) + ' model" data-cloud-model="' + escapeHtml(p.id) + '" data-setting-input="' + escapeHtml(settingKey) + '" value="' + escapeHtml(currentModel) + '" placeholder="' + escapeHtml(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
               }
               const sec = secretMap[p.id];
               const secretConfigured = Boolean((sec && sec.configured) || p.configured);
@@ -1276,7 +1285,7 @@ export function renderDashboardHtml(navItems) {
                 + '<span>API Key</span>'
                 + '<span class="mono" style="font-size:12px;color:' + (secretConfigured ? '#86efac' : 'var(--muted)') + ';">' + escapeHtml(secretStatus) + '</span>'
                 + '</label>'
-                + '<input type="password" autocomplete="off" data-secret-provider="' + escapeHtml(p.id) + '" placeholder="' + escapeHtml(secretPlaceholder) + '" />'
+                + '<input type="password" autocomplete="off" aria-label="' + escapeHtml(p.name) + ' API key" data-secret-provider="' + escapeHtml(p.id) + '" placeholder="' + escapeHtml(secretPlaceholder) + '" />'
                 + '</div>';
             }
 
@@ -1284,7 +1293,7 @@ export function renderDashboardHtml(navItems) {
               + '<div class="provider-head">'
               + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escapeHtml(p.name) + '</span></div>'
               + '<label class="switch" title="Enable/Disable ' + escapeHtml(p.name) + '">'
-              + '<input type="checkbox" data-toggle-provider="' + escapeHtml(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
+              + '<input type="checkbox" aria-label="Enable ' + escapeHtml(p.name) + '" data-toggle-provider="' + escapeHtml(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
               + '<span class="slider"></span></label>'
               + '</div>'
               + '<div class="meta">' + escapeHtml(stateText) + '</div>'
@@ -1688,7 +1697,12 @@ export function renderDashboardHtml(navItems) {
         catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
 
-      $('lightbox').addEventListener('click', () => { $('lightbox').classList.remove('show'); });
+      $('lightbox').addEventListener('click', (ev) => {
+        if (ev.target === $('lightbox') || ev.target === $('lightbox-close')) closeLightbox();
+      });
+      document.addEventListener?.('keydown', (ev) => {
+        if (ev.key === 'Escape') closeLightbox();
+      });
 
       $('filter-outcome').addEventListener('change', renderAudit);
       $('search-audit').addEventListener('input', renderAudit);
@@ -1696,7 +1710,11 @@ export function renderDashboardHtml(navItems) {
       document.querySelectorAll('button.tab').forEach((btn) => {
         btn.addEventListener('click', () => {
           activeSnippet = btn.getAttribute('data-snippet') || 'web';
-          document.querySelectorAll('button.tab').forEach((b) => b.classList.toggle('active', b === btn));
+          document.querySelectorAll('button.tab').forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', active ? 'true' : 'false');
+          });
           $('snippet-box').textContent = buildSnippetText(activeSnippet, !revealToken);
         });
       });

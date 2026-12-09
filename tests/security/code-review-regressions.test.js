@@ -7,8 +7,11 @@ import { describe, it } from 'node:test';
 import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
 import { quoteWindowsCmdArg } from '../../src/local-browser/playwright-manager.js';
 import { checkUrlPolicy, checkUrlPolicyAsync, evaluateToolCallPolicy } from '../../src/local-browser/policy-engine.js';
+import { buildScrubbedEnv } from '../../src/local-folder/tools/preset-shell-tools.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
+import { OAuthServer } from '../../src/shared/oauth-server.js';
+import { KeyringStore } from '../../src/shared/keyring-store.js';
 import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { isPrivateIpv6 } from '../../src/shared/ssrf-guard.js';
@@ -263,8 +266,87 @@ describe('Code Review Hardening Regressions', () => {
           ),
         /Overlapping lineEdits/i
       );
+
+      // edit_file rejects binary NUL files, combined line+oldText edits, and missing newText
+      await writeFile(path.join(rwDir, 'binary-nul.txt'), Buffer.from('abc\0def'));
+      await assert.rejects(
+        () =>
+          svc.callTool(
+            'edit_file',
+            { mount: 'rw-mount', path: 'binary-nul.txt', oldText: 'abc', newText: 'xyz' },
+            auth
+          ),
+        /binary file/i
+      );
+      await assert.rejects(
+        () =>
+          svc.callTool(
+            'edit_file',
+            { mount: 'rw-mount', path: 'lines.txt', startLine: 1, endLine: 1, oldText: 'a', newText: 'x' },
+            auth
+          ),
+        /cannot combine/i
+      );
+      await assert.rejects(
+        () => svc.callTool('edit_file', { mount: 'rw-mount', path: 'lines.txt', oldText: 'a' }, auth),
+        /string newText/i
+      );
+
+      // read_file rejects negative endLine
+      await assert.rejects(
+        () => svc.callTool('read_file', { mount: 'rw-mount', path: 'lines.txt', endLine: -1 }, auth),
+        /positive integer/i
+      );
+
+      // search_files rejects nested-quantifier ReDoS and backreferences
+      await assert.rejects(
+        () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+(b+))+', isRegex: true }, auth),
+        /nested-quantifier|catastrophic/i
+      );
+      await assert.rejects(
+        () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)\\1+', isRegex: true }, auth),
+        /backreferences/i
+      );
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('scrubs password/database/cloud env vars in buildScrubbedEnv and ignores X-Forwarded-Host when tunnel is inactive', async () => {
+    const prevPg = process.env.PGPASSWORD;
+    const prevDb = process.env.DATABASE_URL;
+    process.env.PGPASSWORD = 'secret-pg';
+    process.env.DATABASE_URL = 'postgres://user:pass@localhost/db';
+    try {
+      const scrubbed = buildScrubbedEnv();
+      assert.equal(scrubbed.PGPASSWORD, undefined);
+      assert.equal(scrubbed.DATABASE_URL, undefined);
+    } finally {
+      if (prevPg === undefined) delete process.env.PGPASSWORD;
+      else process.env.PGPASSWORD = prevPg;
+      if (prevDb === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDb;
+    }
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-origin-'));
+    try {
+      const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+      await keyring.ensure();
+      const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+      const origin = oauth._resolveOrigin(
+        /** @type {any} */ ({
+          socket: { remoteAddress: '127.0.0.1' },
+          headers: {
+            host: '127.0.0.1:8932',
+            'x-forwarded-host': 'evil.attacker.com',
+            'x-forwarded-proto': 'https',
+          },
+        }),
+        null
+      );
+      assert.equal(origin, 'http://127.0.0.1:8932');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

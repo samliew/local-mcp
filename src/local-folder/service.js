@@ -343,7 +343,7 @@ export class LocalFolderService {
     const id = rpc.id ?? null;
     const method = String(rpc.method || '');
     const params = /** @type {Record<string, unknown>} */ (rpc.params ?? {});
-    const isNotification = rpc.id === undefined && method.startsWith('notifications/');
+    const isNotification = rpc.id === undefined;
 
     if (isNotification || method === 'notifications/initialized') {
       return null;
@@ -468,19 +468,24 @@ export class LocalFolderService {
       const keepalive = setInterval(() => {
         if (res.writableEnded || res.destroyed) {
           clearInterval(keepalive);
+          this._sseClients.delete(sessionId);
           return;
         }
         try {
           res.write(': keepalive\n\n');
         } catch {
           clearInterval(keepalive);
+          this._sseClients.delete(sessionId);
         }
       }, 25_000);
       keepalive.unref?.();
-      req.on('close', () => {
+      const cleanupSse = () => {
         clearInterval(keepalive);
         this._sseClients.delete(sessionId);
-      });
+      };
+      res.on('error', cleanupSse);
+      res.on('close', cleanupSse);
+      req.on('close', cleanupSse);
       return;
     }
 
@@ -524,9 +529,25 @@ export class LocalFolderService {
     }
 
     if (Array.isArray(parsed)) {
+      if (parsed.length === 0) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }));
+        return;
+      }
+      if (parsed.length > 50) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Batch size exceeds limit (50).' },
+          })
+        );
+        return;
+      }
       const replies = [];
       for (const item of parsed) {
-        if (item && typeof item === 'object') {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
           const reply = await this._dispatchRpc(
             /** @type {Record<string, unknown>} */ (item),
             authContext,
@@ -535,6 +556,8 @@ export class LocalFolderService {
             `/folder${subPath}`
           );
           if (reply) replies.push(reply);
+        } else {
+          replies.push({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
         }
       }
       if (replies.length === 0) {

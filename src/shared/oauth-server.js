@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { extractClientIp, isLoopbackAddress, RateLimiter } from './rate-limiter.js';
+import { extractClientIp, RateLimiter } from './rate-limiter.js';
 
 /**
  * @typedef {Object} OAuthClientRecord
@@ -214,7 +214,9 @@ export class OAuthServer {
     this.keyring = options.keyring;
     this.rateLimiter = options.rateLimiter ?? null;
     this._registerLimiter = new RateLimiter({ maxFailures: 20, windowMs: 60_000, lockoutMs: 5 * 60_000 });
+    this._registerCreateLimiter = new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._authorizeLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
+    this._authorizeCreateLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._getAvailableScopes =
       options.getAvailableScopes ??
       (() => ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell']);
@@ -445,6 +447,26 @@ export class OAuthServer {
   }
 
   /**
+   * Prunes expired pending authorizations, auth codes, and tokens.
+   *
+   * @param {number} [now]
+   */
+  _pruneExpired(now = Date.now()) {
+    for (const [id, p] of this.pendingAuths.entries()) {
+      if (p.expiresAt <= now) this.pendingAuths.delete(id);
+    }
+    for (const [code, c] of this.authCodes.entries()) {
+      if (c.expiresAt <= now) this.authCodes.delete(code);
+    }
+    for (const [tok, t] of this.accessTokens.entries()) {
+      if (t.expiresAt <= now) this.accessTokens.delete(tok);
+    }
+    for (const [tok, r] of this.refreshTokens.entries()) {
+      if (r.expiresAt <= now) this.refreshTokens.delete(tok);
+    }
+  }
+
+  /**
    * Resolves the public origin (`https://...` or `http://...`) for metadata URLs.
    *
    * @param {import('node:http').IncomingMessage} req
@@ -455,16 +477,10 @@ export class OAuthServer {
     if (publicBaseUrl) {
       return publicBaseUrl.replace(/\/+$/, '');
     }
-    const trustForwarded = isLoopbackAddress(req.socket?.remoteAddress || '');
-    const rawProto = trustForwarded ? String(req.headers['x-forwarded-proto'] || 'http') : 'http';
-    const protoCandidate = rawProto.split(',')[0].trim().toLowerCase();
-    const proto = protoCandidate === 'https' ? 'https' : 'http';
-    const rawHost = trustForwarded
-      ? String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:8932')
-      : String(req.headers.host || '127.0.0.1:8932');
+    const rawHost = String(req.headers.host || '127.0.0.1:8932');
     const hostCandidate = rawHost.split(',')[0].trim();
     const host = /^[a-z0-9.\-:[\]]+$/i.test(hostCandidate) ? hostCandidate : '127.0.0.1:8932';
-    return `${proto}://${host}`;
+    return `http://${host}`;
   }
 
   /**
@@ -522,8 +538,10 @@ export class OAuthServer {
     if (method === 'POST' && pathname === '/oauth/register') {
       const clientIp = extractClientIp(req);
       const regLock = this._registerLimiter.check(clientIp);
-      if (!regLock.allowed) {
-        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: regLock.retryAfterSec });
+      const createLock = this._registerCreateLimiter.check(clientIp);
+      if (!regLock.allowed || !createLock.allowed) {
+        const retryAfter = Math.max(regLock.retryAfterSec ?? 0, createLock.retryAfterSec ?? 0);
+        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: retryAfter });
         return true;
       }
       try {
@@ -540,8 +558,14 @@ export class OAuthServer {
           });
           return true;
         }
-        this._registerLimiter.recordSuccess(clientIp);
-        capMap(this.clients, MAX_CLIENTS);
+        if (this.clients.size >= MAX_CLIENTS) {
+          this._sendJson(res, 503, {
+            error: 'temporarily_unavailable',
+            error_description: 'Maximum registered OAuth clients reached.',
+          });
+          return true;
+        }
+        this._registerCreateLimiter.recordFailure(clientIp);
         const clientId = `lmcp_client_${crypto.randomBytes(12).toString('hex')}`;
         const clientName =
           typeof body.client_name === 'string' && body.client_name.trim()
@@ -578,8 +602,10 @@ export class OAuthServer {
     if (method === 'GET' && pathname === '/oauth/authorize') {
       const clientIp = extractClientIp(req);
       const authLock = this._authorizeLimiter.check(clientIp);
-      if (!authLock.allowed) {
-        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: authLock.retryAfterSec });
+      const authCreateLock = this._authorizeCreateLimiter.check(clientIp);
+      if (!authLock.allowed || !authCreateLock.allowed) {
+        const retryAfter = Math.max(authLock.retryAfterSec ?? 0, authCreateLock.retryAfterSec ?? 0);
+        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: retryAfter });
         return true;
       }
       const clientId = url.searchParams.get('client_id') || '';
@@ -601,7 +627,15 @@ export class OAuthServer {
         this._sendJson(res, 400, { error: 'invalid_request', error_description: 'PKCE S256 code_challenge required' });
         return true;
       }
-      this._authorizeLimiter.recordSuccess(clientIp);
+      this._pruneExpired();
+      if (this.pendingAuths.size >= MAX_PENDING_AUTHS) {
+        this._sendJson(res, 503, {
+          error: 'temporarily_unavailable',
+          error_description: 'Too many pending authorization requests.',
+        });
+        return true;
+      }
+      this._authorizeCreateLimiter.recordFailure(clientIp);
 
       const available = this._getAvailableScopes();
       let defaultScopes = available;
@@ -624,7 +658,6 @@ export class OAuthServer {
             .filter((s) => available.includes(s))
         : defaultScopes;
 
-      capMap(this.pendingAuths, MAX_PENDING_AUTHS);
       const requestId = `req_${crypto.randomBytes(12).toString('hex')}`;
       const statusSecret = crypto.randomBytes(16).toString('hex');
       /** @type {PendingAuthorization} */
@@ -962,6 +995,7 @@ export class OAuthServer {
   details { margin-top: 18px; border-top: 1px solid #253045; padding-top: 12px; }
   input { width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; background: #0b0e14; color: #e6ecf5; border: 1px solid #253045; border-radius: 8px; font-size: 14px; }
   button { width: 100%; padding: 10px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -970,12 +1004,12 @@ export class OAuthServer {
     <p>Confirm this 6-character code in your Local MCP Dashboard to approve access:</p>
     <div class="code">${escapeHtml(pending.userCode)}</div>
     <div><strong>Requested scopes:</strong><br/>${scopesHtml}</div>
-    <p id="status" style="color:#93a3ba;margin-top:14px;">Waiting for approval in Local MCP Dashboard...</p>
+    <p id="status" role="status" aria-live="polite" style="color:#93a3ba;margin-top:14px;">Waiting for approval in Local MCP Dashboard...</p>
     <details>
       <summary style="cursor:pointer;color:#93a3ba;">Or authorize with Master Token</summary>
       <form method="POST" action="/oauth/authorize/complete">
         <input type="hidden" name="request_id" value="${escapeHtml(pending.requestId)}" />
-        <input type="password" name="master_token" placeholder="Paste Master Token" required />
+        <input type="password" name="master_token" aria-label="Master Token" placeholder="Paste Master Token" required />
         <button type="submit">Approve with Master Token</button>
       </form>
     </details>
@@ -983,9 +1017,20 @@ export class OAuthServer {
   <script>
     const reqId = ${JSON.stringify(pending.requestId)};
     const statusSecret = ${JSON.stringify(pending.statusSecret || '')};
+    let pollCount = 0;
+    let errorCount = 0;
+    const MAX_POLLS = 120;
     const pollTimer = setInterval(async () => {
+      pollCount += 1;
+      if (pollCount > MAX_POLLS) {
+        clearInterval(pollTimer);
+        document.getElementById('status').textContent = 'Authorization status polling timed out. Refresh to retry.';
+        return;
+      }
       try {
         const res = await fetch('/oauth/authorize/status?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        errorCount = 0;
         const data = await res.json();
         if (data.status === 'approved' && data.redirectUrl) {
           clearInterval(pollTimer);
@@ -997,7 +1042,13 @@ export class OAuthServer {
           clearInterval(pollTimer);
           document.getElementById('status').textContent = 'Authorization request expired.';
         }
-      } catch {}
+      } catch {
+        errorCount += 1;
+        if (errorCount >= 5) {
+          clearInterval(pollTimer);
+          document.getElementById('status').textContent = 'Lost connection while checking authorization status.';
+        }
+      }
     }, 1500);
   </script>
 </body>

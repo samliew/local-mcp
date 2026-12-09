@@ -52,7 +52,7 @@
         gap: 4px;
         padding: 2px 8px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 600;
         background: var(--color-background-secondary, #f3f4f6);
         color: var(--color-text-secondary, #4b5563);
@@ -86,6 +86,10 @@
         font-size: 12px;
         font-weight: 500;
         cursor: pointer;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--color-border-inverse, #0284c7);
+        outline-offset: 2px;
       }
       button:hover:not(:disabled) {
         background: var(--color-background-tertiary, #f3f4f6);
@@ -131,7 +135,7 @@
         padding: 6px 8px;
       }
       .kv-label {
-        font-size: 11px;
+        font-size: 12px;
         color: var(--color-text-secondary, #6b7280);
       }
       .kv-val {
@@ -152,7 +156,7 @@
         vertical-align: top;
       }
       th {
-        font-size: 11px;
+        font-size: 12px;
         text-transform: uppercase;
         letter-spacing: 0.03em;
         color: var(--color-text-secondary, #6b7280);
@@ -165,7 +169,7 @@
         border: 1px solid var(--color-border-primary, #e5e7eb);
         overflow-x: auto;
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 11px;
+        font-size: 12px;
         white-space: pre-wrap;
         word-break: break-word;
       }
@@ -213,20 +217,47 @@
       </div>
     </header>
 
-    <nav class="tabs" aria-label="Inspector views">
-      <button id="tab-btn-trace" class="tab-btn active" type="button">Task &amp; Trace</button>
-      <button id="tab-btn-shots" class="tab-btn" type="button">Screenshots</button>
-      <button id="tab-btn-status" class="tab-btn" type="button">Policy &amp; Approvals</button>
+    <nav class="tabs" role="tablist" aria-label="Inspector views">
+      <button
+        id="tab-btn-trace"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-trace"
+        class="tab-btn active"
+        type="button"
+      >
+        Task &amp; Trace
+      </button>
+      <button
+        id="tab-btn-shots"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-shots"
+        class="tab-btn"
+        type="button"
+      >
+        Screenshots
+      </button>
+      <button
+        id="tab-btn-status"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-status"
+        class="tab-btn"
+        type="button"
+      >
+        Policy &amp; Approvals
+      </button>
     </nav>
 
     <main>
-      <section id="panel-trace">
+      <section id="panel-trace" role="tabpanel" aria-labelledby="tab-btn-trace">
         <div id="trace-empty" class="card muted">Waiting for tool execution or inspector refresh...</div>
         <div id="trace-content" class="hidden">
           <div id="trace-kpis" class="kv-grid"></div>
           <div id="trace-summary" class="card"></div>
           <div id="trace-steps-card" class="card hidden">
-            <strong>Execution Steps</strong>
+            <h2 style="margin: 0 0 6px; font-size: 14px">Execution Steps</h2>
             <table>
               <thead>
                 <tr>
@@ -241,28 +272,28 @@
             </table>
           </div>
           <div id="trace-data-card" class="card hidden">
-            <strong>Extracted Data</strong>
+            <h2 style="margin: 0 0 6px; font-size: 14px">Extracted Data</h2>
             <pre id="trace-data-pre"></pre>
           </div>
         </div>
       </section>
 
-      <section id="panel-shots" class="hidden">
+      <section id="panel-shots" role="tabpanel" aria-labelledby="tab-btn-shots" class="hidden">
         <div id="shots-empty" class="card muted">No screenshots captured yet in this session.</div>
         <div id="shots-grid" class="shots-grid"></div>
       </section>
 
-      <section id="panel-status" class="hidden">
+      <section id="panel-status" role="tabpanel" aria-labelledby="tab-btn-status" class="hidden">
         <div id="status-kpis" class="kv-grid"></div>
         <div class="card">
-          <strong>Operator Controls</strong>
+          <h2 style="margin: 0 0 6px; font-size: 14px">Operator Controls</h2>
           <p class="muted" style="margin: 6px 0 0">
             Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard:
             <span id="dashboard-url" class="mono">http://127.0.0.1:8933/</span>
           </p>
         </div>
         <div id="approvals-card" class="card hidden">
-          <strong>Pending Approvals</strong>
+          <h2 style="margin: 0 0 6px; font-size: 14px">Pending Approvals</h2>
           <pre id="approvals-pre"></pre>
         </div>
       </section>
