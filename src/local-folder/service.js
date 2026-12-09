@@ -10,6 +10,9 @@ import { createGitTools } from './tools/git-tools.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { createWebTools } from './tools/web-tools.js';
 
+/** MCP protocol revisions this server can speak, newest first. */
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+
 /**
  * Reads an HTTP request body up to `maxBytes`.
  *
@@ -361,7 +364,9 @@ export class LocalFolderService {
         jsonrpc: '2.0',
         id,
         result: {
-          protocolVersion: '2025-03-26',
+          protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(String(params.protocolVersion))
+            ? String(params.protocolVersion)
+            : SUPPORTED_PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: true } },
           serverInfo: { name: 'Local Folder', version: '0.5.0' },
         },

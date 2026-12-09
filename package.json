@@ -53,6 +53,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.15.0",
     "@types/turndown": "^5.0.6",
     "esbuild": "^0.28.2",
