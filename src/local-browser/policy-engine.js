@@ -302,9 +302,22 @@ export function extractToolCallItems(rawBody) {
           ? /** @type {Record<string, unknown>} */ (params.arguments)
           : null;
       if (args) {
+        const secretsMap =
+          (toolName === 'browser_run_task' || toolName === 'browser_batch_steps') &&
+          args.secrets &&
+          typeof args.secrets === 'object' &&
+          !Array.isArray(args.secrets)
+            ? /** @type {Record<string, unknown>} */ (args.secrets)
+            : null;
         for (const key of ['url', 'href', 'uri', 'targetUrl', 'startUrl']) {
           if (typeof args[key] === 'string' && args[key].trim().length > 0) {
-            urls.push(args[key].trim());
+            let val = args[key].trim();
+            if (secretsMap) {
+              val = val.replace(/\{\{([A-Za-z0-9_.-]+)\}\}/g, (match, k) =>
+                typeof secretsMap[k] === 'string' ? secretsMap[k] : match
+              );
+            }
+            urls.push(val);
           }
         }
       }

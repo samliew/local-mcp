@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
 import { quoteWindowsCmdArg } from '../../src/local-browser/playwright-manager.js';
-import { checkUrlPolicy, checkUrlPolicyAsync } from '../../src/local-browser/policy-engine.js';
+import { checkUrlPolicy, checkUrlPolicyAsync, evaluateToolCallPolicy } from '../../src/local-browser/policy-engine.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
@@ -176,5 +176,95 @@ describe('Code Review Hardening Regressions', () => {
       audit: [],
     });
     assert.match(sharedHtml, /res\.result\?\.secret/);
+  });
+
+  it('validates {{secret}} startUrl in policy-engine, binary snapshot safety, move_file guards, and overlapping lineEdits', async () => {
+    const policy = {
+      readOnlyMode: false,
+      blockInternalUrls: true,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+    const allowedReq = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'browser_run_task',
+        arguments: {
+          task: 'login',
+          startUrl: '{{portalUrl}}',
+          secrets: { portalUrl: 'https://example.com/login' },
+        },
+      },
+    });
+    assert.equal(evaluateToolCallPolicy(allowedReq, policy).action, 'allow');
+
+    const ssrfReq = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'browser_run_task',
+        arguments: {
+          task: 'ssrf',
+          startUrl: '{{portalUrl}}',
+          secrets: { portalUrl: 'http://127.0.0.1:8080/admin' },
+        },
+      },
+    });
+    assert.equal(evaluateToolCallPolicy(ssrfReq, policy).action, 'block');
+
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-folder-reg2-'));
+    try {
+      const rwDir = path.join(tmpRoot, 'rw-mount');
+      await mkdir(path.join(rwDir, 'subdir'), { recursive: true });
+      await writeFile(path.join(rwDir, 'bin.dat'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
+      await writeFile(path.join(rwDir, 'existing.txt'), 'keep me', 'utf8');
+      await writeFile(path.join(rwDir, 'lines.txt'), 'a\nb\nc\nd\n', 'utf8');
+
+      const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+      await svc.start();
+      svc.mounts.addMount(rwDir, { readOnly: false });
+      const auth = { scopes: ['folder:read', 'folder:write'] };
+
+      // Binary files must not have UTF-8 beforeContent captured on delete_file
+      await svc.callTool('delete_file', { mount: 'rw-mount', path: 'bin.dat' }, auth);
+      const snap = svc.snapshots.list()[0];
+      assert.equal(snap.beforeContent, null);
+      await assert.rejects(() => svc.snapshots.revert(snap.id), /exceeded 512 KB or was binary/i);
+
+      // move_file rejects directories and existing destinations
+      await assert.rejects(
+        () => svc.callTool('move_file', { mount: 'rw-mount', from: 'subdir', to: 'subdir2' }, auth),
+        /regular files/i
+      );
+      await assert.rejects(
+        () => svc.callTool('move_file', { mount: 'rw-mount', from: 'lines.txt', to: 'existing.txt' }, auth),
+        /already exists/i
+      );
+
+      // edit_file rejects overlapping lineEdits
+      await assert.rejects(
+        () =>
+          svc.callTool(
+            'edit_file',
+            {
+              mount: 'rw-mount',
+              path: 'lines.txt',
+              edits: [
+                { startLine: 1, endLine: 3, newText: 'x' },
+                { startLine: 2, endLine: 4, newText: 'y' },
+              ],
+            },
+            auth
+          ),
+        /Overlapping lineEdits/i
+      );
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

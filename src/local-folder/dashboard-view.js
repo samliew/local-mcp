@@ -238,8 +238,9 @@ export function renderFolderDashboardView(state) {
                     ${g.tools
                       .map((t) => {
                         const enabled = !disabledSet.has(t.name);
+                        const effectiveReadOnly = Boolean(state.readOnly || state.globalReadOnly);
                         const blocked =
-                          Boolean(state.readOnly && writeToolCategories.has(t.category)) ||
+                          Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
                           Boolean(!state.shellEnabled && t.category === 'shell');
                         return `<label class="pill${blocked ? ' disabled' : ''}" style="${blocked ? 'opacity:0.45;cursor:not-allowed;' : 'cursor:pointer;'}">
                           <input type="checkbox" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} style="width:auto;" />
@@ -354,7 +355,7 @@ export function renderFolderDashboardView(state) {
           <div class="grid" style="margin-bottom:0;">
             <div class="card overview-card">
               <h2>Security Posture</h2>
-              <div class="metric" id="folder-sec-posture">${state.readOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'CUSTOM'}</div>
+              <div class="metric" id="folder-sec-posture">${state.readOnly || state.globalReadOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'CUSTOM'}</div>
               <div class="meta">Secret Guard: ${secretGuardEnabled ? 'ON' : 'OFF'} • Shell: ${state.shellEnabled ? 'ON' : 'OFF'} • Tools: ${availableToolNames.length}</div>
               <div class="controls">
                 <button type="button" id="btn-folder-overview-readonly" class="btn" data-action="toggle-security" data-key="readOnly" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ' data-tooltip="Toggle Read-Only mode for Local Folder (blocks file writes, presets, and shell tools)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>

@@ -460,6 +460,8 @@ export class LocalBrowserMcpOrchestrator {
         },
         getSharedDashboardState: async () => {
           const s = this.settingsStore.getPublic();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const flatUrls = this._buildServiceUrls(activeSecret);
           return {
             settings: s,
             services: this.registry.list().map((svc) => svc.getStatus()),
@@ -468,7 +470,22 @@ export class LocalBrowserMcpOrchestrator {
             keys: this.keyringStore.listPublicKeys(),
             pendingOAuth: this.oauthServer.listPendingAuthorizations(),
             oauthClients: this.oauthServer.listClients(),
-            urls: this._buildServiceUrls(this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
+            urls: {
+              browser: {
+                oauthUrl: flatUrls.publicBase ? `${flatUrls.publicBase}/browser/mcp` : undefined,
+                tokenUrl:
+                  flatUrls.publicBase && activeSecret
+                    ? `${flatUrls.publicBase}/browser/mcp/${activeSecret}`
+                    : undefined,
+                localUrl: flatUrls.browserLocalMcp ?? undefined,
+              },
+              folder: {
+                oauthUrl: flatUrls.publicBase ? `${flatUrls.publicBase}/folder/mcp` : undefined,
+                tokenUrl:
+                  flatUrls.publicBase && activeSecret ? `${flatUrls.publicBase}/folder/mcp/${activeSecret}` : undefined,
+                localUrl: flatUrls.folderLocalMcp ?? undefined,
+              },
+            },
             startup: getWindowsStartupStatus(),
             proxy: this.proxy.getStats(),
             audit: this.auditLog.getRecent(50),
@@ -535,11 +552,17 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
+          const prevEnabled = Boolean(/** @type {{ enabled?: boolean }} */ (svc).enabled);
           /** @type {{ enabled?: boolean }} */ (svc).enabled = enabled;
-          if (enabled) {
-            await svc.start();
-          } else {
-            await svc.stop();
+          try {
+            if (enabled) {
+              await svc.start();
+            } else {
+              await svc.stop();
+            }
+          } catch (err) {
+            /** @type {{ enabled?: boolean }} */ (svc).enabled = prevEnabled;
+            throw err;
           }
           const cur = this.settingsStore.get().services;
           if (serviceId === 'browser') cur.browser.enabled = enabled;
@@ -616,24 +639,40 @@ export class LocalBrowserMcpOrchestrator {
           return snap;
         },
         decideOAuth: async (requestId, approve, grantedScopes) => {
-          if (approve) {
-            const res = this.oauthServer.approvePendingAuthorization(requestId, grantedScopes);
-            return { ok: Boolean(res), approved: true };
+          try {
+            if (approve) {
+              const res = this.oauthServer.approvePendingAuthorization(requestId, grantedScopes);
+              return { ok: Boolean(res), approved: true };
+            }
+            const denied = this.oauthServer.denyPendingAuthorization(requestId);
+            return { ok: denied, approved: false };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = /not found|expired/i.test(e.message)
+              ? 404
+              : 400;
+            throw e;
           }
-          const denied = this.oauthServer.denyPendingAuthorization(requestId);
-          return { ok: denied, approved: false };
         },
         revokeOAuthClient: async (clientId) => {
           await this.oauthServer.revokeClient(clientId);
           return { revoked: true };
         },
         rotateKeyringKey: async (keyId, revokeOAuth = false) => {
-          const targetId = keyId || this.keyringStore.getActiveKey().id;
-          const rotated = await this.keyringStore.rotateKey(targetId);
-          if (revokeOAuth) {
-            await this.oauthServer.revokeAllSessions();
+          try {
+            const targetId = keyId || this.keyringStore.getActiveKey().id;
+            const rotated = await this.keyringStore.rotateKey(targetId);
+            if (revokeOAuth) {
+              await this.oauthServer.revokeAllSessions();
+            }
+            return { id: rotated.id, name: rotated.name, secret: rotated.secret };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = /not found|unknown/i.test(e.message)
+              ? 404
+              : 400;
+            throw e;
           }
-          return { id: rotated.id, name: rotated.name, secret: rotated.secret };
         },
         addKeyringKey: async (name, allowedServices, allowedScopes = null) => {
           const entry = await this.keyringStore.createKey({
@@ -644,27 +683,60 @@ export class LocalBrowserMcpOrchestrator {
           return { id: entry.id, name: entry.name, secret: entry.secret };
         },
         setActiveKeyringKey: async (keyId) => {
-          const active = await this.keyringStore.setActiveKey(keyId);
-          return { id: active.id, name: active.name };
+          try {
+            const active = await this.keyringStore.setActiveKey(keyId);
+            return { id: active.id, name: active.name };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = /not found|unknown/i.test(e.message)
+              ? 404
+              : 400;
+            throw e;
+          }
         },
         deleteKeyringKey: async (keyId) => {
-          await this.keyringStore.deleteKey(keyId);
-          return { deleted: true };
+          try {
+            await this.keyringStore.deleteKey(keyId);
+            return { deleted: true };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = /not found|unknown/i.test(e.message)
+              ? 404
+              : 400;
+            throw e;
+          }
         },
         pickFolderMount: async () => {
           const chosen = await pickFolderNative();
           if (!chosen) return { cancelled: true };
-          const mount = this.folderService.mounts.addMount(chosen);
-          await this._persistFolderSettings();
-          return { cancelled: false, mount };
+          try {
+            const mount = this.folderService.mounts.addMount(chosen);
+            await this._persistFolderSettings();
+            return { cancelled: false, mount };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = 400;
+            throw e;
+          }
         },
         addFolderMount: async (dirPath, readOnly = false) => {
-          const mount = this.folderService.mounts.addMount(dirPath, { readOnly });
-          await this._persistFolderSettings();
-          return { mount };
+          try {
+            const mount = this.folderService.mounts.addMount(dirPath, { readOnly });
+            await this._persistFolderSettings();
+            return { mount };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = 400;
+            throw e;
+          }
         },
         removeFolderMount: async (name) => {
           const removed = this.folderService.mounts.removeMount(name);
+          if (!removed) {
+            const e = new Error(`Mount "${name}" not found.`);
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = 404;
+            throw e;
+          }
           await this._persistFolderSettings();
           return { removed };
         },
@@ -890,6 +962,7 @@ export class LocalBrowserMcpOrchestrator {
             // Skip missing or invalid mount path during import.
           }
         }
+        await this._persistFolderSettings();
       }
       if (folderPatch && Array.isArray(folderPatch.presets)) {
         this.folderService.presets = updated.services.folder.presets.map((p, idx) => ({

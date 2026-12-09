@@ -334,6 +334,11 @@ export class DesktopTray {
         return;
       }
       this._tray = tray;
+      if (typeof tray.onExit === 'function') {
+        tray.onExit(() => {
+          if (this._tray === tray) this._tray = null;
+        });
+      }
     } catch (err) {
       this._log(
         `[tray] System tray unavailable (${err instanceof Error ? err.message : String(err)}); continuing without tray.`

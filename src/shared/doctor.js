@@ -96,7 +96,8 @@ export async function runDoctor(config, deps = {}) {
       const raw = await readFile(config.keysFile, 'utf8');
       const parsed = JSON.parse(raw);
       const keys = Array.isArray(parsed?.keys) ? parsed.keys : [];
-      const activeKey = keys.find((/** @type {{ revokedAt?: unknown, secret?: unknown }} */ k) => !k?.revokedAt);
+      const activeKey =
+        keys.find((/** @type {{ id?: unknown, secret?: unknown }} */ k) => k?.id === parsed?.activeKeyId) ?? keys[0];
       if (!activeKey || typeof activeKey.secret !== 'string') {
         checks.push({
           name: 'Master Keyring',

@@ -274,7 +274,10 @@ async function main() {
       console.log(`  Dashboard      : ${urls.dashboard}`);
       console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);
       if (urls.publicMcp) {
-        console.log(`  Public MCP URL : ${urls.publicMcp}`);
+        console.log(`  Public Browser : ${urls.publicMcp}`);
+      }
+      if (urls.folderPublicMcp) {
+        console.log(`  Public Folder  : ${urls.folderPublicMcp}`);
       }
       return;
     }
@@ -284,7 +287,7 @@ async function main() {
       proxyPort: config.proxyPort,
     });
     const tsSnap = await ts.getStatus();
-    console.log('Local Browser MCP: STOPPED');
+    console.log('Local MCP: STOPPED');
     console.log(
       `  Tailscale Funnel (:${tsSnap.httpsPort}${tsSnap.funnelPath || '/'}) : ${tsSnap.active ? 'ACTIVE (orphaned mount)' : 'OFF'}`
     );
@@ -350,7 +353,12 @@ async function main() {
     if (exiting) return;
     exiting = true;
     console.log(`\nReceived ${reason} — shutting down cleanly...`);
-    void orchestrator.stop().finally(() => process.exit(exitCode));
+    const forceTimer = setTimeout(() => process.exit(exitCode), 5_000);
+    forceTimer.unref?.();
+    void orchestrator.stop().finally(() => {
+      clearTimeout(forceTimer);
+      process.exit(exitCode);
+    });
   };
 
   process.on('SIGINT', () => handleShutdown('SIGINT', 0));

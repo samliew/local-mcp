@@ -99,8 +99,8 @@ export function createGitTools() {
               .split(/\r?\n/)
               .filter((line) => {
                 if (!line || line.startsWith('##')) return true;
-                const filePart = unquoteGitPath(line.slice(3).trim().split(' -> ').pop() || '');
-                return !checkSecretGuard(filePart).blocked;
+                const parts = line.slice(3).trim().split(' -> ');
+                return parts.every((p) => !checkSecretGuard(unquoteGitPath(p)).blocked);
               })
               .join('\n')
           : raw;
@@ -133,6 +133,9 @@ export function createGitTools() {
             throw new Error('Git pathspec magic syntax is not allowed.');
           }
           const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: rawPath });
+          if (resolved.relPath.startsWith(':')) {
+            throw new Error('Git pathspec magic syntax is not allowed.');
+          }
           if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
             throw new Error('Secret Guard blocked git_diff on sensitive path.');
           }
@@ -192,7 +195,7 @@ export function createGitTools() {
             throw new Error('Secret Guard blocked git_show on sensitive path.');
           }
         }
-        const rawOutput = await runGit(absPath, ['show', '--no-ext-diff', '--stat', ref]);
+        const rawOutput = await runGit(absPath, ['show', '--no-ext-diff', '--stat', '--patch', ref]);
         const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
         return { mount: mount.name, output: output.slice(0, 64 * 1024) };
       },

@@ -277,6 +277,108 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
 }
 
 /**
+ * @param {URL} targetUrl
+ * @param {{ address: string, family: number }} pinned
+ * @param {Record<string, string>} headers
+ * @param {number} timeoutMs
+ * @param {number} maxBytes
+ * @returns {Promise<{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, body: Buffer }>}
+ */
+function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const mod = targetUrl.protocol === 'https:' ? https : http;
+    let settled = false;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let deadlineTimer = null;
+    const done = (
+      /** @type {Error | null} */ err,
+      /** @type {{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, body: Buffer } | null} */ val = null
+    ) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+      if (err) reject(err);
+      else if (val) resolve(val);
+    };
+
+    /** @type {import('node:http').ClientRequest} */
+    const req = mod.request(
+      targetUrl,
+      {
+        method: 'GET',
+        headers,
+        timeout: timeoutMs,
+        lookup: (_hostname, opts, cb) => {
+          if (typeof opts === 'function') {
+            /** @type {(err: null, addr: string, fam: number) => void} */ (opts)(null, pinned.address, pinned.family);
+            return;
+          }
+          if (opts && typeof opts === 'object' && opts.all) {
+            cb(null, [{ address: pinned.address, family: pinned.family }]);
+            return;
+          }
+          cb(null, pinned.address, pinned.family);
+        },
+      },
+      (incoming) => {
+        const status = incoming.statusCode ?? 0;
+        const location = incoming.headers.location;
+        if (status >= 300 && status < 400 && location) {
+          incoming.resume();
+          try {
+            const nextUrl = new URL(location, targetUrl);
+            done(null, { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin });
+          } catch (err) {
+            done(err instanceof Error ? err : new Error(String(err)));
+          }
+          return;
+        }
+
+        /** @type {Buffer[]} */
+        const chunks = [];
+        let total = 0;
+        let aborted = false;
+        incoming.on('data', (chunk) => {
+          if (aborted || settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > maxBytes) {
+            aborted = true;
+            incoming.destroy();
+            done(new Error(`Response exceeded ${maxBytes} byte limit`));
+            return;
+          }
+          chunks.push(buf);
+        });
+        incoming.on('end', () => {
+          if (aborted || settled) return;
+          done(null, {
+            status,
+            contentType: String(incoming.headers['content-type'] || ''),
+            body: Buffer.concat(chunks),
+          });
+        });
+        incoming.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
+      }
+    );
+
+    deadlineTimer = setTimeout(() => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    deadlineTimer.unref?.();
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
+    req.end();
+  });
+}
+
+/**
  * Performs an HTTP(S) GET request pinned to the DNS-validated IP address to prevent DNS rebinding,
  * re-validating every redirect hop and enforcing a hard streaming byte limit.
  *
@@ -303,96 +405,22 @@ export async function pinnedFetch(rawUrl, options = {}) {
       throw new Error(check.reason);
     }
     const targetUrl = check.url;
-    const pinned = check.resolvedIps[0];
-
-    const res = await new Promise((resolve, reject) => {
-      const mod = targetUrl.protocol === 'https:' ? https : http;
-      let settled = false;
-      /** @type {ReturnType<typeof setTimeout> | null} */
-      let deadlineTimer = null;
-      const done = (/** @type {Error | null} */ err, /** @type {unknown} */ val = null) => {
-        if (settled) return;
-        settled = true;
-        if (deadlineTimer) {
-          clearTimeout(deadlineTimer);
-          deadlineTimer = null;
-        }
-        if (err) reject(err);
-        else resolve(val);
-      };
-
-      /** @type {import('node:http').ClientRequest} */
-      const req = mod.request(
-        targetUrl,
-        {
-          method: 'GET',
-          headers: currentHeaders,
-          timeout: timeoutMs,
-          lookup: (_hostname, opts, cb) => {
-            if (typeof opts === 'function') {
-              /** @type {(err: null, addr: string, fam: number) => void} */ (opts)(null, pinned.address, pinned.family);
-              return;
-            }
-            if (opts && typeof opts === 'object' && opts.all) {
-              cb(null, [{ address: pinned.address, family: pinned.family }]);
-              return;
-            }
-            cb(null, pinned.address, pinned.family);
-          },
-        },
-        (incoming) => {
-          const status = incoming.statusCode ?? 0;
-          const location = incoming.headers.location;
-          if (status >= 300 && status < 400 && location) {
-            incoming.resume();
-            try {
-              const nextUrl = new URL(location, targetUrl);
-              done(null, { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin });
-            } catch (err) {
-              done(err instanceof Error ? err : new Error(String(err)));
-            }
-            return;
-          }
-
-          /** @type {Buffer[]} */
-          const chunks = [];
-          let total = 0;
-          let aborted = false;
-          incoming.on('data', (chunk) => {
-            if (aborted || settled) return;
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            total += buf.length;
-            if (total > maxBytes) {
-              aborted = true;
-              incoming.destroy();
-              done(new Error(`Response exceeded ${maxBytes} byte limit`));
-              return;
-            }
-            chunks.push(buf);
-          });
-          incoming.on('end', () => {
-            if (aborted || settled) return;
-            done(null, {
-              status,
-              contentType: String(incoming.headers['content-type'] || ''),
-              body: Buffer.concat(chunks),
-            });
-          });
-          incoming.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
-        }
-      );
-
-      deadlineTimer = setTimeout(() => {
-        req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      deadlineTimer.unref?.();
-
-      req.on('timeout', () => {
-        req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
-      });
-      req.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
-      req.end();
-    });
+    /** @type {Awaited<ReturnType<typeof pinnedHttpGet>> | undefined} */
+    let res;
+    /** @type {Error | null} */
+    let lastIpErr = null;
+    for (const pinned of check.resolvedIps) {
+      try {
+        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, timeoutMs, maxBytes);
+        lastIpErr = null;
+        break;
+      } catch (err) {
+        lastIpErr = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    if (lastIpErr || !res) {
+      throw lastIpErr ?? new Error('Connection failed');
+    }
 
     if (res && typeof res === 'object' && 'redirect' in res && typeof res.redirect === 'string') {
       if (hop === maxRedirects) {

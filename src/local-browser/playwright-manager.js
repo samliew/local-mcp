@@ -581,8 +581,10 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   start() {
-    this._startAbortRequested = false;
-    return this._withLock(() => this._startUnlocked());
+    return this._withLock(() => {
+      this._startAbortRequested = false;
+      return this._startUnlocked();
+    });
   }
 
   /**
@@ -908,8 +910,8 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   restart() {
-    this._startAbortRequested = false;
     return this._withLock(async () => {
+      this._startAbortRequested = false;
       this._recentCrashes = [];
       await this._stopUnlocked(null, true);
       await this._startUnlocked();
@@ -964,12 +966,13 @@ export class PlaywrightManager extends EventEmitter {
       if (!initRes.ok) return false;
 
       const sessionHeaders = sessionId ? { ...headers, 'mcp-session-id': sessionId } : headers;
-      await fetchFn(baseUrl, {
+      const notifRes = await fetchFn(baseUrl, {
         method: 'POST',
         headers: sessionHeaders,
         signal: controller.signal,
         body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
       });
+      await notifRes.body?.cancel().catch(() => {});
       const navRes = await fetchFn(baseUrl, {
         method: 'POST',
         headers: sessionHeaders,

@@ -159,6 +159,9 @@ export class SnapshotStore {
       if (!existsSync(rec.absPath)) {
         throw new Error('Conflict: moved destination file no longer exists.');
       }
+      if (!options.force && existsSync(rec.movedFromAbs)) {
+        throw new Error('Conflict: source path already exists. Pass force=true to overwrite.');
+      }
       await mkdir(path.dirname(rec.movedFromAbs), { recursive: true });
       try {
         await rename(rec.absPath, rec.movedFromAbs);
@@ -186,6 +189,8 @@ export class SnapshotStore {
       if (sha256(current) !== rec.afterSha256) {
         throw new Error('Conflict: file was modified externally since this edit. Pass force=true to overwrite.');
       }
+    } else if (!options.force && rec.afterSha256 === null && rec.existedBefore && existsSync(rec.absPath)) {
+      throw new Error('Conflict: file was recreated at this path. Pass force=true to overwrite.');
     }
 
     if (rec.existedBefore && rec.beforeContent !== null) {

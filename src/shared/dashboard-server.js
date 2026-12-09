@@ -128,15 +128,32 @@ async function readJsonBody(req) {
   /** @type {Buffer[]} */
   const chunks = [];
   let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > 64 * 1024) {
-      const err = new Error('Request body too large');
-      /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
-      throw err;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    req.destroy(new Error('Request body read timed out'));
+  }, 10_000);
+  timer.unref?.();
+  try {
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > 64 * 1024) {
+        const err = new Error('Request body too large');
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
+        throw err;
+      }
+      chunks.push(buf);
     }
-    chunks.push(buf);
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error('Request body read timed out');
+      /** @type {Error & { statusCode?: number }} */ (timeoutErr).statusCode = 408;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   if (!text) return {};

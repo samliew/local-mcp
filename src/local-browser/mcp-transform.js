@@ -83,7 +83,7 @@ export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
     }
     for (const realRoot of realRoots) {
       const rel = path.relative(realRoot, realTarget);
-      if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
         return realTarget;
       }
     }

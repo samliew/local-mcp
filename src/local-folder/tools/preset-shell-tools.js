@@ -39,7 +39,11 @@ function killProcessTree(child) {
     if (process.platform === 'win32') {
       execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
     } else {
-      child.kill('SIGTERM');
+      try {
+        process.kill(-child.pid, 'SIGTERM');
+      } catch {
+        child.kill('SIGTERM');
+      }
     }
   } catch {
     // Ignore already exited processes.
@@ -152,12 +156,24 @@ export function createPresetAndShellTools(options) {
           throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
         }
         const env = buildScrubbedEnv();
-        const isWinCmd =
+        const isWinCmdShim =
           process.platform === 'win32' &&
-          (preset.command === 'npm' || preset.command === 'npx' || /\.(cmd|bat)$/i.test(preset.command));
+          (preset.command === 'npm' ||
+            preset.command === 'npx' ||
+            /\.(cmd|bat)$/i.test(preset.command) ||
+            (!path.isAbsolute(preset.command) &&
+              !/\.exe$/i.test(preset.command) &&
+              (env.PATH || '')
+                .split(path.delimiter)
+                .some(
+                  (dir) =>
+                    dir &&
+                    (existsSync(path.join(dir, `${preset.command}.cmd`)) ||
+                      existsSync(path.join(dir, `${preset.command}.bat`)))
+                )));
         let execBin = preset.command;
         let execArgs = preset.args;
-        if (isWinCmd) {
+        if (isWinCmdShim) {
           // Prefer invoking npm-cli.js / npx-cli.js directly via Node to bypass cmd.exe completely.
           const nodeDir = path.dirname(process.execPath);
           const npmCli =
@@ -266,6 +282,7 @@ export function createPresetAndShellTools(options) {
           cwd: absPath,
           env: buildScrubbedEnv(),
           shell: false,
+          detached: process.platform !== 'win32',
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -335,8 +352,10 @@ export function createPresetAndShellTools(options) {
       handler: async (args) => {
         const job = jobs.get(String(args.jobId || ''));
         if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
-        killProcessTree(job._child);
-        job.status = 'stopped';
+        if (job.status === 'running') {
+          killProcessTree(job._child);
+          job.status = 'stopped';
+        }
         return { ok: true, jobId: job.id, status: job.status };
       },
     },

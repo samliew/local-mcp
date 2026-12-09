@@ -435,19 +435,22 @@ export class TailscaleManager {
    * Constructs public Tailscale Funnel connector URLs for Streamable HTTP and legacy SSE.
    *
    * @param {string} token
+   * @param {string} [servicePrefix]
    * @returns {{ baseUrl: string | null, mcpUrl: string | null, sseUrl: string | null }}
    */
-  buildPublicUrls(token) {
+  buildPublicUrls(token, servicePrefix = '') {
     const dnsName = this._lastSnapshot?.dnsName ?? this._cachedDnsName;
     if (!dnsName) {
       return { baseUrl: null, mcpUrl: null, sseUrl: null };
     }
     const portPart = this.httpsPort === 443 ? '' : `:${this.httpsPort}`;
     const baseUrl = `https://${dnsName}${portPart}${this.funnelPath}`;
+    const prefix = servicePrefix ? `/${servicePrefix.replace(/^\/+|\/+$/g, '')}` : '';
+    const tokenPart = token ? `/${token}` : '';
     return {
       baseUrl,
-      mcpUrl: `${baseUrl}/mcp/${token}`,
-      sseUrl: `${baseUrl}/sse/${token}`,
+      mcpUrl: `${baseUrl}${prefix}/mcp${tokenPart}`,
+      sseUrl: `${baseUrl}${prefix}/sse${tokenPart}`,
     };
   }
 }

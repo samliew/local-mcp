@@ -1549,8 +1549,18 @@ export class BrowserTaskAgent {
         }
       }
 
-      const isFirstInteractive = interactiveStepCount === 0;
-      interactiveStepCount += 1;
+      const isInteractive =
+        step.tool !== 'browser_navigate' &&
+        step.tool !== 'browser_navigate_back' &&
+        step.tool !== 'browser_snapshot' &&
+        step.tool !== 'browser_wait_for' &&
+        step.tool !== 'browser_take_screenshot' &&
+        step.tool !== 'browser_console_messages' &&
+        step.tool !== 'browser_network_requests';
+      const isFirstInteractive = isInteractive && interactiveStepCount === 0;
+      if (isInteractive) {
+        interactiveStepCount += 1;
+      }
       const res = await this._executeHumanizedTool(
         {
           toolName: step.tool,
@@ -1571,7 +1581,13 @@ export class BrowserTaskAgent {
         latestSnapshot = compactAriaSnapshot(embedded, MAX_SNAPSHOT_CHARS);
       } else if (res.ok && step.tool === 'browser_snapshot') {
         latestSnapshot = compactAriaSnapshot(res.text, MAX_SNAPSHOT_CHARS);
-      } else if (res.ok && step.tool === 'browser_navigate') {
+      } else if (
+        res.ok &&
+        step.tool !== 'browser_wait_for' &&
+        step.tool !== 'browser_take_screenshot' &&
+        step.tool !== 'browser_console_messages' &&
+        step.tool !== 'browser_network_requests'
+      ) {
         latestSnapshot = '';
       }
 
@@ -1764,7 +1780,7 @@ export class BrowserTaskAgent {
         message: 'Deterministic step failed; escalating remaining steps to local LLM agent...',
       });
 
-      return this.runTask({
+      const taskRes = await this.runTask({
         ...ctx,
         args: {
           task: recoveryGoal,
@@ -1774,6 +1790,15 @@ export class BrowserTaskAgent {
           _skipFastPath: true,
         },
       });
+      if (!taskRes.isError && includeFinalSnapshot) {
+        const contentArr = /** @type {Array<Record<string, unknown>>} */ (taskRes.content);
+        const hasImage = contentArr.some((c) => c.type === 'image');
+        if (!hasImage && !ctx.signal?.aborted && !this._isPaused()) {
+          const imgBlock = await this._captureOptimizedImageBlock(ctx, 'final batch fallback screenshot');
+          if (imgBlock) contentArr.push(imgBlock);
+        }
+      }
+      return taskRes;
     }
 
     let finalSnapshot = planOut.lastSnapshot;
@@ -2126,7 +2151,7 @@ export class BrowserTaskAgent {
         toolName: 'browser_evaluate',
         argsSummary: 'browser_extract DOM extractor',
         clientIp: ctx.clientIp,
-        timeoutMs: policy.approvalTimeoutMs ?? 60_000,
+        timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
       });
       if (!approvalRes.approved) {
@@ -2135,6 +2160,12 @@ export class BrowserTaskAgent {
           content: [{ type: 'text', text: approvalRes.reason || 'browser_extract denied by operator.' }],
         };
       }
+      if (ctx.signal?.aborted) {
+        return { isError: true, content: [{ type: 'text', text: 'browser_extract aborted.' }] };
+      }
+      if (this._isPaused()) {
+        return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
+      }
     }
     const up = await ctx.upstreamCall({
       jsonrpc: '2.0',
@@ -2142,6 +2173,8 @@ export class BrowserTaskAgent {
       method: 'tools/call',
       params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
     });
+    const evalDurationMs = Date.now() - evalStartedAt;
+    this._telemetry?.recordRequest(evalDurationMs, 'browser_evaluate');
     this._auditLog.record(
       {
         clientIp: ctx.clientIp,
@@ -2152,7 +2185,7 @@ export class BrowserTaskAgent {
         toolName: 'browser_evaluate',
         argsSummary: 'browser_extract DOM extractor',
         statusCode: 200,
-        durationMs: Date.now() - evalStartedAt,
+        durationMs: evalDurationMs,
         outcome: 'allowed',
         note: 'browser_extract',
       },
@@ -2246,7 +2279,7 @@ export class BrowserTaskAgent {
         toolName: 'browser_evaluate',
         argsSummary: `browser_scroll_capture (${steps} steps)`,
         clientIp: ctx.clientIp,
-        timeoutMs: scrollPolicy.approvalTimeoutMs ?? 60_000,
+        timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
       });
       if (!approvalRes.approved) {
@@ -2255,6 +2288,12 @@ export class BrowserTaskAgent {
           content: [{ type: 'text', text: approvalRes.reason || 'browser_scroll_capture denied by operator.' }],
         };
       }
+      if (ctx.signal?.aborted) {
+        return { isError: true, content: [{ type: 'text', text: 'browser_scroll_capture aborted.' }] };
+      }
+      if (this._isPaused()) {
+        return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
+      }
     }
     const scrollResp = await ctx.upstreamCall({
       jsonrpc: '2.0',
@@ -2262,6 +2301,8 @@ export class BrowserTaskAgent {
       method: 'tools/call',
       params: { name: 'browser_evaluate', arguments: { function: scrollFn } },
     });
+    const scrollDurationMs = Date.now() - scrollStartedAt;
+    this._telemetry?.recordRequest(scrollDurationMs, 'browser_evaluate');
     this._auditLog.record(
       {
         clientIp: ctx.clientIp,
@@ -2272,7 +2313,7 @@ export class BrowserTaskAgent {
         toolName: 'browser_evaluate',
         argsSummary: `browser_scroll_capture (${steps} steps)`,
         statusCode: 200,
-        durationMs: Date.now() - scrollStartedAt,
+        durationMs: scrollDurationMs,
         outcome: 'allowed',
         note: 'browser_scroll_capture',
       },

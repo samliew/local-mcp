@@ -1557,6 +1557,7 @@ export class AuthProxyServer {
 
     res.once('close', () => {
       if (!res.writableEnded) {
+        currentEntry.abortedByControl = 'Client disconnected';
         upstreamReq.destroy();
         cleanupInFlight();
       }
@@ -1687,6 +1688,7 @@ export class AuthProxyServer {
 
         const onClientClose = () => {
           if (!res.writableEnded) {
+            if (entry) entry.abortedByControl = 'Client disconnected';
             upstreamReq.destroy();
           }
         };

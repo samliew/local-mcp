@@ -269,7 +269,13 @@ export class LocalFolderService {
       if (effectiveReadOnly && (t.category === 'write' || t.category === 'preset' || t.category === 'shell')) continue;
       if (!this.shellEnabled && t.category === 'shell') continue;
       if (t.name === 'run_preset' && this.presets.length === 0) continue;
-      if (grantedScopes && !grantedScopes.includes(t.requiredScope)) continue;
+      if (
+        grantedScopes &&
+        !grantedScopes.includes(t.requiredScope) &&
+        !(t.name === 'run_preset' && grantedScopes.includes('folder:shell'))
+      ) {
+        continue;
+      }
       out.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
     }
     return out;
@@ -511,6 +517,11 @@ export class LocalFolderService {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
     const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
     const sseRes = sseSessionId ? (this._sseClients.get(sseSessionId) ?? null) : null;
+    if (subPath === '/messages' && (!sseRes || sseRes.writableEnded || sseRes.destroyed)) {
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Unknown or expired SSE session' }));
+      return;
+    }
 
     if (Array.isArray(parsed)) {
       const replies = [];
@@ -531,13 +542,20 @@ export class LocalFolderService {
         res.end();
         return;
       }
-      if (sseRes && !sseRes.writableEnded) {
-        for (const r of replies) {
-          sseRes.write(`event: message\ndata: ${JSON.stringify(r)}\n\n`);
+      if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+        try {
+          for (const r of replies) {
+            sseRes.write(`event: message\ndata: ${JSON.stringify(r)}\n\n`);
+          }
+          res.writeHead(202);
+          res.end();
+          return;
+        } catch {
+          if (sseSessionId) this._sseClients.delete(sseSessionId);
+          res.writeHead(410, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'SSE session closed' }));
+          return;
         }
-        res.writeHead(202);
-        res.end();
-        return;
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(replies));
@@ -562,11 +580,18 @@ export class LocalFolderService {
       res.end();
       return;
     }
-    if (sseRes && !sseRes.writableEnded) {
-      sseRes.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
-      res.writeHead(202);
-      res.end();
-      return;
+    if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+      try {
+        sseRes.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+        res.writeHead(202);
+        res.end();
+        return;
+      } catch {
+        if (sseSessionId) this._sseClients.delete(sseSessionId);
+        res.writeHead(410, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'SSE session closed' }));
+        return;
+      }
     }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(reply));

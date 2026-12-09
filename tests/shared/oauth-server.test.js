@@ -84,13 +84,22 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
 
     // 4. Approve from dashboard & poll status
     oauth.approvePendingAuthorization(pending.requestId, ['folder:read']);
-    const statusRes = await fetch(`${base}/oauth/authorize/status?request_id=${pending.requestId}`);
+    const forbiddenStatusRes = await fetch(`${base}/oauth/authorize/status?request_id=${pending.requestId}`);
+    assert.equal(forbiddenStatusRes.status, 403);
+    const statusRes = await fetch(
+      `${base}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(pending.statusSecret || '')}`
+    );
     const statusData = await statusRes.json();
     assert.equal(statusData.status, 'approved');
     const redirect = new URL(statusData.redirectUrl);
     const code = redirect.searchParams.get('code') || '';
     assert.ok(code.startsWith('lmcp_code_'));
     assert.equal(redirect.searchParams.get('state'), 'xyz123');
+    // Second poll should return 404 because authCode is consumed once
+    const secondStatusRes = await fetch(
+      `${base}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(pending.statusSecret || '')}`
+    );
+    assert.equal(secondStatusRes.status, 404);
 
     // 5. Exchange code for access + refresh token
     const tokRes = await fetch(`${base}/oauth/token`, {

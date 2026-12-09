@@ -48,6 +48,7 @@ import { extractClientIp, isLoopbackAddress, RateLimiter } from './rate-limiter.
  * @property {'pending' | 'approved' | 'denied'} status
  * @property {string[]} grantedScopes
  * @property {string | null} authCode
+ * @property {string} [statusSecret]
  * @property {number} expiresAt
  * @property {string} createdAt
  */
@@ -304,7 +305,7 @@ export class OAuthServer {
    *
    * @param {string} token
    * @param {{ requiredScope?: string }} [context]
-   * @returns {{ valid: true, record: OAuthAccessTokenRecord } | { valid: false, reason: string }}
+   * @returns {{ valid: true, record: OAuthAccessTokenRecord } | { valid: false, reason: string, code?: 'expired' }}
    */
   verifyAccessToken(token, context = {}) {
     if (typeof token !== 'string' || !token.startsWith('lmcp_at_')) {
@@ -316,7 +317,7 @@ export class OAuthServer {
     }
     if (rec.expiresAt <= Date.now()) {
       this.accessTokens.delete(token);
-      return { valid: false, reason: 'OAuth access token expired' };
+      return { valid: false, reason: 'OAuth access token expired', code: 'expired' };
     }
     if (context.requiredScope && !rec.scopes.includes(context.requiredScope)) {
       return { valid: false, reason: `Token missing required scope "${context.requiredScope}"` };
@@ -525,7 +526,6 @@ export class OAuthServer {
         this._sendJson(res, 429, { error: 'too_many_requests', retry_after: regLock.retryAfterSec });
         return true;
       }
-      this._registerLimiter.recordFailure(clientIp);
       try {
         const raw = await readBody(req);
         const body = raw ? JSON.parse(raw) : {};
@@ -533,12 +533,14 @@ export class OAuthServer {
           ? body.redirect_uris.filter((/** @type {unknown} */ u) => typeof u === 'string' && isValidRedirectUri(u))
           : [];
         if (redirectUris.length === 0) {
+          this._registerLimiter.recordFailure(clientIp);
           this._sendJson(res, 400, {
             error: 'invalid_client_metadata',
             error_description: 'Valid https:// or loopback http:// redirect_uris required',
           });
           return true;
         }
+        this._registerLimiter.recordSuccess(clientIp);
         capMap(this.clients, MAX_CLIENTS);
         const clientId = `lmcp_client_${crypto.randomBytes(12).toString('hex')}`;
         const clientName =
@@ -563,6 +565,7 @@ export class OAuthServer {
           token_endpoint_auth_method: 'none',
         });
       } catch (err) {
+        this._registerLimiter.recordFailure(clientIp);
         this._sendJson(res, 400, {
           error: 'invalid_client_metadata',
           error_description: err instanceof Error ? err.message : String(err),
@@ -579,7 +582,6 @@ export class OAuthServer {
         this._sendJson(res, 429, { error: 'too_many_requests', retry_after: authLock.retryAfterSec });
         return true;
       }
-      this._authorizeLimiter.recordFailure(clientIp);
       const clientId = url.searchParams.get('client_id') || '';
       const redirectUri = url.searchParams.get('redirect_uri') || '';
       const state = url.searchParams.get('state') || '';
@@ -590,13 +592,16 @@ export class OAuthServer {
 
       const client = this.clients.get(clientId);
       if (!client || !client.redirectUris.includes(redirectUri)) {
+        this._authorizeLimiter.recordFailure(clientIp);
         this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Unknown client_id or redirect_uri' });
         return true;
       }
       if (!codeChallenge || codeChallengeMethod !== 'S256') {
+        this._authorizeLimiter.recordFailure(clientIp);
         this._sendJson(res, 400, { error: 'invalid_request', error_description: 'PKCE S256 code_challenge required' });
         return true;
       }
+      this._authorizeLimiter.recordSuccess(clientIp);
 
       const available = this._getAvailableScopes();
       let defaultScopes = available;
@@ -621,6 +626,7 @@ export class OAuthServer {
 
       capMap(this.pendingAuths, MAX_PENDING_AUTHS);
       const requestId = `req_${crypto.randomBytes(12).toString('hex')}`;
+      const statusSecret = crypto.randomBytes(16).toString('hex');
       /** @type {PendingAuthorization} */
       const pending = {
         requestId,
@@ -636,6 +642,7 @@ export class OAuthServer {
         status: 'pending',
         grantedScopes: [],
         authCode: null,
+        statusSecret,
         expiresAt: Date.now() + PENDING_AUTH_TTL_MS,
         createdAt: new Date().toISOString(),
       };
@@ -657,18 +664,32 @@ export class OAuthServer {
       return true;
     }
 
-    // 5. GET /oauth/authorize/status — Poll for dashboard approval
+    // 5. GET /oauth/authorize/status — Poll for dashboard approval (bound to consent secret)
     if (method === 'GET' && pathname === '/oauth/authorize/status') {
       const requestId = url.searchParams.get('request_id') || '';
+      const secret = url.searchParams.get('secret') || '';
       const pending = this.pendingAuths.get(requestId);
       if (!pending || pending.expiresAt <= Date.now()) {
         this._sendJson(res, 404, { status: 'expired' });
+        return true;
+      }
+      const expectedSecret = pending.statusSecret || '';
+      const secretBuf = Buffer.from(secret);
+      const expectedBuf = Buffer.from(expectedSecret);
+      if (
+        !expectedSecret ||
+        secretBuf.length !== expectedBuf.length ||
+        !crypto.timingSafeEqual(secretBuf, expectedBuf)
+      ) {
+        this._sendJson(res, 403, { status: 'forbidden' });
         return true;
       }
       if (pending.status === 'approved' && pending.authCode) {
         const redirect = new URL(pending.redirectUri);
         redirect.searchParams.set('code', pending.authCode);
         if (pending.state) redirect.searchParams.set('state', pending.state);
+        pending.authCode = null;
+        this.pendingAuths.delete(requestId);
         this._sendJson(res, 200, { status: 'approved', redirectUrl: redirect.toString() });
         return true;
       }
@@ -678,6 +699,27 @@ export class OAuthServer {
 
     // 6. POST /oauth/authorize/complete — Master Token fallback approval
     if (method === 'POST' && pathname === '/oauth/authorize/complete') {
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+        this._sendJson(res, 403, { error: 'access_denied', error_description: 'Cross-site request blocked' });
+        return true;
+      }
+      const originHeader = String(req.headers.origin || '');
+      if (originHeader && originHeader !== 'null') {
+        const expectedHost = String(req.headers.host || '');
+        let originMatches = false;
+        try {
+          const parsedOrigin = new URL(originHeader);
+          if (expectedHost && parsedOrigin.host === expectedHost) originMatches = true;
+          if (opts.publicBaseUrl && new URL(opts.publicBaseUrl).origin === parsedOrigin.origin) originMatches = true;
+        } catch {
+          originMatches = false;
+        }
+        if (!originMatches) {
+          this._sendJson(res, 403, { error: 'access_denied', error_description: 'Origin mismatch' });
+          return true;
+        }
+      }
       const clientIp = extractClientIp(req);
       if (this.rateLimiter) {
         const lock = this.rateLimiter.check(clientIp);
@@ -731,10 +773,21 @@ export class OAuthServer {
         return true;
       }
       this.rateLimiter?.recordSuccess(clientIp);
-      const approved = this.approvePendingAuthorization(requestId, effectiveScopes);
+      let approved;
+      try {
+        approved = this.approvePendingAuthorization(requestId, effectiveScopes);
+      } catch (err) {
+        this._sendJson(res, 400, {
+          error: 'invalid_request',
+          error_description: err instanceof Error ? err.message : String(err),
+        });
+        return true;
+      }
       const redirect = new URL(approved.redirectUri);
       redirect.searchParams.set('code', approved.authCode || '');
       if (approved.state) redirect.searchParams.set('state', approved.state);
+      approved.authCode = null;
+      this.pendingAuths.delete(requestId);
       res.writeHead(302, { location: redirect.toString(), 'cache-control': 'no-store' });
       res.end();
       return true;
@@ -929,9 +982,10 @@ export class OAuthServer {
   </div>
   <script>
     const reqId = ${JSON.stringify(pending.requestId)};
+    const statusSecret = ${JSON.stringify(pending.statusSecret || '')};
     const pollTimer = setInterval(async () => {
       try {
-        const res = await fetch('/oauth/authorize/status?request_id=' + encodeURIComponent(reqId));
+        const res = await fetch('/oauth/authorize/status?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
         const data = await res.json();
         if (data.status === 'approved' && data.redirectUrl) {
           clearInterval(pollTimer);

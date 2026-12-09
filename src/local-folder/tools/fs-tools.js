@@ -38,6 +38,27 @@ const READ_FILE_MAX_BYTES = 256 * 1024;
 const MAX_SAFE_READ_BYTES = 5 * 1024 * 1024;
 const READ_FILES_TOTAL_BUDGET = 1024 * 1024;
 const SNAPSHOT_MAX_BYTES = 512 * 1024;
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Reads an existing file as UTF-8 text for undo snapshot capture, returning `null`
+ * if the file exceeds `maxBytes`, is not a regular file, contains NUL bytes, or is invalid UTF-8.
+ *
+ * @param {string} absPath
+ * @param {number} [maxBytes]
+ * @returns {Promise<string | null>}
+ */
+async function readSnapshotTextIfSafe(absPath, maxBytes = SNAPSHOT_MAX_BYTES) {
+  try {
+    const st = await stat(absPath);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    const buf = await readFile(absPath);
+    if (buf.includes(0)) return null;
+    return utf8FatalDecoder.decode(buf);
+  } catch {
+    return null;
+  }
+}
 const WALK_MAX_DEPTH = 20;
 const WALK_MAX_FILES = 5_000;
 const WALK_TIMEOUT_MS = 5_000;
@@ -353,7 +374,7 @@ export function createFsTools() {
         /** @type {string[]} */
         const outLines = [];
         let bytes = 0;
-        let actualEnd = start - 1;
+        let actualEnd = start > lines.length ? start : start - 1;
         for (let i = start - 1; i < cappedEnd; i++) {
           const lineBytes = Buffer.byteLength(lines[i], 'utf8') + 1;
           if (outLines.length > 0 && bytes + lineBytes > READ_FILE_MAX_BYTES) {
@@ -571,7 +592,7 @@ export function createFsTools() {
           if (query.length > 256) {
             throw new Error('Regex query exceeds maximum length (256 characters).');
           }
-          if (/(\([^)]*[+*][^)]*\))[+*?{]/.test(query)) {
+          if (/(\([^)]*[+*|][^)]*\))[+*?{]/.test(query)) {
             throw new Error('Potentially catastrophic nested-quantifier regex rejected.');
           }
           try {
@@ -677,13 +698,7 @@ export function createFsTools() {
         if (guard.blocked) throw new Error(guard.reason);
 
         const existedBefore = existsSync(absPath);
-        let beforeContent = null;
-        if (existedBefore) {
-          const st = await stat(absPath);
-          if (st.size <= SNAPSHOT_MAX_BYTES) {
-            beforeContent = await readFile(absPath, 'utf8');
-          }
-        }
+        const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
         const afterContent = String(args.content ?? '');
         await mkdir(path.dirname(absPath), { recursive: true });
         await writeFile(absPath, afterContent, 'utf8');
@@ -737,13 +752,7 @@ export function createFsTools() {
           });
           if (guard.blocked) throw new Error(guard.reason);
           const existedBefore = existsSync(absPath);
-          let beforeContent = null;
-          if (existedBefore) {
-            const st = await stat(absPath);
-            if (st.size <= SNAPSHOT_MAX_BYTES) {
-              beforeContent = await readFile(absPath, 'utf8');
-            }
-          }
+          const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
           const afterContent = String(item.content ?? '');
           await mkdir(path.dirname(absPath), { recursive: true });
           await writeFile(absPath, afterContent, 'utf8');
@@ -828,7 +837,14 @@ export function createFsTools() {
               },
             ];
 
-        // Apply line-range edits bottom-up to preserve line numbers.
+        // Validate every edit entry and apply line-range edits bottom-up to preserve line numbers.
+        for (const e of editList) {
+          const hasLine = typeof e.startLine === 'number' && typeof e.endLine === 'number';
+          const hasText = typeof e.oldText === 'string' && e.oldText.length > 0;
+          if (!hasLine && !hasText) {
+            throw new Error('Each edit entry must provide oldText+newText or startLine+endLine+newText.');
+          }
+        }
         const lineEdits = editList
           .filter((e) => typeof e.startLine === 'number' && typeof e.endLine === 'number')
           .sort((a, b) => Number(b.startLine) - Number(a.startLine));
@@ -841,6 +857,7 @@ export function createFsTools() {
         if (lineEdits.length > 0) {
           const eol = afterContent.includes('\r\n') ? '\r\n' : '\n';
           const lines = afterContent.split(/\r?\n/);
+          let prevStart = Infinity;
           for (const e of lineEdits) {
             const sLine = Number(e.startLine);
             const eLine = Number(e.endLine);
@@ -849,6 +866,13 @@ export function createFsTools() {
                 `Invalid line range: startLine=${e.startLine}, endLine=${e.endLine} (must be 1-based integers with endLine >= startLine).`
               );
             }
+            if (sLine > lines.length) {
+              throw new Error(`Invalid line range: startLine=${sLine} exceeds file length (${lines.length} lines).`);
+            }
+            if (eLine >= prevStart) {
+              throw new Error(`Overlapping lineEdits are not allowed (${sLine}-${eLine} overlaps with ${prevStart}).`);
+            }
+            prevStart = sLine;
             const startIdx = sLine - 1;
             const count = eLine - sLine + 1;
             lines.splice(startIdx, count, ...String(e.newText ?? '').split(/\r?\n/));
@@ -928,6 +952,13 @@ export function createFsTools() {
           path: String(args.to || ''),
         });
         if (src.mount.readOnly || dst.mount.readOnly) throw new Error('Mount is read-only.');
+        const srcStat = await stat(src.absPath);
+        if (!srcStat.isFile()) {
+          throw new Error('move_file only supports regular files, not directories.');
+        }
+        if (existsSync(dst.absPath)) {
+          throw new Error(`Destination "${dst.relPath}" already exists.`);
+        }
         const sgOpts = { isWrite: true, shellEnabled: sec.shellEnabled, enabled: sec.secretGuardEnabled !== false };
         if (checkSecretGuard(src.relPath, sgOpts).blocked) {
           throw new Error('Secret Guard blocked source path.');
@@ -990,8 +1021,7 @@ export function createFsTools() {
           enabled: sec.secretGuardEnabled !== false,
         });
         if (guard.blocked) throw new Error(guard.reason);
-        const st = await stat(absPath);
-        const beforeContent = st.isFile() && st.size <= 512 * 1024 ? await readFile(absPath, 'utf8') : null;
+        const beforeContent = await readSnapshotTextIfSafe(absPath);
         await rm(absPath, { recursive: false, force: false });
         const snap = ctx.snapshots.record({
           tool: 'delete_file',

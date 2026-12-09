@@ -931,7 +931,15 @@ export class LlmProviderRouter {
       });
     };
 
-    // 1. Enabled local runners first in configured fallback order (then any remaining runners)
+    // 1. Explicitly selected provider first (regardless of agentFallbackEnabled)
+    if (settings.agentProvider && settings.agentProvider !== 'auto') {
+      const explicitLocal = localRunners.find((r) => r.id === settings.agentProvider);
+      if (explicitLocal) addLocal(explicitLocal);
+      const explicitCloud = cloudProviders.find((c) => c.id === settings.agentProvider);
+      if (explicitCloud) addCloud(explicitCloud);
+    }
+
+    // 2. Enabled local runners in configured fallback order (then any remaining runners)
     for (const localId of settings.agentLocalFallbackOrder || []) {
       const lr = localRunners.find((r) => r.id === localId);
       if (lr) addLocal(lr);
@@ -940,7 +948,7 @@ export class LlmProviderRouter {
       addLocal(lr);
     }
 
-    // 2. Automatic cloud fallback chain
+    // 3. Automatic cloud fallback chain
     if (settings.agentFallbackEnabled) {
       for (const cloudId of settings.agentCloudFallbackOrder) {
         const cp = cloudProviders.find((c) => c.id === cloudId);

@@ -98,19 +98,32 @@ export class GatewayServer {
       }
     }
 
+    /** @type {URL} */
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Malformed request URL' }));
+      return;
+    }
+    const pathname = url.pathname;
+
     if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
-      res.writeHead(204, {
-        'access-control-allow-origin': '*',
+      const isSensitiveOAuth = pathname.startsWith('/oauth/authorize') || pathname === '/oauth/token';
+      /** @type {Record<string, string>} */
+      const headers = {
         'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
         'access-control-allow-headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
         'access-control-max-age': '86400',
-      });
+      };
+      if (!isSensitiveOAuth) {
+        headers['access-control-allow-origin'] = '*';
+      }
+      res.writeHead(204, headers);
       res.end();
       return;
     }
-
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-    const pathname = url.pathname;
 
     // 1. Root OAuth 2.1 endpoints
     if (pathname.startsWith('/.well-known/') || pathname.startsWith('/oauth/')) {
@@ -218,7 +231,9 @@ export class GatewayServer {
     if (bearerToken && bearerToken.startsWith('lmcp_at_')) {
       const oauthRes = this.oauth.verifyAccessToken(bearerToken);
       if (!oauthRes.valid) {
-        if (oauthRes.reason !== 'Access token expired') {
+        const isExpired =
+          ('code' in oauthRes && oauthRes.code === 'expired') || oauthRes.reason === 'OAuth access token expired';
+        if (!isExpired) {
           const lockRes = this.rateLimiter.recordFailure(clientIp);
           if (lockRes.locked && this._onRateLimitLockout) {
             this._onRateLimitLockout(clientIp, lockRes.retryAfterSec);

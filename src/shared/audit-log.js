@@ -244,19 +244,27 @@ export class AuditLog extends EventEmitter {
       }
     }
 
-    // Hydrate from the last 2 daily files
+    // Hydrate from the last 2 daily files using a bounded tail buffer
     const recentFiles = kept.slice(-2);
     /** @type {AuditEntry[]} */
-    const loaded = [];
+    const tail = [];
     for (const file of recentFiles) {
       try {
         const text = await readFile(path.join(this.logDir, file), 'utf8');
-        for (const line of text.split(/\r?\n/)) {
-          if (!line.trim()) continue;
+        let start = 0;
+        while (start < text.length) {
+          let nl = text.indexOf('\n', start);
+          if (nl === -1) nl = text.length;
+          const line = text.slice(start, nl).trim();
+          start = nl + 1;
+          if (!line) continue;
           try {
             const parsed = /** @type {AuditEntry} */ (JSON.parse(line));
             if (parsed && typeof parsed.timestamp === 'string') {
-              loaded.push(parsed);
+              tail.push(parsed);
+              if (tail.length > this.maxEntries) {
+                tail.shift();
+              }
             }
           } catch {
             // Skip malformed JSONL lines.
@@ -267,7 +275,6 @@ export class AuditLog extends EventEmitter {
       }
     }
 
-    const tail = loaded.slice(-this.maxEntries);
     this._entries = tail;
     let maxId = 0;
     for (const e of tail) {

@@ -196,8 +196,12 @@ export class LocalBrowserService {
       });
 
       res.on('close', () => {
-        if (!upstreamReq.destroyed) upstreamReq.destroy();
+        if (!res.writableEnded && !upstreamReq.destroyed) upstreamReq.destroy();
         resolve(undefined);
+      });
+
+      req.on('error', () => {
+        if (!upstreamReq.destroyed) upstreamReq.destroy();
       });
 
       req.pipe(upstreamReq);
