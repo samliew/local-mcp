@@ -4,7 +4,7 @@ Expose a local private **Playwright MCP** server to cloud-hosted web AI clients 
 
 ## Features
 
-- **Tailscale Funnel Coexistence**: Mounts cleanly at `/browser` on dedicated port `8443` by default (`https://<node>.ts.net:8443/browser/mcp/<TOKEN>`) with conflict detection and surgical `off` teardown — avoiding root `/` OAuth discovery conflicts and never disturbing Easy MCP on `:443/`.
+- **Tailscale Funnel Coexistence**: Mounts cleanly at `/browser` on dedicated port `8443` by default (`https://<node>.ts.net:8443/browser/mcp/<TOKEN>`) with conflict detection and surgical `off` teardown — avoiding root `/` OAuth discovery conflicts and never disturbing existing services on `:443/`.
 - **Bridge Extension Auto-Detect & Managed Fallback**: Checks Chrome/Edge profiles for the official **[Playwright MCP Bridge](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)** extension (`mmlmfjhmonkocbjadbfplnigmagldckm`) in default `extension` mode and automatically falls back to launching a managed Chrome window (`profile` mode at `~/.local-browser-mcp/chrome-profile`) when absent, preventing 60s `browser_navigate` timeouts.
 - **Fail-Closed Path-Token Auth**: Single persistent 256-bit secret token in `~/.local-browser-mcp/token`, SHA-256 constant-time verification, `Host` header rewrite to `127.0.0.1:8931`, legacy SSE `endpoint` rewriting, and rightmost-XFF per-IP `429` rate limiting.
 - **Proxy-Level Tool Guardrails**:
@@ -22,7 +22,7 @@ Expose a local private **Playwright MCP** server to cloud-hosted web AI clients 
    - If not installed, `local-browser-mcp` automatically launches a persistent managed Chrome window at `~/.local-browser-mcp/chrome-profile`.
 2. **Start `local-browser-mcp` & Verify Tailscale Funnel (`:8443/browser`)**:
    - Run `npm start` (or `npm run start:daemon`) and open the dashboard at `http://127.0.0.1:8933`.
-   - Port `8443` is used by default so OAuth discovery never collides with EasyMCP on `:443/`.
+   - Port `8443` is used by default so OAuth discovery never collides with other services on `:443/`.
 3. **Connect Your AI Client**:
    - Click **Reveal Token** in the dashboard's **Connector URLs** section, copy the **Public MCP URL** (or client snippet), and paste it into Claude Web, ChatGPT, Antigravity, or Cursor.
 4. **Configure Guardrails & Combo Tools**:

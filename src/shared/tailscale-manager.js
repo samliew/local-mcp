@@ -32,8 +32,8 @@ const defaultExecFile = promisify(execFile);
 /**
  * @typedef {Object} TailscaleManagerOptions
  * @property {string} [tailscaleBin]
- * @property {443 | 8443 | 10000} httpsPort
- * @property {string} funnelPath - Normalized mount path (e.g. '/browser' or '').
+ * @property {443 | 8443 | 10000} [httpsPort] - Defaults to 443.
+ * @property {string} [funnelPath] - Normalized mount path (defaults to '').
  * @property {number} proxyPort
  * @property {ExecFileRunner} [execFileFn]
  */
@@ -125,7 +125,7 @@ function normalizeMountPath(rawPath) {
 
 /**
  * Parses `tailscale funnel status --json` output and checks whether our mount is active
- * or conflicts with another local service (such as Easy MCP on `/`).
+ * or conflicts with another local service (such as an existing mount on `/`).
  *
  * @param {string} jsonText
  * @param {string | null} fallbackDnsName
@@ -137,9 +137,10 @@ function normalizeMountPath(rawPath) {
 export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, funnelPath, expectedTarget) {
   /** @type {Record<string, unknown>} */
   const parsed = jsonText.trim() ? JSON.parse(jsonText) : {};
-  const webMap = /** @type {Record<string, { Handlers?: Record<string, { Proxy?: string }> }>} */ (
-    parsed.Web && typeof parsed.Web === 'object' ? parsed.Web : {}
-  );
+  const webMap =
+    /** @type {Record<string, { Handlers?: Record<string, { Proxy?: string, Path?: string, Text?: string }> }>} */ (
+      parsed.Web && typeof parsed.Web === 'object' ? parsed.Web : {}
+    );
   const allowFunnelMap = /** @type {Record<string, boolean>} */ (
     parsed.AllowFunnel && typeof parsed.AllowFunnel === 'object' ? parsed.AllowFunnel : {}
   );
@@ -163,11 +164,19 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
     const allowFunnel = Boolean(normalizedAllowFunnel[hostPort]);
     const handlers = config?.Handlers ?? {};
     for (const [rawMountPath, handler] of Object.entries(handlers)) {
-      if (typeof handler?.Proxy === 'string') {
+      const target =
+        typeof handler?.Proxy === 'string'
+          ? handler.Proxy
+          : typeof handler?.Path === 'string'
+            ? `path:${handler.Path}`
+            : typeof handler?.Text === 'string'
+              ? `text:${handler.Text.slice(0, 40)}`
+              : null;
+      if (target !== null) {
         existingMounts.push({
           hostPort,
           mountPath: normalizeMountPath(rawMountPath),
-          proxyTarget: handler.Proxy,
+          proxyTarget: target,
           allowFunnel,
         });
       }
@@ -209,7 +218,7 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
 }
 
 /**
- * Manages Tailscale Funnel lifecycle safely without disturbing existing Funnel mounts (e.g. Easy MCP).
+ * Manages Tailscale Funnel lifecycle safely without disturbing existing Funnel mounts.
  */
 export class TailscaleManager {
   /**
@@ -217,8 +226,8 @@ export class TailscaleManager {
    */
   constructor(options) {
     this.tailscaleBin = options.tailscaleBin || 'tailscale';
-    this.httpsPort = options.httpsPort;
-    this.funnelPath = options.funnelPath;
+    this.httpsPort = options.httpsPort ?? 443;
+    this.funnelPath = options.funnelPath ?? '';
     this.proxyPort = options.proxyPort;
     this.expectedTarget = `http://127.0.0.1:${this.proxyPort}`;
     this._execFile =
@@ -380,7 +389,7 @@ export class TailscaleManager {
 
   /**
    * Disables ONLY our configured `(httpsPort, funnelPath)` Funnel mount.
-   * Refuses to remove a mount owned by a different target (e.g. Easy MCP), and never executes `reset`.
+   * Refuses to remove a mount owned by a different target, and never executes `reset`.
    *
    * @returns {Promise<TailscaleFunnelSnapshot>}
    */

@@ -1,6 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { extractClientIp } from '../shared/rate-limiter.js';
+import { TelemetryTracker } from '../shared/telemetry.js';
 import { MountManager } from './mount-manager.js';
 import { SnapshotStore } from './snapshot-store.js';
 import { createFsTools } from './tools/fs-tools.js';
@@ -20,18 +21,29 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
     /** @type {Buffer[]} */
     const chunks = [];
     let total = 0;
+    let settled = false;
+    const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(value);
+    };
     req.on('data', (chunk) => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
-        reject(new Error('JSON-RPC payload too large'));
+        finish(new Error('JSON-RPC payload too large'));
         req.destroy();
         return;
       }
       chunks.push(buf);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    req.on('close', () => {
+      if (!settled) finish(new Error('Client disconnected before completing JSON-RPC body'));
+    });
   });
 }
 
@@ -77,6 +89,28 @@ export class LocalFolderService {
 
     this.mounts = new MountManager(options.initialMounts ?? []);
     this.snapshots = new SnapshotStore();
+    this._telemetryTracker = new TelemetryTracker();
+    /** @type {{ totalRequests: number, filesRead: number, filesWritten: number, commandsRun: number, snapshotsCreated: number, snapshotsReverted: number }} */
+    this._telemetry = {
+      totalRequests: 0,
+      filesRead: 0,
+      filesWritten: 0,
+      commandsRun: 0,
+      snapshotsCreated: 0,
+      snapshotsReverted: 0,
+    };
+    const origRecord = this.snapshots.record.bind(this.snapshots);
+    this.snapshots.record = (input) => {
+      const rec = origRecord(input);
+      this._telemetry.snapshotsCreated += 1;
+      return rec;
+    };
+    const origRevert = this.snapshots.revert.bind(this.snapshots);
+    this.snapshots.revert = async (id, opts) => {
+      const res = await origRevert(id, opts);
+      this._telemetry.snapshotsReverted += 1;
+      return res;
+    };
     /** @type {import('./tools/preset-shell-tools.js').CommandPreset[]} */
     this.presets = options.presets ? [...options.presets] : [];
     /** @type {Set<string>} */
@@ -185,6 +219,42 @@ export class LocalFolderService {
   }
 
   /**
+   * Returns lightweight telemetry counters for Local Folder operations.
+   *
+   * @returns {{
+   *   totalRequests: number,
+   *   filesRead: number,
+   *   filesWritten: number,
+   *   commandsRun: number,
+   *   snapshotsCreated: number,
+   *   snapshotsReverted: number,
+   *   sampleCount: number,
+   *   p50Ms: number,
+   *   p95Ms: number,
+   *   topTools: Array<{ tool: string, count: number }>,
+   * }}
+   */
+  getTelemetry() {
+    const snap = this._telemetryTracker.getSnapshot();
+    return {
+      ...this._telemetry,
+      sampleCount: snap.sampleCount,
+      p50Ms: snap.p50Ms,
+      p95Ms: snap.p95Ms,
+      topTools: snap.topTools,
+    };
+  }
+
+  /**
+   * Lists all registered tools with their categories.
+   *
+   * @returns {Array<{ name: string, category: 'read' | 'write' | 'git' | 'preset' | 'shell' | 'web' }>}
+   */
+  listRegisteredTools() {
+    return Array.from(this._tools.values()).map((t) => ({ name: t.name, category: t.category }));
+  }
+
+  /**
    * Lists currently enabled MCP tools filtered by Read-Only / Shell / disabledTools state.
    *
    * @param {string[]} [grantedScopes]
@@ -227,7 +297,14 @@ export class LocalFolderService {
       }
     }
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
-    return tool.handler(args, {
+    this._telemetry.totalRequests += 1;
+    if (effectiveReadOnly && (tool.category === 'write' || tool.category === 'preset' || tool.category === 'shell')) {
+      throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
+    }
+    if (!this.shellEnabled && tool.category === 'shell') {
+      throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
+    }
+    const result = await tool.handler(args, {
       mounts: this.mounts,
       snapshots: this.snapshots,
       getSecurity: () => ({
@@ -236,6 +313,14 @@ export class LocalFolderService {
         secretGuardEnabled: this.secretGuardEnabled,
       }),
     });
+    if (name === 'read_file' || name === 'read_files' || name === 'file_outline') {
+      this._telemetry.filesRead += 1;
+    } else if (tool.category === 'write') {
+      this._telemetry.filesWritten += 1;
+    } else if (tool.category === 'preset' || name === 'execute_command' || name === 'start_job') {
+      this._telemetry.commandsRun += 1;
+    }
+    return result;
   }
 
   /**
@@ -288,6 +373,8 @@ export class LocalFolderService {
       const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
       try {
         const result = await this.callTool(toolName, toolArgs, authContext);
+        const durationMs = Date.now() - startedAt;
+        this._telemetryTracker.recordRequest(durationMs, toolName);
         this._auditLog?.record({
           clientIp,
           httpMethod,
@@ -297,7 +384,7 @@ export class LocalFolderService {
           toolName,
           argsSummary: JSON.stringify(toolArgs).slice(0, 200),
           statusCode: 200,
-          durationMs: Date.now() - startedAt,
+          durationMs,
           outcome: 'allowed',
           note: null,
         });
@@ -311,6 +398,8 @@ export class LocalFolderService {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const durationMs = Date.now() - startedAt;
+        this._telemetryTracker.recordRequest(durationMs, toolName);
         this._auditLog?.record({
           clientIp,
           httpMethod,
@@ -320,7 +409,7 @@ export class LocalFolderService {
           toolName,
           argsSummary: JSON.stringify(toolArgs).slice(0, 200),
           statusCode: 200,
-          durationMs: Date.now() - startedAt,
+          durationMs,
           outcome:
             msg.includes('Secret Guard') || msg.includes('Read-Only') || msg.includes('Insufficient scope')
               ? 'policy_blocked'
@@ -361,6 +450,7 @@ export class LocalFolderService {
     if (subPath === '/sse' && httpMethod === 'GET') {
       const sessionId = crypto.randomBytes(12).toString('hex');
       const tokenSeg = authContext.pathToken ? `/${encodeURIComponent(authContext.pathToken)}` : '';
+      res.setTimeout(0);
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
@@ -369,7 +459,20 @@ export class LocalFolderService {
       });
       res.write(`event: endpoint\ndata: /folder/messages${tokenSeg}?sessionId=${sessionId}\n\n`);
       this._sseClients.set(sessionId, res);
+      const keepalive = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          clearInterval(keepalive);
+          return;
+        }
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          clearInterval(keepalive);
+        }
+      }, 25_000);
+      keepalive.unref?.();
       req.on('close', () => {
+        clearInterval(keepalive);
         this._sseClients.delete(sessionId);
       });
       return;

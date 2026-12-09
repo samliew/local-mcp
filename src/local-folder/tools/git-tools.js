@@ -14,14 +14,32 @@ const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
  * @returns {Promise<string>}
  */
 async function runGit(cwd, args) {
-  const { stdout } = await execFileAsync('git', ['--no-pager', '-c', 'core.fsmonitor=false', ...args], {
-    cwd,
-    shell: false,
-    windowsHide: true,
-    timeout: 15_000,
-    maxBuffer: 2 * 1024 * 1024,
-  });
+  const { stdout } = await execFileAsync(
+    'git',
+    ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args],
+    {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      timeout: 15_000,
+      maxBuffer: 2 * 1024 * 1024,
+    }
+  );
   return stdout;
+}
+
+/**
+ * Strips optional surrounding double quotes and unescapes Git C-quoted characters.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+function unquoteGitPath(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  return trimmed;
 }
 
 /**
@@ -36,9 +54,20 @@ function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
   const blocks = diffText.split(/(?=^diff --git )/m);
   return blocks
     .filter((block) => {
-      const m = /^diff --git a\/(.+?) b\/(.+?)(?:\r?\n|$)/.exec(block);
-      if (!m) return true;
-      return !checkSecretGuard(m[1]).blocked && !checkSecretGuard(m[2]).blocked;
+      if (!block.startsWith('diff --git ')) return true;
+      const firstLine = block.split(/\r?\n/, 1)[0] || '';
+      const quoted = /^diff --git "(?:a\/)?(.+?)" "(?:b\/)?(.+?)"$/.exec(firstLine);
+      if (quoted) {
+        const p1 = unquoteGitPath(`"${quoted[1]}"`);
+        const p2 = unquoteGitPath(`"${quoted[2]}"`);
+        return !checkSecretGuard(p1).blocked && !checkSecretGuard(p2).blocked;
+      }
+      const unquoted = /^diff --git a\/(.+?) b\/(.+?)$/.exec(firstLine);
+      if (unquoted) {
+        return !checkSecretGuard(unquoted[1]).blocked && !checkSecretGuard(unquoted[2]).blocked;
+      }
+      // Fail closed if diff header cannot be parsed cleanly.
+      return false;
     })
     .join('');
 }
@@ -70,7 +99,7 @@ export function createGitTools() {
               .split(/\r?\n/)
               .filter((line) => {
                 if (!line || line.startsWith('##')) return true;
-                const filePart = line.slice(3).trim().split(' -> ').pop() || '';
+                const filePart = unquoteGitPath(line.slice(3).trim().split(' -> ').pop() || '');
                 return !checkSecretGuard(filePart).blocked;
               })
               .join('\n')

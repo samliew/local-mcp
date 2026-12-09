@@ -57,6 +57,8 @@ export class TrayManager {
 
     /** @type {Map<string, { config: ServiceTrayConfig, tray: { start: () => Promise<boolean>, stop: () => Promise<void>, updateState?: (s: import('./desktop-tray.js').TrayState) => void } }>} */
     this._trays = new Map();
+    /** @type {Map<string, Promise<unknown>>} */
+    this._serviceLocks = new Map();
   }
 
   /**
@@ -79,22 +81,34 @@ export class TrayManager {
    * @returns {Promise<void>}
    */
   async setServiceTrayEnabled(serviceId, enabled, config) {
-    const existing = this._trays.get(serviceId);
-    if (!enabled) {
-      if (existing) {
-        await existing.tray.stop();
-        this._trays.delete(serviceId);
+    const prev = this._serviceLocks.get(serviceId) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      const existing = this._trays.get(serviceId);
+      if (!enabled) {
+        if (existing) {
+          await existing.tray.stop();
+          this._trays.delete(serviceId);
+        }
+        return;
       }
-      return;
-    }
 
-    if (existing) return;
-    if (!config) {
-      throw new Error(`Cannot enable tray for "${serviceId}" without ServiceTrayConfig.`);
+      if (existing) return;
+      if (!config) {
+        throw new Error(`Cannot enable tray for "${serviceId}" without ServiceTrayConfig.`);
+      }
+      const tray = this._trayFactory({ ...config, enabled: true });
+      await tray.start();
+      this._trays.set(serviceId, { config: { ...config, enabled: true }, tray });
+    });
+    const tracked = next.catch(() => {});
+    this._serviceLocks.set(serviceId, tracked);
+    try {
+      await next;
+    } finally {
+      if (this._serviceLocks.get(serviceId) === tracked) {
+        this._serviceLocks.delete(serviceId);
+      }
     }
-    const tray = this._trayFactory({ ...config, enabled: true });
-    await tray.start();
-    this._trays.set(serviceId, { config: { ...config, enabled: true }, tray });
   }
 
   /**

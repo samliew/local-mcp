@@ -1,6 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { CloudflareManager } from '../../src/shared/cloudflare-manager.js';
 import { TunnelManager } from '../../src/shared/tunnel-manager.js';
@@ -88,4 +92,36 @@ test('CloudflareManager parses trycloudflare URL and TunnelManager switches prov
   assert.equal(spawned.args.includes('--token'), false);
   assert.equal(spawned.env.TUNNEL_TOKEN, 'secret-cf-token');
   await cfNamed.stop();
+});
+
+test('CloudflareManager.ensureBinary downloads cloudflared into binDir when missing', async () => {
+  const tmpBin = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cf-bin-'));
+  /** @type {string[]} */
+  const fetchedUrls = [];
+  try {
+    const cf = new CloudflareManager({
+      proxyPort: 8932,
+      binDir: tmpBin,
+      cloudflaredBin: 'cloudflared-not-on-path-test-only',
+      fetchFn: /** @type {any} */ (
+        async (/** @type {string} */ url) => {
+          fetchedUrls.push(url);
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+          };
+        }
+      ),
+    });
+    const binPath = await cf.ensureBinary();
+    assert.ok(binPath.startsWith(tmpBin));
+    assert.equal(existsSync(binPath), true);
+    assert.deepEqual(Array.from(await readFile(binPath)), [1, 2, 3, 4]);
+    assert.equal(fetchedUrls.length, 1);
+    assert.match(fetchedUrls[0], /github\.com\/cloudflare\/cloudflared\/releases\/latest\/download\//);
+  } finally {
+    await rm(tmpBin, { recursive: true, force: true });
+  }
 });

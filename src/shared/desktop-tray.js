@@ -184,8 +184,8 @@ export class DesktopTray {
       checked: false,
     };
     this._pauseItem = {
-      title: 'Pause Proxy (Kill-Switch)',
-      tooltip: 'Halt incoming MCP calls',
+      title: 'Stop Local MCP',
+      tooltip: 'Stop or start incoming Local MCP traffic',
       enabled: true,
       checked: false,
     };
@@ -229,6 +229,7 @@ export class DesktopTray {
    */
   async start(initialState) {
     if (!this.enabled || this._tray) return;
+    this._stopped = false;
     this._state = { ...initialState };
     this._syncMenuLabels();
 
@@ -239,6 +240,7 @@ export class DesktopTray {
         )
       );
       const isDarkTheme = process.platform === 'win32' ? await detectWindowsDarkTheme() : false;
+      if (this._stopped) return;
       const icon = process.platform === 'win32' ? buildIcoBase64(isDarkTheme, this.serviceId) : TRAY_ICON_PNG_BASE64;
       const tray = new SysTrayCtor({
         menu: {
@@ -323,6 +325,14 @@ export class DesktopTray {
           clearTimeout(readyTimer);
         }
       }
+      if (this._stopped) {
+        try {
+          await tray.kill(false);
+        } catch {
+          // Ignore teardown error on cancelled start.
+        }
+        return;
+      }
       this._tray = tray;
     } catch (err) {
       this._log(
@@ -336,10 +346,10 @@ export class DesktopTray {
    * Synchronizes internal item titles/checked states with `_state`.
    */
   _syncMenuLabels() {
-    const modeLabel = this._state.paused ? 'PAUSED' : this._state.readOnlyMode ? 'READ-ONLY' : 'ACTIVE';
+    const modeLabel = this._state.paused ? 'STOPPED' : this._state.readOnlyMode ? 'READ-ONLY' : 'ACTIVE';
     const funnelLabel = this._state.funnelActive ? 'Tunnel ON' : 'Local Only';
     this._statusItem.title = `${this.serviceName}: ${modeLabel} • ${funnelLabel}`;
-    this._pauseItem.title = this._state.paused ? 'Resume Proxy' : 'Pause Proxy (Kill-Switch)';
+    this._pauseItem.title = this._state.paused ? 'Start Local MCP' : 'Stop Local MCP';
     this._pauseItem.checked = this._state.paused;
     this._readOnlyItem.checked = this._state.readOnlyMode;
     this._funnelItem.checked = this._state.funnelActive;
@@ -356,10 +366,18 @@ export class DesktopTray {
     if (!this._tray) return;
 
     try {
-      this._tray.sendAction({ type: 'update-item', seq_id: 0, item: this._statusItem });
-      this._tray.sendAction({ type: 'update-item', seq_id: 3, item: this._pauseItem });
-      this._tray.sendAction({ type: 'update-item', seq_id: 4, item: this._readOnlyItem });
-      this._tray.sendAction({ type: 'update-item', seq_id: 5, item: this._funnelItem });
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 0, item: this._statusItem })).catch(
+        () => {}
+      );
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 3, item: this._pauseItem })).catch(
+        () => {}
+      );
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 4, item: this._readOnlyItem })).catch(
+        () => {}
+      );
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 5, item: this._funnelItem })).catch(
+        () => {}
+      );
     } catch {
       // Ignore if tray process already exited.
     }
@@ -371,6 +389,7 @@ export class DesktopTray {
    * @returns {Promise<void>}
    */
   async stop() {
+    this._stopped = true;
     const tray = this._tray;
     this._tray = null;
     if (!tray) return;

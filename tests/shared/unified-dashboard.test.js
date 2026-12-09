@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
+import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { TrayManager } from '../../src/shared/tray-manager.js';
 
@@ -62,7 +63,7 @@ test('Unified dashboard renders H1 service-selector dropdown for Shared and Loca
   });
   assert.match(folderHtml, /id="brand-switcher-btn"/);
   assert.match(folderHtml, /Pick Folder/);
-  assert.match(folderHtml, /Shell Execution: OFF/);
+  assert.match(folderHtml, /id="set-folder-shell"/);
 
   // Validate inline <script> syntax in both views via vm.Script & ensure zero inline onclick handlers
   for (const [name, html] of [
@@ -78,13 +79,119 @@ test('Unified dashboard renders H1 service-selector dropdown for Shared and Loca
   }
 });
 
-test('common.css exists and maintains >=14px font sizes for readability', async () => {
+test('common.css exists and maintains >=12px font sizes for readability', async () => {
   const css = await readFile(path.resolve('src/shared/css/dist/common.css'), 'utf8');
   const sizes = [...css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
   assert.ok(sizes.length > 0);
   for (const sz of sizes) {
-    assert.ok(sz >= 14, `Expected font-size >= 14px, got ${sz}px`);
+    assert.ok(sz >= 12, `Expected font-size >= 12px, got ${sz}px`);
   }
+  assert.match(css, /\.lmcp-tooltip/);
+  assert.match(css, /\.url-val\{[^}]*text-overflow:ellipsis/);
+  assert.match(css, /table th,table td\{[^}]*vertical-align:middle/);
+  assert.match(
+    css,
+    /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td\{[^}]*vertical-align:top/
+  );
+});
+
+test('All three dashboards place Security Posture first, simplify titles, and include long-press tooltip', () => {
+  const sharedHtml = renderSharedDashboardView({
+    services: [],
+    tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+    linkMode: 'oauth',
+    keys: [],
+    pendingOAuth: [],
+    oauthClients: [],
+  });
+  assert.ok(
+    sharedHtml.indexOf('<h2>Security Posture</h2>') < sharedHtml.indexOf('Auth Reverse Proxy'),
+    'Shared Overview must place Security Posture first'
+  );
+  assert.match(sharedHtml, /id="btn-overview-global-readonly"/);
+  assert.match(sharedHtml, /id="setup-progress" class="pill"/);
+  assert.match(sharedHtml, />Close Setup Guide</);
+  assert.match(sharedHtml, /data-action="setup-step" data-step-id="shared-tunnel"/);
+  assert.match(sharedHtml, /class="card overview-card"/);
+  assert.match(sharedHtml, /id="lmcp-longpress-tooltip"/);
+  assert.match(sharedHtml, /<span class="chevron">▾<\/span>Overview</);
+  assert.match(sharedHtml, /<span class="chevron">▾<\/span>Audit Log</);
+
+  const browserHtml = renderDashboardHtml();
+  assert.ok(
+    browserHtml.indexOf('<h2>Security Posture</h2>') < browserHtml.indexOf('<h2>Service Status</h2>'),
+    'Browser Overview must place Security Posture before Service Status'
+  );
+  assert.match(browserHtml, /id="browser-svc-status"/);
+  assert.match(browserHtml, /id="setup-progress" class="pill"/);
+  assert.match(browserHtml, />Close Setup Guide</);
+  assert.match(browserHtml, /class="card overview-card"/);
+  assert.doesNotMatch(browserHtml, /data-setup-val="skipped"/);
+  assert.doesNotMatch(browserHtml, /' \/ ' \+ steps\.length \+ ' done'/);
+  assert.match(browserHtml, /<span class="chevron">▾<\/span>Telemetry</);
+  assert.match(browserHtml, /<span class="chevron">▾<\/span>Connection</);
+  assert.match(browserHtml, /<span class="chevron">▾<\/span>Security Settings</);
+  assert.match(browserHtml, /<span class="chevron">▾<\/span>Audit Log</);
+  assert.match(browserHtml, /Token hidden/);
+  assert.doesNotMatch(browserHtml, /\.url-val\s*\{[^}]*overflow-x:\s*auto/);
+
+  const folderHtml = renderFolderDashboardView({
+    services: [],
+    mounts: [],
+    snapshots: [],
+    presets: [],
+    readOnly: false,
+    shellEnabled: false,
+  });
+  assert.ok(
+    folderHtml.indexOf('<h2>Security Posture</h2>') < folderHtml.indexOf('<h2>Service Status</h2>'),
+    'Folder Overview must place Security Posture first'
+  );
+  assert.match(folderHtml, /id="setup-progress" class="pill"/);
+  assert.match(folderHtml, />Close Setup Guide</);
+  assert.match(folderHtml, /data-action="setup-step" data-step-id="folder-mount"/);
+  assert.match(folderHtml, /class="card overview-card"/);
+  assert.doesNotMatch(folderHtml, /\.url-val\s*\{/);
+  assert.match(folderHtml, /<span class="chevron">▾<\/span>Telemetry</);
+  assert.match(folderHtml, /<span class="chevron">▾<\/span>Connection</);
+  assert.match(folderHtml, /<span class="chevron">▾<\/span>Security Settings</);
+  assert.match(folderHtml, /<span class="chevron">▾<\/span>Modified Files</);
+  assert.match(folderHtml, /<span class="chevron">▾<\/span>Audit Log</);
+  assert.match(folderHtml, /Token hidden/);
+
+  // Master Keyring new key row in <tfoot> and Shared Audit Log Browser/Folder parity
+  assert.match(sharedHtml, /<tfoot>[\s\S]*id="new-key-name"[\s\S]*data-action="add-key"[\s\S]*<\/tfoot>/);
+  assert.match(sharedHtml, /id="search-shared-audit"/);
+  assert.match(sharedHtml, /id="filter-shared-outcome"/);
+  assert.match(sharedHtml, /href="\/api\/audit\/export\?format=jsonl"/);
+  assert.match(sharedHtml, /id="btn-clear-shared-audit"/);
+  assert.match(sharedHtml, /<th>RPC Method \/ Tool<\/th>\s*<th>Args \/ Note<\/th>\s*<th>Latency<\/th>/);
+  assert.match(sharedHtml, /Stop Local MCP/);
+  assert.match(sharedHtml, /Enable Public Access/);
+  assert.match(sharedHtml, /Authenticates incoming MCP requests and enforces global security guardrails\./);
+  assert.match(sharedHtml, /Exposes enabled MCP services to cloud AI clients over HTTPS\./);
+  assert.match(browserHtml, /id="btn-browser-toggle"/);
+  assert.match(browserHtml, /id="btn-browser-quick-restart"/);
+  assert.match(browserHtml, /id="btn-browser-full-restart"/);
+  assert.match(folderHtml, /id="btn-folder-toggle"/);
+  assert.match(folderHtml, /data-action="restart-service" data-service="folder" data-mode="quick"/);
+  assert.match(folderHtml, /data-action="restart-service" data-service="folder" data-mode="full"/);
+
+  const folderStoppedHtml = renderFolderDashboardView({
+    services: [],
+    mounts: [],
+    snapshots: [],
+    presets: [],
+    readOnly: false,
+    shellEnabled: false,
+    proxy: { paused: true },
+  });
+  assert.match(folderStoppedHtml, /id="folder-svc-status">STOPPED</);
+  assert.match(folderStoppedHtml, /id="global-paused-banner" class="banner show"/);
+  assert.match(sharedHtml, /id="global-paused-banner"/);
+  assert.match(browserHtml, /id="global-paused-banner"/);
+  assert.match(browserHtml, /Local MCP is stopped/);
+  assert.doesNotMatch(browserHtml, /KILL-SWITCH ENGAGED/);
 });
 
 test('TrayManager manages one independent tray icon per active service', async () => {

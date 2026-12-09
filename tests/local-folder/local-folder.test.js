@@ -5,6 +5,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
+import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
@@ -94,6 +96,17 @@ test('LocalFolderService supports read/write/edit, 1-click Undo snapshots, and s
       () => svc.callTool('execute_command', { mount: 'my-repo', command: 'echo hi' }, auth),
       /Shell execution is disabled/i
     );
+
+    // Telemetry counters track requests, reads, writes, and snapshots
+    const tel = svc.getTelemetry();
+    assert.equal(tel.totalRequests, 4);
+    assert.equal(tel.filesRead, 1);
+    assert.equal(tel.filesWritten, 1);
+    assert.equal(tel.snapshotsCreated, 1);
+    assert.equal(tel.snapshotsReverted, 1);
+    assert.equal(tel.commandsRun, 0);
+    tel.totalRequests = 999;
+    assert.equal(svc.getTelemetry().totalRequests, 4);
   } finally {
     await rm(tmpRoot, { recursive: true, force: true });
   }
@@ -153,7 +166,7 @@ test('LocalFolderService supports 3-pass edit_file, batch edits[], move_file und
     try {
       const scrubbed = buildScrubbedEnv();
       assert.equal(scrubbed.LBM_TEST_API_KEY, undefined);
-      assert.equal(scrubbed.PATH, process.env.PATH);
+      assert.equal(scrubbed.PATH ?? scrubbed.Path, process.env.PATH);
     } finally {
       delete process.env.LBM_TEST_API_KEY;
     }
@@ -252,4 +265,156 @@ test('LocalFolderService supports 3-pass edit_file, batch edits[], move_file und
   } finally {
     await rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('renderFolderDashboardView extracts tool names without [object Object] and renders Setup/Overview/Telemetry/Connector', () => {
+  const html = renderFolderDashboardView({
+    services: [
+      {
+        id: 'folder',
+        name: 'Local Folder',
+        enabled: true,
+        state: 'running',
+        port: null,
+        routePrefix: '/folder',
+        dashboardPath: '/folder',
+        trayEnabled: true,
+        lastError: null,
+      },
+    ],
+    mounts: [{ name: 'repo', rootPath: 'C:\\Projects\\repo', readOnly: false, addedAt: '2026-01-01T00:00:00Z' }],
+    snapshots: [],
+    presets: [],
+    readOnly: false,
+    secretGuardEnabled: true,
+    shellEnabled: false,
+    disabledTools: ['write_file'],
+    availableTools: [{ name: 'read_file' }, { name: 'edit_file' }, 'write_file'],
+    jobs: [],
+    audit: [],
+    settings: { dashboardSetupDismissed: false },
+    telemetry: {
+      totalRequests: 10,
+      filesRead: 5,
+      filesWritten: 2,
+      commandsRun: 1,
+      snapshotsCreated: 2,
+      snapshotsReverted: 1,
+      sampleCount: 4,
+      p50Ms: 12,
+      p95Ms: 34,
+      topTools: [{ tool: 'read_file', count: 5 }],
+    },
+    urls: {
+      localUrl: 'http://127.0.0.1:8932/folder/mcp',
+      publicUrl: 'https://demo.ts.net/folder/mcp',
+    },
+    linkMode: 'oauth',
+  });
+
+  assert.match(html, /^<!doctype html>/i);
+  assert.ok(!html.includes('[object Object]'), 'Tool names must not render as [object Object]');
+  assert.match(html, /data-tool="read_file"/);
+  assert.match(html, /data-tool="edit_file"/);
+  assert.match(html, /data-tool="write_file"/);
+
+  const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scriptMatches.length >= 2, 'Expected shell and folder-view <script> blocks');
+  for (let i = 0; i < scriptMatches.length; i++) {
+    assert.doesNotThrow(() => {
+      new vm.Script(scriptMatches[i][1], { filename: `folder-dashboard-view.inline.${i}.js` });
+    });
+  }
+
+  // Setup, Overview, Telemetry, and Connector sections
+  assert.match(html, /id="sec-setup"/);
+  assert.match(html, /id="sec-overview"/);
+  assert.match(html, /id="folder-svc-status">RUNNING</);
+  assert.match(html, /id="folder-mounts-count">1</);
+  assert.match(html, /id="folder-sec-posture">PROTECTED</);
+  assert.match(html, /id="btn-folder-overview-readonly"/);
+  assert.match(html, /id="sec-telemetry"/);
+  assert.match(html, /id="tel-total-requests">10</);
+  assert.match(html, /id="tel-folder-latency">12ms \/ 34ms</);
+  assert.match(html, /id="tel-folder-tools".*read_file/);
+  assert.match(html, /id="tel-files-read">5</);
+  assert.match(html, /id="tel-files-written">2</);
+  assert.match(html, /id="tel-commands-run">1</);
+  assert.match(html, /id="tel-snapshots-created">2</);
+  assert.match(html, /id="tel-snapshots-reverted">1</);
+  assert.match(html, /id="sec-connector"/);
+  assert.match(html, /id="folder-url-local">http:\/\/127\.0\.0\.1:8932\/folder\/mcp</);
+  assert.match(html, /id="folder-url-public">https:\/\/demo\.ts\.net\/folder\/mcp</);
+  assert.match(html, /\/api\/qr\?target=folderPublicMcp/);
+  assert.match(html, /id="folder-snippet-box"/);
+  assert.match(html, /id="btn-copy-folder-snippet"/);
+  assert.match(html, /id="btn-reopen-setup"/);
+  assert.match(html, /id="btn-folder-reveal"/);
+  assert.match(html, /id="btn-folder-rotate"/);
+  assert.match(html, /data-section-id="sec-folder-overview"/);
+  assert.match(html, /data-section-id="sec-folder-connector"/);
+  assert.match(html, /lmcpInitCollapsibleSections/);
+  assert.match(html, /Folder selection cancelled/);
+  assert.match(html, /buildSnippet\(currentSnippetTab, true\)/);
+
+  // Read-Only Mode hides write tools (even unchecked ones in disabledTools) and Secret Guard OFF uses danger button
+  const roHtml = renderFolderDashboardView({
+    services: [],
+    mounts: [],
+    snapshots: [],
+    presets: [],
+    readOnly: true,
+    secretGuardEnabled: false,
+    shellEnabled: false,
+    disabledTools: ['write_file', 'edit_file'],
+    availableTools: [{ name: 'read_file' }],
+    registeredTools: [
+      { name: 'read_file', category: 'read' },
+      { name: 'write_file', category: 'write' },
+      { name: 'edit_file', category: 'write' },
+    ],
+  });
+  assert.match(roHtml, /data-tool="read_file"/);
+  assert.match(roHtml, /data-tool="write_file"[^>]*disabled/);
+  assert.match(roHtml, /data-tool="edit_file"[^>]*disabled/);
+  assert.match(roHtml, />Read<\/div>/);
+  assert.match(roHtml, />Write<\/div>/);
+  assert.match(roHtml, /toggle-field danger-state[\s\S]*?id="set-folder-secret-guard"/);
+  assert.match(roHtml, /id="set-folder-readonly"/);
+  assert.match(roHtml, /id="set-folder-shell"/);
+  assert.match(roHtml, /id="search-folder-audit"/);
+  assert.match(roHtml, /id="filter-folder-outcome"/);
+  assert.match(roHtml, /\/api\/audit\/export\?format=jsonl/);
+  assert.match(roHtml, /id="btn-clear-folder-audit"/);
+  assert.match(roHtml, /<th>RPC Method \/ Tool<\/th>[\s\S]*?<th>Latency<\/th>/);
+});
+
+test('LocalFolderService getTelemetry tracks latency percentiles and topTools', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-telemetry-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(path.join(dir, 'hello.txt'), 'world\n', 'utf8');
+
+  const svc = new LocalFolderService({
+    initialMounts: [{ name: 'ws', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+  });
+  await svc.start();
+
+  const res = await svc._dispatchRpc(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { path: 'ws/hello.txt' } } },
+    { method: 'token', scopes: ['folder:read', 'folder:write'] },
+    '127.0.0.1',
+    'POST',
+    '/folder/mcp'
+  );
+  assert.ok(res);
+
+  const tel = svc.getTelemetry();
+  assert.equal(tel.totalRequests, 1);
+  assert.equal(tel.filesRead, 1);
+  assert.equal(tel.sampleCount, 1);
+  assert.equal(typeof tel.p50Ms, 'number');
+  assert.equal(typeof tel.p95Ms, 'number');
+  assert.deepEqual(tel.topTools, [{ tool: 'read_file', count: 1 }]);
 });

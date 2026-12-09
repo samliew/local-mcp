@@ -5,6 +5,7 @@ import notifier from 'node-notifier';
  * @typedef {Object} DesktopNotifierOptions
  * @property {boolean} enabled
  * @property {number} [cooldownMs] - Per-event-key throttle window in ms (default 5000).
+ * @property {(payload: { title: string, message: string, appID: string, sound: boolean, wait: boolean }, callback: () => void) => void} [sendFn] - Optional custom notification sender (useful for testing).
  */
 
 /**
@@ -18,6 +19,7 @@ export class DesktopNotifier {
   constructor(options) {
     this.enabled = options.enabled;
     this.cooldownMs = options.cooldownMs ?? 5_000;
+    this._sendFn = options.sendFn ?? ((payload, callback) => notifier.notify(payload, callback));
     /** @type {Map<string, number>} */
     this._lastSentByKey = new Map();
   }
@@ -60,7 +62,7 @@ export class DesktopNotifier {
     this._lastSentByKey.set(eventKey, now);
 
     try {
-      notifier.notify(
+      this._sendFn(
         {
           title,
           message,

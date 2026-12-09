@@ -1,0 +1,137 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import vm from 'node:vm';
+import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
+
+describe('Shared Dashboard View', () => {
+  /** @returns {Parameters<typeof renderSharedDashboardView>[0]} */
+  function makeState(dismissed = false) {
+    return {
+      settings: {
+        readOnlyMode: false,
+        notifyEnabled: true,
+        linkMode: 'oauth',
+        dashboardSetupDismissed: dismissed,
+      },
+      services: [
+        {
+          id: 'browser',
+          name: 'Local Browser',
+          enabled: true,
+          state: 'running',
+          port: 8931,
+          routePrefix: '/browser',
+          dashboardPath: '/browser',
+          trayEnabled: true,
+          lastError: null,
+        },
+        {
+          id: 'folder',
+          name: 'Local Folder',
+          enabled: true,
+          state: 'stopped',
+          port: null,
+          routePrefix: '/folder',
+          dashboardPath: '/folder',
+          trayEnabled: false,
+          lastError: null,
+        },
+      ],
+      tunnel: {
+        provider: 'tailscale',
+        active: true,
+        publicBaseUrl: 'https://demo.ts.net',
+        lastError: null,
+        details: {},
+      },
+      linkMode: 'oauth',
+      keys: [
+        {
+          id: 'k1',
+          name: 'Default Key',
+          fingerprint: 'sha256:abcd',
+          active: true,
+          createdAt: '2026-01-01T00:00:00Z',
+          lastUsedAt: null,
+          allowedServices: null,
+          allowedScopes: null,
+        },
+      ],
+      pendingOAuth: [],
+      oauthClients: [
+        {
+          clientId: 'c1',
+          clientName: 'Claude Desktop',
+          redirectUris: ['http://127.0.0.1/cb'],
+          createdAt: '2026-01-01T00:00:00Z',
+          activeTokens: 2,
+        },
+      ],
+      urls: {
+        browser: { oauthUrl: 'https://demo.ts.net/browser/mcp', localUrl: 'http://127.0.0.1:8932/browser/mcp' },
+      },
+      startup: { supported: true, enabled: false },
+      proxy: { paused: false, totalRequests: 42 },
+      audit: [],
+    };
+  }
+
+  it('renders Setup Guide, Overview metrics, Export/Import card, and valid inline scripts', () => {
+    const html = renderSharedDashboardView(makeState(false));
+    assert.match(html, /^<!doctype html>/i);
+
+    const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 2, 'Expected shell and shared-view <script> blocks');
+    for (let i = 0; i < scriptMatches.length; i++) {
+      assert.doesNotThrow(() => {
+        new vm.Script(scriptMatches[i][1], { filename: `shared-dashboard-view.inline.${i}.js` });
+      });
+    }
+
+    // Setup Guide (#sec-setup) visible when not dismissed
+    assert.match(html, /id="sec-setup" class="card setup-card"/);
+    assert.match(html, /1\. Tunnel Provider/);
+    assert.match(html, /2\. Link Mode &amp; Master Keyring/);
+    assert.match(html, /3\. Enable\/Configure Services/);
+    assert.match(html, /4\. Connect MCP Client/);
+    assert.match(html, /5\. Global Security Defaults/);
+    assert.match(html, /id="btn-dismiss-setup"/);
+    assert.match(html, /id="btn-reopen-setup"/);
+    assert.match(html, /dashboardSetupDismissed/);
+
+    // Overview metrics (#sec-overview)
+    assert.match(html, /id="sec-overview"/);
+    assert.match(html, /<h2>[\s\S]*?Auth Reverse Proxy[\s\S]*?id="overview-proxy-status"[\s\S]*?ACTIVE[\s\S]*?<\/h2>/);
+    assert.match(html, /id="btn-global-pause"/);
+    assert.match(html, /Total requests: 42/);
+    assert.match(html, /<h2>[\s\S]*?Tailscale Funnel[\s\S]*?id="overview-tunnel-status"[\s\S]*?ONLINE[\s\S]*?<\/h2>/);
+    assert.match(html, /id="btn-funnel"/);
+    assert.match(html, /data-action="toggle-funnel"/);
+    assert.match(html, /https:\/\/demo\.ts\.net/);
+    assert.match(html, /id="overview-services-count">1 \/ 2</);
+    assert.match(html, /id="overview-auth-count">1 \/ 1</);
+    assert.ok(
+      html.indexOf('id="sec-settings-io"') > html.indexOf('id="sec-shared-audit"'),
+      'Export/Import settings section should be at the bottom'
+    );
+
+    // Export / Import Settings (#sec-settings-io)
+    assert.match(html, /id="sec-settings-io"/);
+    assert.match(html, /id="export-include-secrets"/);
+    assert.match(html, /id="btn-export-settings"/);
+    assert.match(html, /id="import-settings-file"/);
+    assert.match(html, /id="settings-io-status"/);
+    assert.match(html, /\/api\/settings\/export\?includeSecrets=/);
+    assert.match(html, /\/api\/settings\/import/);
+    assert.match(html, /64 \* 1024/);
+    assert.ok(!html.includes('id="setup-reopen-bar"'), 'Show Setup Guide should be in header topbar-actions');
+    assert.match(html, /data-section-id="sec-overview"/);
+    assert.match(html, /data-section-id="sec-tunnel-link"/);
+    assert.match(html, /lmcpInitCollapsibleSections/);
+
+    // Dismissed state hides #sec-setup
+    const dismissedHtml = renderSharedDashboardView(makeState(true));
+    assert.match(dismissedHtml, /id="sec-setup" class="card setup-card hidden"/);
+  });
+});

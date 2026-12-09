@@ -80,8 +80,6 @@ import path from 'node:path';
 /**
  * @typedef {Object} UserSettings
  * @property {boolean} funnelEnabled
- * @property {443 | 8443 | 10000} funnelHttpsPort
- * @property {string} funnelPath
  * @property {LinkMode} linkMode
  * @property {TunnelProviderId} tunnelProvider
  * @property {string} cloudflareHostname
@@ -195,8 +193,6 @@ export const SECRET_PROVIDER_IDS = [
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
-  funnelHttpsPort: 443,
-  funnelPath: '',
   linkMode: 'oauth',
   tunnelProvider: 'tailscale',
   cloudflareHostname: '',
@@ -295,7 +291,6 @@ export const DEFAULT_USER_SETTINGS = {
   dashboardSetupSteps: {},
 };
 
-const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_LINK_MODES = new Set(['oauth', 'token']);
 const VALID_TUNNEL_PROVIDERS = new Set(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
@@ -423,20 +418,6 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
 
   if (typeof patch.funnelEnabled === 'boolean') next.funnelEnabled = patch.funnelEnabled;
-  if (typeof patch.funnelHttpsPort === 'number' && VALID_FUNNEL_PORTS.has(patch.funnelHttpsPort)) {
-    next.funnelHttpsPort = /** @type {443 | 8443 | 10000} */ (patch.funnelHttpsPort);
-  }
-  if (typeof patch.funnelPath === 'string') {
-    const trimmed = patch.funnelPath.trim();
-    if (!trimmed || trimmed === '/') {
-      next.funnelPath = '';
-    } else if (!trimmed.includes('..') && !trimmed.includes('//')) {
-      const cleaned = (trimmed.startsWith('/') ? trimmed : `/${trimmed}`).replace(/\/+$/, '');
-      if (/^\/[A-Za-z0-9._~/-]+$/.test(cleaned)) {
-        next.funnelPath = cleaned;
-      }
-    }
-  }
   if (typeof patch.linkMode === 'string' && VALID_LINK_MODES.has(patch.linkMode)) {
     next.linkMode = /** @type {LinkMode} */ (patch.linkMode);
   }

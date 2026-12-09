@@ -1,7 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -13,6 +13,7 @@ import path from 'node:path';
  * @property {string} relPath
  * @property {string} absPath
  * @property {string | null} [movedFromAbs]
+ * @property {string | null} [movedFromMountName]
  * @property {boolean} existedBefore
  * @property {string | null} beforeContent
  * @property {string | null} afterContent
@@ -55,6 +56,7 @@ export class SnapshotStore {
    *   relPath: string,
    *   absPath: string,
    *   movedFromAbs?: string | null,
+   *   movedFromMountName?: string | null,
    *   existedBefore: boolean,
    *   beforeContent: string | null,
    *   afterContent: string | null,
@@ -74,6 +76,7 @@ export class SnapshotStore {
       relPath: input.relPath,
       absPath: input.absPath,
       movedFromAbs: input.movedFromAbs ?? null,
+      movedFromMountName: input.movedFromMountName ?? null,
       existedBefore: input.existedBefore,
       beforeContent: input.beforeContent,
       afterContent: input.afterContent,
@@ -139,7 +142,7 @@ export class SnapshotStore {
     if (options.verifyPath) {
       await options.verifyPath(rec.absPath, rec.mountName);
       if (rec.movedFromAbs) {
-        await options.verifyPath(rec.movedFromAbs, rec.mountName);
+        await options.verifyPath(rec.movedFromAbs, rec.movedFromMountName || rec.mountName);
       }
     } else {
       try {
@@ -157,7 +160,16 @@ export class SnapshotStore {
         throw new Error('Conflict: moved destination file no longer exists.');
       }
       await mkdir(path.dirname(rec.movedFromAbs), { recursive: true });
-      await rename(rec.absPath, rec.movedFromAbs);
+      try {
+        await rename(rec.absPath, rec.movedFromAbs);
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'EXDEV') {
+          await copyFile(rec.absPath, rec.movedFromAbs);
+          await unlink(rec.absPath);
+        } else {
+          throw err;
+        }
+      }
       rec.reverted = true;
       return { ok: true, id: rec.id, action: 'moved_back' };
     }

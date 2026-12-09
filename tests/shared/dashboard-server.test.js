@@ -58,7 +58,6 @@ describe('DashboardServer', () => {
   let funnelEnabled = false;
   let startupEnabled = false;
   let readOnlyMode = false;
-  let extendedMs = 0;
   let tokenVersion = 1;
   /** @type {string[]} */
   let disabledProviders = [];
@@ -136,7 +135,6 @@ describe('DashboardServer', () => {
           return makeSnapshot();
         },
         restartPlaywright: async () => makeSnapshot(),
-        clearRateLimits: async () => makeSnapshot(),
         clearAuditLog: async () => {
           auditLog.clear();
           return makeSnapshot();
@@ -145,6 +143,13 @@ describe('DashboardServer', () => {
           readOnlyMode,
           ...(includeSecrets ? { agentSecrets: { openrouter: 'sk-or-export-secret-9999' } } : {}),
         }),
+        applySettings: async (patch) => {
+          if (typeof patch.readOnlyMode === 'boolean') readOnlyMode = patch.readOnlyMode;
+          if (Array.isArray(patch.agentDisabledProviders)) {
+            disabledProviders = patch.agentDisabledProviders.map(String);
+          }
+          return makeSnapshot();
+        },
         updateSettings: async (patch) => {
           if (typeof patch.readOnlyMode === 'boolean') readOnlyMode = patch.readOnlyMode;
           if (Array.isArray(patch.agentDisabledProviders)) {
@@ -177,10 +182,6 @@ describe('DashboardServer', () => {
           found: id === 'valid-id',
           status: makeSnapshot(),
         }),
-        extendIdle: async (extraMs) => {
-          extendedMs += extraMs;
-          return makeSnapshot();
-        },
         clearScreenshots: async () => {
           gallery.clear();
           return makeSnapshot();
@@ -337,7 +338,7 @@ describe('DashboardServer', () => {
     assert.equal(csvRes.statusCode, 200);
     assert.match(csvRes.body, /^id,timestamp,outcome,/);
 
-    // Screenshot gallery fetch + clear + Idle extend
+    // Screenshot gallery fetch + removed legacy endpoints + POST /api/settings/import
     const shotMeta = gallery.add({
       toolName: 'browser_take_screenshot',
       mimeType: 'image/jpeg',
@@ -356,8 +357,44 @@ describe('DashboardServer', () => {
       { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
       JSON.stringify({ minutes: 30 })
     );
-    assert.equal(extRes.statusCode, 200);
-    assert.equal(extendedMs, 30 * 60_000);
+    assert.equal(extRes.statusCode, 404);
+
+    const rlClearRes = await rawReq(
+      port,
+      'POST',
+      '/api/rate-limit/clear',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      '{}'
+    );
+    assert.equal(rlClearRes.statusCode, 404);
+
+    const importRes = await rawReq(
+      port,
+      'POST',
+      '/api/settings/import',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ readOnlyMode: false })
+    );
+    assert.equal(importRes.statusCode, 200);
+    assert.equal(JSON.parse(importRes.body).status.settings.readOnlyMode, false);
+
+    const importBadRes = await rawReq(
+      port,
+      'POST',
+      '/api/settings/import',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      '[1, 2, 3]'
+    );
+    assert.equal(importBadRes.statusCode, 400);
+
+    const importTooBigRes = await rawReq(
+      port,
+      'POST',
+      '/api/settings/import',
+      { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
+      JSON.stringify({ pad: 'x'.repeat(70 * 1024) })
+    );
+    assert.equal(importTooBigRes.statusCode, 413);
 
     // Task agent endpoints (status, probe, write-only secrets, per-provider toggle, test)
     const agentStatus = await rawReq(port, 'GET', '/api/agent/status', { host: `127.0.0.1:${port}` });
@@ -719,7 +756,6 @@ describe('DashboardServer', () => {
           setFunnelEnabled: async () => ({}),
           rotateToken: async () => ({}),
           restartPlaywright: async () => ({}),
-          clearRateLimits: async () => ({}),
           clearAuditLog: async () => ({}),
           requestShutdown: failingShutdown,
         },

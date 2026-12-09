@@ -173,7 +173,10 @@ export function checkUrlPolicy(rawUrl, policy) {
   }
 
   const protocol = parsed.protocol.toLowerCase();
-  if (policy.blockInternalUrls && (BLOCKED_SCHEMES.has(protocol) || (protocol !== 'http:' && protocol !== 'https:'))) {
+  if (BLOCKED_SCHEMES.has(protocol)) {
+    return `Blocked navigation to restricted scheme "${protocol}".`;
+  }
+  if (policy.blockInternalUrls && protocol !== 'http:' && protocol !== 'https:') {
     return `Blocked navigation to non-HTTP(S) scheme "${protocol}".`;
   }
 
@@ -252,8 +255,13 @@ export async function checkUrlPolicyAsync(rawUrl, policy, lookupFn = cachedDnsLo
         return `Blocked DNS SSRF: "${host}" resolved to private/internal IP "${rec.address}".`;
       }
     }
-  } catch {
-    // Unresolvable host will fail cleanly in Playwright itself; don't false-block offline/custom errors.
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'ETIMEOUT' || /timed?\s*out/i.test(msg)) {
+      return `Blocked DNS lookup timeout for "${host}" while SSRF protection is enabled.`;
+    }
+    // Unresolvable host (ENOTFOUND) will fail cleanly in Playwright itself; don't false-block offline errors.
   }
   return null;
 }

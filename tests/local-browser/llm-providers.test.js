@@ -245,8 +245,15 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       assert.equal(res.attempts[2].providerId, 'openrouter');
       assert.equal(res.toolCalls[0].name, 'browser_click');
 
-      // 2. Direct Vertex AI (via gcloud ADC) protocol test
-      settings = mergeUserSettings({ agentProvider: 'google_vertex', agentFallbackEnabled: false }, settings);
+      // 2. Direct Vertex AI (via gcloud ADC) protocol test (with local runner disabled)
+      settings = mergeUserSettings(
+        {
+          agentDisabledProviders: ['lmstudio'],
+          agentCloudFallbackOrder: ['google_vertex'],
+          agentFallbackEnabled: true,
+        },
+        settings
+      );
       router.invalidateCache();
       const vertexRes = await router.completeWithFallback({
         systemPrompt: 'sys',
@@ -262,8 +269,15 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       assert.equal(vertexRes.providerId, 'google_vertex');
       assert.equal(vertexRes.toolCalls[0].name, 'agent_complete');
 
-      // 3. Direct Anthropic Messages API protocol test
-      settings = mergeUserSettings({ agentProvider: 'anthropic', agentFallbackEnabled: false }, settings);
+      // 3. Direct Anthropic Messages API protocol test (with local runner disabled)
+      settings = mergeUserSettings(
+        {
+          agentDisabledProviders: ['lmstudio'],
+          agentCloudFallbackOrder: ['anthropic'],
+          agentFallbackEnabled: true,
+        },
+        settings
+      );
       router.invalidateCache();
       const claudeRes = await router.completeWithFallback({
         systemPrompt: 'sys',
@@ -353,7 +367,14 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       assert.equal(candidates.filter((c) => c.baseUrl === 'http://127.0.0.1:8080/v1').length, 1);
 
       // 3. Gemini uses x-goog-api-key header (never ?key= in URL) & error redacts secrets
-      settings = mergeUserSettings({ agentProvider: 'google_ai_studio', agentFallbackEnabled: false }, settings);
+      settings = mergeUserSettings(
+        {
+          agentDisabledProviders: ['lmstudio', 'llamacpp', 'mlx', 'openai'],
+          agentCloudFallbackOrder: ['google_ai_studio'],
+          agentFallbackEnabled: true,
+        },
+        settings
+      );
       router.invalidateCache();
       await assert.rejects(
         () =>
@@ -375,7 +396,10 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       );
 
       // 4. Failing vision primary (lmstudio qwen2.5-vl-7b) -> non-vision local fallback (llamacpp my-llama-3b) strips imageBase64
-      settings = mergeUserSettings({ agentProvider: 'auto', agentModel: '', agentFallbackEnabled: false }, settings);
+      settings = mergeUserSettings(
+        { agentDisabledProviders: [], agentProvider: 'auto', agentModel: '', agentFallbackEnabled: false },
+        settings
+      );
       router.invalidateCache();
       const textOnlyRes = await router.completeWithFallback({
         systemPrompt: 'sys',
@@ -402,10 +426,11 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       const adcSecret = 'ya29.adc+secret/tok=1';
       let settings = mergeUserSettings(
         {
-          agentProvider: 'google_vertex',
           agentVertexProject: 'demo-proj',
           agentVertexLocation: 'us-central1',
-          agentFallbackEnabled: false,
+          agentCloudFallbackOrder: ['google_vertex'],
+          agentDisabledProviders: ['openai', 'anthropic'],
+          agentFallbackEnabled: true,
         },
         DEFAULT_USER_SETTINGS
       );
@@ -550,10 +575,11 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       let seenAnthropicBody = null;
       let protoSettings = mergeUserSettings(
         {
-          agentProvider: 'google_vertex',
           agentVertexProject: 'demo-proj',
           agentVertexLocation: 'us-central1',
-          agentFallbackEnabled: false,
+          agentCloudFallbackOrder: ['google_vertex'],
+          agentDisabledProviders: ['openai', 'anthropic'],
+          agentFallbackEnabled: true,
         },
         DEFAULT_USER_SETTINGS
       );
@@ -592,7 +618,14 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
       assert.equal(seenVertexBody.contents[0].role, 'user');
       assert.equal(seenVertexBody.contents[0].parts.length, 2);
 
-      protoSettings = mergeUserSettings({ agentProvider: 'anthropic', agentFallbackEnabled: false }, protoSettings);
+      protoSettings = mergeUserSettings(
+        {
+          agentCloudFallbackOrder: ['anthropic'],
+          agentDisabledProviders: ['openai', 'google_vertex'],
+          agentFallbackEnabled: true,
+        },
+        protoSettings
+      );
       protoRouter.invalidateCache();
       await protoRouter.completeWithFallback({
         systemPrompt: 'sys',

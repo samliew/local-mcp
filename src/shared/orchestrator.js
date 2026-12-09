@@ -26,7 +26,7 @@ import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
 import { ServiceRegistry } from './service-plugin.js';
-import { mergeUserSettings, SettingsStore } from './settings-store.js';
+import { SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TelemetryTracker } from './telemetry.js';
@@ -60,8 +60,6 @@ export class LocalBrowserMcpOrchestrator {
 
     this.settingsStore = new SettingsStore(this.config.configFile, {
       funnelEnabled: this.config.funnelEnabled,
-      funnelHttpsPort: this.config.funnelHttpsPort,
-      funnelPath: this.config.funnelPath,
       linkMode: this.config.linkMode,
       tunnelProvider: this.config.tunnelProvider,
       cloudflareHostname: this.config.cloudflareHostname,
@@ -249,8 +247,6 @@ export class LocalBrowserMcpOrchestrator {
       options.tailscaleManager ??
       new TailscaleManager({
         tailscaleBin: this.config.tailscaleBin,
-        httpsPort: this.config.funnelHttpsPort,
-        funnelPath: this.config.funnelPath,
         proxyPort: this.config.proxyPort,
       });
 
@@ -286,7 +282,6 @@ export class LocalBrowserMcpOrchestrator {
       host: '127.0.0.1',
       listenPort: 0,
       upstreamPort: this.config.playwrightPort,
-      funnelPath: this.config.funnelPath,
       getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
       getDashboardPort: () => this.dashboard.getPort(),
       getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
@@ -373,6 +368,7 @@ export class LocalBrowserMcpOrchestrator {
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
       screenshotGallery: this.screenshotGallery,
+      registry: this.registry,
       controller: {
         getStatusSnapshot: () => this.getStatusSnapshot(true, true),
         setPaused: async (paused) => {
@@ -419,119 +415,8 @@ export class LocalBrowserMcpOrchestrator {
           return this.getStatusSnapshot(false);
         },
         exportSettings: (includeSecrets = true) => this.settingsStore.exportSettings(includeSecrets),
-        updateSettings: async (patch) => {
-          const candidate = mergeUserSettings(patch, this.settingsStore.get());
-          const prevPort = this.tailscale.httpsPort;
-          const prevPath = this.tailscale.funnelPath;
-          const wasActive = this._funnelOwned || Boolean(this.tailscale.getLastSnapshot()?.active);
-          const funnelPatchRequested = Boolean(
-            patch && typeof patch === 'object' && ('funnelHttpsPort' in patch || 'funnelPath' in patch)
-          );
-          const funnelMountChanging =
-            funnelPatchRequested && (candidate.funnelHttpsPort !== prevPort || candidate.funnelPath !== prevPath);
-          if (funnelMountChanging) {
-            try {
-              const check = await this.tailscale.checkConflictFor(candidate.funnelHttpsPort, candidate.funnelPath);
-              if (check.conflict) {
-                throw new Error(check.conflict);
-              }
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              if (wasActive || !/Tailscale CLI is unavailable/i.test(msg)) {
-                throw err;
-              }
-            }
-          }
-
-          const updated = await this.settingsStore.update(patch);
-          this.idleMonitor.timeoutMs = updated.idleTimeoutMs;
-          if (this._funnelOwned) {
-            if (updated.idleTimeoutMs > 0) this.idleMonitor.arm();
-            else this.idleMonitor.disarm();
-          }
-          if (funnelMountChanging) {
-            if (wasActive) {
-              await this.tailscale.disable();
-            }
-            this.tailscale.httpsPort = updated.funnelHttpsPort;
-            this.tailscale.funnelPath = updated.funnelPath;
-            this.proxy.funnelPath = updated.funnelPath;
-            this.config.funnelHttpsPort = updated.funnelHttpsPort;
-            this.config.funnelPath = updated.funnelPath;
-            if (wasActive) {
-              try {
-                await this.tailscale.enable();
-                this._funnelOwned = true;
-                this._log(`[tailscale] Moved Funnel mount to :${updated.funnelHttpsPort}${updated.funnelPath || '/'}.`);
-              } catch (enableErr) {
-                this.tailscale.httpsPort = prevPort;
-                this.tailscale.funnelPath = prevPath;
-                this.proxy.funnelPath = prevPath;
-                this.config.funnelHttpsPort = prevPort;
-                this.config.funnelPath = prevPath;
-                await this.tailscale.enable().catch(() => {});
-                await this.settingsStore.update({ funnelHttpsPort: prevPort, funnelPath: prevPath }).catch(() => {});
-                throw enableErr;
-              }
-            } else {
-              await this.tailscale.getStatus();
-            }
-            await this._writeStateFile();
-          }
-          this.playwright.setAutoRestart(updated.autoRestartPlaywright);
-          const pwOptsChanged =
-            this.playwright.options.browserMode !== updated.browserMode ||
-            this.playwright.options.headless !== updated.headless ||
-            this.playwright.options.sharedBrowserContext !== updated.sharedBrowserContext ||
-            this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
-            this.playwright.options.playwrightNavigationTimeoutMs !== updated.playwrightNavigationTimeoutMs ||
-            this.playwright.options.playwrightActionTimeoutMs !== updated.playwrightActionTimeoutMs ||
-            this.playwright.options.playwrightSettleTimeoutMs !== updated.playwrightSettleTimeoutMs ||
-            this.playwright.options.playwrightCaps !== updated.playwrightCaps ||
-            this.playwright.options.playwrightViewportSize !== updated.playwrightViewportSize ||
-            this.playwright.options.playwrightConsoleLevel !== updated.playwrightConsoleLevel ||
-            this.playwright.options.playwrightRedactUrlParams !== updated.playwrightRedactUrlParams ||
-            this.playwright.options.playwrightBlockServiceWorkers !== updated.playwrightBlockServiceWorkers ||
-            this.playwright.options.playwrightBackground !== updated.playwrightBackground ||
-            this.playwright.options.playwrightNoTabGroup !== updated.playwrightNoTabGroup ||
-            (updated.playwrightOutputDir || this.config.playwrightOutputDir) !==
-              this.playwright.options.playwrightOutputDir;
-          if (pwOptsChanged) {
-            this.playwright.options.browserMode = updated.browserMode;
-            this.playwright.options.headless = updated.headless;
-            this.playwright.options.sharedBrowserContext = updated.sharedBrowserContext;
-            this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;
-            this.playwright.options.playwrightNavigationTimeoutMs = updated.playwrightNavigationTimeoutMs;
-            this.playwright.options.playwrightActionTimeoutMs = updated.playwrightActionTimeoutMs;
-            this.playwright.options.playwrightSettleTimeoutMs = updated.playwrightSettleTimeoutMs;
-            this.playwright.options.playwrightCaps = updated.playwrightCaps;
-            this.playwright.options.playwrightViewportSize = updated.playwrightViewportSize;
-            this.playwright.options.playwrightConsoleLevel = updated.playwrightConsoleLevel;
-            this.playwright.options.playwrightRedactUrlParams = updated.playwrightRedactUrlParams;
-            this.playwright.options.playwrightBlockServiceWorkers = updated.playwrightBlockServiceWorkers;
-            this.playwright.options.playwrightBackground = updated.playwrightBackground;
-            this.playwright.options.playwrightNoTabGroup = updated.playwrightNoTabGroup;
-            this.playwright.options.playwrightOutputDir =
-              updated.playwrightOutputDir || this.config.playwrightOutputDir;
-            this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
-            await this.playwright.restart();
-          }
-          this.notifier.setEnabled(updated.notifyEnabled);
-          this.auditLog.retentionDays = updated.auditRetentionDays;
-          const patchKeys = Object.keys(patch || {});
-          const uiOnlyPatch = patchKeys.every((k) => k.startsWith('dashboard'));
-          const agentChanged = patchKeys.some((k) => k.startsWith('agent'));
-          if (agentChanged) {
-            this.llmRouter.invalidateCache();
-            const hasSecretsPatch = Boolean(patch && typeof patch === 'object' && 'agentSecrets' in patch);
-            await this.llmRouter.probeAll({ force: hasSecretsPatch }).catch(() => {});
-          }
-          if (!uiOnlyPatch) {
-            this._syncTray();
-            this._log('[settings] Updated guardrails/settings in config.json.');
-          }
-          return this.getStatusSnapshot(false);
-        },
+        applySettings: (patch) => this.applySettings(patch),
+        updateSettings: (patch) => this.applySettings(patch),
         getAgentStatus: async (force = false) => {
           return this.llmRouter.probeAll({ force });
         },
@@ -555,21 +440,6 @@ export class LocalBrowserMcpOrchestrator {
           const status = await this.getStatusSnapshot(false);
           return { found, status };
         },
-        extendIdle: async (extraMs) => {
-          const s = this.settingsStore.get();
-          if (!this.tunnelManager.getStatus().active) {
-            const prov = s.tunnelProvider === 'none' ? 'tailscale' : s.tunnelProvider;
-            await this.tunnelManager.enable(prov, {
-              cloudflareToken: s.tunnelSecrets.cloudflareToken,
-              cloudflareHostname: s.cloudflareHostname || null,
-            });
-            this._funnelOwned = prov === 'tailscale';
-          }
-          this.idleMonitor.extend(extraMs);
-          this._syncTray();
-          this._log(`[idle] Extended tunnel auto-off timer by +${Math.round(extraMs / 60_000)}m.`);
-          return this.getStatusSnapshot(false);
-        },
         clearScreenshots: async () => {
           this.screenshotGallery.clear();
           return this.getStatusSnapshot(false);
@@ -582,11 +452,6 @@ export class LocalBrowserMcpOrchestrator {
         restartPlaywright: async () => {
           this._log('[playwright] Restarting Playwright MCP...');
           await this.playwright.restart();
-          return this.getStatusSnapshot(false);
-        },
-        clearRateLimits: async () => {
-          this.rateLimiter.clearAll();
-          this._log('[security] Cleared all rate-limit lockouts.');
           return this.getStatusSnapshot(false);
         },
         clearAuditLog: async () => {
@@ -609,19 +474,42 @@ export class LocalBrowserMcpOrchestrator {
             audit: this.auditLog.getRecent(50),
           };
         },
-        getFolderDashboardState: async () => ({
-          services: this.registry.list().map((s) => s.getStatus()),
-          mounts: this.folderService.mounts.listMounts(),
-          snapshots: this.folderService.snapshots.list(),
-          presets: this.folderService.presets,
-          readOnly: this.folderService.readOnly,
-          secretGuardEnabled: this.folderService.secretGuardEnabled,
-          shellEnabled: this.folderService.shellEnabled,
-          disabledTools: Array.from(this.folderService.disabledTools),
-          availableTools: this.folderService.listActiveTools(),
-          jobs: this.folderService.listJobs(),
-          audit: this.auditLog.getRecent(80).filter((e) => e.transport === 'folder'),
-        }),
+        getFolderDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            mounts: this.folderService.mounts.listMounts(),
+            snapshots: this.folderService.snapshots.list(),
+            presets: this.folderService.presets,
+            readOnly: this.folderService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            secretGuardEnabled: this.folderService.secretGuardEnabled,
+            shellEnabled: this.folderService.shellEnabled,
+            disabledTools: Array.from(this.folderService.disabledTools),
+            availableTools: this.folderService.listActiveTools(),
+            registeredTools: this.folderService.listRegisteredTools(),
+            jobs: this.folderService.listJobs(),
+            audit: this.auditLog.getRecent(80).filter((e) => e.transport === 'folder'),
+            urls: {
+              publicMcp: allUrls.folderPublicMcp,
+              publicSse: allUrls.folderPublicSse,
+              localMcp: allUrls.folderLocalMcp,
+              publicBase: allUrls.publicBase,
+              dashboard: allUrls.dashboard,
+            },
+            linkMode: s.linkMode,
+            proxy: this.proxy.getStats(),
+            tunnel: this.tunnelManager.getStatus(),
+            telemetry: this.folderService.getTelemetry(),
+            settings: {
+              dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardCollapsedSections: s.dashboardCollapsedSections,
+              dashboardSetupSteps: s.dashboardSetupSteps,
+            },
+          };
+        },
         updateSharedSettings: async (patch) => {
           const sPatch = /** @type {Record<string, unknown>} */ ({});
           if (patch.linkMode === 'oauth' || patch.linkMode === 'token') sPatch.linkMode = patch.linkMode;
@@ -633,6 +521,9 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.notifyEnabled === 'boolean') sPatch.notifyEnabled = patch.notifyEnabled;
           if (typeof patch.trayEnabled === 'boolean') sPatch.trayEnabled = patch.trayEnabled;
           const updated = await this.settingsStore.update(sPatch);
+          if (typeof patch.readOnlyMode === 'boolean') {
+            this.folderService.notifyToolsListChanged();
+          }
           this.notifier.setEnabled(updated.notifyEnabled);
           this._syncTray();
           return { linkMode: updated.linkMode, cloudflareHostname: updated.cloudflareHostname };
@@ -778,7 +669,14 @@ export class LocalBrowserMcpOrchestrator {
           return { removed };
         },
         updateFolderSecurity: async (patch) => {
-          if (typeof patch.readOnly === 'boolean') this.folderService.readOnly = patch.readOnly;
+          if (typeof patch.readOnly === 'boolean') {
+            if (!patch.readOnly && this.settingsStore.get().readOnlyMode) {
+              const err = new Error('Global Read-Only is ON; turn it OFF on the Shared Dashboard first.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+              throw err;
+            }
+            this.folderService.readOnly = patch.readOnly;
+          }
           if (typeof patch.secretGuardEnabled === 'boolean') {
             this.folderService.secretGuardEnabled = patch.secretGuardEnabled;
           }
@@ -796,11 +694,48 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         updateFolderPresets: async (presets) => {
-          this.folderService.presets = Array.isArray(presets)
-            ? /** @type {import('../local-folder/tools/preset-shell-tools.js').CommandPreset[]} */ (
-                /** @type {unknown} */ (presets)
-              )
-            : [];
+          const list = Array.isArray(presets) ? presets : [];
+          const seenNames = new Set();
+          /** @type {import('../local-folder/tools/preset-shell-tools.js').CommandPreset[]} */
+          const normalized = [];
+          for (let idx = 0; idx < list.length; idx++) {
+            const p = list[idx];
+            const name = String(p?.name ?? '').trim();
+            if (!name) {
+              const err = new Error('Preset name cannot be empty.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            const command = String(p?.command ?? '').trim();
+            if (!command) {
+              const err = new Error(`Preset "${name}" command cannot be empty.`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            const key = name.toLowerCase();
+            if (seenNames.has(key)) {
+              const err = new Error(`Duplicate preset name "${name}".`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            seenNames.add(key);
+            const rawArgs = Array.isArray(p?.args) ? p.args : [];
+            const args = rawArgs.map((/** @type {unknown} */ a) => String(a));
+            const mountVal =
+              typeof p?.mount === 'string' && p.mount.trim()
+                ? p.mount.trim()
+                : typeof p?.mountName === 'string' && p.mountName.trim()
+                  ? p.mountName.trim()
+                  : null;
+            normalized.push({
+              id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
+              name,
+              command,
+              args,
+              mount: mountVal,
+            });
+          }
+          this.folderService.presets = normalized;
           await this._persistFolderSettings();
           this.folderService.notifyToolsListChanged();
           return { presets: this.folderService.presets };
@@ -867,6 +802,163 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
+   * Persists a partial or imported UserSettings patch and synchronizes all runtime subsystems
+   * (Playwright, Local Folder, Local Browser, Tunnel, Notifier, Tray, LLM Router, Audit Log).
+   *
+   * @param {Record<string, unknown>} patch
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async applySettings(patch) {
+    const updated = await this.settingsStore.update(patch);
+
+    this.idleMonitor.timeoutMs = updated.idleTimeoutMs;
+    if (this._funnelOwned || this.tunnelManager.getStatus().active) {
+      if (updated.idleTimeoutMs > 0) this.idleMonitor.arm();
+      else this.idleMonitor.disarm();
+    }
+
+    this.playwright.setAutoRestart(updated.autoRestartPlaywright);
+    const pwOptsChanged =
+      this.playwright.options.browserMode !== updated.browserMode ||
+      this.playwright.options.headless !== updated.headless ||
+      this.playwright.options.sharedBrowserContext !== updated.sharedBrowserContext ||
+      this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
+      this.playwright.options.playwrightNavigationTimeoutMs !== updated.playwrightNavigationTimeoutMs ||
+      this.playwright.options.playwrightActionTimeoutMs !== updated.playwrightActionTimeoutMs ||
+      this.playwright.options.playwrightSettleTimeoutMs !== updated.playwrightSettleTimeoutMs ||
+      this.playwright.options.playwrightCaps !== updated.playwrightCaps ||
+      this.playwright.options.playwrightViewportSize !== updated.playwrightViewportSize ||
+      this.playwright.options.playwrightConsoleLevel !== updated.playwrightConsoleLevel ||
+      this.playwright.options.playwrightRedactUrlParams !== updated.playwrightRedactUrlParams ||
+      this.playwright.options.playwrightBlockServiceWorkers !== updated.playwrightBlockServiceWorkers ||
+      this.playwright.options.playwrightBackground !== updated.playwrightBackground ||
+      this.playwright.options.playwrightNoTabGroup !== updated.playwrightNoTabGroup ||
+      (updated.playwrightOutputDir || this.config.playwrightOutputDir) !== this.playwright.options.playwrightOutputDir;
+    if (pwOptsChanged) {
+      this.playwright.options.browserMode = updated.browserMode;
+      this.playwright.options.headless = updated.headless;
+      this.playwright.options.sharedBrowserContext = updated.sharedBrowserContext;
+      this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;
+      this.playwright.options.playwrightNavigationTimeoutMs = updated.playwrightNavigationTimeoutMs;
+      this.playwright.options.playwrightActionTimeoutMs = updated.playwrightActionTimeoutMs;
+      this.playwright.options.playwrightSettleTimeoutMs = updated.playwrightSettleTimeoutMs;
+      this.playwright.options.playwrightCaps = updated.playwrightCaps;
+      this.playwright.options.playwrightViewportSize = updated.playwrightViewportSize;
+      this.playwright.options.playwrightConsoleLevel = updated.playwrightConsoleLevel;
+      this.playwright.options.playwrightRedactUrlParams = updated.playwrightRedactUrlParams;
+      this.playwright.options.playwrightBlockServiceWorkers = updated.playwrightBlockServiceWorkers;
+      this.playwright.options.playwrightBackground = updated.playwrightBackground;
+      this.playwright.options.playwrightNoTabGroup = updated.playwrightNoTabGroup;
+      this.playwright.options.playwrightOutputDir = updated.playwrightOutputDir || this.config.playwrightOutputDir;
+      this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
+      await this.playwright.restart();
+    }
+
+    const patchObj = patch && typeof patch === 'object' ? patch : {};
+    const patchKeys = Object.keys(patchObj);
+
+    if ('services' in patchObj && patchObj.services && typeof patchObj.services === 'object') {
+      const svcPatch = /** @type {Record<string, unknown>} */ (patchObj.services);
+
+      this.browserService.enabled = updated.services.browser.enabled;
+      this.browserService.trayEnabled = updated.services.browser.trayEnabled;
+      if (updated.services.browser.enabled && this.browserService.getStatus().state !== 'running') {
+        await this.browserService.start().catch(() => {});
+      } else if (!updated.services.browser.enabled && this.browserService.getStatus().state === 'running') {
+        await this.browserService.stop().catch(() => {});
+      }
+
+      this.folderService.enabled = updated.services.folder.enabled;
+      this.folderService.trayEnabled = updated.services.folder.trayEnabled;
+      this.folderService.readOnly = updated.services.folder.readOnly;
+      this.folderService.secretGuardEnabled = updated.services.folder.secretGuardEnabled;
+      this.folderService.shellEnabled = updated.services.folder.shellEnabled;
+      this.folderService.disabledTools = new Set(updated.services.folder.disabledTools);
+
+      const folderPatch =
+        svcPatch.folder && typeof svcPatch.folder === 'object'
+          ? /** @type {Record<string, unknown>} */ (svcPatch.folder)
+          : null;
+      if (folderPatch && Array.isArray(folderPatch.mounts)) {
+        for (const existing of this.folderService.mounts.listMounts()) {
+          this.folderService.mounts.removeMount(existing.name);
+        }
+        for (const m of updated.services.folder.mounts) {
+          try {
+            this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
+          } catch {
+            // Skip missing or invalid mount path during import.
+          }
+        }
+      }
+      if (folderPatch && Array.isArray(folderPatch.presets)) {
+        this.folderService.presets = updated.services.folder.presets.map((p, idx) => ({
+          id: `preset_${idx}_${p.name}`,
+          name: p.name,
+          command: p.command,
+          args: p.args,
+          mount: p.mountName ?? null,
+        }));
+      }
+      if (updated.services.folder.enabled && this.folderService.getStatus().state !== 'running') {
+        await this.folderService.start().catch(() => {});
+      } else if (!updated.services.folder.enabled && this.folderService.getStatus().state === 'running') {
+        await this.folderService.stop().catch(() => {});
+      }
+      this.folderService.notifyToolsListChanged();
+    }
+
+    if (
+      'tunnelProvider' in patchObj ||
+      'funnelEnabled' in patchObj ||
+      'cloudflareHostname' in patchObj ||
+      'tunnelSecrets' in patchObj
+    ) {
+      if (updated.funnelEnabled && updated.tunnelProvider !== 'none') {
+        try {
+          const snap = await this.tunnelManager.enable(updated.tunnelProvider, {
+            cloudflareToken: updated.tunnelSecrets.cloudflareToken,
+            cloudflareHostname: updated.cloudflareHostname || null,
+          });
+          this._funnelOwned = updated.tunnelProvider === 'tailscale' && snap.active;
+          if (snap.active && updated.idleTimeoutMs > 0) this.idleMonitor.arm();
+          else this.idleMonitor.disarm();
+        } catch {
+          // Keep settings persisted even if tunnel binary is unavailable.
+        }
+      } else {
+        await this.tunnelManager.disable().catch(() => {});
+        this._funnelOwned = false;
+        this.idleMonitor.disarm();
+      }
+    }
+
+    this.notifier.setEnabled(updated.notifyEnabled);
+    this.auditLog.retentionDays = updated.auditRetentionDays;
+    this.config.trayEnabled = updated.trayEnabled;
+
+    if ('trayEnabled' in patchObj || 'services' in patchObj) {
+      for (const svc of this.registry.list()) {
+        const shouldShow = updated.trayEnabled && svc.getStatus().trayEnabled;
+        await this.trayManager.setServiceTrayEnabled(svc.id, shouldShow, this._buildTrayConfig(svc)).catch(() => {});
+      }
+    }
+
+    const uiOnlyPatch = patchKeys.every((k) => k.startsWith('dashboard'));
+    const agentChanged = patchKeys.some((k) => k.startsWith('agent'));
+    if (agentChanged) {
+      this.llmRouter.invalidateCache();
+      const hasSecretsPatch = 'agentSecrets' in patchObj;
+      await this.llmRouter.probeAll({ force: hasSecretsPatch }).catch(() => {});
+    }
+    if (!uiOnlyPatch) {
+      this._syncTray();
+      this._log('[settings] Applied settings in config.json.');
+    }
+    return this.getStatusSnapshot(false);
+  }
+
+  /**
    * Builds per-service `ServiceTrayConfig` wired to orchestrator actions.
    *
    * @param {import('./service-plugin.js').McpServicePlugin} svc
@@ -900,12 +992,16 @@ export class LocalBrowserMcpOrchestrator {
         },
         onToggleReadOnly: async () => {
           if (svc.id === 'folder') {
+            if (this.folderService.readOnly && this.settingsStore.get().readOnlyMode) {
+              return;
+            }
             this.folderService.readOnly = !this.folderService.readOnly;
             await this._persistFolderSettings();
             this.folderService.notifyToolsListChanged();
           } else {
             const next = !this.settingsStore.get().readOnlyMode;
             await this.settingsStore.update({ readOnlyMode: next });
+            this.folderService.notifyToolsListChanged();
           }
           this._syncTray();
           this._scheduleStateBroadcast();
@@ -1045,7 +1141,7 @@ export class LocalBrowserMcpOrchestrator {
     const tunnelUrl = this.tunnelManager.getStatus().publicBaseUrl;
     if (tunnelUrl) return tunnelUrl;
     const ts = this.tailscale.getLastSnapshot();
-    if (ts?.dnsName) {
+    if (ts?.active && ts?.dnsName) {
       const portSuffix = ts.httpsPort && ts.httpsPort !== 443 ? `:${ts.httpsPort}` : '';
       return `https://${ts.dnsName}${portSuffix}`;
     }
@@ -1105,7 +1201,6 @@ export class LocalBrowserMcpOrchestrator {
 
     await this.auditLog.init();
     await this.recipeStore.load();
-    await this.settingsStore.load();
     const { created } = await this.keyringStore.ensure();
     await this.oauthServer.load();
     this._log(
@@ -1146,16 +1241,25 @@ export class LocalBrowserMcpOrchestrator {
     };
 
     try {
-      await this.playwright.start();
-      assertNotStopping();
-      const pwSnap = this.playwright.getSnapshot();
-      if (pwSnap.browserMode !== this.config.browserMode) {
-        this._log(`[playwright] Bridge extension not detected; launched managed ${pwSnap.browserMode} browser window.`);
+      let pwSnap = null;
+      if (loadedSettings.services.browser.enabled) {
+        await this.playwright.start();
+        assertNotStopping();
+        pwSnap = this.playwright.getSnapshot();
+        if (pwSnap.browserMode !== this.config.browserMode) {
+          this._log(
+            `[playwright] Bridge extension not detected; launched managed ${pwSnap.browserMode} browser window.`
+          );
+        }
       }
 
       const internalProxyPort = await this.proxy.start();
-      await this.browserService.start();
-      await this.folderService.start();
+      if (loadedSettings.services.browser.enabled) {
+        await this.browserService.start();
+      }
+      if (loadedSettings.services.folder.enabled) {
+        await this.folderService.start();
+      }
       const gatewayPort = await this.gateway.start();
       this._log(
         `[gateway] Multi-service gateway listening on http://127.0.0.1:${gatewayPort} (browser proxy internal :${internalProxyPort})`
@@ -1206,7 +1310,7 @@ export class LocalBrowserMcpOrchestrator {
         })
         .catch(() => {});
 
-      if (pwSnap.browserMode === 'profile' && !this.config.playwrightCmd) {
+      if (pwSnap?.browserMode === 'profile' && !this.config.playwrightCmd) {
         void this.playwright
           .warmupProfile()
           .then((ok) => {
@@ -1243,8 +1347,6 @@ export class LocalBrowserMcpOrchestrator {
       playwrightPort: this.config.playwrightPort,
       proxyPort: this.gateway.port || this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
-      funnelHttpsPort: this.config.funnelHttpsPort,
-      funnelPath: this.config.funnelPath,
     };
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
@@ -1284,7 +1386,15 @@ export class LocalBrowserMcpOrchestrator {
       this._stateBroadcastTimer = null;
     }
 
-    await this.trayManager.stopAll();
+    const safeStop = async (/** @type {string} */ label, /** @type {() => Promise<unknown>} */ fn) => {
+      try {
+        await fn();
+      } catch (err) {
+        this._log(`[shutdown] Warning stopping ${label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+
+    await safeStop('trayManager', () => this.trayManager.stopAll());
 
     if (this._funnelOwned || this.tunnelManager.getStatus().active) {
       this._funnelOwned = false;
@@ -1296,13 +1406,13 @@ export class LocalBrowserMcpOrchestrator {
       }
     }
 
-    await this.gateway.stop();
-    await this.folderService.stop();
-    await this.browserService.stop();
-    await this.dashboard.stop();
-    await this.proxy.stop();
-    await this.playwright.stop();
-    await this.auditLog.flush();
+    await safeStop('gateway', () => this.gateway.stop());
+    await safeStop('folderService', () => this.folderService.stop());
+    await safeStop('browserService', () => this.browserService.stop());
+    await safeStop('dashboard', () => this.dashboard.stop());
+    await safeStop('proxy', () => this.proxy.stop());
+    await safeStop('playwright', () => this.playwright.stop());
+    await safeStop('auditLog', () => this.auditLog.flush());
 
     try {
       await unlink(this.config.stateFile);

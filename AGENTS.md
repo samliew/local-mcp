@@ -53,3 +53,10 @@ You may only declare a task complete when:
 
 - If a compilation, syntax check, or test fails 5 times consecutively, STOP. Write a diagnostic summary to `spec/context.md`, suggest a correction, and yield control back to the prompt.
 - Never silently bypass errors, disable checks, or strip out validation or security rules.
+
+## 7. Dashboard UI & Shared Assets
+
+- **Shared Stylesheet Only**: Put all dashboard styles in `src/shared/css/common.scss` and rebuild `src/shared/css/dist/common.css` with `npm run build` before `npm run ci`. Never add inline `<style>` blocks or duplicate overrides inside view modules (`dashboard-ui.js`, `shared-dashboard-view.js`, `local-folder/dashboard-view.js`).
+- **Global Shell Chrome**: Cross-service banners (`#global-paused-banner`, `#global-oauth-banner`, `#global-approval-banner`), tooltips (`#lmcp-longpress-tooltip`), and `/api/events` SSE dispatch belong in `src/shared/dashboard-shell.js` so every current and future service view inherits them automatically.
+- **UI Consistency**: Keep `font-size >= 12px` across `common.css`. Place **Security Posture** first in Overview grids using `.overview-card`, keep section headers free of action buttons when collapsed, and wrap Audit Log tables in `.table-wrap` (`vertical-align: top` on audit cells; `vertical-align: middle` on other tables).
+- **Template-Literal `<script>` Escaping**: Double-escape regex character classes (e.g. `\\s+`, `\\d`) inside JS template literals that emit inline `<script>` tags so the browser receives valid `/\s+/` syntax.

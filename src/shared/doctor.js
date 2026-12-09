@@ -1,5 +1,6 @@
 // @ts-check
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import sharp from 'sharp';
 import { LlmProviderRouter } from '../local-browser/llm-providers.js';
@@ -7,7 +8,7 @@ import { LlmSecretsStore } from '../local-browser/llm-secrets-store.js';
 import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
-import { isValidTokenFormat, KeyringStore } from './keyring-store.js';
+import { isValidTokenFormat } from './keyring-store.js';
 
 /**
  * @typedef {'pass' | 'warn' | 'fail'} DoctorStatus
@@ -89,18 +90,28 @@ export async function runDoctor(config, deps = {}) {
     });
   }
 
-  // 4. Keyring check
+  // 4. Keyring check (read-only: never overwrite a corrupt keyring during diagnostics)
   if (existsSync(config.keysFile)) {
     try {
-      const keyring = new KeyringStore(config.keysFile);
-      const { activeKey } = await keyring.ensure();
-      checks.push({
-        name: 'Master Keyring',
-        status: isValidTokenFormat(activeKey.secret) ? 'pass' : 'warn',
-        detail: isValidTokenFormat(activeKey.secret)
-          ? `Valid Master Key (${keyring.keys.length} key(s)) present at ${config.keysFile}`
-          : `Keyring exists at ${config.keysFile} but active key has invalid format`,
-      });
+      const raw = await readFile(config.keysFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      const keys = Array.isArray(parsed?.keys) ? parsed.keys : [];
+      const activeKey = keys.find((/** @type {{ revokedAt?: unknown, secret?: unknown }} */ k) => !k?.revokedAt);
+      if (!activeKey || typeof activeKey.secret !== 'string') {
+        checks.push({
+          name: 'Master Keyring',
+          status: 'fail',
+          detail: `Keyring at ${config.keysFile} has no active key`,
+        });
+      } else {
+        checks.push({
+          name: 'Master Keyring',
+          status: isValidTokenFormat(activeKey.secret) ? 'pass' : 'warn',
+          detail: isValidTokenFormat(activeKey.secret)
+            ? `Valid Master Key (${keys.length} key(s)) present at ${config.keysFile}`
+            : `Keyring exists at ${config.keysFile} but active key has invalid format`,
+        });
+      }
     } catch (err) {
       checks.push({
         name: 'Master Keyring',
@@ -121,8 +132,6 @@ export async function runDoctor(config, deps = {}) {
     deps.tailscaleManager ??
     new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
-      httpsPort: config.funnelHttpsPort,
-      funnelPath: config.funnelPath,
       proxyPort: config.proxyPort,
     });
   const tsSnap = await ts.getStatus();

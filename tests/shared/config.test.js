@@ -3,13 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import {
-  formatHelpText,
-  normalizeFunnelPath,
-  parseConfig,
-  parseDurationMs,
-  parsePort,
-} from '../../src/shared/config.js';
+import { formatHelpText, parseConfig, parseDurationMs, parsePort } from '../../src/shared/config.js';
 import { buildPlaywrightArgs } from '../../src/local-browser/playwright-manager.js';
 
 describe('config parsing', () => {
@@ -21,8 +15,6 @@ describe('config parsing', () => {
     assert.equal(cfg.proxyPort, 8932);
     assert.equal(cfg.dashboardPort, 8933);
     assert.equal(cfg.funnelEnabled, true);
-    assert.equal(cfg.funnelHttpsPort, 443);
-    assert.equal(cfg.funnelPath, '');
     assert.equal(cfg.browserMode, 'extension');
     assert.equal(cfg.idleTimeoutMs, 30 * 60_000);
     assert.equal(cfg.rateLimitMaxFailures, 20);
@@ -33,10 +25,6 @@ describe('config parsing', () => {
       [
         'start',
         '--no-funnel',
-        '--funnel-port',
-        '10000',
-        '--funnel-path',
-        '/',
         '--isolated',
         '--headless',
         '--shared-browser-context',
@@ -51,8 +39,6 @@ describe('config parsing', () => {
       {}
     );
     assert.equal(cfg.funnelEnabled, false);
-    assert.equal(cfg.funnelHttpsPort, 10000);
-    assert.equal(cfg.funnelPath, '');
     assert.equal(cfg.browserMode, 'isolated');
     assert.equal(cfg.headless, true);
     assert.equal(cfg.sharedBrowserContext, true);
@@ -62,14 +48,11 @@ describe('config parsing', () => {
     assert.deepEqual(cfg.playwrightExtraArgs, ['--allowed-origins', 'https://example.com']);
   });
 
-  it('rejects invalid funnel ports, duplicate ports, and path traversal', () => {
-    assert.throws(() => parseConfig(['--funnel-port', '9000'], {}), /443, 8443, or 10000/);
+  it('rejects duplicate ports and invalid ports', () => {
     assert.throws(
       () => parseConfig(['--playwright-port', '8932', '--proxy-port', '8932'], {}),
       /Ports must be distinct/
     );
-    assert.throws(() => normalizeFunnelPath('/browser/../admin'), /Invalid --funnel-path/);
-    assert.throws(() => normalizeFunnelPath('/browser//evil'), /Invalid --funnel-path/);
     assert.throws(() => parsePort('70000', 'port'), /Invalid port/);
   });
 

@@ -10,12 +10,30 @@ import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
  *   snapshots: import('./snapshot-store.js').FileSnapshotRecord[],
  *   presets: import('./tools/preset-shell-tools.js').CommandPreset[],
  *   readOnly: boolean,
+ *   globalReadOnly?: boolean,
  *   secretGuardEnabled?: boolean,
  *   shellEnabled: boolean,
  *   disabledTools?: string[],
- *   availableTools?: string[],
+ *   availableTools?: Array<string | { name: string }>,
+ *   registeredTools?: Array<{ name: string, category?: string }>,
  *   jobs?: Array<{ id: string, command: string, cwd: string, status: string, startedAt?: string }>,
  *   audit?: Array<Record<string, unknown>>,
+ *   settings?: { dashboardSetupDismissed?: boolean, dashboardCollapsedSections?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> },
+ *   telemetry?: {
+ *     totalRequests?: number,
+ *     filesRead?: number,
+ *     filesWritten?: number,
+ *     commandsRun?: number,
+ *     snapshotsCreated?: number,
+ *     snapshotsReverted?: number,
+ *     sampleCount?: number,
+ *     p50Ms?: number,
+ *     p95Ms?: number,
+ *     topTools?: Array<{ tool: string, count: number }>,
+ *   },
+ *   urls?: { localUrl?: string, publicUrl?: string, localMcp?: string, publicMcp?: string | null, publicSse?: string | null, oauthUrl?: string, tokenUrl?: string },
+ *   linkMode?: 'oauth' | 'token',
+ *   proxy?: { paused?: boolean },
  * }} state
  * @returns {string}
  */
@@ -33,14 +51,98 @@ export function renderFolderDashboardView(state) {
 
   const secretGuardEnabled = state.secretGuardEnabled !== false;
   const disabledSet = new Set(state.disabledTools ?? []);
-  const toolNames = Array.from(new Set([...(state.availableTools ?? []), ...(state.disabledTools ?? [])])).sort();
+  const availableToolNames = (state.availableTools ?? [])
+    .map((t) => (typeof t === 'string' ? t : String(t?.name ?? '')))
+    .filter(Boolean);
+  const writeToolCategories = new Set(['write', 'preset', 'shell']);
+  const fallbackWriteTools = new Set([
+    'write_file',
+    'edit_file',
+    'patch_file',
+    'create_directory',
+    'move_file',
+    'delete_file',
+    'run_preset',
+    'run_command',
+    'stop_job',
+  ]);
+  const allToolNames = Array.from(new Set([...availableToolNames, ...(state.disabledTools ?? [])])).sort();
+  /** @type {Array<{ name: string, category: string }>} */
+  const toolCatalog =
+    Array.isArray(state.registeredTools) && state.registeredTools.length > 0
+      ? state.registeredTools.map((t) => ({ name: t.name, category: String(t.category || 'read') }))
+      : allToolNames.map((name) => ({ name, category: fallbackWriteTools.has(name) ? 'write' : 'read' }));
+  const toolGroupsMeta = [
+    { key: 'read', label: 'Read' },
+    { key: 'write', label: 'Write' },
+    { key: 'git', label: 'Git' },
+    { key: 'preset', label: 'Presets' },
+    { key: 'shell', label: 'Shell' },
+    { key: 'web', label: 'Web' },
+  ];
+  const toolGroups = toolGroupsMeta
+    .map((g) => ({
+      ...g,
+      tools: toolCatalog.filter((t) => t.category === g.key).sort((a, b) => a.name.localeCompare(b.name)),
+    }))
+    .filter((g) => g.tools.length > 0);
   const jobs = state.jobs ?? [];
+  const folderService = state.services.find((s) => s.id === 'folder');
+  const serviceState = folderService?.state ?? 'running';
+  const folderEnabled = folderService?.enabled !== false;
+  const isPaused = Boolean(state.proxy?.paused);
+  const folderStatusText = isPaused ? 'STOPPED' : !folderEnabled ? 'DISABLED' : serviceState.toUpperCase();
+  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupStepStates = state.settings?.dashboardSetupSteps ?? {};
+  /**
+   * @param {string} stepId
+   * @param {boolean} autoDone
+   */
+  const isStepDone = (stepId, autoDone) =>
+    Object.prototype.hasOwnProperty.call(setupStepStates, stepId) ? setupStepStates[stepId] === 'done' : autoDone;
+  const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
+  /** @param {string} secId */
+  const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
+  const tel = {
+    totalRequests: Number(state.telemetry?.totalRequests ?? 0),
+    filesRead: Number(state.telemetry?.filesRead ?? 0),
+    filesWritten: Number(state.telemetry?.filesWritten ?? 0),
+    commandsRun: Number(state.telemetry?.commandsRun ?? 0),
+    snapshotsCreated: Number(state.telemetry?.snapshotsCreated ?? 0),
+    snapshotsReverted: Number(state.telemetry?.snapshotsReverted ?? 0),
+    sampleCount: Number(state.telemetry?.sampleCount ?? 0),
+    p50Ms: Number(state.telemetry?.p50Ms ?? 0),
+    p95Ms: Number(state.telemetry?.p95Ms ?? 0),
+    topTools: Array.isArray(state.telemetry?.topTools) ? state.telemetry.topTools : [],
+  };
+  const topToolsHtml = tel.topTools.length
+    ? tel.topTools
+        .map(
+          (t) =>
+            `<span class="pill">${escapeHtml(t.tool)} <span class="mono">×${escapeHtml(String(t.count))}</span></span>`
+        )
+        .join('')
+    : '<span class="meta">No tool calls yet</span>';
+  const localUrl = state.urls?.localMcp || state.urls?.localUrl || 'http://127.0.0.1:8932/folder/mcp';
+  const publicUrl =
+    state.urls?.publicMcp ||
+    state.urls?.publicUrl ||
+    (state.linkMode === 'token' ? state.urls?.tokenUrl || state.urls?.oauthUrl : state.urls?.oauthUrl) ||
+    '';
+  const publicSseUrl = state.urls?.publicSse || '';
+  const qrTargetUrl = publicUrl || localUrl;
+  const maskUrl = (/** @type {string} */ u) =>
+    u ? u.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••') : '';
+  const maskedPublicUrl = publicUrl ? maskUrl(publicUrl) : '';
+  const maskedPublicSseUrl = publicSseUrl ? maskUrl(publicSseUrl) : '';
+  const maskedLocalUrl = maskUrl(localUrl);
+  const hasTokenInUrl = /\/(?:mcp|sse)\/[A-Za-z0-9_-]+$/.test(qrTargetUrl);
 
   const mountsHtml =
     state.mounts.length === 0
       ? '<p class="muted">No folders mounted yet. Click <strong>Pick Folder…</strong> or enter a path below.</p>'
       : `<table>
-          <thead><tr><th>Workspace Alias</th><th>Local Path</th><th>Mode</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Workspace Alias</th><th>Local Path</th><th>Mode</th><th style="text-align:right;">Actions</th></tr></thead>
           <tbody>
             ${state.mounts
               .map(
@@ -48,7 +150,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono">${escapeHtml(m.name)}</td>
                   <td class="mono">${escapeHtml(m.rootPath)}</td>
                   <td>${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
-                  <td><button type="button" class="btn danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></td>
+                  <td style="text-align:right;"><button type="button" class="btn danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -59,15 +161,15 @@ export function renderFolderDashboardView(state) {
     state.presets.length === 0
       ? '<p class="muted">No command presets configured. Add a safe preset or click <strong>Suggest from Mount</strong>.</p>'
       : `<table>
-          <thead><tr><th>Name</th><th>Command</th><th>CWD</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Command</th><th>CWD</th><th style="text-align:right;">Actions</th></tr></thead>
           <tbody>
             ${state.presets
               .map(
                 (p, idx) => `<tr>
-                  <td class="mono">${escapeHtml(p.name)}</td>
-                  <td class="mono">${escapeHtml([p.command, ...(p.args ?? [])].join(' '))}</td>
+                  <td class="mono"><span class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit" style="cursor:pointer;border-bottom:1px dashed var(--border);">${escapeHtml(p.name)}</span></td>
+                  <td class="mono"><span class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit" style="cursor:pointer;border-bottom:1px dashed var(--border);">${escapeHtml([p.command, ...(p.args ?? [])].join(' '))}</span></td>
                   <td class="mono">${escapeHtml(p.mount ?? '(any mount)')}</td>
-                  <td><button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td style="text-align:right;"><button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -123,119 +225,572 @@ export function renderFolderDashboardView(state) {
         </table>`;
 
   const toolTogglesHtml =
-    toolNames.length === 0
+    toolGroups.length === 0
       ? ''
       : `<div style="margin-top:14px;">
           <h3>Per-Tool Access Controls</h3>
-          <div class="row">
-            ${toolNames
-              .map((t) => {
-                const enabled = !disabledSet.has(t);
-                return `<label class="pill" style="cursor:pointer;">
-                  <input type="checkbox" data-action="toggle-tool" data-tool="${escapeHtml(t)}" ${enabled ? 'checked' : ''} style="width:auto;" />
-                  <span class="mono">${escapeHtml(t)}</span>
-                </label>`;
-              })
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            ${toolGroups
+              .map(
+                (g) => `<div>
+                  <div class="meta" style="margin-bottom:6px;font-weight:600;">${escapeHtml(g.label)}</div>
+                  <div class="row">
+                    ${g.tools
+                      .map((t) => {
+                        const enabled = !disabledSet.has(t.name);
+                        const blocked =
+                          Boolean(state.readOnly && writeToolCategories.has(t.category)) ||
+                          Boolean(!state.shellEnabled && t.category === 'shell');
+                        return `<label class="pill${blocked ? ' disabled' : ''}" style="${blocked ? 'opacity:0.45;cursor:not-allowed;' : 'cursor:pointer;'}">
+                          <input type="checkbox" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} style="width:auto;" />
+                          <span class="mono">${escapeHtml(t.name)}</span>
+                        </label>`;
+                      })
+                      .join('\n')}
+                  </div>
+                </div>`
+              )
               .join('\n')}
           </div>
         </div>`;
 
-  const auditRowsHtml = (state.audit ?? [])
-    .slice(0, 25)
-    .map(
-      (e) => `<tr>
-        <td class="muted">${escapeHtml(String(e.timestamp ?? ''))}</td>
-        <td class="mono">${escapeHtml(String(e.toolName ?? e.method ?? ''))}</td>
-        <td><span class="pill ${e.decision === 'allowed' ? 'ok' : e.decision === 'denied' ? 'err' : 'warn'}">${escapeHtml(String(e.decision ?? ''))}</span></td>
-      </tr>`
-    )
-    .join('\n');
+  const allowedOutcomes = new Set([
+    'allowed',
+    'denied',
+    'policy_blocked',
+    'approval_denied',
+    'rate_limited',
+    'paused',
+    'error',
+  ]);
+  const initialAuditEntries = (state.audit ?? []).slice(0, 150);
+  const auditRowsHtml = initialAuditEntries.length
+    ? initialAuditEntries
+        .map((e) => {
+          const outcome = String(e.outcome ?? 'error');
+          const outcomeClass = allowedOutcomes.has(outcome) ? outcome : 'error';
+          const toolName = e.toolName ? String(e.toolName) : '';
+          const rpcMethod = String(e.rpcMethod ?? '');
+          const httpMethod = String(e.httpMethod ?? '');
+          const reqPath = String(e.path ?? '');
+          const methodCell = toolName
+            ? `<strong>${escapeHtml(toolName)}</strong> <span style="color:var(--muted)">(${escapeHtml(rpcMethod)})</span>`
+            : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
+          const detail = String(e.argsSummary || e.note || '—');
+          return `<tr>
+        <td class="mono">${escapeHtml(String(e.timestamp ?? '').slice(11, 19))}</td>
+        <td><span class="pill ${outcomeClass}">${escapeHtml(outcome)}</span></td>
+        <td class="mono">${escapeHtml(String(e.statusCode ?? ''))}</td>
+        <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
+        <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
+        <td class="mono">${methodCell}</td>
+        <td class="mono" style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(detail)}</td>
+        <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
+      </tr>`;
+        })
+        .join('\n')
+    : '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>';
 
   const firstMount = state.mounts[0]?.name ?? '';
+  const readOnlyMountCount = state.mounts.filter((m) => m.readOnly).length;
+  const runningJobsCount = jobs.filter((j) => j.status === 'running').length;
+  const step1Done = isStepDone('folder-mount', state.mounts.length > 0);
+  const step2Done = isStepDone('folder-security', secretGuardEnabled);
+  const step3Done = isStepDone('folder-presets', state.presets.length > 0);
+  const setupDoneCount = (step1Done ? 1 : 0) + (step2Done ? 1 : 0) + (step3Done ? 1 : 0);
+
+  const topbarActionsHtml = `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup" style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
 
   const bodyHtml = `
-    <section class="card">
-      <h2>
-        <span>Mounted Folders (${state.mounts.length})</span>
-        <div class="row">
-          <button type="button" class="btn primary" data-action="pick-folder">Pick Folder…</button>
+    <section id="sec-setup" class="card setup-card${setupDismissed ? ' hidden' : ''}">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 3</span>
+          <div class="muted" style="margin-top:2px;">Mount a workspace, verify security guardrails, and connect your MCP client to <span class="mono">/folder/mcp</span>.</div>
         </div>
-      </h2>
-      ${mountsHtml}
-      <div class="row" style="margin-top:12px;">
-        <input type="text" id="manual-mount-path" placeholder="C:\\Projects\\my-app or /path/to/repo" style="flex:1;min-width:220px;" />
-        <label class="pill" style="cursor:pointer;"><input type="checkbox" id="manual-mount-ro" style="width:auto;" /> Read-Only</label>
-        <button type="button" class="btn" data-action="add-mount">Mount Path</button>
+        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
       </div>
-    </section>
-
-    <section class="card">
-      <h2>Folder Security Controls</h2>
-      <div class="row">
-        <button type="button" class="btn" data-action="toggle-security" data-key="readOnly" data-value="${state.readOnly ? 'false' : 'true'}">
-          Read-Only Mode: ${state.readOnly ? 'ON' : 'OFF'}
-        </button>
-        <button type="button" class="btn" data-action="toggle-security" data-key="secretGuardEnabled" data-value="${secretGuardEnabled ? 'false' : 'true'}">
-          Secret Guard: ${secretGuardEnabled ? 'ACTIVE' : 'OFF'}
-        </button>
-        <button type="button" class="btn${state.shellEnabled ? ' danger' : ''}" data-action="toggle-security" data-key="shellEnabled" data-value="${state.shellEnabled ? 'false' : 'true'}">
-          Shell Execution: ${state.shellEnabled ? 'ON' : 'OFF (Default)'}
-        </button>
-      </div>
-      ${toolTogglesHtml}
-    </section>
-
-    <section class="card">
-      <h2>
-        <span>Command Presets (${state.presets.length})</span>
-        <div class="row">
-          <button type="button" class="btn" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}">Suggest from Mount</button>
+      <div class="setup-steps">
+        <div class="setup-step${step1Done ? ' done' : ''}" data-step-card="folder-mount">
+          <div>
+            <div class="setup-step-title"><span>1. Mount a Local Folder</span>${step1Done ? '<span class="pill ok">Done</span>' : ''}</div>
+            <div class="muted">Use <strong>Pick Folder…</strong> or enter a path below to expose a workspace to MCP tools.</div>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#sec-folder-mounts" data-tooltip="Jump to Mounted Folders.">Mount Folder</a>
+            <button type="button" class="btn ${step1Done ? '' : 'success'}" data-action="setup-step" data-step-id="folder-mount" data-step-val="${step1Done ? 'pending' : 'done'}" data-tooltip="${step1Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step1Done ? 'Undo' : 'Done'}</button>
+          </div>
         </div>
-      </h2>
-      ${presetsHtml}
-      <div class="row" style="margin-top:12px;">
-        <input type="text" id="preset-name" placeholder="Preset name (e.g. test)" style="max-width:160px;" />
-        <input type="text" id="preset-cmd" placeholder="Command (e.g. npm test)" style="flex:1;min-width:180px;" />
-        <input type="text" id="preset-cwd" placeholder="Optional mount alias" style="max-width:160px;" />
-        <button type="button" class="btn primary" data-action="add-preset">Add Preset</button>
+        <div class="setup-step${step2Done ? ' done' : ''}" data-step-card="folder-security">
+          <div>
+            <div class="setup-step-title"><span>2. Verify Security Posture</span>${step2Done ? '<span class="pill ok">Done</span>' : ''}</div>
+            <div class="muted">Keep <strong>Secret Guard</strong> ON to block <span class="mono">.env</span>, <span class="mono">.git</span>, and <span class="mono">.ssh</span>, and toggle per-tool access below.</div>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#sec-folder-security" data-tooltip="Jump to Security Settings.">Security Settings</a>
+            <button type="button" class="btn ${step2Done ? '' : 'success'}" data-action="setup-step" data-step-id="folder-security" data-step-val="${step2Done ? 'pending' : 'done'}" data-tooltip="${step2Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step2Done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>
+        <div class="setup-step${step3Done ? ' done' : ''}" data-step-card="folder-presets">
+          <div>
+            <div class="setup-step-title"><span>3. Add Command Presets</span>${step3Done ? '<span class="pill ok">Done</span>' : ''}</div>
+            <div class="muted">Allowlist safe build/test scripts via <strong>Suggest from Mount</strong> instead of enabling unrestricted shell.</div>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#sec-folder-presets" data-tooltip="Jump to Command Presets.">Add Presets</a>
+            <button type="button" class="btn ${step3Done ? '' : 'success'}" data-action="setup-step" data-step-id="folder-presets" data-step-val="${step3Done ? 'pending' : 'done'}" data-tooltip="${step3Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step3Done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="card">
-      <h2>Background Jobs (${jobs.length})</h2>
-      ${jobsHtml}
-    </section>
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-overview"${secOpen('sec-folder-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" style="margin-bottom:0;">
+            <div class="card overview-card">
+              <h2>Security Posture</h2>
+              <div class="metric" id="folder-sec-posture">${state.readOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'CUSTOM'}</div>
+              <div class="meta">Secret Guard: ${secretGuardEnabled ? 'ON' : 'OFF'} • Shell: ${state.shellEnabled ? 'ON' : 'OFF'} • Tools: ${availableToolNames.length}</div>
+              <div class="controls">
+                <button type="button" id="btn-folder-overview-readonly" class="btn" data-action="toggle-security" data-key="readOnly" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ' data-tooltip="Toggle Read-Only mode for Local Folder (blocks file writes, presets, and shell tools)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Service Status</h2>
+              <div class="metric" id="folder-svc-status">${escapeHtml(folderStatusText)}</div>
+              <div class="meta">Endpoint: <span class="mono">/folder/mcp</span></div>
+              <div class="controls">
+                <button type="button" id="btn-folder-toggle" class="btn" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Mounted Folders</h2>
+              <div class="metric" id="folder-mounts-count">${state.mounts.length}</div>
+              <div class="meta">${state.mounts.length - readOnlyMountCount} read/write • ${readOnlyMountCount} read-only</div>
+            </div>
+            <div class="card overview-card">
+              <h2>Jobs &amp; Snapshots</h2>
+              <div class="metric" id="folder-jobs-snaps">${runningJobsCount} running / ${state.snapshots.length} undo</div>
+              <div class="meta">Background jobs: ${jobs.length} • Undo buffer: ${state.snapshots.length}</div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
 
-    <section class="card">
-      <h2>Recent File Edits &amp; 1-Click Undo</h2>
-      ${snapshotsHtml}
-    </section>
+    <div id="sec-telemetry" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-telemetry"${secOpen('sec-folder-telemetry')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" style="margin-bottom:0;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+            <div>
+              <div class="meta">Total Requests</div>
+              <div class="metric" id="tel-total-requests">${tel.totalRequests}</div>
+            </div>
+            <div>
+              <div class="meta">Latency (p50 / p95)</div>
+              <div class="metric" id="tel-folder-latency">${tel.sampleCount ? `${tel.p50Ms}ms / ${tel.p95Ms}ms` : '—'}</div>
+            </div>
+            <div>
+              <div class="meta">Files Read</div>
+              <div class="metric" id="tel-files-read">${tel.filesRead}</div>
+            </div>
+            <div>
+              <div class="meta">Files Written</div>
+              <div class="metric" id="tel-files-written">${tel.filesWritten}</div>
+            </div>
+            <div>
+              <div class="meta">Commands Run</div>
+              <div class="metric" id="tel-commands-run">${tel.commandsRun}</div>
+            </div>
+            <div>
+              <div class="meta">Snapshots Created</div>
+              <div class="metric" id="tel-snapshots-created">${tel.snapshotsCreated}</div>
+            </div>
+            <div>
+              <div class="meta">Snapshots Reverted</div>
+              <div class="metric" id="tel-snapshots-reverted">${tel.snapshotsReverted}</div>
+            </div>
+            <div>
+              <div class="meta">Top MCP Tools</div>
+              <div id="tel-folder-tools" class="tool-chips">${topToolsHtml}</div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
 
-    <section class="card">
-      <h2>Recent Folder Audit Log</h2>
-      <table>
-        <thead><tr><th>Time</th><th>Tool</th><th>Decision</th></tr></thead>
-        <tbody id="folder-audit-tbody">${auditRowsHtml}</tbody>
-      </table>
-    </section>
+    <div id="sec-connector" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-connector"${secOpen('sec-folder-connector')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Connection</span>
+          <div class="controls no-toggle" style="margin:0;">
+            <button type="button" id="btn-folder-reveal" class="btn" data-action="toggle-reveal" data-tooltip="Reveal or mask the bearer token in connection URLs and QR code.">Reveal Token</button>
+            <button type="button" id="btn-folder-rotate" class="btn danger" data-action="rotate-token" data-tooltip="Generate a new bearer token and immediately invalidate old token URLs.">Rotate Token</button>
+          </div>
+        </summary>
+        <div class="sec-body">
+          <div class="split">
+            <div>
+              <div class="url-row">
+                <div class="url-label">Public MCP (HTTP)</div>
+                <div class="url-val" id="folder-url-public">${publicUrl ? escapeHtml(maskedPublicUrl) : 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>'}</div>
+                <button type="button" class="btn" id="btn-copy-folder-public" data-action="copy-url" data-url-kind="publicMcp" ${publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">Copy</button>
+              </div>
+              <div class="url-row">
+                <div class="url-label">Public SSE (Legacy)</div>
+                <div class="url-val" id="folder-url-public-sse">${escapeHtml(maskedPublicSseUrl || '—')}</div>
+                <button type="button" class="btn" id="btn-copy-folder-sse" data-action="copy-url" data-url-kind="publicSse" ${publicSseUrl ? '' : 'disabled'} data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">Copy</button>
+              </div>
+              <div class="url-row">
+                <div class="url-label">Local MCP (Loopback)</div>
+                <div class="url-val" id="folder-url-local">${escapeHtml(maskedLocalUrl)}</div>
+                <button type="button" class="btn" id="btn-copy-folder-local" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">Copy</button>
+              </div>
+              <div class="tabs">
+                <button type="button" class="btn tab active" data-action="select-snippet" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
+                <button type="button" class="btn tab" data-action="select-snippet" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
+                <button type="button" class="btn tab" data-action="select-snippet" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
+                <button type="button" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL Test</button>
+                <button type="button" class="btn primary" id="btn-copy-folder-snippet" data-action="copy-snippet" style="margin-left:auto;" data-tooltip="Copy the currently selected connection snippet (with unmasked token).">Copy Snippet</button>
+              </div>
+              <pre id="folder-snippet-box" class="snippet"></pre>
+            </div>
+            <div class="qr-box">
+              <img id="folder-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${publicUrl ? 'folderPublicMcp' : 'folderLocalMcp'}"`} alt="Local Folder MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
+              <div id="folder-qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;color:#334155;border-radius:8px;padding:12px;font-size:14px;font-weight:600;text-align:center;">
+                Token hidden
+              </div>
+              <div style="color:#0f172a;font-size:14px;font-weight:700;margin-top:6px;">Scan for Folder MCP URL</div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-folder-mounts" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-mounts"${secOpen('sec-folder-mounts')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Mounted Folders (${state.mounts.length})</span>
+        </summary>
+        <div class="sec-body">
+          ${mountsHtml}
+          <div class="row" style="margin-top:12px;">
+            <input type="text" id="manual-mount-path" placeholder="C:\\Projects\\my-app or /path/to/repo" style="flex:1;min-width:220px;" />
+            <label class="pill" style="cursor:pointer;"><input type="checkbox" id="manual-mount-ro" style="width:auto;" /> Read-Only</label>
+            <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount Path</button>
+            <button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Pick Folder…</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-folder-security" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-security"${secOpen('sec-folder-security')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
+        </summary>
+        <div class="sec-body">
+          <div class="settings-grid" style="margin-bottom:0;">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-folder-readonly">
+                    <span class="toggle-title">Read-Only Mode</span>
+                    <span class="switch"><input id="set-folder-readonly" type="checkbox" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks mutating file writes, command presets, and shell tools and hides them from tools/list.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field${secretGuardEnabled ? '' : ' danger-state'}">
+                  <label class="toggle-row" for="set-folder-secret-guard">
+                    <span class="toggle-title">Secret Guard${secretGuardEnabled ? '' : ' (OFF — Risk)'}</span>
+                    <span class="switch"><input id="set-folder-secret-guard" type="checkbox" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks reading .env, keyfiles, and files matching secret patterns to prevent credential leaks.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field${state.shellEnabled ? ' danger-state' : ''}">
+                  <label class="toggle-row" for="set-folder-shell">
+                    <span class="toggle-title">Shell Execution${state.shellEnabled ? ' (ON — High Risk)' : ''}</span>
+                    <span class="switch"><input id="set-folder-shell" type="checkbox" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Allows run_command and background jobs inside mounted folders (disabled by default).</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          ${toolTogglesHtml}
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-folder-presets" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-presets"${secOpen('sec-folder-presets')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Command Presets (${state.presets.length})</span>
+        </summary>
+        <div class="sec-body">
+          ${presetsHtml}
+          <div class="row" style="margin-top:12px;">
+            <input type="text" id="preset-name" placeholder="Preset name (e.g. test)" style="max-width:160px;" />
+            <input type="text" id="preset-cmd" placeholder="Command (e.g. npm test)" style="flex:1;min-width:180px;" />
+            <input type="text" id="preset-cwd" placeholder="Optional mount alias" style="max-width:160px;" />
+            <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add Preset</button>
+            <button type="button" class="btn" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest from Mount</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-folder-jobs" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-jobs"${secOpen('sec-folder-jobs')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Background Jobs (${jobs.length})</span>
+        </summary>
+        <div class="sec-body">
+          ${jobsHtml}
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-folder-snapshots" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-snapshots"${secOpen('sec-folder-snapshots')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Modified Files</span>
+        </summary>
+        <div class="sec-body">
+          ${snapshotsHtml}
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-folder-audit" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-audit"${secOpen('sec-folder-audit')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
+        </summary>
+        <div class="sec-body">
+          <div class="controls" style="margin:0 0 12px;">
+            <input id="search-folder-audit" type="text" placeholder="Search tool, args, IP..." style="flex:1;min-width:200px;width:auto;" />
+            <select id="filter-folder-outcome" aria-label="Filter outcome" style="width:auto;">
+              <option value="all">All outcomes</option>
+              <option value="allowed">Allowed</option>
+              <option value="denied">Denied (403)</option>
+              <option value="policy_blocked">Policy Blocked</option>
+              <option value="approval_denied">Approval Denied</option>
+              <option value="rate_limited">Rate-limited (429)</option>
+              <option value="paused">Paused (503)</option>
+              <option value="error">Errors</option>
+            </select>
+            <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
+            <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
+            <button type="button" id="btn-clear-folder-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear View</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Outcome</th>
+                  <th>Status</th>
+                  <th>Client IP</th>
+                  <th>Transport</th>
+                  <th>RPC Method / Tool</th>
+                  <th>Args / Note</th>
+                  <th>Latency</th>
+                </tr>
+              </thead>
+              <tbody id="folder-audit-tbody">${auditRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </div>
   `;
 
   const presetsJson = JSON.stringify(state.presets).replace(/</g, '\\u003c');
   const disabledJson = JSON.stringify(state.disabledTools ?? []).replace(/</g, '\\u003c');
+  const activeConnectUrlJson = JSON.stringify(qrTargetUrl).replace(/</g, '\\u003c');
+  const auditJson = JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c');
 
   const scriptHtml = `<script>
     (function () {
       let currentPresets = ${presetsJson};
       let currentDisabledTools = new Set(${disabledJson});
+      let auditEntries = ${auditJson};
+      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
+      const connectorUrls = {
+        publicMcp: ${JSON.stringify(publicUrl).replace(/</g, '\\u003c')},
+        publicSse: ${JSON.stringify(publicSseUrl).replace(/</g, '\\u003c')},
+        localMcp: ${JSON.stringify(localUrl).replace(/</g, '\\u003c')},
+      };
+      const activeConnectUrl = ${activeConnectUrlJson};
+      let revealToken = false;
+      let currentSnippetTab = 'web';
+
+      function maskUrl(u) {
+        if (!u) return '';
+        return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+      }
+
+      function renderConnector() {
+        const pubEl = document.getElementById('folder-url-public');
+        const sseEl = document.getElementById('folder-url-public-sse');
+        const locEl = document.getElementById('folder-url-local');
+        if (pubEl) {
+          if (connectorUrls.publicMcp) pubEl.textContent = maskUrl(connectorUrls.publicMcp);
+          else pubEl.innerHTML = 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>';
+        }
+        if (sseEl) sseEl.textContent = connectorUrls.publicSse ? maskUrl(connectorUrls.publicSse) : '—';
+        if (locEl) locEl.textContent = maskUrl(connectorUrls.localMcp);
+        const revealBtn = document.getElementById('btn-folder-reveal');
+        if (revealBtn) revealBtn.textContent = revealToken ? 'Mask Token' : 'Reveal Token';
+        const qrImg = document.getElementById('folder-qr-img');
+        const qrPh = document.getElementById('folder-qr-placeholder');
+        const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);
+        if (qrImg && qrPh) {
+          if (hasToken && !revealToken) {
+            qrImg.style.display = 'none';
+            qrImg.removeAttribute('src');
+            qrPh.style.display = 'flex';
+          } else {
+            const qrTarget = connectorUrls.publicMcp ? 'folderPublicMcp' : 'folderLocalMcp';
+            qrImg.src = '/api/qr?target=' + encodeURIComponent(qrTarget) + '&v=' + Date.now();
+            qrImg.style.display = 'block';
+            qrPh.style.display = 'none';
+          }
+        }
+        renderSnippet();
+      }
+
+      function buildSnippet(kind, unmasked) {
+        const snippetUrl = unmasked ? activeConnectUrl : maskUrl(activeConnectUrl);
+        if (kind === 'desktop') {
+          return JSON.stringify(
+            {
+              mcpServers: {
+                'local-folder': {
+                  command: 'npx',
+                  args: ['-y', 'mcp-remote', snippetUrl],
+                },
+              },
+            },
+            null,
+            2
+          );
+        }
+        if (kind === 'cursor') {
+          return JSON.stringify(
+            {
+              mcpServers: {
+                'local-folder': {
+                  type: 'http',
+                  url: snippetUrl,
+                },
+              },
+            },
+            null,
+            2
+          );
+        }
+        if (kind === 'curl') {
+          return (
+            'curl -s -X POST ' +
+            JSON.stringify(snippetUrl) +
+            ' -H "Content-Type: application/json" -d ' +
+            JSON.stringify('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          );
+        }
+        return JSON.stringify({ name: 'Local Folder', url: snippetUrl }, null, 2);
+      }
+
+      function renderSnippet() {
+        const box = document.getElementById('folder-snippet-box');
+        if (box) box.textContent = buildSnippet(currentSnippetTab);
+      }
+      renderConnector();
 
       document.addEventListener('click', async (ev) => {
         const el = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
         if (!el) return;
         const action = el.getAttribute('data-action');
         try {
-          if (action === 'pick-folder') {
-            await window.lmcpPostJson('/api/folder/mounts/pick', {});
+          if (action === 'setup-step') {
+            const stepId = el.getAttribute('data-step-id') || '';
+            const nextVal = el.getAttribute('data-step-val') === 'done' ? 'done' : 'pending';
+            await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: nextVal } });
+            const card = document.querySelector('[data-step-card="' + CSS.escape(stepId) + '"]');
+            if (card) card.classList.toggle('done', nextVal === 'done');
+            el.setAttribute('data-step-val', nextVal === 'done' ? 'pending' : 'done');
+            el.textContent = nextVal === 'done' ? 'Undo' : 'Done';
+            el.className = 'btn' + (nextVal === 'done' ? '' : ' success');
+            const prog = document.getElementById('setup-progress');
+            if (prog) {
+              const allCards = document.querySelectorAll('#sec-setup .setup-step');
+              const doneCards = document.querySelectorAll('#sec-setup .setup-step.done');
+              prog.textContent = doneCards.length + ' / ' + allCards.length;
+            }
+          } else if (action === 'dismiss-setup' || action === 'reopen-setup') {
+            const dismissed = action === 'dismiss-setup';
+            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissed: dismissed });
+            const sec = document.getElementById('sec-setup');
+            const reopenBtn = document.getElementById('btn-reopen-setup');
+            if (sec) sec.classList.toggle('hidden', dismissed);
+            if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+            window.showToast(dismissed ? 'Setup guide dismissed' : 'Setup guide reopened');
+          } else if (action === 'toggle-reveal') {
+            revealToken = !revealToken;
+            renderConnector();
+          } else if (action === 'rotate-token') {
+            if (!window.confirm('Rotate connector token? Existing URLs with the old token will stop working.')) return;
+            await window.lmcpPostJson('/api/token/rotate', {});
+            window.showToast('Connector token rotated');
             location.reload();
+          } else if (action === 'copy-url') {
+            const kind = el.getAttribute('data-url-kind') || '';
+            const raw = connectorUrls[kind] || '';
+            if (!raw) return;
+            await navigator.clipboard.writeText(raw);
+            window.showToast('Copied URL to clipboard');
+          } else if (action === 'copy-text') {
+            const text = el.getAttribute('data-copy') || '';
+            if (!text) return;
+            await navigator.clipboard.writeText(text);
+            window.showToast('Copied to clipboard');
+          } else if (action === 'select-snippet') {
+            currentSnippetTab = el.getAttribute('data-snippet') || 'web';
+            document.querySelectorAll('#sec-connector .tab').forEach((t) => {
+              t.classList.toggle('active', t.getAttribute('data-snippet') === currentSnippetTab);
+            });
+            renderSnippet();
+          } else if (action === 'copy-snippet') {
+            await navigator.clipboard.writeText(buildSnippet(currentSnippetTab, true));
+            window.showToast('Copied client snippet');
+          } else if (action === 'pick-folder') {
+            const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
+            const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));
+            if (cancelled) {
+              window.showToast('Folder selection cancelled');
+            } else {
+              window.showToast('Mounted folder');
+              location.reload();
+            }
           } else if (action === 'add-mount') {
             const pathInput = document.getElementById('manual-mount-path');
             const roInput = document.getElementById('manual-mount-ro');
@@ -264,13 +819,87 @@ export function renderFolderDashboardView(state) {
             location.reload();
           } else if (action === 'add-preset') {
             const name = ((document.getElementById('preset-name') || {}).value || '').trim();
-            const command = ((document.getElementById('preset-cmd') || {}).value || '').trim();
+            const rawCommand = ((document.getElementById('preset-cmd') || {}).value || '').trim();
             const cwd = ((document.getElementById('preset-cwd') || {}).value || '').trim();
-            if (!name || !command) throw new Error('Preset name and command are required');
-            const next = [...currentPresets, Object.assign({ name, command }, cwd ? { cwd } : {})];
+            if (!name || !rawCommand) throw new Error('Preset name and command are required');
+            if (currentPresets.some((p) => String(p.name || '').trim().toLowerCase() === name.toLowerCase())) {
+              throw new Error('Preset "' + name + '" already exists');
+            }
+            const parts = rawCommand.split(/\\s+/).filter(Boolean);
+            const nextItem = {
+              id: 'preset_' + Date.now().toString(36),
+              name,
+              command: parts[0],
+              args: parts.slice(1),
+              mount: cwd || null,
+            };
+            const next = [...currentPresets, nextItem];
             await window.lmcpPostJson('/api/folder/presets', { presets: next });
             window.showToast('Preset added');
             location.reload();
+          } else if (action === 'edit-preset') {
+            if (el.querySelector('input')) return;
+            const idx = Number(el.getAttribute('data-index'));
+            const field = el.getAttribute('data-field') || '';
+            const preset = currentPresets[idx];
+            if (!preset || (field !== 'name' && field !== 'command')) return;
+            const originalText = field === 'name'
+              ? String(preset.name || '')
+              : [preset.command, ...(preset.args || [])].join(' ');
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = originalText;
+            input.className = 'mono';
+            input.style.width = '100%';
+            el.textContent = '';
+            el.appendChild(input);
+            input.focus();
+            input.select();
+            let finished = false;
+            const restore = () => {
+              el.textContent = originalText;
+            };
+            const commit = async () => {
+              if (finished) return;
+              finished = true;
+              const nextVal = input.value.trim();
+              if (!nextVal || nextVal === originalText.trim()) {
+                restore();
+                return;
+              }
+              if (
+                field === 'name' &&
+                currentPresets.some((p, i) => i !== idx && String(p.name || '').trim().toLowerCase() === nextVal.toLowerCase())
+              ) {
+                window.showToast('Error: Preset "' + nextVal + '" already exists');
+                restore();
+                return;
+              }
+              const updated = currentPresets.map((p, i) => {
+                if (i !== idx) return p;
+                if (field === 'name') return Object.assign({}, p, { name: nextVal });
+                const parts = nextVal.split(/\\s+/).filter(Boolean);
+                return Object.assign({}, p, { command: parts[0], args: parts.slice(1) });
+              });
+              try {
+                await window.lmcpPostJson('/api/folder/presets', { presets: updated });
+                window.showToast('Preset updated');
+                location.reload();
+              } catch (saveErr) {
+                window.showToast('Error: ' + saveErr.message);
+                restore();
+              }
+            };
+            input.addEventListener('blur', commit);
+            input.addEventListener('keydown', (kev) => {
+              if (kev.key === 'Enter') {
+                kev.preventDefault();
+                input.blur();
+              } else if (kev.key === 'Escape') {
+                finished = true;
+                restore();
+              }
+            });
           } else if (action === 'delete-preset') {
             const idx = Number(el.getAttribute('data-index'));
             const next = currentPresets.filter((_, i) => i !== idx);
@@ -283,7 +912,11 @@ export function renderFolderDashboardView(state) {
             const res = await fetch('/api/folder/presets/suggest?mount=' + encodeURIComponent(mount));
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-            const suggested = Array.isArray(data.presets) ? data.presets : [];
+            const suggested = Array.isArray(data.result?.suggestions)
+              ? data.result.suggestions
+              : Array.isArray(data.presets)
+                ? data.presets
+                : [];
             if (suggested.length === 0) {
               window.showToast('No presets detected in ' + mount);
               return;
@@ -311,15 +944,94 @@ export function renderFolderDashboardView(state) {
             }
             window.showToast('Reverted file edit');
             location.reload();
+          } else if (action === 'toggle-service') {
+            const id = el.getAttribute('data-service') || 'folder';
+            const enabled = el.getAttribute('data-enabled') === 'true';
+            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
+            window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
+            location.reload();
+          } else if (action === 'restart-service') {
+            const id = el.getAttribute('data-service') || 'folder';
+            const mode = el.getAttribute('data-mode') || 'quick';
+            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/restart', { mode });
+            window.showToast('Restarted ' + id + ' (' + mode + ')');
+            location.reload();
+          } else if (action === 'clear-audit') {
+            await window.lmcpPostJson('/api/audit/clear', {});
+            auditEntries = [];
+            renderFolderAudit();
+            window.showToast('Audit view cleared');
           }
         } catch (err) {
           window.showToast('Error: ' + err.message);
         }
       });
 
+      function renderFolderAudit() {
+        const tbody = document.getElementById('folder-audit-tbody');
+        if (!tbody) return;
+        const filterEl = document.getElementById('filter-folder-outcome');
+        const searchEl = document.getElementById('search-folder-audit');
+        const filter = filterEl ? filterEl.value : 'all';
+        const q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
+        const rows = auditEntries.filter((e) => {
+          if (filter !== 'all' && e.outcome !== filter) return false;
+          if (!q) return true;
+          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.note, e.clientIp, e.path].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching audit entries.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.slice(0, 150).map((e) => {
+          const methodCell = e.toolName
+            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span style="color:var(--muted)">(' + window.escapeHtml(e.rpcMethod || '') + ')</span>'
+            : window.escapeHtml(e.rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')));
+          const detail = e.argsSummary || e.note || '—';
+          const outcomeClass = ALLOWED_OUTCOMES.has(e.outcome) ? e.outcome : 'error';
+          return '<tr>'
+            + '<td class="mono">' + window.escapeHtml(String(e.timestamp || '').slice(11, 19)) + '</td>'
+            + '<td><span class="pill ' + outcomeClass + '">' + window.escapeHtml(e.outcome || '') + '</span></td>'
+            + '<td class="mono">' + window.escapeHtml(String(e.statusCode ?? '')) + '</td>'
+            + '<td class="mono">' + window.escapeHtml(e.clientIp || '') + '</td>'
+            + '<td class="mono">' + window.escapeHtml(e.transport || '') + '</td>'
+            + '<td class="mono">' + methodCell + '</td>'
+            + '<td class="mono" style="max-width:340px;overflow-wrap:anywhere;">' + window.escapeHtml(detail) + '</td>'
+            + '<td class="mono">' + window.escapeHtml(String(e.durationMs ?? 0)) + 'ms</td>'
+            + '</tr>';
+        }).join('');
+      }
+
+      document.getElementById('filter-folder-outcome')?.addEventListener('change', renderFolderAudit);
+      document.getElementById('search-folder-audit')?.addEventListener('input', renderFolderAudit);
+
       document.addEventListener('change', async (ev) => {
         const el = ev.target instanceof Element ? ev.target : null;
-        if (!el || el.getAttribute('data-action') !== 'toggle-tool') return;
+        if (!el) return;
+        const action = el.getAttribute('data-action');
+        if (action === 'toggle-security-switch' && el instanceof HTMLInputElement) {
+          const key = el.getAttribute('data-key');
+          const value = el.checked;
+          if (key === 'shellEnabled' && value && !window.confirm('Enable unrestricted shell tool (run_command)?')) {
+            el.checked = false;
+            return;
+          }
+          if (key === 'secretGuardEnabled' && !value && !window.confirm('Disable Secret Guard (.env/.git/.ssh protection)?')) {
+            el.checked = true;
+            return;
+          }
+          try {
+            await window.lmcpPostJson('/api/folder/security', { [key]: value });
+            window.showToast('Security settings updated');
+            location.reload();
+          } catch (err) {
+            el.checked = !value;
+            window.showToast('Error: ' + err.message);
+          }
+          return;
+        }
+        if (action !== 'toggle-tool') return;
         const toolName = el.getAttribute('data-tool') || '';
         const enabled = el instanceof HTMLInputElement ? el.checked : true;
         if (enabled) currentDisabledTools.delete(toolName);
@@ -328,29 +1040,47 @@ export function renderFolderDashboardView(state) {
           await window.lmcpPostJson('/api/folder/security', { disabledTools: Array.from(currentDisabledTools) });
           window.showToast((enabled ? 'Enabled ' : 'Disabled ') + toolName);
         } catch (err) {
+          if (el instanceof HTMLInputElement) el.checked = !enabled;
+          if (enabled) currentDisabledTools.add(toolName);
+          else currentDisabledTools.delete(toolName);
           window.showToast('Error: ' + err.message);
+        }
+      });
+
+      window.addEventListener('lmcp:state', (ev) => {
+        const st = ev.detail;
+        if (!st || typeof st !== 'object') return;
+        const paused = Boolean(st.proxy && st.proxy.paused);
+        const svc = Array.isArray(st.services) ? st.services.find((s) => s && s.id === 'folder') : null;
+        const enabled = svc ? svc.enabled !== false : true;
+        const rawState = svc && svc.state ? String(svc.state).toUpperCase() : 'RUNNING';
+        const statusEl = document.getElementById('folder-svc-status');
+        if (statusEl) {
+          statusEl.textContent = paused ? 'STOPPED' : !enabled ? 'DISABLED' : rawState;
+        }
+        const toggleBtn = document.getElementById('btn-folder-toggle');
+        if (toggleBtn) {
+          toggleBtn.textContent = enabled ? 'Disable' : 'Enable';
+          toggleBtn.setAttribute('data-enabled', enabled ? 'false' : 'true');
         }
       });
 
       window.addEventListener('lmcp:entry', (ev) => {
         const e = ev.detail;
-        const tbody = document.getElementById('folder-audit-tbody');
-        if (!e || e.transport !== 'folder' || !tbody) return;
-        const tr = document.createElement('tr');
-        const cls = e.decision === 'allowed' ? 'ok' : e.decision === 'denied' ? 'err' : 'warn';
-        tr.innerHTML =
-          '<td class="muted">' +
-          window.escapeHtml(e.timestamp || '') +
-          '</td><td class="mono">' +
-          window.escapeHtml(e.toolName || e.method || '') +
-          '</td><td><span class="pill ' +
-          cls +
-          '">' +
-          window.escapeHtml(e.decision || '') +
-          '</span></td>';
-        tbody.prepend(tr);
-        while (tbody.children.length > 25) tbody.lastElementChild?.remove();
+        if (!e || e.transport !== 'folder') return;
+        auditEntries.unshift(e);
+        if (auditEntries.length > 150) auditEntries.length = 150;
+        renderFolderAudit();
       });
+
+      window.addEventListener('lmcp:cleared', () => {
+        auditEntries = [];
+        renderFolderAudit();
+      });
+
+      if (typeof window.lmcpInitCollapsibleSections === 'function') {
+        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});
+      }
     })();
   </script>`;
 
@@ -358,7 +1088,9 @@ export function renderFolderDashboardView(state) {
     title: 'Local Folder',
     activeId: 'folder',
     navItems,
+    topbarActionsHtml,
     bodyHtml,
     scriptHtml,
+    paused: isPaused,
   });
 }

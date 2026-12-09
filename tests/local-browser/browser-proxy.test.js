@@ -240,7 +240,6 @@ describe('AuthProxyServer', () => {
       host: '127.0.0.1',
       listenPort: 0,
       upstreamPort,
-      funnelPath: '/browser',
       getActiveToken: () => activeToken,
       rateLimiter,
       auditLog,
@@ -289,7 +288,7 @@ describe('AuthProxyServer', () => {
     rateLimiter.clearAll();
   });
 
-  it('forwards valid Streamable HTTP /browser/mcp/<TOKEN> with rewritten Host and records tool audit', async () => {
+  it('forwards valid Streamable HTTP /mcp/<TOKEN> with rewritten Host and records tool audit', async () => {
     upstreamHits.length = 0;
     const prevActivity = activityCount;
 
@@ -303,10 +302,10 @@ describe('AuthProxyServer', () => {
     const res = await rawRequest(
       proxyPort,
       'POST',
-      `/browser/mcp/${activeToken}`,
+      `/mcp/${activeToken}`,
       {
         host: 'sam-pc.pigeon-adelie.ts.net',
-        cookie: 'easy_mcp_cookie=should_be_stripped',
+        cookie: 'session_cookie=should_be_stripped',
         'content-type': 'application/json',
         'mcp-session-id': 'client-sess-7',
         'x-forwarded-for': '198.51.100.25',
@@ -333,21 +332,21 @@ describe('AuthProxyServer', () => {
     assert.equal(latest.path.includes(activeToken), false);
   });
 
-  it('rewrites legacy SSE endpoint URLs with public mount prefix + token and forwards /messages', async () => {
-    const sseRes = await rawRequest(proxyPort, 'GET', `/browser/sse/${activeToken}`, {
+  it('rewrites legacy SSE endpoint URLs with token and forwards /messages', async () => {
+    const sseRes = await rawRequest(proxyPort, 'GET', `/sse/${activeToken}`, {
       host: 'sam-pc.pigeon-adelie.ts.net',
       'x-forwarded-for': '198.51.100.26',
     });
 
     assert.equal(sseRes.statusCode, 200);
-    assert.match(sseRes.body, new RegExp(`data: /browser/messages/${activeToken}\\?sessionId=sess-99`));
+    assert.match(sseRes.body, new RegExp(`data: /messages/${activeToken}\\?sessionId=sess-99`));
     assert.match(sseRes.body, /data: \{"ok":true\}/);
 
     // Follow-up POST to the rewritten messages URL reaches upstream /messages?sessionId=sess-99
     const msgRes = await rawRequest(
       proxyPort,
       'POST',
-      `/browser/messages/${activeToken}?sessionId=sess-99`,
+      `/messages/${activeToken}?sessionId=sess-99`,
       { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.26' },
       JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     );
@@ -743,7 +742,6 @@ describe('AuthProxyServer', () => {
       host: '127.0.0.1',
       listenPort: 0,
       upstreamPort,
-      funnelPath: '/browser',
       getActiveToken: () => activeToken,
       rateLimiter,
       auditLog,
@@ -883,7 +881,6 @@ describe('AuthProxyServer', () => {
         host: '127.0.0.1',
         listenPort: 0,
         upstreamPort: slowAddr.port,
-        funnelPath: '/browser',
         getActiveToken: () => activeToken,
         rateLimiter,
         auditLog,
@@ -1031,7 +1028,6 @@ describe('AuthProxyServer', () => {
       host: '127.0.0.1',
       listenPort: 0,
       upstreamPort: batchAddr.port,
-      funnelPath: '/browser',
       getActiveToken: () => localToken,
       rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 10_000, lockoutMs: 10_000 }),
       auditLog,

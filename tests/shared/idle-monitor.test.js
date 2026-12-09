@@ -119,10 +119,20 @@ describe('IdleMonitor', () => {
 
 describe('DesktopNotifier', () => {
   it('strictly caps tracked event keys to 64 entries and passes error callback safely', () => {
-    const notifier = new DesktopNotifier({ enabled: true, cooldownMs: 60_000 });
+    /** @type {Array<{ title: string, message: string, appID: string }>} */
+    const sent = [];
+    const notifier = new DesktopNotifier({
+      enabled: true,
+      cooldownMs: 60_000,
+      sendFn: (payload, cb) => {
+        sent.push(payload);
+        cb();
+      },
+    });
     for (let i = 0; i < 80; i++) {
       notifier.notify(`event_${i}`, 'Test Title', `Message ${i}`);
     }
+    assert.equal(sent.length, 80);
     assert.equal(notifier._lastSentByKey.size, 64);
     assert.equal(notifier._lastSentByKey.has('event_0'), false);
     assert.equal(notifier._lastSentByKey.has('event_15'), false);

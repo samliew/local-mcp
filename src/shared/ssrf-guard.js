@@ -34,22 +34,52 @@ export function isPrivateIpv4(ip) {
 }
 
 /**
- * Extracts a dotted IPv4 address from either dotted IPv4 (`127.0.0.1`) or two 16-bit hex groups (`7f00:1`).
+ * Parses an IPv6 literal into 8 canonical 16-bit integer groups, expanding `::` and
+ * optional trailing dotted-quad IPv4 suffixes. Returns `null` if invalid.
  *
- * @param {string} suffix
- * @returns {string | null}
+ * @param {string} ip
+ * @returns {number[] | null}
  */
-function extractEmbeddedIpv4(suffix) {
-  if (net.isIPv4(suffix)) {
-    return suffix;
+function parseIpv6Groups(ip) {
+  let working = ip
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .toLowerCase();
+  if (!working) return null;
+
+  // Handle optional embedded dotted IPv4 suffix (e.g. ::ffff:127.0.0.1)
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes('.')) {
+    const ipv4Part = working.slice(lastColon + 1);
+    const octets = ipv4Part.split('.');
+    if (octets.length !== 4) return null;
+    const nums = octets.map((o) => Number.parseInt(o, 10));
+    if (nums.some((n, i) => !Number.isInteger(n) || n < 0 || n > 255 || String(n) !== octets[i])) {
+      return null;
+    }
+    const hi = ((nums[0] << 8) | nums[1]).toString(16);
+    const lo = ((nums[2] << 8) | nums[3]).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
   }
-  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(suffix);
-  if (hexMatch) {
-    const hi = Number.parseInt(hexMatch[1], 16);
-    const lo = Number.parseInt(hexMatch[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+
+  const rawGroups = [...left, ...Array(missing).fill('0'), ...right];
+  if (rawGroups.length !== 8) return null;
+
+  /** @type {number[]} */
+  const groups = [];
+  for (const g of rawGroups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    groups.push(Number.parseInt(g, 16));
   }
-  return null;
+  return groups;
 }
 
 /**
@@ -61,78 +91,57 @@ function extractEmbeddedIpv4(suffix) {
  * @returns {boolean}
  */
 export function isPrivateIpv6(rawIp) {
-  const ip = rawIp
-    .replace(/^\[|\]$/g, '')
-    .replace(/%.*$/, '')
-    .toLowerCase();
-  if (
-    ip === '::1' ||
-    ip === '::' ||
-    ip === '0:0:0:0:0:0:0:1' ||
-    ip === '0:0:0:0:0:0:0:0' ||
-    /^(?:0{1,4}:){7}0{0,3}[01]$/.test(ip)
-  ) {
+  const g = parseIpv6Groups(rawIp);
+  if (!g) return true; // Fail closed on unparseable IPv6
+
+  const isAllZeroPrefix = (/** @type {number} */ count) => {
+    for (let i = 0; i < count; i++) {
+      if (g[i] !== 0) return false;
+    }
     return true;
+  };
+  const embeddedIpv4 = (/** @type {number} */ hi, /** @type {number} */ lo) =>
+    `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+
+  // ::/128 (unspecified) and ::1/128 (loopback)
+  if (isAllZeroPrefix(7) && (g[7] === 0 || g[7] === 1)) return true;
+
+  // fe80::/10 (link-local), fec0::/10 (site-local), fc00::/7 (ULA), ff00::/8 (multicast)
+  if ((g[0] & 0xffc0) === 0xfe80) return true;
+  if ((g[0] & 0xffc0) === 0xfec0) return true;
+  if ((g[0] & 0xfe00) === 0xfc00) return true;
+  if ((g[0] & 0xff00) === 0xff00) return true;
+
+  // 100::/64 (discard-only)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+
+  // 2001:db8::/32 (documentation)
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+
+  // IPv4-mapped ::ffff:0:0/96
+  if (isAllZeroPrefix(5) && g[5] === 0xffff) {
+    return isPrivateIpv4(embeddedIpv4(g[6], g[7]));
   }
-  if (
-    /^fe[89ab][0-9a-f]:/.test(ip) ||
-    /^fe[cdef][0-9a-f]:/.test(ip) ||
-    /^f[cd][0-9a-f]{2}:/.test(ip) ||
-    ip.startsWith('ff') ||
-    /^100:/.test(ip) ||
-    /^2001:0?db8:/.test(ip)
-  ) {
-    return true;
+  // IPv4-translated ::ffff:0:0:0/96
+  if (isAllZeroPrefix(4) && g[4] === 0xffff && g[5] === 0) {
+    return isPrivateIpv4(embeddedIpv4(g[6], g[7]));
   }
-  // IPv4-translated ::ffff:0:<suffix>
-  const translatedMatch = /^::ffff:0:(.+)$/.exec(ip);
-  if (translatedMatch) {
-    const ipv4 = extractEmbeddedIpv4(translatedMatch[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  // IPv4-mapped ::ffff:<suffix> or 0:0:0:0:0:ffff:<suffix>
-  const mappedMatch = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/.exec(ip);
-  if (mappedMatch) {
-    const ipv4 = extractEmbeddedIpv4(mappedMatch[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  // IPv4-compatible ::<ipv4> or ::<hex1>:<hex2>
-  const compatDotted = /^::(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (compatDotted) {
-    const ipv4 = extractEmbeddedIpv4(compatDotted[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  const compatHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (compatHex) {
-    const ipv4 = extractEmbeddedIpv4(`${compatHex[1]}:${compatHex[2]}`);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  // IPv4-compatible ::/96 (deprecated, e.g. ::127.0.0.1, ::2)
+  if (isAllZeroPrefix(6)) {
+    return isPrivateIpv4(embeddedIpv4(g[6], g[7]));
   }
   // NAT64 local-use 64:ff9b:1::/48 and well-known 64:ff9b::/96
-  if (/^64:ff9b:1:/.test(ip)) {
-    return true;
-  }
-  const nat64Match = /^64:ff9b::(.+)$/.exec(ip);
-  if (nat64Match) {
-    const ipv4 = extractEmbeddedIpv4(nat64Match[1]);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  if (ip === '64:ff9b::') {
-    return true;
+  if (g[0] === 0x0064 && g[1] === 0xff9b) {
+    if (g[2] === 0x0001) return true;
+    if (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return isPrivateIpv4(embeddedIpv4(g[6], g[7]));
+    }
   }
   // 6to4 2002::/16
-  const sixToFour = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/.exec(ip);
-  if (sixToFour) {
-    const ipv4 = extractEmbeddedIpv4(`${sixToFour[1]}:${sixToFour[2]}`);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
+  if (g[0] === 0x2002) {
+    return isPrivateIpv4(embeddedIpv4(g[1], g[2]));
   }
-  const sixToFourSingleZero = /^2002:([0-9a-f]{1,4})::/.exec(ip);
-  if (sixToFourSingleZero) {
-    const ipv4 = extractEmbeddedIpv4(`${sixToFourSingleZero[1]}:0`);
-    return ipv4 ? isPrivateIpv4(ipv4) : true;
-  }
-  if (ip.startsWith('2002::')) {
-    return true;
-  }
+
   return false;
 }
 
@@ -285,7 +294,7 @@ export async function pinnedFetch(rawUrl, options = {}) {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
-  const headers = options.headers ?? {};
+  let currentHeaders = { ...(options.headers ?? {}) };
 
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -298,12 +307,26 @@ export async function pinnedFetch(rawUrl, options = {}) {
 
     const res = await new Promise((resolve, reject) => {
       const mod = targetUrl.protocol === 'https:' ? https : http;
+      let settled = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let deadlineTimer = null;
+      const done = (/** @type {Error | null} */ err, /** @type {unknown} */ val = null) => {
+        if (settled) return;
+        settled = true;
+        if (deadlineTimer) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = null;
+        }
+        if (err) reject(err);
+        else resolve(val);
+      };
+
       /** @type {import('node:http').ClientRequest} */
       const req = mod.request(
         targetUrl,
         {
           method: 'GET',
-          headers,
+          headers: currentHeaders,
           timeout: timeoutMs,
           lookup: (_hostname, opts, cb) => {
             if (typeof opts === 'function') {
@@ -322,7 +345,12 @@ export async function pinnedFetch(rawUrl, options = {}) {
           const location = incoming.headers.location;
           if (status >= 300 && status < 400 && location) {
             incoming.resume();
-            resolve({ redirect: new URL(location, targetUrl).toString() });
+            try {
+              const nextUrl = new URL(location, targetUrl);
+              done(null, { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin });
+            } catch (err) {
+              done(err instanceof Error ? err : new Error(String(err)));
+            }
             return;
           }
 
@@ -331,39 +359,54 @@ export async function pinnedFetch(rawUrl, options = {}) {
           let total = 0;
           let aborted = false;
           incoming.on('data', (chunk) => {
-            if (aborted) return;
+            if (aborted || settled) return;
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             total += buf.length;
             if (total > maxBytes) {
               aborted = true;
               incoming.destroy();
-              reject(new Error(`Response exceeded ${maxBytes} byte limit`));
+              done(new Error(`Response exceeded ${maxBytes} byte limit`));
               return;
             }
             chunks.push(buf);
           });
           incoming.on('end', () => {
-            if (aborted) return;
-            resolve({
+            if (aborted || settled) return;
+            done(null, {
               status,
               contentType: String(incoming.headers['content-type'] || ''),
               body: Buffer.concat(chunks),
             });
           });
-          incoming.on('error', reject);
+          incoming.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
         }
       );
+
+      deadlineTimer = setTimeout(() => {
+        req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      deadlineTimer.unref?.();
 
       req.on('timeout', () => {
         req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
       });
-      req.on('error', reject);
+      req.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
       req.end();
     });
 
     if (res && typeof res === 'object' && 'redirect' in res && typeof res.redirect === 'string') {
       if (hop === maxRedirects) {
         throw new Error(`Too many redirects (>${maxRedirects})`);
+      }
+      if ('crossOrigin' in res && res.crossOrigin) {
+        /** @type {Record<string, string>} */
+        const stripped = {};
+        for (const [k, v] of Object.entries(currentHeaders)) {
+          const lower = k.toLowerCase();
+          if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') continue;
+          stripped[k] = v;
+        }
+        currentHeaders = stripped;
       }
       currentUrl = res.redirect;
       continue;

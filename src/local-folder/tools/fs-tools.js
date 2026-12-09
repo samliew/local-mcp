@@ -1,6 +1,18 @@
 // @ts-check
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { checkSecretGuard } from '../secret-guard.js';
 
@@ -23,6 +35,12 @@ import { checkSecretGuard } from '../secret-guard.js';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '__pycache__', '.venv']);
 const READ_FILE_MAX_BYTES = 256 * 1024;
+const MAX_SAFE_READ_BYTES = 5 * 1024 * 1024;
+const READ_FILES_TOTAL_BUDGET = 1024 * 1024;
+const SNAPSHOT_MAX_BYTES = 512 * 1024;
+const WALK_MAX_DEPTH = 20;
+const WALK_MAX_FILES = 5_000;
+const WALK_TIMEOUT_MS = 5_000;
 const READ_FILE_MAX_LINES = 2000;
 
 /**
@@ -323,6 +341,10 @@ export function createFsTools() {
         });
         const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
         if (guard.blocked) throw new Error(guard.reason);
+        const st = await stat(absPath);
+        if (st.size > MAX_SAFE_READ_BYTES) {
+          throw new Error(`File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).`);
+        }
         const raw = await readFile(absPath, 'utf8');
         const lines = raw.split(/\r?\n/);
         const start = Math.max(1, Number(args.startLine) || 1);
@@ -384,6 +406,7 @@ export function createFsTools() {
         const sgEnabled = sec.secretGuardEnabled !== false;
         const entries = Array.isArray(args.paths) ? args.paths : [];
         const results = [];
+        let totalBudgetUsed = 0;
         for (const item of entries.slice(0, 20)) {
           const p = typeof item === 'string' ? item : String(item?.path ?? '');
           const startLine = typeof item === 'object' && item ? Number(item.startLine) || 1 : 1;
@@ -399,6 +422,11 @@ export function createFsTools() {
               results.push({ path: p, error: guard.reason });
               continue;
             }
+            const st = await stat(absPath);
+            if (st.size > MAX_SAFE_READ_BYTES) {
+              results.push({ path: p, error: `File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).` });
+              continue;
+            }
             const raw = await readFile(absPath, 'utf8');
             let content = raw;
             if (startLine > 1 || endLine > 0) {
@@ -406,6 +434,12 @@ export function createFsTools() {
               const end = endLine > 0 ? Math.min(lines.length, endLine) : lines.length;
               content = lines.slice(Math.max(0, startLine - 1), end).join('\n');
             }
+            const byteLen = Buffer.byteLength(content, 'utf8');
+            if (totalBudgetUsed + byteLen > READ_FILES_TOTAL_BUDGET) {
+              results.push({ path: p, error: `Response byte budget (${READ_FILES_TOTAL_BUDGET} bytes) exceeded.` });
+              continue;
+            }
+            totalBudgetUsed += byteLen;
             results.push({ mount: mount.name, path: relPath, content });
           } catch (err) {
             results.push({ path: p, error: err instanceof Error ? err.message : String(err) });
@@ -436,6 +470,10 @@ export function createFsTools() {
         });
         const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
         if (guard.blocked) throw new Error(guard.reason);
+        const st = await stat(absPath);
+        if (st.size > MAX_SAFE_READ_BYTES) {
+          throw new Error(`File exceeds maximum safe outline size (${MAX_SAFE_READ_BYTES} bytes).`);
+        }
         const content = await readFile(absPath, 'utf8');
         return { mount: mount.name, path: relPath, symbols: extractOutline(content, relPath) };
       },
@@ -464,13 +502,22 @@ export function createFsTools() {
         const matches = [];
         /** @type {Set<string>} */
         const visitedRealDirs = new Set([mount.rootPath]);
+        const deadline = Date.now() + WALK_TIMEOUT_MS;
+        let filesScanned = 0;
 
-        /** @param {string} dir @param {string} rel */
-        async function walk(dir, rel) {
-          if (matches.length >= maxResults) return;
+        /** @param {string} dir @param {string} rel @param {number} depth */
+        async function walk(dir, rel, depth) {
+          if (
+            matches.length >= maxResults ||
+            depth > WALK_MAX_DEPTH ||
+            filesScanned >= WALK_MAX_FILES ||
+            Date.now() > deadline
+          ) {
+            return;
+          }
           const entries = await readdir(dir, { withFileTypes: true });
           for (const e of entries) {
-            if (matches.length >= maxResults) return;
+            if (matches.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const full = path.join(dir, e.name);
             const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
@@ -479,13 +526,16 @@ export function createFsTools() {
             if (safe.isDir) {
               if (visitedRealDirs.has(safe.realPath)) continue;
               visitedRealDirs.add(safe.realPath);
-              await walk(safe.realPath, childRel);
-            } else if (!needle || childRel.toLowerCase().includes(needle)) {
-              matches.push(childRel);
+              await walk(safe.realPath, childRel, depth + 1);
+            } else {
+              filesScanned += 1;
+              if (!needle || childRel.toLowerCase().includes(needle)) {
+                matches.push(childRel);
+              }
             }
           }
         }
-        await walk(absPath, '');
+        await walk(absPath, '', 0);
         return { mount: mount.name, matches };
       },
     },
@@ -518,6 +568,12 @@ export function createFsTools() {
         /** @type {RegExp | null} */
         let regex = null;
         if (isRegex) {
+          if (query.length > 256) {
+            throw new Error('Regex query exceeds maximum length (256 characters).');
+          }
+          if (/(\([^)]*[+*][^)]*\))[+*?{]/.test(query)) {
+            throw new Error('Potentially catastrophic nested-quantifier regex rejected.');
+          }
           try {
             regex = new RegExp(query, caseSensitive ? '' : 'i');
           } catch (err) {
@@ -531,13 +587,22 @@ export function createFsTools() {
         const hits = [];
         /** @type {Set<string>} */
         const visitedRealDirs = new Set([mount.rootPath]);
+        const deadline = Date.now() + WALK_TIMEOUT_MS;
+        let filesScanned = 0;
 
-        /** @param {string} dir @param {string} rel */
-        async function walk(dir, rel) {
-          if (hits.length >= maxResults) return;
+        /** @param {string} dir @param {string} rel @param {number} depth */
+        async function walk(dir, rel, depth) {
+          if (
+            hits.length >= maxResults ||
+            depth > WALK_MAX_DEPTH ||
+            filesScanned >= WALK_MAX_FILES ||
+            Date.now() > deadline
+          ) {
+            return;
+          }
           const entries = await readdir(dir, { withFileTypes: true });
           for (const e of entries) {
-            if (hits.length >= maxResults) return;
+            if (hits.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const childRel = rel ? `${rel}/${e.name}` : e.name;
             if (isGitignored(childRel, e.name, gitignorePatterns)) continue;
@@ -547,8 +612,9 @@ export function createFsTools() {
             if (safe.isDir) {
               if (visitedRealDirs.has(safe.realPath)) continue;
               visitedRealDirs.add(safe.realPath);
-              await walk(safe.realPath, childRel);
+              await walk(safe.realPath, childRel, depth + 1);
             } else {
+              filesScanned += 1;
               try {
                 const st = await stat(safe.realPath);
                 if (st.size > 512 * 1024) continue;
@@ -556,6 +622,7 @@ export function createFsTools() {
                 if (text.includes('\0')) continue;
                 const lines = text.split(/\r?\n/);
                 for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
+                  if (Date.now() > deadline) return;
                   const matched = regex
                     ? regex.test(lines[i])
                     : (caseSensitive ? lines[i] : lines[i].toLowerCase()).includes(needle);
@@ -576,7 +643,7 @@ export function createFsTools() {
             }
           }
         }
-        await walk(absPath, '');
+        await walk(absPath, '', 0);
         return { mount: mount.name, hits };
       },
     },
@@ -610,7 +677,13 @@ export function createFsTools() {
         if (guard.blocked) throw new Error(guard.reason);
 
         const existedBefore = existsSync(absPath);
-        const beforeContent = existedBefore ? await readFile(absPath, 'utf8') : null;
+        let beforeContent = null;
+        if (existedBefore) {
+          const st = await stat(absPath);
+          if (st.size <= SNAPSHOT_MAX_BYTES) {
+            beforeContent = await readFile(absPath, 'utf8');
+          }
+        }
         const afterContent = String(args.content ?? '');
         await mkdir(path.dirname(absPath), { recursive: true });
         await writeFile(absPath, afterContent, 'utf8');
@@ -664,7 +737,13 @@ export function createFsTools() {
           });
           if (guard.blocked) throw new Error(guard.reason);
           const existedBefore = existsSync(absPath);
-          const beforeContent = existedBefore ? await readFile(absPath, 'utf8') : null;
+          let beforeContent = null;
+          if (existedBefore) {
+            const st = await stat(absPath);
+            if (st.size <= SNAPSHOT_MAX_BYTES) {
+              beforeContent = await readFile(absPath, 'utf8');
+            }
+          }
           const afterContent = String(item.content ?? '');
           await mkdir(path.dirname(absPath), { recursive: true });
           await writeFile(absPath, afterContent, 'utf8');
@@ -731,6 +810,10 @@ export function createFsTools() {
         });
         if (guard.blocked) throw new Error(guard.reason);
 
+        const st = await stat(absPath);
+        if (st.size > MAX_SAFE_READ_BYTES) {
+          throw new Error(`File exceeds maximum safe edit size (${MAX_SAFE_READ_BYTES} bytes).`);
+        }
         const beforeContent = await readFile(absPath, 'utf8');
         let afterContent = beforeContent;
         const editList = Array.isArray(args.edits)
@@ -759,8 +842,15 @@ export function createFsTools() {
           const eol = afterContent.includes('\r\n') ? '\r\n' : '\n';
           const lines = afterContent.split(/\r?\n/);
           for (const e of lineEdits) {
-            const startIdx = Math.max(0, Number(e.startLine) - 1);
-            const count = Math.max(0, Number(e.endLine) - Number(e.startLine) + 1);
+            const sLine = Number(e.startLine);
+            const eLine = Number(e.endLine);
+            if (!Number.isInteger(sLine) || !Number.isInteger(eLine) || sLine < 1 || eLine < sLine) {
+              throw new Error(
+                `Invalid line range: startLine=${e.startLine}, endLine=${e.endLine} (must be 1-based integers with endLine >= startLine).`
+              );
+            }
+            const startIdx = sLine - 1;
+            const count = eLine - sLine + 1;
             lines.splice(startIdx, count, ...String(e.newText ?? '').split(/\r?\n/));
           }
           afterContent = lines.join(eol);
@@ -846,13 +936,23 @@ export function createFsTools() {
           throw new Error('Secret Guard blocked destination path.');
         }
         await mkdir(path.dirname(dst.absPath), { recursive: true });
-        await rename(src.absPath, dst.absPath);
+        try {
+          await rename(src.absPath, dst.absPath);
+        } catch (err) {
+          if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'EXDEV') {
+            await copyFile(src.absPath, dst.absPath);
+            await unlink(src.absPath);
+          } else {
+            throw err;
+          }
+        }
         const snap = ctx.snapshots.record({
           tool: 'move_file',
           mountName: dst.mount.name,
           relPath: dst.relPath,
           absPath: dst.absPath,
           movedFromAbs: src.absPath,
+          movedFromMountName: src.mount.name,
           existedBefore: false,
           beforeContent: null,
           afterContent: null,

@@ -40,16 +40,21 @@ export function escapeHtml(str) {
  *   topbarActionsHtml?: string,
  *   bodyHtml: string,
  *   scriptHtml?: string,
+ *   paused?: boolean,
  * }} options
  * @returns {string}
  */
 export function renderDashboardShell(options) {
-  const activeItem = options.navItems.find((n) => n.id === options.activeId) ?? options.navItems[0];
+  const navItems = Array.isArray(options.navItems) ? options.navItems : [];
+  const activeItem = navItems.find((n) => n.id === options.activeId) ?? navItems[0];
   const extraCss = (options.extraStylesheets ?? [])
-    .map((href) => `<link rel="stylesheet" href="${escapeHtml(href)}" />`)
-    .join('\n  ');
+    .filter((href) => typeof href === 'string' && href.trim().length > 0)
+    .map((href) => `\n  <link rel="stylesheet" href="${escapeHtml(href.trim())}" />`)
+    .join('');
+  const topbarActions = options.topbarActionsHtml ? `\n        ${options.topbarActionsHtml}` : '';
+  const extraScript = options.scriptHtml ? `\n  ${options.scriptHtml}` : '';
 
-  const menuItemsHtml = options.navItems
+  const menuItemsHtml = navItems
     .map((item) => {
       const isActive = item.id === options.activeId;
       const badgeHtml = item.badge ? `<span class="pill">${escapeHtml(item.badge)}</span>` : '';
@@ -66,8 +71,7 @@ export function renderDashboardShell(options) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(options.title)} — Local MCP</title>
-  <link rel="stylesheet" href="/assets/common.css" />
-  ${extraCss}
+  <link rel="stylesheet" href="/assets/common.css" />${extraCss}
 </head>
 <body>
   <div class="container">
@@ -88,17 +92,21 @@ export function renderDashboardShell(options) {
         </div>
       </div>
       <div class="topbar-actions">
-        <span class="pill" id="shell-sse-pill"><span id="shell-sse-label">Connecting…</span></span>
-        ${options.topbarActionsHtml ?? ''}
+        <span class="pill" id="shell-sse-pill"><span id="shell-sse-label">Connecting…</span></span>${topbarActions}
       </div>
     </header>
     <main>
+      <div id="global-paused-banner" class="banner${options.paused ? ' show' : ''}">
+        <span>Local MCP is stopped — incoming MCP requests are blocked (HTTP 503) while background services remain running.</span>
+        <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Start Local MCP and resume accepting incoming MCP requests.">Start Local MCP</button>
+      </div>
       <div id="global-oauth-banner" class="card" style="display:none;border-color:var(--accent);"></div>
       <div id="global-approval-banner" class="card" style="display:none;border-color:var(--amber);"></div>
       ${options.bodyHtml}
     </main>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" role="tooltip"></div>
   <script>
     (function () {
       const btn = document.getElementById('brand-switcher-btn');
@@ -143,6 +151,170 @@ export function renderDashboardShell(options) {
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         return data;
       };
+
+      window.__lmcpCollapsedSections = window.__lmcpCollapsedSections || {};
+
+      window.lmcpInitCollapsibleSections = function (initialMap) {
+        if (initialMap && typeof initialMap === 'object') {
+          window.__lmcpCollapsedSections = Object.assign({}, window.__lmcpCollapsedSections, initialMap);
+        }
+        document.querySelectorAll('details.sec-details > summary.section-summary').forEach((summary) => {
+          if (summary.getAttribute('data-no-toggle-bound') === '1') return;
+          summary.setAttribute('data-no-toggle-bound', '1');
+          summary.addEventListener('click', (ev) => {
+            if (ev.target instanceof Element && ev.target.closest('.no-toggle')) {
+              if (!ev.target.closest('a[href]')) ev.preventDefault();
+            }
+          });
+        });
+        document.querySelectorAll('details.sec-details[data-section-id]').forEach((details) => {
+          const secId = details.getAttribute('data-section-id');
+          if (!secId) return;
+          if (Object.prototype.hasOwnProperty.call(window.__lmcpCollapsedSections, secId)) {
+            details.open = !window.__lmcpCollapsedSections[secId];
+          }
+          if (details.getAttribute('data-collapse-bound') === '1') return;
+          details.setAttribute('data-collapse-bound', '1');
+          details.addEventListener('toggle', () => {
+            const nextCollapsed = !details.open;
+            if (Boolean(window.__lmcpCollapsedSections[secId]) === nextCollapsed) return;
+            window.__lmcpCollapsedSections = Object.assign({}, window.__lmcpCollapsedSections, {
+              [secId]: nextCollapsed,
+            });
+            void window.lmcpPostJson('/api/settings', {
+              dashboardCollapsedSections: window.__lmcpCollapsedSections,
+            }).catch(() => {});
+          });
+        });
+      };
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => window.lmcpInitCollapsibleSections());
+      } else {
+        window.lmcpInitCollapsibleSections();
+      }
+
+      // Global long-press (~450ms) custom tooltip for all buttons
+      (function initLongPressTooltips() {
+        let pressTimer = null;
+        let hideTimer = null;
+        let activeBtn = null;
+        let startX = 0;
+        let startY = 0;
+        let suppressClickTarget = null;
+        let suppressClickUntil = 0;
+
+        function getTooltipText(el) {
+          if (!el) return '';
+          const explicit = el.getAttribute('data-tooltip');
+          if (explicit) return explicit;
+          const titleAttr = el.getAttribute('title');
+          if (titleAttr) {
+            el.setAttribute('data-tooltip', titleAttr);
+            el.removeAttribute('title');
+            return titleAttr;
+          }
+          const aria = el.getAttribute('aria-label');
+          if (aria) return aria;
+          return (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        }
+
+        function hideTooltip() {
+          clearTimeout(hideTimer);
+          const tip = document.getElementById('lmcp-longpress-tooltip');
+          if (tip) tip.classList.remove('show');
+        }
+
+        function showTooltipFor(btn) {
+          const tip = document.getElementById('lmcp-longpress-tooltip');
+          const text = getTooltipText(btn);
+          if (!tip || !text) return;
+          clearTimeout(hideTimer);
+          tip.textContent = text;
+          tip.classList.add('show');
+          const rect = btn.getBoundingClientRect();
+          const tipRect = tip.getBoundingClientRect();
+          let left = rect.left + rect.width / 2 - tipRect.width / 2;
+          left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+          let top = rect.top - tipRect.height - 8;
+          if (top < 8) top = rect.bottom + 8;
+          tip.style.left = Math.round(left) + 'px';
+          tip.style.top = Math.round(top) + 'px';
+        }
+
+        function clearPress() {
+          if (pressTimer) {
+            clearTimeout(pressTimer);
+            pressTimer = null;
+          }
+          activeBtn = null;
+        }
+
+        document.addEventListener('pointerdown', (ev) => {
+          if (ev.button && ev.button !== 0) return;
+          const btn = ev.target instanceof Element ? ev.target.closest('button, .btn') : null;
+          if (!btn) {
+            hideTooltip();
+            return;
+          }
+          clearPress();
+          activeBtn = btn;
+          startX = ev.clientX;
+          startY = ev.clientY;
+          pressTimer = setTimeout(() => {
+            pressTimer = null;
+            if (!activeBtn) return;
+            suppressClickTarget = activeBtn;
+            suppressClickUntil = Date.now() + 900;
+            showTooltipFor(activeBtn);
+          }, 450);
+        });
+
+        document.addEventListener('pointermove', (ev) => {
+          if (!pressTimer) return;
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) {
+            clearPress();
+          }
+        });
+
+        document.addEventListener('pointerup', () => {
+          const hadShown = Boolean(suppressClickTarget && Date.now() < suppressClickUntil);
+          clearPress();
+          if (hadShown) {
+            clearTimeout(hideTimer);
+            hideTimer = setTimeout(hideTooltip, 2500);
+          }
+        });
+
+        document.addEventListener('pointercancel', clearPress);
+        document.addEventListener('scroll', () => {
+          clearPress();
+          hideTooltip();
+        }, true);
+        document.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape') {
+            clearPress();
+            hideTooltip();
+          }
+        });
+
+        document.addEventListener(
+          'click',
+          (ev) => {
+            if (!suppressClickTarget || Date.now() > suppressClickUntil) {
+              suppressClickTarget = null;
+              return;
+            }
+            if (ev.target instanceof Node && (ev.target === suppressClickTarget || suppressClickTarget.contains(ev.target))) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              ev.stopImmediatePropagation();
+              suppressClickTarget = null;
+            }
+          },
+          true
+        );
+      })();
 
       let pendingApprovals = [];
       let pendingOAuth = [];
@@ -257,7 +429,7 @@ export function renderDashboardShell(options) {
           const approvalId = target.getAttribute('data-approval-id') || '';
           const approve = approvalAction === 'approve';
           try {
-            await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(approvalId), { approve });
+            await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(approvalId) + '/decide', { approved: approve });
             pendingApprovals = pendingApprovals.filter((a) => a.id !== approvalId);
             renderGlobalApprovalBanner();
             window.showToast(approve ? 'Tool approved' : 'Tool denied');
@@ -300,13 +472,35 @@ export function renderDashboardShell(options) {
 
       refreshGlobalBanners();
 
+      const resumeBannerBtn = document.getElementById('btn-global-resume');
+      if (resumeBannerBtn) {
+        resumeBannerBtn.addEventListener('click', async () => {
+          resumeBannerBtn.disabled = true;
+          try {
+            await window.lmcpPostJson('/api/pause', { paused: false });
+            document.getElementById('global-paused-banner')?.classList.remove('show');
+            window.showToast('Local MCP started');
+          } catch (err) {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)));
+          } finally {
+            resumeBannerBtn.disabled = false;
+          }
+        });
+      }
+
       if (typeof EventSource !== 'undefined') {
         const es = new EventSource('/api/events');
         const pill = document.getElementById('shell-sse-pill');
         const label = document.getElementById('shell-sse-label');
+        let hasOpenedOnce = false;
         es.onopen = () => {
           if (pill) pill.className = 'pill ok';
           if (label) label.textContent = 'Live';
+          if (hasOpenedOnce) {
+            refreshGlobalBanners();
+            window.dispatchEvent(new CustomEvent('lmcp:reconnected'));
+          }
+          hasOpenedOnce = true;
         };
         es.onerror = () => {
           if (pill) pill.className = 'pill warn';
@@ -315,15 +509,26 @@ export function renderDashboardShell(options) {
         es.addEventListener('state', (ev) => {
           const detail = safeParse(ev.data);
           if (!detail) return;
+          if (detail.proxy && typeof detail.proxy.paused === 'boolean') {
+            document.getElementById('global-paused-banner')?.classList.toggle('show', detail.proxy.paused);
+          }
           if (Array.isArray(detail.pendingOAuth)) {
             pendingOAuth = detail.pendingOAuth;
             renderGlobalOAuthBanner();
+          }
+          if (Array.isArray(detail.approvals)) {
+            pendingApprovals = detail.approvals;
+            renderGlobalApprovalBanner();
           }
           window.dispatchEvent(new CustomEvent('lmcp:state', { detail }));
         });
         es.addEventListener('entry', (ev) => {
           const detail = safeParse(ev.data);
           if (detail) window.dispatchEvent(new CustomEvent('lmcp:entry', { detail }));
+        });
+        es.addEventListener('screenshot', (ev) => {
+          const detail = safeParse(ev.data);
+          if (detail) window.dispatchEvent(new CustomEvent('lmcp:screenshot', { detail }));
         });
         es.addEventListener('cleared', () => {
           window.dispatchEvent(new CustomEvent('lmcp:cleared'));
@@ -345,8 +550,7 @@ export function renderDashboardShell(options) {
         });
       }
     })();
-  </script>
-  ${options.scriptHtml ?? ''}
+  </script>${extraScript}
 </body>
 </html>`;
 }

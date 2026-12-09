@@ -35,6 +35,8 @@ export class TunnelManager {
     /** @type {string | null} */
     this._lastError = null;
     this._active = false;
+    /** @type {Promise<unknown>} */
+    this._opChain = Promise.resolve();
   }
 
   /**
@@ -43,13 +45,18 @@ export class TunnelManager {
    * @returns {TunnelStatusSnapshot}
    */
   getStatus() {
+    const cfStatus = this.cloudflare.getStatus();
+    if (this.provider === 'cloudflare-quick' || this.provider === 'cloudflare-named') {
+      this._active = cfStatus.active;
+      this._publicBaseUrl = cfStatus.active ? cfStatus.publicUrl : null;
+    }
     return {
       provider: this.provider,
       active: this._active,
       publicBaseUrl: this._publicBaseUrl,
       lastError: this._lastError,
       details: {
-        cloudflare: this.cloudflare.getStatus(),
+        cloudflare: cfStatus,
       },
     };
   }
@@ -61,8 +68,19 @@ export class TunnelManager {
    * @param {{ cloudflareToken?: string, cloudflareHostname?: string | null }} [opts]
    * @returns {Promise<TunnelStatusSnapshot>}
    */
-  async enable(provider, opts = {}) {
-    await this.disable();
+  enable(provider, opts = {}) {
+    const run = this._opChain.then(() => this._enableImpl(provider, opts));
+    this._opChain = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * @param {TunnelProvider} provider
+   * @param {{ cloudflareToken?: string, cloudflareHostname?: string | null }} [opts]
+   * @returns {Promise<TunnelStatusSnapshot>}
+   */
+  async _enableImpl(provider, opts = {}) {
+    await this._disableImpl();
     this.provider = provider;
     this._lastError = null;
 
@@ -112,7 +130,16 @@ export class TunnelManager {
    *
    * @returns {Promise<void>}
    */
-  async disable() {
+  disable() {
+    const run = this._opChain.then(() => this._disableImpl());
+    this._opChain = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * @returns {Promise<void>}
+   */
+  async _disableImpl() {
     this._active = false;
     this._publicBaseUrl = null;
     try {

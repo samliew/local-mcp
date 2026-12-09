@@ -181,7 +181,6 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
   const proxy = new AuthProxyServer({
     listenPort: 0,
     upstreamPort,
-    funnelPath: '/browser',
     getActiveToken: () => TOKEN,
     getDashboardPort: () => 18933,
     rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 }),

@@ -26,8 +26,6 @@ import {
  * @property {number} proxyPort
  * @property {number} dashboardPort
  * @property {boolean} funnelEnabled
- * @property {443 | 8443 | 10000} funnelHttpsPort
- * @property {string} funnelPath - Normalized mount path (e.g. '/browser' or '' for root).
  * @property {import('./settings-store.js').LinkMode} linkMode
  * @property {import('./settings-store.js').TunnelProviderId} tunnelProvider
  * @property {string} cloudflareHostname
@@ -125,7 +123,6 @@ const VALID_COMMANDS = new Set([
   'uninstall-startup',
   'help',
 ]);
-const VALID_FUNNEL_PORTS = new Set([443, 8443, 10000]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_LOCAL_RUNNER_IDS, ...VALID_CLOUD_PROVIDER_IDS]);
@@ -181,31 +178,6 @@ export function parsePort(raw, label) {
 }
 
 /**
- * Normalizes a Tailscale Funnel mount path:
- * - '/' or '' -> '' (root)
- * - 'browser' or '/browser/' -> '/browser'
- * Rejects path traversal or whitespace/query characters.
- *
- * @param {string} raw
- * @returns {string}
- */
-export function normalizeFunnelPath(raw) {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed || trimmed === '/') {
-    return '';
-  }
-  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..') || trimmed.includes('//')) {
-    throw new Error(`Invalid --funnel-path "${raw}". Must be a clean URL path prefix.`);
-  }
-  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  const cleaned = withLeading.replace(/\/+$/, '');
-  if (!/^\/[A-Za-z0-9._~/-]+$/.test(cleaned)) {
-    throw new Error(`Invalid --funnel-path "${raw}". Only URL-safe path characters are allowed.`);
-  }
-  return cleaned;
-}
-
-/**
  * Parses CLI argv, environment variables, and persisted `config.json` into a validated {@link AppConfig}.
  * Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` env vars > `~/.local-mcp/config.json` > defaults.
  *
@@ -244,18 +216,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const rawFunnelEnv = env.LOCAL_MCP_FUNNEL ?? env.LBM_FUNNEL;
   let funnelEnabled =
     rawFunnelEnv !== undefined ? rawFunnelEnv !== 'false' && rawFunnelEnv !== '0' : persisted.funnelEnabled;
-  /** @type {443 | 8443 | 10000} */
-  let funnelHttpsPort = persisted.funnelHttpsPort;
-  const rawFunnelPortEnv = env.LOCAL_MCP_FUNNEL_PORT ?? env.LBM_FUNNEL_PORT;
-  if (rawFunnelPortEnv) {
-    const parsed = parsePort(rawFunnelPortEnv, 'FUNNEL_PORT');
-    if (!VALID_FUNNEL_PORTS.has(parsed)) {
-      throw new Error(`Invalid FUNNEL_PORT "${rawFunnelPortEnv}". Tailscale Funnel supports 443, 8443, or 10000.`);
-    }
-    funnelHttpsPort = /** @type {443 | 8443 | 10000} */ (parsed);
-  }
-  const rawFunnelPathEnv = env.LOCAL_MCP_FUNNEL_PATH ?? env.LBM_FUNNEL_PATH;
-  let funnelPath = rawFunnelPathEnv !== undefined ? normalizeFunnelPath(rawFunnelPathEnv) : persisted.funnelPath;
 
   /** @type {BrowserMode} */
   let browserMode = persisted.browserMode;
@@ -470,19 +430,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         break;
       case '--funnel':
         funnelEnabled = true;
-        break;
-      case '--funnel-port':
-      case '--https': {
-        const parsed = parsePort(nextValue(arg), arg);
-        if (!VALID_FUNNEL_PORTS.has(parsed)) {
-          throw new Error(`Invalid ${arg} "${parsed}". Tailscale Funnel only supports ports 443, 8443, or 10000.`);
-        }
-        funnelHttpsPort = /** @type {443 | 8443 | 10000} */ (parsed);
-        break;
-      }
-      case '--funnel-path':
-      case '--set-path':
-        funnelPath = normalizeFunnelPath(nextValue(arg));
         break;
       case '--playwright-port':
         playwrightPort = parsePort(nextValue(arg), arg);
@@ -702,8 +649,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     proxyPort,
     dashboardPort,
     funnelEnabled,
-    funnelHttpsPort,
-    funnelPath,
     linkMode: persisted.linkMode,
     tunnelProvider: persisted.tunnelProvider,
     cloudflareHostname: persisted.cloudflareHostname,
@@ -820,8 +765,6 @@ export function formatHelpText() {
     '  --tray / --no-tray         Enable/disable desktop system tray icon (default: on)',
     '  --notify / --no-notify     Enable/disable desktop toast notifications (default: on)',
     '  --no-funnel                Run locally without enabling Tailscale Funnel',
-    '  --funnel-path <path>       Tailscale Funnel sub-path (default: /browser)',
-    '  --funnel-port <port>       Tailscale Funnel HTTPS port: 443, 8443, or 10000 (default: 8443)',
     '  --extension                Attach to existing Chrome/Edge via extension (default)',
     '  --isolated                 Use ephemeral clean browser profile',
     '  --profile [dir]            Use dedicated persistent profile (~/.local-mcp/chrome-profile)',

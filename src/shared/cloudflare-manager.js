@@ -1,6 +1,8 @@
 // @ts-check
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -31,6 +33,7 @@ export class CloudflareManager {
    *   binDir?: string,
    *   cloudflaredBin?: string,
    *   spawnFn?: typeof spawn,
+   *   fetchFn?: typeof fetch,
    *   startupTimeoutMs?: number,
    * }} options
    */
@@ -39,6 +42,8 @@ export class CloudflareManager {
     this.binDir = options.binDir ?? '';
     this.cloudflaredBin = options.cloudflaredBin ?? 'cloudflared';
     this._spawn = options.spawnFn ?? spawn;
+    this._hasCustomSpawn = Boolean(options.spawnFn);
+    this._fetch = options.fetchFn ?? fetch;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 20_000;
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
@@ -48,6 +53,8 @@ export class CloudflareManager {
     this._publicUrl = null;
     /** @type {string | null} */
     this._lastError = null;
+    /** @type {Promise<string> | null} */
+    this._downloadPromise = null;
   }
 
   /**
@@ -82,6 +89,66 @@ export class CloudflareManager {
   }
 
   /**
+   * Ensures `cloudflared` is available on disk, downloading the official release
+   * binary into `binDir` on first use when not found on `PATH`.
+   *
+   * @returns {Promise<string>}
+   */
+  async ensureBinary() {
+    const resolved = this.resolveBinary();
+    if (existsSync(resolved) || !this.binDir || this._hasCustomSpawn) {
+      return resolved;
+    }
+
+    const assetMap = /** @type {Record<string, string>} */ ({
+      'win32:x64': 'cloudflared-windows-amd64.exe',
+      'win32:ia32': 'cloudflared-windows-386.exe',
+      'linux:x64': 'cloudflared-linux-amd64',
+      'linux:arm64': 'cloudflared-linux-arm64',
+      'linux:arm': 'cloudflared-linux-arm',
+    });
+    const asset = assetMap[`${process.platform}:${process.arch}`];
+    if (!asset) {
+      throw new Error(
+        `cloudflared binary not found in PATH or "${this.binDir}". Install cloudflared manually (e.g. brew install cloudflared).`
+      );
+    }
+
+    if (this._downloadPromise) {
+      return this._downloadPromise;
+    }
+
+    const exeName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
+    const destPath = path.join(this.binDir, exeName);
+    const tmpPath = `${destPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const url = `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
+
+    this._downloadPromise = (async () => {
+      try {
+        await mkdir(this.binDir, { recursive: true });
+        const res = await this._fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
+        if (!res.ok) {
+          throw new Error(`Failed to download cloudflared (${res.status} ${res.statusText}) from ${url}`);
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        await writeFile(tmpPath, buf);
+        if (process.platform !== 'win32') {
+          await chmod(tmpPath, 0o755);
+        }
+        await rename(tmpPath, destPath);
+        return destPath;
+      } catch (err) {
+        await unlink(tmpPath).catch(() => {});
+        throw err;
+      } finally {
+        this._downloadPromise = null;
+      }
+    })();
+
+    return this._downloadPromise;
+  }
+
+  /**
    * Returns current Cloudflare tunnel status.
    *
    * @returns {CloudflareTunnelStatus}
@@ -109,7 +176,13 @@ export class CloudflareManager {
     this._publicUrl = null;
     this._lastError = null;
 
-    const bin = this.resolveBinary();
+    let bin;
+    try {
+      bin = await this.ensureBinary();
+    } catch (err) {
+      this._lastError = err instanceof Error ? err.message : String(err);
+      throw err;
+    }
     const args = ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${this.proxyPort}`];
 
     return new Promise((resolve, reject) => {
@@ -129,11 +202,13 @@ export class CloudflareManager {
         reject(new Error(this._lastError));
       }, this.startupTimeoutMs);
 
+      let rollingOutput = '';
       /** @param {Buffer | string} chunk */
       const onChunk = (chunk) => {
-        const text = String(chunk);
-        const match = TRYCLOUDFLARE_URL_RE.exec(text);
-        if (match && !settled) {
+        if (settled) return;
+        rollingOutput = (rollingOutput + String(chunk)).slice(-4096);
+        const match = TRYCLOUDFLARE_URL_RE.exec(rollingOutput);
+        if (match) {
           settled = true;
           clearTimeout(timer);
           this._publicUrl = match[0];
@@ -145,23 +220,24 @@ export class CloudflareManager {
       child.stderr?.on('data', onChunk);
 
       child.once('error', (err) => {
+        if (this._child === child) this._child = null;
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         this._lastError = `Failed to launch cloudflared: ${err.message}`;
-        this._child = null;
         reject(new Error(this._lastError));
       });
 
       child.once('exit', (code) => {
+        if (this._child === child) {
+          this._child = null;
+          this._publicUrl = null;
+        }
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           this._lastError = `cloudflared exited before tunnel became ready (code=${code ?? 'null'}).`;
-          this._child = null;
           reject(new Error(this._lastError));
-        } else {
-          this._child = null;
         }
       });
     });
@@ -185,7 +261,13 @@ export class CloudflareManager {
       : null;
     this._lastError = null;
 
-    const bin = this.resolveBinary();
+    let bin;
+    try {
+      bin = await this.ensureBinary();
+    } catch (err) {
+      this._lastError = err instanceof Error ? err.message : String(err);
+      throw err;
+    }
     const args = ['tunnel', '--no-autoupdate', 'run'];
 
     return new Promise((resolve, reject) => {
@@ -194,7 +276,7 @@ export class CloudflareManager {
         shell: false,
         windowsHide: true,
         env: { ...process.env, TUNNEL_TOKEN: tunnelToken.trim() },
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: 'ignore',
       });
       this._child = child;
 
@@ -206,23 +288,24 @@ export class CloudflareManager {
       }, 1_500);
 
       child.once('error', (err) => {
+        if (this._child === child) this._child = null;
         if (settled) return;
         settled = true;
         clearTimeout(readyTimer);
         this._lastError = `Failed to launch cloudflared: ${err.message}`;
-        this._child = null;
         reject(new Error(this._lastError));
       });
 
       child.once('exit', (code) => {
+        if (this._child === child) {
+          this._child = null;
+          this._publicUrl = null;
+        }
         if (!settled) {
           settled = true;
           clearTimeout(readyTimer);
           this._lastError = `cloudflared named tunnel exited immediately (code=${code ?? 'null'}).`;
-          this._child = null;
           reject(new Error(this._lastError));
-        } else {
-          this._child = null;
         }
       });
     });

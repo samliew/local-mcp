@@ -1,12 +1,12 @@
 # Product Requirements & Project Scope
 
 ## 1. Overview
-`local-browser-mcp` exposes a local private `@playwright/mcp` server to cloud-hosted web AI clients (such as Claude Web, ChatGPT, and Gemini Web) over a persistent Tailscale Funnel HTTPS URL, mirroring Easy MCP's security and usability model while enforcing strict authentication, security guardrails, and loopback-only operator observability.
+`local-browser-mcp` exposes a local private `@playwright/mcp` server to cloud-hosted web AI clients (such as Claude Web, ChatGPT, and Gemini Web) over a persistent Tailscale Funnel HTTPS URL, enforcing strict authentication, security guardrails, and loopback-only operator observability.
 
 ## 2. Core Requirements
 
 ### 2.1 Tailscale Funnel Exposure & Coexistence
-- **Coexistence with Easy MCP**: The host machine already runs Easy MCP on `https://<node>.ts.net/` (port `443` → `http://127.0.0.1:9494`). By default, `local-browser-mcp` mounts exclusively at sub-path `/browser` on port `443` (`https://<node>.ts.net/browser/mcp/<TOKEN>`), with configurable `--funnel-path` and `--funnel-port` (`443`, `8443`, or `10000`).
+- **Coexistence with Existing Root Services**: The host machine may already run an existing service on `https://<node>.ts.net/` (port `443` → `http://127.0.0.1:9494`). By default, `local-browser-mcp` mounts exclusively at sub-path `/browser` on port `443` (`https://<node>.ts.net/browser/mcp/<TOKEN>`), with configurable `--funnel-path` and `--funnel-port` (`443`, `8443`, or `10000`).
 - **Conflict Guard**: Before enabling Funnel, inspect `tailscale funnel status --json` and refuse to overwrite an existing mount that points to a different target.
 - **Surgical Teardown**: Turning Funnel off MUST only remove our specific `(port, path)` mount (`tailscale funnel --https=<port> --set-path=<path> off`). Never execute `tailscale funnel reset`.
 
@@ -16,7 +16,7 @@
 - **Alternative Modes**: Support `--isolated` (ephemeral clean browser), `--profile [dir]` (dedicated persistent `--user-data-dir`, default `~/.local-browser-mcp/chrome-profile`), `--headless`, `--shared-browser-context`, and pass-through arguments after `--`.
 
 ### 2.3 Path-Token Authentication & MCP Transports
-- **Path-Token Auth Only**: Match Easy MCP's URL-only connector pattern strictly. Accept requests only on:
+- **Path-Token Auth Only**: Use a URL-only connector pattern strictly. Accept requests only on:
   - Streamable HTTP: `/mcp/<TOKEN>` (optionally prefixed by `--funnel-path`)
   - Legacy SSE: `/sse/<TOKEN>` and `/messages/<TOKEN>` (optionally prefixed by `--funnel-path`)
 - **Fail Closed**: Every other path (including `/`, `/mcp`, `/sse`, wrong tokens, extra trailing segments, or probing paths) MUST return `403 Forbidden`.

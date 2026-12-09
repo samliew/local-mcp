@@ -1,4 +1,5 @@
 // @ts-check
+import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
 import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
@@ -9,6 +10,8 @@ import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-e
 import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
+/** @type {AsyncLocalStorage<boolean>} */
+const readOnlyContextStore = new AsyncLocalStorage();
 const MAX_OBSERVATION_CHARS = 3_000;
 const MAX_CONVERSATION_MESSAGES = 16;
 const TOOLS_CACHE_TTL_MS = 60_000;
@@ -468,6 +471,7 @@ export const BROWSER_APP_GET_SCREENSHOT_TOOL = {
  * @property {(rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>} upstreamCall
  * @property {AbortSignal} [signal]
  * @property {(info: { step: number, maxSteps: number, message: string }) => void} [onProgress]
+ * @property {boolean} [forceReadOnly]
  */
 
 /**
@@ -1039,7 +1043,7 @@ export class BrowserTaskAgent {
 
     const redactedSummary = redactSecretsInText(JSON.stringify(rawArgs).slice(0, 220), secrets, activeToken);
 
-    const policy = this._getPolicy();
+    const policy = this._getEffectivePolicy();
     const decision = await evaluateToolCallPolicyAsync(evalPayload, policy, this._dnsLookupFn);
     if (decision.action === 'block') {
       this._auditLog.record(
@@ -1118,6 +1122,32 @@ export class BrowserTaskAgent {
     }
 
     return { authorized: true, substitutedArgs, redactedSummary };
+  }
+
+  /**
+   * Executes an async operation with optional request-scoped read-only enforcement.
+   *
+   * @template T
+   * @param {boolean} forceReadOnly
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  runWithReadOnly(forceReadOnly, fn) {
+    if (!forceReadOnly) return fn();
+    return readOnlyContextStore.run(true, fn);
+  }
+
+  /**
+   * Returns the effective security policy, merging request-scoped `forceReadOnly`.
+   *
+   * @returns {import('./policy-engine.js').ToolPolicyConfig & { approvalTimeoutMs?: number }}
+   */
+  _getEffectivePolicy() {
+    const base = this._getPolicy();
+    if (readOnlyContextStore.getStore() === true && !base.readOnlyMode) {
+      return { ...base, readOnlyMode: true };
+    }
+    return base;
   }
 
   /**
@@ -2089,12 +2119,45 @@ export class BrowserTaskAgent {
       return out;
     }`;
 
+    const evalStartedAt = Date.now();
+    const policy = this._getEffectivePolicy();
+    if (policy.approvalEnabled && policy.approvalTools.includes('browser_evaluate') && this._approvalQueue) {
+      const approvalRes = await this._approvalQueue.requestApproval({
+        toolName: 'browser_evaluate',
+        argsSummary: 'browser_extract DOM extractor',
+        clientIp: ctx.clientIp,
+        timeoutMs: policy.approvalTimeoutMs ?? 60_000,
+        signal: ctx.signal,
+      });
+      if (!approvalRes.approved) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: approvalRes.reason || 'browser_extract denied by operator.' }],
+        };
+      }
+    }
     const up = await ctx.upstreamCall({
       jsonrpc: '2.0',
       id: this._nextId(),
       method: 'tools/call',
       params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
     });
+    this._auditLog.record(
+      {
+        clientIp: ctx.clientIp,
+        httpMethod: 'POST',
+        transport: 'agent',
+        path: '/mcp',
+        rpcMethod: 'tools/call',
+        toolName: 'browser_evaluate',
+        argsSummary: 'browser_extract DOM extractor',
+        statusCode: 200,
+        durationMs: Date.now() - evalStartedAt,
+        outcome: 'allowed',
+        note: 'browser_extract',
+      },
+      ctx.activeToken
+    );
     const parsed = extractMcpToolResult(up);
     if (parsed.isError) {
       return {
@@ -2172,12 +2235,49 @@ export class BrowserTaskAgent {
       await new Promise((r) => setTimeout(r, 150));
       return { scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight };
     }`;
+    const scrollStartedAt = Date.now();
+    const scrollPolicy = this._getEffectivePolicy();
+    if (
+      scrollPolicy.approvalEnabled &&
+      scrollPolicy.approvalTools.includes('browser_evaluate') &&
+      this._approvalQueue
+    ) {
+      const approvalRes = await this._approvalQueue.requestApproval({
+        toolName: 'browser_evaluate',
+        argsSummary: `browser_scroll_capture (${steps} steps)`,
+        clientIp: ctx.clientIp,
+        timeoutMs: scrollPolicy.approvalTimeoutMs ?? 60_000,
+        signal: ctx.signal,
+      });
+      if (!approvalRes.approved) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: approvalRes.reason || 'browser_scroll_capture denied by operator.' }],
+        };
+      }
+    }
     const scrollResp = await ctx.upstreamCall({
       jsonrpc: '2.0',
       id: this._nextId(),
       method: 'tools/call',
       params: { name: 'browser_evaluate', arguments: { function: scrollFn } },
     });
+    this._auditLog.record(
+      {
+        clientIp: ctx.clientIp,
+        httpMethod: 'POST',
+        transport: 'agent',
+        path: '/mcp',
+        rpcMethod: 'tools/call',
+        toolName: 'browser_evaluate',
+        argsSummary: `browser_scroll_capture (${steps} steps)`,
+        statusCode: 200,
+        durationMs: Date.now() - scrollStartedAt,
+        outcome: 'allowed',
+        note: 'browser_scroll_capture',
+      },
+      ctx.activeToken
+    );
     const scrollParsed = extractMcpToolResult(scrollResp);
     if (scrollParsed.isError) {
       return {
@@ -2603,7 +2703,7 @@ export class BrowserTaskAgent {
         }
       }
 
-      const readOnlyActive = this._getPolicy().readOnlyMode;
+      const readOnlyActive = this._getEffectivePolicy().readOnlyMode;
       const allowedUpstreamTools = readOnlyActive
         ? rawUpstreamTools.filter((t) => READ_ONLY_ALLOWED_TOOLS.has(t.name))
         : rawUpstreamTools;

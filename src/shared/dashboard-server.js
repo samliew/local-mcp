@@ -25,8 +25,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(enabled: boolean) => Promise<Record<string, unknown>>} [setStartupEnabled]
  * @property {() => Promise<Record<string, unknown>>} rotateToken
  * @property {() => Promise<Record<string, unknown>>} restartPlaywright
- * @property {() => Promise<Record<string, unknown>>} clearRateLimits
  * @property {() => Promise<Record<string, unknown>>} clearAuditLog
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [applySettings]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSettings]
  * @property {(includeSecrets?: boolean) => Record<string, unknown> | Promise<Record<string, unknown>>} [exportSettings]
  * @property {(force?: boolean) => Promise<import('../local-browser/llm-providers.js').ProviderProbeSummary>} [getAgentStatus]
@@ -34,10 +34,9 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateLlmSecrets]
  * @property {(providerId?: import('./settings-store.js').ToggleableProviderId) => Promise<{ ok: boolean, providerId: string | null, model: string | null, latencyMs: number, reply: string | null, error: string | null }>} [testAgent]
  * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
- * @property {(extraMs: number) => Promise<Record<string, unknown>>} [extendIdle]
  * @property {() => Promise<Record<string, unknown>>} [clearScreenshots]
- * @property {() => Promise<{ services: import('./service-plugin.js').ServiceHealthStatus[], tunnel: import('./tunnel-manager.js').TunnelStatusSnapshot, linkMode: 'oauth' | 'token', keys: import('./keyring-store.js').PublicKeyringEntry[], pendingOAuth: import('./oauth-server.js').PendingAuthorization[], oauthClients: Array<import('./oauth-server.js').OAuthClientRecord & { activeTokens: number }> }>} [getSharedDashboardState]
- * @property {() => Promise<{ services: import('./service-plugin.js').ServiceHealthStatus[], mounts: import('../local-folder/mount-manager.js').FolderMount[], snapshots: import('../local-folder/snapshot-store.js').FileSnapshotRecord[], presets: import('../local-folder/tools/preset-shell-tools.js').CommandPreset[], readOnly: boolean, shellEnabled: boolean }>} [getFolderDashboardState]
+ * @property {() => Promise<Record<string, unknown>>} [getSharedDashboardState]
+ * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
@@ -68,6 +67,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {import('./audit-log.js').AuditLog} auditLog
  * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {import('../local-browser/mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
+ * @property {import('./service-plugin.js').ServiceRegistry | null} [registry]
  * @property {DashboardController} controller
  */
 
@@ -190,6 +190,7 @@ export class DashboardServer {
     this._auditLog = options.auditLog;
     this._approvalQueue = options.approvalQueue ?? null;
     this._screenshotGallery = options.screenshotGallery ?? null;
+    this._registry = options.registry ?? null;
     this._controller = options.controller;
     /** @type {http.Server | null} */
     this._server = null;
@@ -215,6 +216,27 @@ export class DashboardServer {
     this._onScreenshot = (/** @type {import('../local-browser/mcp-transform.js').ScreenshotMetadata} */ meta) => {
       this._broadcast('screenshot', meta);
     };
+  }
+
+  /**
+   * Builds unified navigation items from the service registry.
+   *
+   * @returns {import('./dashboard-shell.js').DashboardNavItem[] | undefined}
+   */
+  _buildNavItems() {
+    if (!this._registry) return undefined;
+    return [
+      { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+      ...this._registry.list().map((svc) => {
+        const st = svc.getStatus();
+        return {
+          id: st.id,
+          label: st.name,
+          href: st.dashboardPath,
+          badge: st.state.toUpperCase(),
+        };
+      }),
+    ];
   }
 
   /**
@@ -412,8 +434,12 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/') {
         const html = this._controller.getSharedDashboardState
-          ? renderSharedDashboardView(await this._controller.getSharedDashboardState())
-          : renderDashboardHtml();
+          ? renderSharedDashboardView(
+              /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ (
+                await this._controller.getSharedDashboardState()
+              )
+            )
+          : renderDashboardHtml(this._buildNavItems());
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-length': String(Buffer.byteLength(html)),
@@ -427,7 +453,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/browser') {
-        const html = renderDashboardHtml();
+        const html = renderDashboardHtml(this._buildNavItems());
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-length': String(Buffer.byteLength(html)),
@@ -445,7 +471,11 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
           return;
         }
-        const html = renderFolderDashboardView(await this._controller.getFolderDashboardState());
+        const html = renderFolderDashboardView(
+          /** @type {Parameters<typeof renderFolderDashboardView>[0]} */ (
+            await this._controller.getFolderDashboardState()
+          )
+        );
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-length': String(Buffer.byteLength(html)),
@@ -566,6 +596,19 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/settings/import') {
+        const handler = this._controller.applySettings ?? this._controller.updateSettings;
+        if (!handler) {
+          sendJson(res, 501, { error: 'Settings import is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const status = await handler(body);
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/audit/export') {
         const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
         const body = this._auditLog.exportEntries(format);
@@ -610,23 +653,6 @@ export class DashboardServer {
           return;
         }
         const status = await this._controller.clearScreenshots();
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/idle/extend') {
-        if (!this._controller.extendIdle) {
-          sendJson(res, 501, { error: 'Idle extend is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const minutes = Number(body.minutes ?? 30);
-        if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
-          sendJson(res, 400, { error: 'minutes must be between 1 and 480.' });
-          return;
-        }
-        const status = await this._controller.extendIdle(Math.round(minutes * 60_000));
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
         return;
@@ -707,6 +733,13 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/approvals') {
+        const status = await this._controller.getStatusSnapshot();
+        const pending = Array.isArray(status.approvals) ? status.approvals : [];
+        sendJson(res, 200, { ok: true, pending });
+        return;
+      }
+
       const approvalMatch = method === 'POST' ? /^\/api\/approvals\/([A-Za-z0-9_-]+)\/decide$/.exec(pathname) : null;
       if (approvalMatch) {
         if (!this._controller.decideApproval) {
@@ -739,13 +772,6 @@ export class DashboardServer {
 
       if (method === 'POST' && pathname === '/api/playwright/restart') {
         const status = await this._controller.restartPlaywright();
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/rate-limit/clear') {
-        const status = await this._controller.clearRateLimits();
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
         return;

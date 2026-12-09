@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { extractClientIp } from './rate-limiter.js';
+import { extractClientIp, isLoopbackAddress, RateLimiter } from './rate-limiter.js';
 
 /**
  * @typedef {Object} OAuthClientRecord
@@ -166,18 +166,29 @@ async function readBody(req, maxBytes = 64 * 1024) {
     /** @type {Buffer[]} */
     const chunks = [];
     let total = 0;
+    let settled = false;
+    const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(value);
+    };
     req.on('data', (chunk) => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
-        reject(new Error('Request body too large'));
+        finish(new Error('Request body too large'));
         req.destroy();
         return;
       }
       chunks.push(buf);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    req.on('close', () => {
+      if (!settled) finish(new Error('Client disconnected before completing request body'));
+    });
   });
 }
 
@@ -201,6 +212,8 @@ export class OAuthServer {
     this.oauthFile = options.oauthFile;
     this.keyring = options.keyring;
     this.rateLimiter = options.rateLimiter ?? null;
+    this._registerLimiter = new RateLimiter({ maxFailures: 20, windowMs: 60_000, lockoutMs: 5 * 60_000 });
+    this._authorizeLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._getAvailableScopes =
       options.getAvailableScopes ??
       (() => ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell']);
@@ -441,12 +454,15 @@ export class OAuthServer {
     if (publicBaseUrl) {
       return publicBaseUrl.replace(/\/+$/, '');
     }
-    const proto = String(req.headers['x-forwarded-proto'] || 'http')
-      .split(',')[0]
-      .trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:8932')
-      .split(',')[0]
-      .trim();
+    const trustForwarded = isLoopbackAddress(req.socket?.remoteAddress || '');
+    const rawProto = trustForwarded ? String(req.headers['x-forwarded-proto'] || 'http') : 'http';
+    const protoCandidate = rawProto.split(',')[0].trim().toLowerCase();
+    const proto = protoCandidate === 'https' ? 'https' : 'http';
+    const rawHost = trustForwarded
+      ? String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:8932')
+      : String(req.headers.host || '127.0.0.1:8932');
+    const hostCandidate = rawHost.split(',')[0].trim();
+    const host = /^[a-z0-9.\-:[\]]+$/i.test(hostCandidate) ? hostCandidate : '127.0.0.1:8932';
     return `${proto}://${host}`;
   }
 
@@ -504,14 +520,12 @@ export class OAuthServer {
     // 3. RFC 7591 Dynamic Client Registration
     if (method === 'POST' && pathname === '/oauth/register') {
       const clientIp = extractClientIp(req);
-      if (this.rateLimiter) {
-        const lock = this.rateLimiter.check(clientIp);
-        if (!lock.allowed) {
-          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
-          return true;
-        }
-        this.rateLimiter.recordFailure(clientIp);
+      const regLock = this._registerLimiter.check(clientIp);
+      if (!regLock.allowed) {
+        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: regLock.retryAfterSec });
+        return true;
       }
+      this._registerLimiter.recordFailure(clientIp);
       try {
         const raw = await readBody(req);
         const body = raw ? JSON.parse(raw) : {};
@@ -559,6 +573,13 @@ export class OAuthServer {
 
     // 4. GET /oauth/authorize — Interactive consent page (6-char code + Master Token fallback)
     if (method === 'GET' && pathname === '/oauth/authorize') {
+      const clientIp = extractClientIp(req);
+      const authLock = this._authorizeLimiter.check(clientIp);
+      if (!authLock.allowed) {
+        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: authLock.retryAfterSec });
+        return true;
+      }
+      this._authorizeLimiter.recordFailure(clientIp);
       const clientId = url.searchParams.get('client_id') || '';
       const redirectUri = url.searchParams.get('redirect_uri') || '';
       const state = url.searchParams.get('state') || '';
@@ -665,7 +686,17 @@ export class OAuthServer {
           return true;
         }
       }
-      const raw = await readBody(req);
+      let raw;
+      try {
+        raw = await readBody(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this._sendJson(res, msg === 'Request body too large' ? 413 : 400, {
+          error: 'invalid_request',
+          error_description: msg,
+        });
+        return true;
+      }
       const params = new URLSearchParams(raw);
       const requestId = params.get('request_id') || '';
       const masterToken = params.get('master_token') || '';
@@ -719,13 +750,28 @@ export class OAuthServer {
           return true;
         }
       }
-      const raw = await readBody(req);
+      let raw;
+      try {
+        raw = await readBody(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this._sendJson(res, msg === 'Request body too large' ? 413 : 400, {
+          error: 'invalid_request',
+          error_description: msg,
+        });
+        return true;
+      }
       const contentType = String(req.headers['content-type'] || '');
       /** @type {Record<string, string>} */
       let params;
       if (contentType.includes('application/json')) {
         try {
-          params = JSON.parse(raw);
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            this._sendJson(res, 400, { error: 'invalid_request' });
+            return true;
+          }
+          params = parsed;
         } catch {
           this._sendJson(res, 400, { error: 'invalid_request' });
           return true;
@@ -883,15 +929,18 @@ export class OAuthServer {
   </div>
   <script>
     const reqId = ${JSON.stringify(pending.requestId)};
-    setInterval(async () => {
+    const pollTimer = setInterval(async () => {
       try {
         const res = await fetch('/oauth/authorize/status?request_id=' + encodeURIComponent(reqId));
         const data = await res.json();
         if (data.status === 'approved' && data.redirectUrl) {
+          clearInterval(pollTimer);
           window.location.href = data.redirectUrl;
         } else if (data.status === 'denied') {
+          clearInterval(pollTimer);
           document.getElementById('status').textContent = 'Authorization was denied.';
         } else if (data.status === 'expired') {
+          clearInterval(pollTimer);
           document.getElementById('status').textContent = 'Authorization request expired.';
         }
       } catch {}

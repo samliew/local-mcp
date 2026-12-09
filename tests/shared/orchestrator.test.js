@@ -144,10 +144,15 @@ server.listen(port, '127.0.0.1', () => {
       assert.equal(dashRes.status, 200);
       const sharedHtml = await (await fetch('http://127.0.0.1:18933/')).text();
       assert.match(sharedHtml, /brand-switcher-btn/);
+      assert.match(sharedHtml, /id="sec-setup"/);
+      assert.match(sharedHtml, /id="sec-overview"/);
+      assert.match(sharedHtml, /id="sec-settings-io"/);
       const browserHtml = await (await fetch('http://127.0.0.1:18933/browser')).text();
       assert.match(browserHtml, /brand-switcher-btn/);
       const folderHtml = await (await fetch('http://127.0.0.1:18933/folder')).text();
       assert.match(folderHtml, /Mounted Folders/);
+      assert.match(folderHtml, /id="sec-telemetry"/);
+      assert.match(folderHtml, /id="sec-connector"/);
       const cssRes = await fetch('http://127.0.0.1:18933/assets/common.css');
       assert.equal(cssRes.status, 200);
 
@@ -169,7 +174,7 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('rejects conflicting Funnel updates without disrupting active Funnel and skips LLM re-probe on non-agent patches', async () => {
+  it('skips LLM re-probe on non-agent patches and applies imported settings via POST /api/settings/import', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-settings-'));
     const mockServerScript = path.join(tmpDir, 'mock-playwright-mcp.mjs');
 
@@ -196,7 +201,6 @@ server.listen(port, '127.0.0.1', () => {
     );
 
     let funnelOn = false;
-    let disableCalls = 0;
 
     /** @type {import('../../src/shared/tailscale-manager.js').ExecFileRunner} */
     const fakeTailscaleExec = async (_file, args) => {
@@ -222,7 +226,6 @@ server.listen(port, '127.0.0.1', () => {
       }
       if (args.includes('off')) {
         funnelOn = false;
-        disableCalls++;
         return { stdout: '', stderr: '' };
       }
       funnelOn = true;
@@ -234,10 +237,6 @@ server.listen(port, '127.0.0.1', () => {
         'start',
         '--no-tray',
         '--no-notify',
-        '--funnel-port',
-        '443',
-        '--funnel-path',
-        '/browser',
         '--playwright-port',
         '18941',
         '--proxy-port',
@@ -286,22 +285,6 @@ server.listen(port, '127.0.0.1', () => {
         origInvalidateCache();
       };
 
-      // Updating Funnel to '/' (already owned by 127.0.0.1:9494) must fail BEFORE disabling /browser
-      const conflictRes = await fetch('http://127.0.0.1:18943/api/settings', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          origin: 'http://127.0.0.1:18943',
-        },
-        body: JSON.stringify({ funnelHttpsPort: 443, funnelPath: '/' }),
-      });
-      assert.equal(conflictRes.ok, false);
-      const conflictJson = /** @type {{ error?: string }} */ (await conflictRes.json());
-      assert.match(conflictJson.error ?? '', /9494|conflict|in use|occupied|already/i);
-      assert.equal(disableCalls, 0);
-      assert.equal(funnelOn, true);
-      assert.equal(orchestrator.config.funnelPath, '/browser');
-
       // Non-agent settings update must not invalidate LLM cache or trigger probeAll
       const roRes = await fetch('http://127.0.0.1:18943/api/settings', {
         method: 'POST',
@@ -319,6 +302,32 @@ server.listen(port, '127.0.0.1', () => {
       assert.equal(roJson.status?.settings?.readOnlyMode, true);
       assert.equal(probeCallsAfterStart, 0);
       assert.equal(invalidateCallsAfterStart, 0);
+
+      // POST /api/settings/import applies and syncs settings (e.g. services.folder)
+      const importRes = await fetch('http://127.0.0.1:18943/api/settings/import', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://127.0.0.1:18943',
+        },
+        body: JSON.stringify({
+          readOnlyMode: false,
+          services: {
+            folder: {
+              readOnly: true,
+              disabledTools: ['write_file'],
+            },
+          },
+        }),
+      });
+      assert.equal(importRes.status, 200);
+      const importJson = /** @type {{ ok: boolean; status: { settings?: { readOnlyMode?: boolean } } }} */ (
+        await importRes.json()
+      );
+      assert.equal(importJson.ok, true);
+      assert.equal(importJson.status?.settings?.readOnlyMode, false);
+      assert.equal(orchestrator.folderService.readOnly, true);
+      assert.equal(orchestrator.folderService.disabledTools.has('write_file'), true);
     } finally {
       await orchestrator.stop();
       assert.equal(existsSync(config.stateFile), false);

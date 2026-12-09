@@ -11,6 +11,8 @@ import { escapeHtml, renderDashboardShell } from './dashboard-shell.js';
  *     cloudflareHostname?: string,
  *     tunnelSecrets?: { cloudflareTokenConfigured?: boolean },
  *     linkMode?: 'oauth' | 'token',
+ *     dashboardSetupDismissed?: boolean,
+ *     dashboardCollapsedSections?: Record<string, boolean>,
  *   },
  *   services: import('./service-plugin.js').ServiceHealthStatus[],
  *   tunnel: import('./tunnel-manager.js').TunnelStatusSnapshot,
@@ -38,11 +40,38 @@ export function renderSharedDashboardView(state) {
   ];
 
   const isPaused = Boolean(state.proxy?.paused);
+  const totalRequests = state.proxy?.totalRequests ?? 0;
   const readOnlyMode = Boolean(state.settings?.readOnlyMode);
   const notifyEnabled = state.settings?.notifyEnabled !== false;
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
   const cfHostname = state.settings?.cloudflareHostname ?? '';
+  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupStepStates = /** @type {Record<string, string>} */ (
+    /** @type {Record<string, unknown>} */ (state.settings ?? {}).dashboardSetupSteps ?? {}
+  );
+  /**
+   * @param {string} stepId
+   * @param {boolean} autoDone
+   */
+  const isStepDone = (stepId, autoDone) =>
+    Object.prototype.hasOwnProperty.call(setupStepStates, stepId) ? setupStepStates[stepId] === 'done' : autoDone;
+  const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
+  /** @param {string} secId */
+  const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
+  const activeServicesCount = state.services.filter((s) => s.state === 'running').length;
+  const enabledServicesCount = state.services.filter((s) => s.enabled).length;
+  const tunnelOnline = Boolean(state.tunnel.active || state.tunnel.publicBaseUrl);
+  const tunnelStatusLabel = state.tunnel.provider === 'none' ? 'LOCAL-ONLY' : tunnelOnline ? 'ONLINE' : 'OFFLINE';
+  const tunnelStatusPillClass =
+    state.tunnel.provider === 'none' ? 'info' : tunnelOnline ? 'ok' : state.tunnel.lastError ? 'err' : 'warn';
+  const step1Done = isStepDone('shared-tunnel', state.tunnel.provider === 'none' || tunnelOnline);
+  const step2Done = isStepDone('shared-keys', state.keys.length > 0);
+  const step3Done = isStepDone('shared-services', activeServicesCount > 0);
+  const step4Done = isStepDone('shared-client', state.oauthClients.length > 0 || state.keys.length > 0);
+  const step5Done = isStepDone('shared-security', true);
+  const setupDoneCount =
+    (step1Done ? 1 : 0) + (step2Done ? 1 : 0) + (step3Done ? 1 : 0) + (step4Done ? 1 : 0) + (step5Done ? 1 : 0);
 
   const serviceCardsHtml = state.services
     .map((s) => {
@@ -64,22 +93,24 @@ export function renderSharedDashboardView(state) {
                 <div class="muted">Connector URL (${escapeHtml(state.linkMode.toUpperCase())}):</div>
                 <div class="row" style="margin-top:4px;">
                   <input type="text" readonly value="${escapeHtml(activeUrl)}" style="flex:1;min-width:180px;" />
-                  <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}">Copy URL</button>
-                  <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(mcpConfigSnippet)}">Copy JSON</button>
+                  <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}" data-tooltip="Copy the active connector URL for this service.">Copy URL</button>
+                  <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(mcpConfigSnippet)}" data-tooltip="Copy an mcpServers JSON snippet for this service.">Copy JSON</button>
                 </div>
               </div>`
             : '<p class="muted">Connector URL unavailable until tunnel or token is active.</p>'
         }
         <div class="row" style="margin-top:12px;">
-          <a class="btn primary" href="${escapeHtml(s.dashboardPath)}">Open Dashboard</a>
-          <button type="button" class="btn" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}">
-            ${s.enabled ? 'Disable' : 'Enable'}
-          </button>
-          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick">Quick Restart</button>
-          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full">Full Restart</button>
-          <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}">
+          <a class="btn primary" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open this service's dedicated dashboard page.">Open Dashboard</a>
+          <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
           </button>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button type="button" class="btn" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" data-tooltip="Enable or disable this MCP service.">
+            ${s.enabled ? 'Disable' : 'Enable'}
+          </button>
+          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
+          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
         </div>
       </div>`;
     })
@@ -99,7 +130,7 @@ export function renderSharedDashboardView(state) {
           }
           <button type="button" class="btn" data-action="rotate-key" data-key-id="${escapeHtml(k.id)}">Rotate</button>
           ${
-            state.keys.length > 1
+            state.keys.length > 1 && k.name !== 'Default Master Key'
               ? `<button type="button" class="btn danger" data-action="delete-key" data-key-id="${escapeHtml(k.id)}">Delete</button>`
               : ''
           }
@@ -127,121 +158,371 @@ export function renderSharedDashboardView(state) {
           </tbody>
         </table>`;
 
-  const auditRowsHtml = (state.audit ?? [])
-    .slice(0, 25)
-    .map(
-      (e) => `<tr>
-        <td class="muted">${escapeHtml(String(e.timestamp ?? ''))}</td>
+  const allowedOutcomes = new Set([
+    'allowed',
+    'denied',
+    'policy_blocked',
+    'approval_denied',
+    'rate_limited',
+    'paused',
+    'error',
+  ]);
+  const initialAuditEntries = (state.audit ?? []).slice(0, 150);
+  const auditRowsHtml = initialAuditEntries.length
+    ? initialAuditEntries
+        .map((e) => {
+          const outcome = String(e.outcome ?? e.decision ?? 'error');
+          const outcomeClass = allowedOutcomes.has(outcome) ? outcome : 'error';
+          const toolName = e.toolName ? String(e.toolName) : '';
+          const rpcMethod = String(e.rpcMethod ?? e.method ?? '');
+          const httpMethod = String(e.httpMethod ?? '');
+          const reqPath = String(e.path ?? '');
+          const methodCell = toolName
+            ? `<strong>${escapeHtml(toolName)}</strong> <span style="color:var(--muted)">(${escapeHtml(rpcMethod)})</span>`
+            : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
+          const detail = String(e.argsSummary || e.note || '—');
+          return `<tr>
+        <td class="mono">${escapeHtml(String(e.timestamp ?? '').slice(11, 19))}</td>
+        <td><span class="pill ${outcomeClass}">${escapeHtml(outcome)}</span></td>
+        <td class="mono">${escapeHtml(String(e.statusCode ?? ''))}</td>
+        <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
         <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
-        <td class="mono">${escapeHtml(String(e.toolName ?? e.method ?? ''))}</td>
-        <td><span class="pill ${e.decision === 'allowed' ? 'ok' : e.decision === 'denied' || e.decision === 'rate_limited' ? 'err' : 'warn'}">${escapeHtml(String(e.decision ?? ''))}</span></td>
-      </tr>`
-    )
-    .join('\n');
+        <td class="mono">${methodCell}</td>
+        <td class="mono" style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(detail)}</td>
+        <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
+      </tr>`;
+        })
+        .join('\n')
+    : '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>';
+
+  const topbarActionsHtml = `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup" style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
 
   const bodyHtml = `
-    <section class="grid" id="shared-services-grid">
-      ${serviceCardsHtml}
-    </section>
-
-    <section class="grid">
-      <div class="card">
-        <h2>Link &amp; Tunnel Settings</h2>
-        <div class="row" style="margin-bottom:12px;">
-          <label for="link-mode-select"><strong>Link Mode:</strong></label>
-          <select id="link-mode-select" style="width:auto;" data-action="set-link-mode">
-            <option value="oauth"${state.linkMode === 'oauth' ? ' selected' : ''}>URL Only (OAuth 2.1)</option>
-            <option value="token"${state.linkMode === 'token' ? ' selected' : ''}>URL + Token</option>
-          </select>
+    <section id="sec-setup" class="card setup-card${setupDismissed ? ' hidden' : ''}">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 5</span>
+          <div class="muted" style="margin-top:2px;">Follow these steps to configure your Local MCP gateway, services, and clients.</div>
         </div>
-        <div class="row" style="margin-bottom:12px;">
-          <label for="tunnel-select"><strong>Tunnel Provider:</strong></label>
-          <select id="tunnel-select" style="width:auto;" data-action="set-tunnel-provider">
-            <option value="tailscale"${state.tunnel.provider === 'tailscale' ? ' selected' : ''}>Tailscale Funnel (:443 /)</option>
-            <option value="cloudflare-quick"${state.tunnel.provider === 'cloudflare-quick' ? ' selected' : ''}>Cloudflare Quick Tunnel</option>
-            <option value="cloudflare-named"${state.tunnel.provider === 'cloudflare-named' ? ' selected' : ''}>Cloudflare Named Tunnel</option>
-            <option value="none"${state.tunnel.provider === 'none' ? ' selected' : ''}>Off (Local-Only)</option>
-          </select>
-        </div>
-        <div id="cf-named-box" style="margin-bottom:12px;${state.tunnel.provider === 'cloudflare-named' ? '' : 'display:none;'}">
-          <div class="row" style="margin-bottom:8px;">
-            <input type="text" id="cf-hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
-            <input type="password" id="cf-token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
-            <button type="button" class="btn primary" data-action="save-cf-named">Save Tunnel</button>
+        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
+      </div>
+      <div class="setup-steps">
+        <div class="setup-step${step1Done ? ' done' : ''}" data-step-card="shared-tunnel">
+          <div>
+            <div class="setup-step-title">
+              <span>1. Tunnel Provider</span>
+              <span class="pill ${tunnelStatusPillClass}">${escapeHtml(state.tunnel.provider)}</span>
+            </div>
+            <p class="field-desc">Select Tailscale Funnel, Cloudflare Quick/Named Tunnel, or Local-Only mode.</p>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#sec-tunnel-link" data-tooltip="Jump to Tunnel & Auth settings.">Configure Tunnel</a>
+            <button type="button" class="btn ${step1Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-tunnel" data-step-val="${step1Done ? 'pending' : 'done'}" data-tooltip="${step1Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step1Done ? 'Undo' : 'Done'}</button>
           </div>
         </div>
-        <p class="muted">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
-        ${state.tunnel.lastError ? `<p class="pill err">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
+        <div class="setup-step${step2Done ? ' done' : ''}" data-step-card="shared-keys">
+          <div>
+            <div class="setup-step-title">
+              <span>2. Link Mode &amp; Master Keyring</span>
+              <span class="pill info">${escapeHtml(state.linkMode.toUpperCase())} • ${state.keys.length} Keys</span>
+            </div>
+            <p class="field-desc">Choose URL Only (OAuth 2.1) or URL + Token, and manage master keyring keys.</p>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#sec-keyring" data-tooltip="Jump to Master Keyring management.">Manage Keyring</a>
+            <button type="button" class="btn ${step2Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-keys" data-step-val="${step2Done ? 'pending' : 'done'}" data-tooltip="${step2Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step2Done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>
+        <div class="setup-step${step3Done ? ' done' : ''}" data-step-card="shared-services">
+          <div>
+            <div class="setup-step-title">
+              <span>3. Enable/Configure Services</span>
+              <span class="pill ${activeServicesCount > 0 ? 'ok' : 'warn'}">${activeServicesCount} / ${state.services.length} Running</span>
+            </div>
+            <p class="field-desc">Enable Local Browser &amp; Local Folder services and customize their mounts or tools.</p>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#shared-services-grid" data-tooltip="Jump to registered MCP services.">View Services</a>
+            <button type="button" class="btn ${step3Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-services" data-step-val="${step3Done ? 'pending' : 'done'}" data-tooltip="${step3Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step3Done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>
+        <div class="setup-step${step4Done ? ' done' : ''}" data-step-card="shared-client">
+          <div>
+            <div class="setup-step-title">
+              <span>4. Connect MCP Client</span>
+              <span class="pill info">${state.oauthClients.length} OAuth Clients</span>
+            </div>
+            <p class="field-desc">Copy a service Connector URL or JSON config into Claude, Cursor, or Antigravity.</p>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#shared-services-grid" data-tooltip="Jump to service connection URLs and snippets.">Copy Connector</a>
+            <button type="button" class="btn ${step4Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-client" data-step-val="${step4Done ? 'pending' : 'done'}" data-tooltip="${step4Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step4Done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>
+        <div class="setup-step${step5Done ? ' done' : ''}" data-step-card="shared-security">
+          <div>
+            <div class="setup-step-title">
+              <span>5. Global Security Defaults</span>
+              <span class="pill ${readOnlyMode ? 'warn' : 'ok'}">${readOnlyMode ? 'Read-Only ON' : 'Standard'}</span>
+            </div>
+            <p class="field-desc">Review Global Read-Only mode, desktop notifications, and the Gateway Kill-Switch.</p>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="#sec-gateway-controls" data-tooltip="Jump to Gateway Controls.">Security Controls</a>
+            <button type="button" class="btn ${step5Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-security" data-step-val="${step5Done ? 'pending' : 'done'}" data-tooltip="${step5Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step5Done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-overview"${secOpen('sec-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" style="margin-bottom:0;">
+            <div class="card overview-card">
+              <h2>Security Posture</h2>
+              <div class="metric" id="overview-sec-posture">${readOnlyMode ? 'READ-ONLY' : 'STANDARD'}</div>
+              <div class="meta">Overrides write tools across Browser &amp; Folder</div>
+              <div class="controls">
+                <button type="button" class="btn ${readOnlyMode ? 'warn' : ''}" id="btn-overview-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
+                  Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>
+                <span>Auth Reverse Proxy</span>
+                <span id="overview-proxy-status"><span class="pill ${isPaused ? 'err' : 'ok'}">${isPaused ? 'STOPPED' : 'ACTIVE'}</span></span>
+              </h2>
+              <div class="meta" id="overview-proxy-requests">Total requests: ${totalRequests}</div>
+              <div class="field-desc" style="margin-top:6px;">Authenticates incoming MCP requests and enforces global security guardrails.</div>
+              <div class="controls">
+                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately stop or start all incoming Local MCP proxy traffic.">
+                  ${isPaused ? 'Start Local MCP' : 'Stop Local MCP'}
+                </button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>
+                <span>Tailscale Funnel</span>
+                <span id="overview-tunnel-status"><span class="pill ${tunnelStatusPillClass}">${tunnelStatusLabel}</span></span>
+              </h2>
+              <div class="meta mono" id="overview-tunnel-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</div>
+              <div class="field-desc" style="margin-top:6px;">Exposes enabled MCP services to cloud AI clients over HTTPS.</div>
+              <div class="controls">
+                <button type="button" class="btn ${tunnelOnline ? 'danger' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
+                  ${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}
+                </button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Active Services</h2>
+              <div class="metric" id="overview-services-count">${activeServicesCount} / ${state.services.length}</div>
+              <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
+            </div>
+            <div class="card overview-card">
+              <h2>Keyring Keys / OAuth Clients</h2>
+              <div class="metric" id="overview-auth-count">${state.keys.length} / ${state.oauthClients.length}</div>
+              <div class="meta" id="overview-auth-meta">Pending OAuth: ${state.pendingOAuth.length} • Mode: ${escapeHtml(state.linkMode.toUpperCase())}</div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-services" class="card section">
+      <details class="sec-details" data-section-id="sec-services"${secOpen('sec-services')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Services (${state.services.length})</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" id="shared-services-grid" style="margin-bottom:0;">
+            ${serviceCardsHtml}
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <section class="grid">
+      <div class="card section" id="sec-tunnel-link" style="margin-bottom:0;">
+        <details class="sec-details" data-section-id="sec-tunnel-link"${secOpen('sec-tunnel-link')}>
+          <summary class="section-summary">
+            <span class="summary-left"><span class="chevron">▾</span>Tunnel &amp; Auth</span>
+          </summary>
+          <div class="sec-body">
+            <div class="row" style="margin-bottom:12px;">
+              <label for="link-mode-select"><strong>Link Mode:</strong></label>
+              <select id="link-mode-select" style="width:auto;" data-action="set-link-mode">
+                <option value="oauth"${state.linkMode === 'oauth' ? ' selected' : ''}>URL Only (OAuth 2.1)</option>
+                <option value="token"${state.linkMode === 'token' ? ' selected' : ''}>URL + Token</option>
+              </select>
+            </div>
+            <div class="row" style="margin-bottom:12px;">
+              <label for="tunnel-select"><strong>Tunnel Provider:</strong></label>
+              <select id="tunnel-select" style="width:auto;" data-action="set-tunnel-provider">
+                <option value="tailscale"${state.tunnel.provider === 'tailscale' ? ' selected' : ''}>Tailscale Funnel (:443 /)</option>
+                <option value="cloudflare-quick"${state.tunnel.provider === 'cloudflare-quick' ? ' selected' : ''}>Cloudflare Quick Tunnel</option>
+                <option value="cloudflare-named"${state.tunnel.provider === 'cloudflare-named' ? ' selected' : ''}>Cloudflare Named Tunnel</option>
+                <option value="none"${state.tunnel.provider === 'none' ? ' selected' : ''}>Off (Local-Only)</option>
+              </select>
+            </div>
+            <div id="cf-named-box" style="margin-bottom:12px;${state.tunnel.provider === 'cloudflare-named' ? '' : 'display:none;'}">
+              <div class="row" style="margin-bottom:8px;">
+                <input type="text" id="cf-hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
+                <input type="password" id="cf-token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
+                <button type="button" class="btn primary" data-action="save-cf-named" data-tooltip="Save Cloudflare Named Tunnel hostname and token.">Save Tunnel</button>
+              </div>
+            </div>
+            <p class="muted">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
+            ${state.tunnel.lastError ? `<p class="pill err">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
+          </div>
+        </details>
       </div>
 
-      <div class="card">
-        <h2>Global Gateway Controls</h2>
-        <div class="row" style="margin-bottom:12px;">
-          <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}">
-            ${isPaused ? 'Resume Gateway' : 'Pause Gateway (Kill-Switch)'}
-          </button>
-          <button type="button" class="btn" id="btn-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}">
-            Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
-          </button>
-          <button type="button" class="btn" id="btn-global-notify" data-action="toggle-global-setting" data-key="notifyEnabled" data-value="${notifyEnabled ? 'false' : 'true'}">
-            Notifications: ${notifyEnabled ? 'ON' : 'OFF'}
-          </button>
-          ${
-            startupSupported
-              ? `<button type="button" class="btn" id="btn-startup" data-action="toggle-startup" data-enabled="${startupEnabled ? 'false' : 'true'}">
-                  Launch on Login: ${startupEnabled ? 'ON' : 'OFF'}
-                </button>`
-              : ''
-          }
+      <div class="card section" id="sec-gateway-controls" style="margin-bottom:0;">
+        <details class="sec-details" data-section-id="sec-gateway-controls"${secOpen('sec-gateway-controls')}>
+          <summary class="section-summary">
+            <span class="summary-left"><span class="chevron">▾</span>Gateway Controls</span>
+          </summary>
+          <div class="sec-body">
+            <div class="row" style="margin-bottom:12px;">
+              <button type="button" class="btn" id="btn-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
+                Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
+              </button>
+              <button type="button" class="btn" id="btn-global-notify" data-action="toggle-global-setting" data-key="notifyEnabled" data-value="${notifyEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable Windows desktop toast notifications.">
+                Notifications: ${notifyEnabled ? 'ON' : 'OFF'}
+              </button>
+              ${
+                startupSupported
+                  ? `<button type="button" class="btn" id="btn-startup" data-action="toggle-startup" data-enabled="${startupEnabled ? 'false' : 'true'}" data-tooltip="Register or remove local-mcp from Windows Startup.">
+                      Launch on Login: ${startupEnabled ? 'ON' : 'OFF'}
+                    </button>`
+                  : ''
+              }
+            </div>
+            <div class="row">
+              <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
+              <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <div class="card section" id="sec-keyring">
+      <details class="sec-details" data-section-id="sec-keyring"${secOpen('sec-keyring')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Master Keyring</span>
+        </summary>
+        <div class="sec-body">
+          <div id="new-key-reveal" class="card" style="display:none;border-color:var(--green);margin-bottom:12px;"></div>
+          <table>
+            <thead>
+              <tr><th>Key Name</th><th>Fingerprint</th><th>Allowed Services</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
+            <tfoot>
+              <tr>
+                <td><input type="text" id="new-key-name" placeholder="Key label (e.g. Claude Desktop)" style="max-width:260px;" /></td>
+                <td class="muted">—</td>
+                <td>
+                  <div class="row">
+                    <label class="pill" style="cursor:pointer;"><input type="checkbox" class="new-key-svc" value="browser" checked style="width:auto;" /> browser</label>
+                    <label class="pill" style="cursor:pointer;"><input type="checkbox" class="new-key-svc" value="folder" checked style="width:auto;" /> folder</label>
+                  </div>
+                </td>
+                <td>
+                  <button type="button" class="btn primary" data-action="add-key" data-tooltip="Generate a new scoped bearer key in the Master Keyring.">Add Key</button>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
-        <div class="row">
-          <button type="button" class="btn" data-action="restart-all" data-mode="quick">Quick Restart All</button>
-          <button type="button" class="btn danger" data-action="restart-all" data-mode="full">Full Restart All</button>
-          <a class="btn" href="/api/settings/export">Export Settings</a>
-          <label class="btn" style="cursor:pointer;">
-            Import Settings
-            <input type="file" id="import-settings-file" accept=".json,application/json" style="display:none;" />
+      </details>
+    </div>
+
+    <div class="card section" id="sec-oauth-clients">
+      <details class="sec-details" data-section-id="sec-oauth-clients"${secOpen('sec-oauth-clients')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>OAuth Clients (${state.oauthClients.length})</span>
+        </summary>
+        <div class="sec-body">
+          <div id="oauth-clients-wrap">${oauthClientsHtml}</div>
+        </div>
+      </details>
+    </div>
+
+    <div class="card section" id="sec-shared-audit">
+      <details class="sec-details" data-section-id="sec-shared-audit"${secOpen('sec-shared-audit')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
+        </summary>
+        <div class="sec-body">
+          <div class="controls" style="margin:0 0 12px;">
+            <input id="search-shared-audit" type="text" placeholder="Search tool, args, IP..." style="flex:1;min-width:200px;width:auto;" />
+            <select id="filter-shared-outcome" aria-label="Filter outcome" style="width:auto;">
+              <option value="all">All outcomes</option>
+              <option value="allowed">Allowed</option>
+              <option value="denied">Denied (403)</option>
+              <option value="policy_blocked">Policy Blocked</option>
+              <option value="approval_denied">Approval Denied</option>
+              <option value="rate_limited">Rate-limited (429)</option>
+              <option value="paused">Paused (503)</option>
+              <option value="error">Errors</option>
+            </select>
+            <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
+            <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
+            <button type="button" id="btn-clear-shared-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear View</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Outcome</th>
+                  <th>Status</th>
+                  <th>Client IP</th>
+                  <th>Transport</th>
+                  <th>RPC Method / Tool</th>
+                  <th>Args / Note</th>
+                  <th>Latency</th>
+                </tr>
+              </thead>
+              <tbody id="shared-audit-tbody">${auditRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-settings-io" class="card section">
+      <details class="sec-details" data-section-id="sec-settings-io"${secOpen('sec-settings-io')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Export / Import Settings</span>
+        </summary>
+        <div class="sec-body">
+          <p class="field-desc">
+            Download your current settings as a portable JSON file, or upload a previously exported JSON file (max 64 KB) to validate and apply immediately.
+          </p>
+          <label style="display:inline-flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer;">
+            <input type="checkbox" id="export-include-secrets" checked style="width:auto;" />
+            <span>Include secrets &amp; API keys</span>
           </label>
+          <div id="settings-io-status" class="muted" style="margin-top:8px;"></div>
+          <div class="row" style="margin-top:12px;">
+            <button type="button" class="btn primary" id="btn-export-settings" data-action="export-settings" data-tooltip="Export current gateway and service settings to a JSON file.">Export Settings JSON</button>
+            <label class="btn" style="cursor:pointer;">
+              Import Settings JSON…
+              <input type="file" id="import-settings-file" accept=".json,application/json" style="display:none;" />
+            </label>
+          </div>
         </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>Master Keyring</h2>
-      <div class="row" style="margin-bottom:12px;">
-        <input type="text" id="new-key-name" placeholder="Key label (e.g. Claude Desktop)" style="max-width:260px;" />
-        <label class="pill" style="cursor:pointer;"><input type="checkbox" class="new-key-svc" value="browser" checked style="width:auto;" /> browser</label>
-        <label class="pill" style="cursor:pointer;"><input type="checkbox" class="new-key-svc" value="folder" checked style="width:auto;" /> folder</label>
-        <button type="button" class="btn primary" data-action="add-key">Add Key</button>
-      </div>
-      <div id="new-key-reveal" class="card" style="display:none;border-color:var(--green);margin-bottom:12px;"></div>
-      <table>
-        <thead>
-          <tr><th>Key Name</th><th>Fingerprint</th><th>Allowed Services</th><th>Actions</th></tr>
-        </thead>
-        <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
-      </table>
-    </section>
-
-    <section class="card">
-      <h2>Approved OAuth 2.1 Clients (${state.oauthClients.length})</h2>
-      <div id="oauth-clients-wrap">${oauthClientsHtml}</div>
-    </section>
-
-    <section class="card">
-      <h2>
-        <span>Recent Gateway Audit Log</span>
-        <div class="row">
-          <a class="btn" href="/api/audit/export?format=json">Export JSON</a>
-          <a class="btn" href="/api/audit/export?format=csv">Export CSV</a>
-          <button type="button" class="btn danger" data-action="clear-audit">Clear</button>
-        </div>
-      </h2>
-      <table>
-        <thead><tr><th>Time</th><th>Service</th><th>Tool / Method</th><th>Decision</th></tr></thead>
-        <tbody id="shared-audit-tbody">${auditRowsHtml}</tbody>
-      </table>
-    </section>
+      </details>
+    </div>
   `;
 
   const scriptHtml = `<script>
@@ -259,6 +540,50 @@ export function renderSharedDashboardView(state) {
         try {
           if (action === 'copy-text') {
             await copyText(el.getAttribute('data-copy') || '');
+          } else if (action === 'setup-step') {
+            const stepId = el.getAttribute('data-step-id') || '';
+            const nextVal = el.getAttribute('data-step-val') === 'done' ? 'done' : 'pending';
+            await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: nextVal } });
+            const card = document.querySelector('[data-step-card="' + CSS.escape(stepId) + '"]');
+            if (card) card.classList.toggle('done', nextVal === 'done');
+            el.setAttribute('data-step-val', nextVal === 'done' ? 'pending' : 'done');
+            el.textContent = nextVal === 'done' ? 'Undo' : 'Done';
+            el.className = 'btn' + (nextVal === 'done' ? '' : ' success');
+            const prog = document.getElementById('setup-progress');
+            if (prog) {
+              const allCards = document.querySelectorAll('#sec-setup .setup-step');
+              const doneCards = document.querySelectorAll('#sec-setup .setup-step.done');
+              prog.textContent = doneCards.length + ' / ' + allCards.length;
+            }
+          } else if (action === 'dismiss-setup' || action === 'reopen-setup') {
+            const dismissed = action === 'dismiss-setup';
+            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissed: dismissed });
+            const secSetup = document.getElementById('sec-setup');
+            const reopenBtn = document.getElementById('btn-reopen-setup');
+            if (secSetup) secSetup.classList.toggle('hidden', dismissed);
+            if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+            window.showToast(dismissed ? 'Setup Guide dismissed' : 'Setup Guide reopened');
+          } else if (action === 'export-settings') {
+            const includeSecrets = Boolean(document.getElementById('export-include-secrets')?.checked ?? true);
+            const statusEl = document.getElementById('settings-io-status');
+            const res = await fetch('/api/settings/export?includeSecrets=' + (includeSecrets ? '1' : '0'), {
+              headers: { Accept: 'application/json' },
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const json = await res.text();
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const date = new Date().toISOString().slice(0, 10);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'local-mcp-settings-' + date + '.json';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            const suffix = includeSecrets ? ' (with secrets & API keys)' : ' (without secrets & API keys)';
+            if (statusEl) statusEl.textContent = 'Exported ' + a.download + suffix;
+            window.showToast('Exported settings JSON' + suffix);
           } else if (action === 'toggle-service') {
             const id = el.getAttribute('data-service') || '';
             const enabled = el.getAttribute('data-enabled') === 'true';
@@ -295,7 +620,12 @@ export function renderSharedDashboardView(state) {
           } else if (action === 'toggle-pause') {
             const paused = el.getAttribute('data-paused') === 'true';
             await window.lmcpPostJson('/api/pause', { paused });
-            window.showToast(paused ? 'Gateway paused' : 'Gateway resumed');
+            window.showToast(paused ? 'Local MCP stopped' : 'Local MCP started');
+            location.reload();
+          } else if (action === 'toggle-funnel') {
+            const enabled = el.getAttribute('data-enabled') === 'true';
+            await window.lmcpPostJson('/api/funnel', { enabled });
+            window.showToast(enabled ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled');
             location.reload();
           } else if (action === 'toggle-global-setting') {
             const key = el.getAttribute('data-key') || '';
@@ -313,14 +643,15 @@ export function renderSharedDashboardView(state) {
             const allowedServices = Array.from(document.querySelectorAll('.new-key-svc:checked')).map((c) => c.value);
             const res = await window.lmcpPostJson('/api/keyring/add', { name, allowedServices });
             const reveal = document.getElementById('new-key-reveal');
-            if (reveal && res.secret) {
+            const secret = res.result?.secret ?? res.secret;
+            if (reveal && secret) {
               reveal.style.display = 'block';
               reveal.innerHTML =
                 '<strong>New Key Created (copy now — shown once):</strong> ' +
                 '<span class="mono">' +
-                window.escapeHtml(res.secret) +
+                window.escapeHtml(secret) +
                 '</span> <button type="button" class="btn" data-action="copy-text" data-copy="' +
-                window.escapeHtml(res.secret) +
+                window.escapeHtml(secret) +
                 '">Copy</button>';
             }
             window.showToast('Added key: ' + name);
@@ -348,6 +679,8 @@ export function renderSharedDashboardView(state) {
             location.reload();
           } else if (action === 'clear-audit') {
             await window.lmcpPostJson('/api/audit/clear', {});
+            sharedAuditEntries = [];
+            renderSharedAudit();
             window.showToast('Audit log cleared');
           }
         } catch (err) {
@@ -375,43 +708,111 @@ export function renderSharedDashboardView(state) {
             window.showToast('Tunnel switched to ' + el.value);
             location.reload();
           } else if (el.id === 'import-settings-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
-            const text = await el.files[0].text();
-            const parsed = JSON.parse(text);
-            await window.lmcpPostJson('/api/settings/import', parsed);
-            window.showToast('Settings imported');
-            location.reload();
+            const file = el.files[0];
+            const statusEl = document.getElementById('settings-io-status');
+            try {
+              if (file.size > 64 * 1024) {
+                throw new Error('Settings file exceeds 64 KB limit.');
+              }
+              const text = await file.text();
+              const parsed = JSON.parse(text);
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('File must contain a JSON object.');
+              }
+              await window.lmcpPostJson('/api/settings/import', parsed);
+              if (statusEl) statusEl.textContent = 'Imported settings from ' + file.name;
+              window.showToast('Settings imported');
+              location.reload();
+            } catch (importErr) {
+              const msg = importErr instanceof Error ? importErr.message : String(importErr);
+              if (statusEl) statusEl.textContent = 'Import failed: ' + msg;
+              throw importErr;
+            } finally {
+              el.value = '';
+            }
           }
         } catch (err) {
           window.showToast('Error: ' + err.message);
         }
       });
 
+      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
+      let sharedAuditEntries = ${JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c')};
+
+      function renderSharedAudit() {
+        const tbody = document.getElementById('shared-audit-tbody');
+        if (!tbody) return;
+        const filterEl = document.getElementById('filter-shared-outcome');
+        const searchEl = document.getElementById('search-shared-audit');
+        const filter = filterEl ? filterEl.value : 'all';
+        const q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
+        const rows = sharedAuditEntries.filter((e) => {
+          const outcome = String(e.outcome || e.decision || 'error');
+          if (filter !== 'all' && outcome !== filter) return false;
+          if (!q) return true;
+          const hay = [e.toolName, e.rpcMethod || e.method, e.argsSummary, e.note, e.clientIp, e.path].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching audit entries.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.slice(0, 150).map((e) => {
+          const outcome = String(e.outcome || e.decision || 'error');
+          const outcomeClass = ALLOWED_OUTCOMES.has(outcome) ? outcome : 'error';
+          const rpcMethod = String(e.rpcMethod || e.method || '');
+          const methodCell = e.toolName
+            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span style="color:var(--muted)">(' + window.escapeHtml(rpcMethod) + ')</span>'
+            : window.escapeHtml(rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')));
+          const detail = e.argsSummary || e.note || '—';
+          return '<tr>'
+            + '<td class="mono">' + window.escapeHtml(String(e.timestamp || '').slice(11, 19)) + '</td>'
+            + '<td><span class="pill ' + outcomeClass + '">' + window.escapeHtml(outcome) + '</span></td>'
+            + '<td class="mono">' + window.escapeHtml(String(e.statusCode ?? '')) + '</td>'
+            + '<td class="mono">' + window.escapeHtml(e.clientIp || '') + '</td>'
+            + '<td class="mono">' + window.escapeHtml(e.transport || '') + '</td>'
+            + '<td class="mono">' + methodCell + '</td>'
+            + '<td class="mono" style="max-width:340px;overflow-wrap:anywhere;">' + window.escapeHtml(detail) + '</td>'
+            + '<td class="mono">' + window.escapeHtml(String(e.durationMs ?? 0)) + 'ms</td>'
+            + '</tr>';
+        }).join('');
+      }
+
+      document.getElementById('filter-shared-outcome')?.addEventListener('change', renderSharedAudit);
+      document.getElementById('search-shared-audit')?.addEventListener('input', renderSharedAudit);
+
       window.addEventListener('lmcp:entry', (ev) => {
         const e = ev.detail;
-        const tbody = document.getElementById('shared-audit-tbody');
-        if (!e || !tbody) return;
-        const tr = document.createElement('tr');
-        const cls = e.decision === 'allowed' ? 'ok' : e.decision === 'denied' || e.decision === 'rate_limited' ? 'err' : 'warn';
-        tr.innerHTML =
-          '<td class="muted">' +
-          window.escapeHtml(e.timestamp || '') +
-          '</td><td class="mono">' +
-          window.escapeHtml(e.transport || '') +
-          '</td><td class="mono">' +
-          window.escapeHtml(e.toolName || e.method || '') +
-          '</td><td><span class="pill ' +
-          cls +
-          '">' +
-          window.escapeHtml(e.decision || '') +
-          '</span></td>';
-        tbody.prepend(tr);
-        while (tbody.children.length > 25) tbody.lastElementChild?.remove();
+        if (!e) return;
+        sharedAuditEntries.unshift(e);
+        if (sharedAuditEntries.length > 200) sharedAuditEntries.length = 200;
+        renderSharedAudit();
+      });
+
+      window.addEventListener('lmcp:state', (ev) => {
+        const st = ev.detail;
+        if (!st || typeof st !== 'object') return;
+        const paused = Boolean(st.proxy && st.proxy.paused);
+        const statusWrap = document.getElementById('overview-proxy-status');
+        if (statusWrap) {
+          statusWrap.innerHTML = '<span class="pill ' + (paused ? 'err' : 'ok') + '">' + (paused ? 'STOPPED' : 'ACTIVE') + '</span>';
+        }
+        const pauseBtn = document.getElementById('btn-global-pause');
+        if (pauseBtn) {
+          pauseBtn.textContent = paused ? 'Start Local MCP' : 'Stop Local MCP';
+          pauseBtn.setAttribute('data-paused', paused ? 'false' : 'true');
+          pauseBtn.className = 'btn ' + (paused ? 'primary' : 'danger');
+        }
       });
 
       window.addEventListener('lmcp:cleared', () => {
-        const tbody = document.getElementById('shared-audit-tbody');
-        if (tbody) tbody.innerHTML = '';
+        sharedAuditEntries = [];
+        renderSharedAudit();
       });
+
+      if (typeof window.lmcpInitCollapsibleSections === 'function') {
+        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});
+      }
     })();
   </script>`;
 
@@ -419,7 +820,9 @@ export function renderSharedDashboardView(state) {
     title: 'Shared Settings',
     activeId: 'shared',
     navItems,
+    topbarActionsHtml,
     bodyHtml,
     scriptHtml,
+    paused: isPaused,
   });
 }

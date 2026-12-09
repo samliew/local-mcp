@@ -8,7 +8,7 @@ import {
   TailscaleManager,
 } from '../../src/shared/tailscale-manager.js';
 
-const EASY_MCP_FUNNEL_JSON = JSON.stringify({
+const EXISTING_ROOT_FUNNEL_JSON = JSON.stringify({
   TCP: { 443: { HTTPS: true } },
   Web: {
     'sam-pc.pigeon-adelie.ts.net:443': {
@@ -43,14 +43,26 @@ describe('TailscaleManager', () => {
     assert.deepEqual(buildFunnelDisableArgs(8443, ''), ['funnel', '--https=8443', 'off']);
   });
 
-  it('coexists cleanly with Easy MCP on / while detecting conflicts if / is targeted', () => {
-    const safeMount = parseTailscaleFunnelJson(EASY_MCP_FUNNEL_JSON, null, 443, '/browser', 'http://127.0.0.1:8932');
+  it('coexists cleanly with an existing / mount while detecting conflicts if / is targeted', () => {
+    const safeMount = parseTailscaleFunnelJson(
+      EXISTING_ROOT_FUNNEL_JSON,
+      null,
+      443,
+      '/browser',
+      'http://127.0.0.1:8932'
+    );
     assert.equal(safeMount.dnsName, 'sam-pc.pigeon-adelie.ts.net');
     assert.equal(safeMount.active, false);
     assert.equal(safeMount.conflict, null);
     assert.equal(safeMount.existingMounts.length, 1);
 
-    const conflictingMount = parseTailscaleFunnelJson(EASY_MCP_FUNNEL_JSON, null, 443, '', 'http://127.0.0.1:8932');
+    const conflictingMount = parseTailscaleFunnelJson(
+      EXISTING_ROOT_FUNNEL_JSON,
+      null,
+      443,
+      '',
+      'http://127.0.0.1:8932'
+    );
     assert.ok(conflictingMount.conflict);
     assert.match(conflictingMount.conflict, /127\.0\.0\.1:9494/);
   });
@@ -58,7 +70,7 @@ describe('TailscaleManager', () => {
   it('refuses to overwrite conflicting mount and executes surgical enable/disable commands', async () => {
     /** @type {string[][]} */
     const calls = [];
-    let currentJson = EASY_MCP_FUNNEL_JSON;
+    let currentJson = EXISTING_ROOT_FUNNEL_JSON;
 
     /** @type {import('../../src/shared/tailscale-manager.js').ExecFileRunner} */
     const fakeExec = async (_file, args) => {
@@ -70,7 +82,7 @@ describe('TailscaleManager', () => {
         return { stdout: JSON.stringify({ Self: { DNSName: 'sam-pc.pigeon-adelie.ts.net.' } }), stderr: '' };
       }
       if (args.includes('off')) {
-        currentJson = EASY_MCP_FUNNEL_JSON;
+        currentJson = EXISTING_ROOT_FUNNEL_JSON;
         return { stdout: '', stderr: '' };
       }
       // Enable /browser alongside /
@@ -90,7 +102,7 @@ describe('TailscaleManager', () => {
       return { stdout: '', stderr: '' };
     };
 
-    // Conflict guard when trying to mount / over Easy MCP (both enable AND disable must refuse!)
+    // Conflict guard when trying to mount / over an existing root mount (both enable AND disable must refuse!)
     const conflictingMgr = new TailscaleManager({
       httpsPort: 443,
       funnelPath: '',
@@ -107,7 +119,7 @@ describe('TailscaleManager', () => {
       proxyPort: 8932,
       execFileFn: async (_file, args) => {
         if (args[0] === 'funnel' && args[1] === 'status') {
-          return { stdout: EASY_MCP_FUNNEL_JSON, stderr: '' };
+          return { stdout: EXISTING_ROOT_FUNNEL_JSON, stderr: '' };
         }
         return { stdout: 'Funnel not enabled on tailnet', stderr: '' };
       },
@@ -189,7 +201,7 @@ describe('TailscaleManager', () => {
       proxyPort: 8932,
       execFileFn: async (_file, args) => {
         if (args[0] === 'funnel' && args[1] === 'status') {
-          return { stdout: EASY_MCP_FUNNEL_JSON, stderr: '' };
+          return { stdout: EXISTING_ROOT_FUNNEL_JSON, stderr: '' };
         }
         if (args[0] === 'status') {
           return { stdout: JSON.stringify({ Self: { DNSName: 'Sam-PC.pigeon-adelie.ts.net.' } }), stderr: '' };

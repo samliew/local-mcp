@@ -14,7 +14,7 @@
 - [x] Add comprehensive unit & integration tests (12 suites) and verify `npm run ci` + live local & `--daemon` smoke checks
 
 ## Completed Earlier Milestones
-- [x] `v0.1.0` (`00001`, `00002`): Initial MVP bootstrap, authenticating reverse proxy, Tailscale Funnel `/browser` coexistence with Easy MCP, loopback audit dashboard, and full security/reliability code review hardening.
+- [x] `v0.1.0` (`00001`, `00002`): Initial MVP bootstrap, authenticating reverse proxy, Tailscale Funnel `/browser` coexistence with existing root mounts, loopback audit dashboard, and full security/reliability code review hardening.
 
 ## Milestone: `v0.3.0` — MCP Intelligence, Visual Telemetry & Operator Diagnostics — COMPLETED
 

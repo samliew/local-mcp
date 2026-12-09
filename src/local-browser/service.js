@@ -148,6 +148,11 @@ export class LocalBrowserService {
 
     /** @type {http.OutgoingHttpHeaders} */
     const forwardHeaders = { ...req.headers };
+    for (const key of Object.keys(forwardHeaders)) {
+      if (key.toLowerCase().startsWith('x-lmcp-')) {
+        delete forwardHeaders[key];
+      }
+    }
     delete forwardHeaders.host;
     delete forwardHeaders.authorization;
     forwardHeaders.host = `127.0.0.1:${proxyPort}`;

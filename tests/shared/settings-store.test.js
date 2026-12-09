@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { normalizeFunnelPath, parseConfig } from '../../src/shared/config.js';
+import { parseConfig } from '../../src/shared/config.js';
 import { SettingsStore, VALID_VERTEX_LOCATION_RE } from '../../src/shared/settings-store.js';
 
 describe('SettingsStore and config.json precedence', () => {
@@ -150,22 +150,7 @@ describe('SettingsStore and config.json precedence', () => {
       await store.update({ agentVertexLocation: 'global' });
       assert.equal(store.get().agentVertexLocation, 'global');
 
-      // funnelPath rejects '//', '..', and malformed values
-      await store.update({ funnelPath: 'custom-path/' });
-      assert.equal(store.get().funnelPath, '/custom-path');
-      await store.update({ funnelPath: '//evil.com' });
-      assert.equal(store.get().funnelPath, '/custom-path');
-      await store.update({ funnelPath: '/browser//sub' });
-      assert.equal(store.get().funnelPath, '/custom-path');
-      await store.update({ funnelPath: '///' });
-      assert.equal(store.get().funnelPath, '/custom-path');
-      await store.update({ funnelPath: '/' });
-      assert.equal(store.get().funnelPath, '');
-
-      // config.js rejects invalid funnelPath '//', invalid LBM_VERTEX_LOCATION, and out-of-range --approval-timeout
-      assert.throws(() => normalizeFunnelPath('//evil'), /Invalid --funnel-path/);
-      assert.throws(() => normalizeFunnelPath('/browser//admin'), /Invalid --funnel-path/);
-      assert.throws(() => normalizeFunnelPath('///'), /Invalid --funnel-path/);
+      // config.js rejects invalid LBM_VERTEX_LOCATION and out-of-range --approval-timeout
       assert.equal(
         parseConfig(['--data-dir', tmpDir], { LBM_VERTEX_LOCATION: '  US-East4 ' }).agentVertexLocation,
         'us-east4'

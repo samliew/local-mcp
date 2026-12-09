@@ -296,6 +296,9 @@ export class KeyringStore {
     if (idx === -1) {
       throw new Error(`Key "${keyId}" not found.`);
     }
+    if (this.keys[idx].name === 'Default Master Key') {
+      throw new Error('Cannot delete the Default Master Key.');
+    }
     this.keys.splice(idx, 1);
     if (this.activeKeyId === keyId) {
       this.activeKeyId = this.keys[0].id;

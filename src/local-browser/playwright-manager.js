@@ -64,13 +64,13 @@ export function quoteWindowsCmdArg(arg) {
   if (/[\r\n\0]/.test(arg)) {
     throw new Error('Playwright CLI arguments must not contain newline or NUL characters.');
   }
+  if (/["&|<>^!]/.test(arg)) {
+    throw new Error('Playwright CLI arguments must not contain Windows cmd.exe metacharacters (" & | < > ^ !).');
+  }
   if (/^[A-Za-z0-9_./:@=-]+$/.test(arg)) {
     return arg;
   }
-  const escaped = arg
-    .replace(/(\\*)"/g, '$1$1\\"')
-    .replace(/(\\+)$/, '$1$1')
-    .replace(/%/g, '%%');
+  const escaped = arg.replace(/(\\+)$/, '$1$1').replace(/%/g, '%%');
   return `"${escaped}"`;
 }
 
@@ -832,7 +832,10 @@ export class PlaywrightManager extends EventEmitter {
 
       if (process.platform === 'win32') {
         try {
-          await execFileAsync('taskkill', ['/pid', String(pid), '/T', '/F']);
+          await execFileAsync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+            windowsHide: true,
+            timeout: 10_000,
+          });
         } catch {
           try {
             child.kill('SIGKILL');

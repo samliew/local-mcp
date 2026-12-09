@@ -14,14 +14,23 @@ export async function pickFolderNative() {
   if (process.platform === 'win32') {
     const script = [
       'Add-Type -AssemblyName System.Windows.Forms',
+      'Add-Type -AssemblyName System.Drawing',
+      '$owner = New-Object System.Windows.Forms.Form',
+      '$owner.TopMost = $true',
+      '$owner.ShowInTaskbar = $false',
+      '$owner.Opacity = 0',
+      '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
+      '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+      '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+      '$owner.Show()',
+      '$owner.Activate()',
       '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
       '$dlg.Description = "Select a folder to mount in Local Folder MCP"',
-      '$dlg.UseDescriptionForTitle = $true',
-      'if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }',
+      '$dlg.ShowNewFolderButton = $true',
+      'try { if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath } } finally { $owner.Close(); $owner.Dispose() }',
     ].join('; ');
     try {
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
-        windowsHide: true,
         timeout: 120_000,
       });
       const selected = stdout.trim();

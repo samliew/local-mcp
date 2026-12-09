@@ -57,6 +57,9 @@ export class ApprovalQueue extends EventEmitter {
     if (request.signal?.aborted) {
       return Promise.resolve({ approved: false, reason: 'Client disconnected.' });
     }
+    if (this._pending.size >= 100) {
+      return Promise.resolve({ approved: false, reason: 'Approval queue is full (max 100 pending requests).' });
+    }
 
     const id = crypto.randomBytes(8).toString('hex');
     const now = this._now();

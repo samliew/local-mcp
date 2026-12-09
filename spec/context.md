@@ -2,7 +2,7 @@
 
 ## 2026-12-05 — Project Bootstrap & Architecture Alignment
 - Initialized `local-browser-mcp` repository on branch `main` and created private GitHub repository `https://github.com/samliew/local-browser-mcp`.
-- Audited live host Tailscale Funnel status: confirmed `https://sam-pc.pigeon-adelie.ts.net/` (port `443` `/` → `http://127.0.0.1:9494`) is actively used by Easy MCP. Designed `local-browser-mcp` to default to `--https=443 --set-path=/browser` with conflict checking and surgical teardown so Easy MCP is never disturbed.
+- Audited live host Tailscale Funnel status: confirmed `https://sam-pc.pigeon-adelie.ts.net/` (port `443` `/` → `http://127.0.0.1:9494`) is actively used by an existing root service. Designed `local-browser-mcp` to default to `--https=443 --set-path=/browser` with conflict checking and surgical teardown so existing root mounts are never disturbed.
 - Aligned design requirements:
   - `--extension` mode by default for `@playwright/mcp` with `--isolated` and `--profile` options.
   - Strict path-token authentication (`/mcp/<TOKEN>`, `/sse/<TOKEN>`, `/messages/<TOKEN>`) with persistent 256-bit token in `~/.local-browser-mcp/token` and SSE `endpoint` URL rewriting.
@@ -16,20 +16,20 @@
   - `src/config.js`, `src/token-store.js`, `src/rate-limiter.js`, `src/audit-log.js`
   - `src/proxy-server.js` (fail-closed path-token auth on `/mcp/<TOKEN>`, `/sse/<TOKEN>`, `/messages/<TOKEN>` with optional `/browser` mount prefix, constant-time SHA-256 verification, `Host` rewrite to `127.0.0.1:<playwrightPort>`, per-IP `429` lockout, Pause Kill-Switch `503`, and chunk-safe legacy SSE `endpoint` URL rewriting)
   - `src/playwright-manager.js` (`--extension` default, `--isolated`/`--profile`/`--headless`/`--shared-browser-context`, blocked unsafe `--host`/`--allowed-hosts *`, Windows process-tree teardown via `taskkill /T /F`)
-  - `src/tailscale-manager.js` (JSON status inspection, conflict guard refusing to overwrite Easy MCP on `/`, surgical `--https=<port> --set-path=<path> off`, never `reset`)
+  - `src/tailscale-manager.js` (JSON status inspection, conflict guard refusing to overwrite an existing root mount on `/`, surgical `--https=<port> --set-path=<path> off`, never `reset`)
   - `src/idle-monitor.js` (configurable Tailscale Funnel inactivity auto-off while keeping local proxy/browser alive)
   - `src/dashboard-ui.js` & `src/dashboard-server.js` (hardened loopback-only `127.0.0.1:8933` control & SSE live audit dashboard with `Host` and `Origin`/`Sec-Fetch-Site` CSRF/DNS-rebinding protection)
   - `src/orchestrator.js` & `bin/local-browser-mcp.js` (`start`, `status`, `token`, `rotate-token`, `stop`, `help`)
 - Verification results:
   - `npm run ci` exited `0`: `scripts/typecheck.mjs` verified 22 files with `// @ts-check` + JSDoc contracts, `tsc --noEmit` (`strict: true`, `noImplicitAny: true`) passed with 0 errors, and `node --test` passed 29/29 tests across 9 suites.
-  - Live smoke test against real `@playwright/mcp@latest` (`--no-funnel --isolated --headless`) verified: `403` on unauthenticated `/mcp`, `200` on authenticated MCP `initialize` (`serverInfo.name = "Playwright"`), redacted audit recording, clean `stop` shutdown, and `tailscale funnel status` confirmed Easy MCP `/` -> `http://127.0.0.1:9494` remained completely untouched.
+  - Live smoke test against real `@playwright/mcp@latest` (`--no-funnel --isolated --headless`) verified: `403` on unauthenticated `/mcp`, `200` on authenticated MCP `initialize` (`serverInfo.name = "Playwright"`), redacted audit recording, clean `stop` shutdown, and `tailscale funnel status` confirmed existing `/` -> `http://127.0.0.1:9494` remained completely untouched.
 
 ## 2026-12-05 — Security, Reliability & Connectivity Code Review (`00002`)
 - Conducted full line-by-line audit of `src/` and `bin/` and fixed all identified issues:
   - **Rate-limiter XFF spoofing & eviction (`src/rate-limiter.js`)**: Switched `extractClientIp` from leftmost to rightmost `X-Forwarded-For` IP (appended directly by Tailscale Funnel's local hop) to prevent trivial XFF spoofing, and prioritized evicting unlocked buckets before locked buckets under IP-spray load.
   - **Dashboard CSRF & cross-site isolation (`src/dashboard-server.js`, `src/dashboard-ui.js`)**: Extended `Origin`/`Sec-Fetch-Site` checks to all `/api/*` endpoints (including `GET /api/status` and `/api/events`), required `Content-Type: application/json` on all `POST /api/*` mutations, disabled Node's 5m `requestTimeout` while keeping `headersTimeout = 30s`, escaped `'` in UI HTML escaping, and allowlisted outcome CSS classes.
   - **Windows `cmd.exe` elimination & process safety (`src/playwright-manager.js`)**: Spawned `node.exe` directly on `npx-cli.js` (`shell: false`) on Windows, hardened `.cmd`/`.bat` fallback quoting, added pre-spawn loopback port collision detection, added 500ms connect probe timeouts, serialized `start`/`stop`/`restart` with a lifecycle lock, and preserved `_lastError` on failed startup.
-  - **Tailscale coexistence & activation check (`src/tailscale-manager.js`)**: Normalized `localhost`/trailing-slash targets, verified `after.active === true` in `enable()`, and added foreign-mount protection in `disable()` so `stop` never removes a mount owned by another service (e.g. Easy MCP).
+  - **Tailscale coexistence & activation check (`src/tailscale-manager.js`)**: Normalized `localhost`/trailing-slash targets, verified `after.active === true` in `enable()`, and added foreign-mount protection in `disable()` so `stop` never removes a mount owned by another service.
   - **Proxy reliability & connectivity (`src/proxy-server.js`)**: Added `upstreamRes` and SSE `rewriter` error handlers, early client-disconnect abort (`res.once('close')`), Node 22 `requestTimeout = 0` + `headersTimeout = 30s` for long-lived SSE streams, `Cookie` header stripping, absolute loopback SSE `endpoint` URL rewriting, and immediate `503` abort of in-flight requests when Kill-Switch engages.
   - **Orchestrator & CLI lifecycle (`src/orchestrator.js`, `bin/local-browser-mcp.js`, `src/config.js`, `src/token-store.js`)**: Deduplicated concurrent `stop()` via `_stopPromise`, added startup-abort checks between async phases, added throttled live dashboard state broadcasts on audit events, validated rate-limit/timeout minimums and `LBM_BROWSER_MODE`, distinguished unreachable vs HTTP errors in CLI API calls, added `SIGBREAK`/`SIGHUP`/`uncaughtException`/`unhandledRejection` teardown handlers, and redacted URL-encoded active tokens.
 - Verified with `npm run ci` (22 files typechecked with 0 errors, **32/32** tests passing across 9 suites) and live Windows smoke test confirming direct `node npx-cli.js` spawn and clean shutdown.
@@ -47,7 +47,7 @@
   - `src/dashboard-server.js` & `src/dashboard-ui.js`: QR code SVG (`GET /api/qr` via `uqr`), tabbed copyable client snippets (Claude Web/ChatGPT, Claude Desktop `mcp-remote`, Cursor, cURL), Pending Approvals banner, Settings panel, and searchable audit log with JSONL/CSV export.
 - Verified:
   - `npm run ci` exited `0`: 30 files verified with `// @ts-check` + strict `tsc --noEmit`, and **41/41** tests passing across 12 suites.
-  - Live `--daemon` smoke test confirmed 794ms cold startup via local `node cli.js`, valid SVG QR endpoint, clean `stop`, and Easy MCP `/` Funnel mount untouched.
+  - Live `--daemon` smoke test confirmed 794ms cold startup via local `node cli.js`, valid SVG QR endpoint, clean `stop`, and existing `/` Funnel mount untouched.
 
 ## 2026-12-05 — `v0.2.0` Security, Reliability, Performance & Connectivity Audit (`00004`)
 - Fixed all findings from adversarial `v0.2.0` code review:
@@ -81,7 +81,7 @@
   - `src/dashboard-server.js`, `src/dashboard-ui.js`, `src/doctor.js`, `src/orchestrator.js`, `bin/local-browser-mcp.js`: Task Agent status card, per-provider on/off toggle switches, Re-scan/Test LLM controls, write-only API key forms, and `doctor` diagnostics.
 - Verified:
   - `npm run ci` exited `0`: 42 files verified (`scripts/typecheck.mjs` + strict `tsc --noEmit`), **56/56** tests passing across 17 suites.
-  - Live `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed Easy MCP `/` -> `http://127.0.0.1:9494` untouched.
+  - Live `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed existing `/` -> `http://127.0.0.1:9494` untouched.
 
 ## 2026-12-05 — Per-Runner Discovered Model Selector (`00007`)
 - Added `agentLocalModels: Record<string, string>` to `src/settings-store.js`, `src/config.js`, `src/orchestrator.js`, and `src/doctor.js`.
@@ -98,7 +98,7 @@
   - **Dashboard, performance & housekeeping (`src/dashboard-server.js`, `src/dashboard-ui.js`, `src/audit-log.js`, `src/notifier.js`, `src/telemetry.js`, `src/config.js`, `src/orchestrator.js`, `package.json`)**: Returned `400`/`413` on malformed/oversized JSON in Dashboard, fixed `custom_local` secret badge lookup, memoized dashboard grids/screenshots/approvals to prevent SSE DOM thrashing and `<select>` resets, cached `AuditLog` directory creation, bounded `DesktopNotifier` & `TelemetryTracker` maps, validated env custom LLM URLs, and bumped version strings to `0.4.0`.
 - Verified:
   - `npm run ci` exited `0`: 42 files typechecked (`scripts/typecheck.mjs` + strict `tsc --noEmit`) with 0 errors, and **59/59** tests passing across 17 suites.
-  - `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed Easy MCP `/` -> `http://127.0.0.1:9494` remained untouched.
+  - `npm run doctor` reported `Overall: READY` (all 9 checks `[PASS]`, detecting live LM Studio) and `tailscale funnel status` confirmed existing `/` -> `http://127.0.0.1:9494` remained untouched.
 
 ## 2026-12-05 — Performance Optimizations & Zero-LLM `browser_batch_steps` (`00009`)
 - Implemented 5 high-impact local execution speedups across `src/browser-agent.js`, `src/policy-engine.js`, and `src/proxy-server.js`:
@@ -167,7 +167,7 @@
   - Live browser verification on `http://127.0.0.1:8933` confirmed all layout, toggle, drag-and-drop, Test LLM, and single-click Kill-Switch behaviors.
 
 ## 2026-12-06 — Dedicated Funnel Port `8443` Default & Live Funnel Settings (`00015`)
-- Changed default `funnelHttpsPort` from `443` to `8443` (`src/settings-store.js`, `src/config.js`) so `local-browser-mcp` uses a separate origin (`https://<host>:8443/browser/...`) from EasyMCP (`https://<host>:443/`), preventing MCP client `/.well-known/oauth-*` discovery from hitting EasyMCP's OAuth endpoints.
+- Changed default `funnelHttpsPort` from `443` to `8443` (`src/settings-store.js`, `src/config.js`) so `local-browser-mcp` uses a separate origin (`https://<host>:8443/browser/...`) from any existing `:443/` mount, preventing MCP client `/.well-known/oauth-*` discovery from hitting another service's OAuth endpoints.
 - Added **Funnel HTTPS Port** (`#set-funnel-port`: `8443`, `10000`, `443`) and **Funnel Path** (`#set-funnel-path`) to Security Guardrails in `src/dashboard-ui.js`, with live Funnel mount migration in `src/orchestrator.js` `updateSettings` and `state.json` sync.
 - Made `tests/unit/config.test.js` hermetic against user `config.json` and updated `tests/unit/dashboard-ui.test.js`.
 - Verified with `npm run ci` (**77/77** tests passing across 21 suites) and live browser check at `http://127.0.0.1:8933` (`sam-pc.pigeon-adelie.ts.net:8443/browser`).

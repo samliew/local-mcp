@@ -931,26 +931,16 @@ export class LlmProviderRouter {
       });
     };
 
-    // 1. Pinned provider first (if not 'auto' and enabled)
-    if (settings.agentProvider !== 'auto' && !disabled.has(settings.agentProvider)) {
-      const pinnedLocal = localRunners.find((r) => r.id === settings.agentProvider);
-      if (pinnedLocal) addLocal(pinnedLocal);
-      const pinnedCloud = cloudProviders.find((c) => c.id === settings.agentProvider);
-      if (pinnedCloud) addCloud(pinnedCloud);
+    // 1. Enabled local runners first in configured fallback order (then any remaining runners)
+    for (const localId of settings.agentLocalFallbackOrder || []) {
+      const lr = localRunners.find((r) => r.id === localId);
+      if (lr) addLocal(lr);
+    }
+    for (const lr of localRunners) {
+      addLocal(lr);
     }
 
-    // 2. Auto-detect local runners in configured fallback order (then any remaining runners)
-    if (settings.agentProvider === 'auto') {
-      for (const localId of settings.agentLocalFallbackOrder || []) {
-        const lr = localRunners.find((r) => r.id === localId);
-        if (lr) addLocal(lr);
-      }
-      for (const lr of localRunners) {
-        addLocal(lr);
-      }
-    }
-
-    // 3. Automatic cloud fallback chain
+    // 2. Automatic cloud fallback chain
     if (settings.agentFallbackEnabled) {
       for (const cloudId of settings.agentCloudFallbackOrder) {
         const cp = cloudProviders.find((c) => c.id === cloudId);
@@ -1491,7 +1481,7 @@ export class LlmProviderRouter {
           ...settings,
           agentEnabled: true,
           agentProvider: providerId,
-          agentFallbackEnabled: false,
+          agentFallbackEnabled: Boolean(cloud),
           agentDisabledProviders: settings.agentDisabledProviders.filter((id) => id !== providerId),
         };
         const candidates = this._buildCandidatesFromProbe(dummySettings, local ? [local] : [], cloud ? [cloud] : []);

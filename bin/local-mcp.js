@@ -281,8 +281,6 @@ async function main() {
 
     const ts = new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
-      httpsPort: config.funnelHttpsPort,
-      funnelPath: config.funnelPath,
       proxyPort: config.proxyPort,
     });
     const tsSnap = await ts.getStatus();
@@ -320,8 +318,6 @@ async function main() {
 
     const ts = new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
-      httpsPort: state?.funnelHttpsPort ?? config.funnelHttpsPort,
-      funnelPath: state?.funnelPath ?? config.funnelPath,
       proxyPort: state?.proxyPort ?? config.proxyPort,
     });
     const tsSnap = await ts.getStatus();

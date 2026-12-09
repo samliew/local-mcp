@@ -155,10 +155,36 @@ export function createPresetAndShellTools(options) {
         const isWinCmd =
           process.platform === 'win32' &&
           (preset.command === 'npm' || preset.command === 'npx' || /\.(cmd|bat)$/i.test(preset.command));
-        const execBin = isWinCmd ? process.env.ComSpec || 'cmd.exe' : preset.command;
-        const execArgs = isWinCmd
-          ? ['/d', '/s', '/c', `${preset.command}${/\.(cmd|bat)$/i.test(preset.command) ? '' : '.cmd'}`, ...preset.args]
-          : preset.args;
+        let execBin = preset.command;
+        let execArgs = preset.args;
+        if (isWinCmd) {
+          // Prefer invoking npm-cli.js / npx-cli.js directly via Node to bypass cmd.exe completely.
+          const nodeDir = path.dirname(process.execPath);
+          const npmCli =
+            preset.command === 'npm'
+              ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+              : preset.command === 'npx'
+                ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js')
+                : null;
+          if (npmCli && existsSync(npmCli)) {
+            execBin = process.execPath;
+            execArgs = [npmCli, ...preset.args];
+          } else {
+            for (const a of [preset.command, ...preset.args]) {
+              if (/[\r\n\0"&|<>^%!]/.test(a)) {
+                throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
+              }
+            }
+            execBin = process.env.ComSpec || 'cmd.exe';
+            execArgs = [
+              '/d',
+              '/s',
+              '/c',
+              `${preset.command}${/\.(cmd|bat)$/i.test(preset.command) ? '' : '.cmd'}`,
+              ...preset.args,
+            ];
+          }
+        }
         const { stdout, stderr } = await execFileAsync(execBin, execArgs, {
           cwd: absPath,
           env,
@@ -190,6 +216,7 @@ export function createPresetAndShellTools(options) {
         if (sec.readOnly) throw new Error('Shell commands are blocked in Read-Only mode.');
         if (!sec.shellEnabled) throw new Error('Shell execution is disabled in Local Folder security settings.');
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
         const command = String(args.command || '').trim();
         if (!command) throw new Error('command is required.');
         const timeout = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 30_000));
@@ -225,6 +252,7 @@ export function createPresetAndShellTools(options) {
           throw new Error('Background jobs require Shell enabled and Read-Only OFF.');
         }
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
         const command = String(args.command || '').trim();
         if (!command) throw new Error('command is required.');
         const runningCount = Array.from(jobs.values()).filter((j) => j.status === 'running').length;

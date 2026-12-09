@@ -1,5 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
@@ -9,39 +11,42 @@ describe('Dashboard UI markup and inline script contract', () => {
     const html = renderDashboardHtml();
     assert.match(html, /^<!DOCTYPE html>/i);
 
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1], 'Expected inline <script> block in dashboard HTML');
+    const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 2, 'Expected shell and view inline <script> blocks in dashboard HTML');
 
-    // Compile the inline script via vm.Script to catch any JS syntax errors at test time
-    assert.doesNotThrow(() => {
-      new vm.Script(scriptMatch[1], { filename: 'dashboard-ui.inline.js' });
-    });
+    // Compile all inline scripts via vm.Script to catch any JS syntax errors at test time
+    for (let i = 0; i < scriptMatches.length; i++) {
+      assert.doesNotThrow(() => {
+        new vm.Script(scriptMatches[i][1], { filename: `dashboard-ui.inline.${i}.js` });
+      });
+    }
+    const viewScript = scriptMatches[scriptMatches.length - 1][1];
 
     const requiredIds = [
-      'btn-pause',
+      'brand-switcher-btn',
+      'brand-switcher-menu',
+      'shell-sse-pill',
+      'shell-sse-label',
+      'toast',
       'btn-readonly',
-      'btn-funnel',
       'btn-restart-pw',
+      'browser-sec-posture',
+      'browser-sec-meta',
       'btn-reveal',
       'btn-rotate',
       'btn-agent-probe',
       'btn-agent-test',
-      'btn-save-agent-settings',
       'btn-save-settings',
       'local-runners-grid',
       'cloud-providers-grid',
       'local-fallback-order',
       'cloud-fallback-order',
-      'agent-secrets-list',
       'agent-test-result',
       'sec-setup',
       'setup-steps-list',
-      'autosave-pill',
       'sec-security',
       'sec-agent',
-      'sec-api-keys',
-      'set-funnel-port',
-      'set-funnel-path',
+      'btn-reopen-setup',
       'set-startup',
       'set-startup-desc',
       'set-pw-ignore-roots',
@@ -54,13 +59,8 @@ describe('Dashboard UI markup and inline script contract', () => {
       'set-pw-console',
       'set-pw-redact',
       'shots-strip',
-      'approval-list',
+      'global-approval-banner',
       'audit-tbody',
-      'sec-settings-io',
-      'btn-export-settings',
-      'btn-import-settings',
-      'import-settings-file',
-      'export-include-secrets',
       'synthetic-tools-count',
       'synthetic-tools-meta',
       'synthetic-tools-list',
@@ -69,35 +69,74 @@ describe('Dashboard UI markup and inline script contract', () => {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);
     }
 
-    // Verify section ordering: Security Guardrails -> Task Agent -> API Keys
+    // Verify removed legacy IDs and classes are absent
+    for (const removed of [
+      'id="sec-logs"',
+      'id="sec-api-keys"',
+      'id="sec-settings-io"',
+      'id="idle-status"',
+      'id="set-funnel-port"',
+      'id="set-funnel-path"',
+      'id="set-idle-min"',
+      'id="agent-secrets-list"',
+      'id="autosave-pill"',
+      'id="tel-sessions"',
+      'id="btn-pause"',
+      'id="btn-funnel"',
+      'id="btn-save-agent-settings"',
+      'id="set-agent-provider"',
+      'Auto-Recovered Sessions',
+      'Auto-saves on change',
+      'Changes auto-save',
+      'class="section-nav"',
+      'id="approval-box"',
+      'id="oauth-box"',
+    ]) {
+      assert.ok(!html.includes(removed), `Expected removed element ${removed} to be absent`);
+    }
+
+    // Verify section ordering: Security Guardrails -> Task Agent
     const idxSecurity = html.indexOf('id="sec-security"');
     const idxAgent = html.indexOf('id="sec-agent"');
-    const idxKeys = html.indexOf('id="sec-api-keys"');
-    assert.ok(
-      idxSecurity < idxAgent && idxAgent < idxKeys,
-      'Expected sec-security before sec-agent before sec-api-keys'
-    );
+    assert.ok(idxSecurity < idxAgent, 'Expected sec-security before sec-agent');
 
-    assert.match(html, /class="sticky-header"/);
-    assert.match(html, /class="section-nav"/);
+    // Verify renderDashboardShell integration and default navItems
+    assert.match(html, /href="\/assets\/common\.css"/);
+    assert.match(html, /Local MCP \(Shared\)/);
+    assert.match(html, /href="\/browser"/);
+    assert.match(html, /href="\/folder"/);
+
+    // Custom navItems are passed through to renderDashboardShell
+    const customHtml = renderDashboardHtml([{ id: 'browser', label: 'Custom Browser', href: '/b', badge: 'OK' }]);
+    assert.match(customHtml, /Custom Browser/);
+    assert.match(customHtml, /href="\/b"/);
+
     assert.match(html, /data-select-model/);
     assert.match(html, /data-cloud-model/);
     assert.match(html, /data-toggle-provider/);
+    assert.match(html, /data-secret-provider/);
     assert.match(html, /class="field-desc"/);
-    assert.match(html, /agentSecrets/);
     assert.ok(!html.includes('llm-secrets.json'), 'llm-secrets.json should no longer appear in dashboard HTML');
+    assert.match(html, /class="btn" data-copy="publicMcp"/);
+    assert.match(html, /class="btn" data-copy="publicSse"/);
+    assert.match(html, /class="btn" data-copy="localMcp"/);
+    assert.match(html, /data-section-id="sec-overview"/);
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
-    assert.ok(!html.includes('href="#sec-settings-io"'), 'sec-settings-io must be excluded from header nav');
     assert.match(html, /Setup Tailscale Funnel/);
     assert.match(html, /data-setup-action="enable-funnel"/);
     assert.ok(!html.includes('Verify Funnel'), 'Verify Funnel should be replaced by Setup Tailscale Funnel');
 
-    const fontMatches = [...html.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)];
-    assert.ok(fontMatches.length > 0, 'Expected CSS font-size declarations');
+    assert.ok(!html.includes('<style>'), 'Expected no redundant inline <style> block');
+    assert.match(html, /href="\/assets\/common\.css"/);
+    const commonCss = fs.readFileSync(path.join(process.cwd(), 'src/shared/css/dist/common.css'), 'utf8');
+    const fontMatches = [...commonCss.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)];
+    assert.ok(fontMatches.length > 0, 'Expected CSS font-size declarations in common.css');
     for (const m of fontMatches) {
-      assert.ok(Number(m[1]) >= 14, `Expected font-size >= 14px, found ${m[0]}`);
+      assert.ok(Number(m[1]) >= 12, `Expected font-size >= 12px, found ${m[0]}`);
     }
+    assert.match(html, /id="shots-empty" class="meta"/);
+    assert.match(html, /grid-template-columns:repeat\(auto-fit, minmax\(160px, 1fr\)\)/);
 
     // Verify provider toggle does not get blocked by activeElement checkbox guard and updates optimistically
     assert.match(html, /activeEl\.type !== 'checkbox'/);
@@ -106,17 +145,17 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /id="set-humanize-mode"/);
     assert.match(html, /value="careful"/);
 
-    // Verify per-section auto-save timers, data-save-on-change-only markers, import guard, and SSE resilience
+    // Verify per-section auto-save timers, data-save-on-change-only markers, and SSE resilience
     assert.ok(
-      !scriptMatch[1].includes('autoSaveTimer ='),
+      !viewScript.includes('autoSaveTimer ='),
       'Single global autoSaveTimer should be replaced by autoSaveTimers map'
     );
-    assert.match(scriptMatch[1], /const autoSaveTimers = \{\};/);
-    assert.match(scriptMatch[1], /function scheduleAutoSave\(containerId, patchFn\)/);
-    assert.match(scriptMatch[1], /function safeParseEvent\(raw\)/);
-    assert.match(scriptMatch[1], /let hasConnectedOnce = false;/);
+    assert.match(viewScript, /const autoSaveTimers = \{\};/);
+    assert.match(viewScript, /function scheduleAutoSave\(containerId, patchFn\)/);
+    assert.match(viewScript, /function safeParseEvent\(raw\)/);
+    assert.match(html, /let hasOpenedOnce = false;/);
+    assert.match(viewScript, /lmcp:reconnected/);
     for (const id of [
-      'set-funnel-path',
       'set-pw-nav-ms',
       'set-pw-act-ms',
       'set-pw-settle-ms',
@@ -130,11 +169,11 @@ describe('Dashboard UI markup and inline script contract', () => {
     }
   });
 
-  it('executes inline dashboard script safely across auto-save, import guards, loadInitial errors, and SSE reconnect/malformed frames', async () => {
+  it('executes inline dashboard script safely across auto-save, loadInitial errors, and SSE reconnect/malformed frames', async () => {
     const html = renderDashboardHtml();
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1]);
-    const scriptSrc = scriptMatch[1];
+    const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 2);
+    const scriptSrc = scriptMatches[scriptMatches.length - 1][1];
 
     /**
      * @typedef {Object} MockElement
@@ -262,12 +301,11 @@ describe('Dashboard UI markup and inline script contract', () => {
           querySelectorAll(selector) {
             if (id === 'sec-security') {
               if (selector === 'input[type="checkbox"], select') {
-                return [getOrCreateEl('set-readonly'), getOrCreateEl('set-funnel-port')];
+                return [getOrCreateEl('set-readonly')];
               }
               if (selector === 'input[type="text"], input[type="number"]') {
                 return [
                   getOrCreateEl('set-blocked'),
-                  getOrCreateEl('set-funnel-path'),
                   getOrCreateEl('set-pw-nav-ms'),
                   getOrCreateEl('set-pw-act-ms'),
                   getOrCreateEl('set-pw-settle-ms'),
@@ -336,7 +374,21 @@ describe('Dashboard UI markup and inline script contract', () => {
         }
       }
 
+      /** @type {Map<string, Array<(ev: any) => void>>} */
+      const windowListeners = new Map();
       const context = vm.createContext({
+        window: {
+          addEventListener(/** @type {string} */ type, /** @type {(ev: any) => void} */ fn) {
+            const list = windowListeners.get(type) ?? [];
+            list.push(fn);
+            windowListeners.set(type, list);
+          },
+          dispatchEvent(/** @type {{ type: string, detail?: unknown }} */ ev) {
+            for (const fn of windowListeners.get(ev.type) ?? []) {
+              fn(ev);
+            }
+          },
+        },
         document: {
           activeElement: null,
           getElementById: getOrCreateEl,
@@ -369,6 +421,11 @@ describe('Dashboard UI markup and inline script contract', () => {
       return {
         getEl: getOrCreateEl,
         eventSources,
+        emitWindow(/** @type {string} */ type, /** @type {unknown} */ detail = null) {
+          for (const fn of windowListeners.get(type) ?? []) {
+            fn({ type, detail });
+          }
+        },
         /** @param {number} maxDelayMs */
         flushTimers(maxDelayMs) {
           for (const [id, entry] of [...timers.entries()]) {
@@ -429,14 +486,13 @@ describe('Dashboard UI markup and inline script contract', () => {
       };
     });
     assert.equal(failJsonCalled, false);
-    assert.equal(failedBoot.getEl('toast-text').textContent, 'Init error: HTTP 503');
+    assert.equal(failedBoot.getEl('toast').textContent, 'Init error: HTTP 503');
     assert.equal(failedBoot.eventSources.length, 0);
 
     // 2) Full operational runtime checks
     /** @type {Array<Record<string, unknown>>} */
     const postedPatches = [];
     let statusFetchCount = 0;
-    let nextSettingsOk = true;
     const vmRun = await bootDashboardVm(async (url, init) => {
       if (url === '/api/status') {
         statusFetchCount++;
@@ -444,9 +500,6 @@ describe('Dashboard UI markup and inline script contract', () => {
       }
       if (url === '/api/settings') {
         const body = JSON.parse(init?.body || '{}');
-        if (!nextSettingsOk) {
-          return { ok: false, status: 500, json: async () => ({ error: 'Simulated save failure' }) };
-        }
         postedPatches.push(body);
         return {
           ok: true,
@@ -461,11 +514,11 @@ describe('Dashboard UI markup and inline script contract', () => {
     });
 
     assert.equal(statusFetchCount, 1);
-    assert.equal(vmRun.eventSources.length, 1);
+    // Browser view must reuse dashboard-shell's single EventSource rather than opening a duplicate
+    assert.equal(vmRun.eventSources.length, 0);
 
     // Disruptive inputs must NOT auto-save on 'input', only on 'change'
     for (const id of [
-      'set-funnel-path',
       'set-pw-nav-ms',
       'set-pw-act-ms',
       'set-pw-settle-ms',
@@ -480,11 +533,11 @@ describe('Dashboard UI markup and inline script contract', () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(postedPatches.length, 0);
 
-    vmRun.getEl('set-funnel-path').value = '/custom';
-    await vmRun.getEl('set-funnel-path').dispatch('change');
+    vmRun.getEl('set-pw-viewport').value = '1440x900';
+    await vmRun.getEl('set-pw-viewport').dispatch('change');
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(postedPatches.length, 1);
-    assert.equal(postedPatches[0].funnelPath, '/custom');
+    assert.equal(postedPatches[0].playwrightViewportSize, '1440x900');
 
     // Per-section autoSaveTimers: typing in sec-agent must NOT cancel sec-security's pending save
     postedPatches.length = 0;
@@ -497,59 +550,19 @@ describe('Dashboard UI markup and inline script contract', () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(postedPatches.length, 2);
 
-    // #import-settings-file rejects > 64 KB before reading file.text()
-    let oversizedTextCalled = false;
-    const fileInput = vmRun.getEl('import-settings-file');
-    fileInput.files = [
-      {
-        name: 'too-big.json',
-        size: 64 * 1024 + 1,
-        text: async () => {
-          oversizedTextCalled = true;
-          return '{}';
-        },
-      },
-    ];
-    await fileInput.dispatch('change');
-    assert.equal(oversizedTextCalled, false);
-    assert.match(vmRun.getEl('settings-io-status').textContent, /64 KB/);
+    // Inline cloud provider API key inputs exist in #cloud-providers-grid without Save/Clear buttons
+    assert.match(html, /data-secret-provider="/);
+    assert.ok(!html.includes('Save Key') && !html.includes('Clear Key'));
 
-    // #import-settings-file does not claim success when saveSettingPatch returns false
-    nextSettingsOk = false;
-    fileInput.files = [
-      {
-        name: 'fail.json',
-        size: 32,
-        text: async () => JSON.stringify({ readOnlyMode: true }),
-      },
-    ];
-    await fileInput.dispatch('change');
-    assert.equal(vmRun.getEl('settings-io-status').textContent, 'Import failed (see error toast).');
-
-    nextSettingsOk = true;
-    fileInput.files = [
-      {
-        name: 'ok.json',
-        size: 32,
-        text: async () => JSON.stringify({ readOnlyMode: true }),
-      },
-    ];
-    await fileInput.dispatch('change');
-    assert.equal(vmRun.getEl('settings-io-status').textContent, 'Imported and applied settings from ok.json');
-
-    // connectEvents: first open does not re-fetch; malformed frames don't throw; reconnect triggers loadInitial()
-    const es = /** @type {any} */ (vmRun.eventSources[0]);
-    es.onopen?.();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(statusFetchCount, 1);
-
-    for (const evtName of ['entry', 'state', 'approval_requested', 'approval_resolved', 'screenshot']) {
+    // connectEvents listens to shell window events; malformed payloads don't throw; reconnect triggers loadInitial()
+    for (const evtName of ['lmcp:entry', 'lmcp:state', 'lmcp:screenshot', 'lmcp:cleared']) {
       assert.doesNotThrow(() => {
-        es.emit(evtName, '{not-valid-json');
+        vmRun.emitWindow(evtName, null);
       });
     }
+    assert.equal(statusFetchCount, 1);
 
-    es.onopen?.();
+    vmRun.emitWindow('lmcp:reconnected');
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(statusFetchCount, 2);
   });

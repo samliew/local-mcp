@@ -81,7 +81,6 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {'127.0.0.1'} [host]
  * @property {number} listenPort - Loopback port for the proxy (0 allowed in tests).
  * @property {number} upstreamPort - Loopback port of Playwright MCP.
- * @property {string} funnelPath - Configured mount path (e.g. '/browser' or '').
  * @property {() => string} getActiveToken - Returns current secret token (supports live rotation).
  * @property {import('../shared/rate-limiter.js').RateLimiter} rateLimiter
  * @property {import('../shared/audit-log.js').AuditLog} auditLog
@@ -127,10 +126,10 @@ const DEFAULT_SCREENSHOT_OPTIONS = {
  * `[funnelPath]/(mcp|sse|messages)/<TOKEN>[?query]`.
  *
  * @param {string} rawUrl
- * @param {string} funnelPath
+ * @param {string} [funnelPath]
  * @returns {ParsedProxyRoute | null}
  */
-export function parseProxyPath(rawUrl, funnelPath) {
+export function parseProxyPath(rawUrl, funnelPath = '') {
   const qIdx = rawUrl.indexOf('?');
   const rawPathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
   const search = qIdx === -1 ? '' : rawUrl.slice(qIdx);
@@ -154,25 +153,6 @@ export function parseProxyPath(rawUrl, funnelPath) {
     search,
     hadMountPrefix,
   };
-}
-
-/**
- * Checks whether a Host / X-Forwarded-Host header refers to a loopback address.
- *
- * @param {string | undefined} hostHeader
- * @returns {boolean}
- */
-function isLoopbackHostHeader(hostHeader) {
-  if (!hostHeader) return true;
-  const lower = hostHeader.trim().toLowerCase();
-  return (
-    lower === '127.0.0.1' ||
-    lower.startsWith('127.0.0.1:') ||
-    lower === 'localhost' ||
-    lower.startsWith('localhost:') ||
-    lower === '[::1]' ||
-    lower.startsWith('[::1]:')
-  );
 }
 
 /**
@@ -452,7 +432,8 @@ function buildUpstreamHeaders(incoming, upstreamPort, contentLength, overrideSes
       lower === 'accept-encoding' ||
       lower === 'x-forwarded-host' ||
       lower === 'x-forwarded-proto' ||
-      lower === 'x-forwarded-for'
+      lower === 'x-forwarded-for' ||
+      lower.startsWith('x-lmcp-')
     ) {
       continue;
     }
@@ -502,7 +483,6 @@ export class AuthProxyServer {
     this.host = options.host ?? '127.0.0.1';
     this.listenPort = options.listenPort;
     this.upstreamPort = options.upstreamPort;
-    this.funnelPath = options.funnelPath;
     this._getActiveToken = options.getActiveToken;
     this._rateLimiter = options.rateLimiter;
     this._auditLog = options.auditLog;
@@ -946,7 +926,7 @@ export class AuthProxyServer {
     }
 
     // 2. Strict path-token route parse + constant-time verification
-    const parsed = parseProxyPath(rawUrl, this.funnelPath);
+    const parsed = parseProxyPath(rawUrl);
     if (!parsed || !verifyToken(parsed.token, activeToken)) {
       const strike = this._rateLimiter.recordFailure(clientIp);
       if (strike.locked) {
@@ -1233,14 +1213,9 @@ export class AuthProxyServer {
     this._totalForwarded++;
 
     const upstreamPath = `/${parsed.endpoint}${parsed.search}`;
-    const forwardedHost = Array.isArray(req.headers['x-forwarded-host'])
-      ? req.headers['x-forwarded-host'][0]
-      : req.headers['x-forwarded-host'] || req.headers.host;
     const headerPublicPrefix =
       typeof req.headers['x-lmcp-public-prefix'] === 'string' ? req.headers['x-lmcp-public-prefix'] : null;
-    const useMountPrefixInSse =
-      Boolean(this.funnelPath) && (parsed.hadMountPrefix || !isLoopbackHostHeader(forwardedHost));
-    const publicPrefix = headerPublicPrefix ?? (useMountPrefixInSse ? this.funnelPath : '');
+    const publicPrefix = headerPublicPrefix ?? '';
     const authMethodHeader =
       typeof req.headers['x-lmcp-auth-method'] === 'string' ? req.headers['x-lmcp-auth-method'] : null;
     const pathTokenHeader =
@@ -1272,6 +1247,46 @@ export class AuthProxyServer {
 
     if (shouldInterceptPostResponse && bodyBuf !== null) {
       try {
+        if (parsed.endpoint === 'mcp' && batchInfo.isBatch) {
+          let batchItems = null;
+          try {
+            const parsedBatch = JSON.parse(bodyText);
+            if (Array.isArray(parsedBatch)) batchItems = parsedBatch;
+          } catch {
+            batchItems = null;
+          }
+          if (batchItems) {
+            const hasLocalItem = batchItems.some((item) => {
+              if (!item || typeof item !== 'object') return false;
+              const m = typeof item.method === 'string' ? item.method : '';
+              if (m === 'resources/list' || m === 'resources/read' || m === 'resources/templates/list') {
+                return true;
+              }
+              if (m === 'tools/call') {
+                const tName = typeof item.params?.name === 'string' ? item.params.name : '';
+                return (
+                  SYNTHETIC_INSPECTOR_TOOLS.has(tName) ||
+                  tName === 'browser_run_task' ||
+                  SYNTHETIC_COMBO_TOOLS.has(tName)
+                );
+              }
+              return false;
+            });
+            if (hasLocalItem) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                  code: -32600,
+                  message:
+                    'Batching local synthetic tools or resources/* calls is not supported; invoke them as individual JSON-RPC requests.',
+                },
+              });
+              return;
+            }
+          }
+        }
+
         if (
           parsed.endpoint === 'mcp' &&
           !batchInfo.isBatch &&
@@ -1340,6 +1355,7 @@ export class AuthProxyServer {
               rawUrl,
               activeToken,
               startedAt,
+              forceReadOnly: policy.readOnlyMode,
             });
             return;
           }
@@ -1475,9 +1491,12 @@ export class AuthProxyServer {
         };
 
         upstreamRes.on('error', handleStreamError);
+        /** @type {import('node:stream').Transform | null} */
+        let activeTransform = null;
 
         if (isSse && parsed.endpoint === 'sse') {
           const rewriter = createSseEndpointRewriter(publicPrefix, sseRewriteToken);
+          activeTransform = rewriter;
           rewriter.on('error', handleStreamError);
           upstreamRes.on('data', () => {
             this._onActivity();
@@ -1493,6 +1512,7 @@ export class AuthProxyServer {
             clientEncoding === 'br'
               ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
               : zlib.createGzip({ level: 6 });
+          activeTransform = compressor;
           compressor.on('data', (c) => {
             afterBytes += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c);
           });
@@ -1521,6 +1541,9 @@ export class AuthProxyServer {
         res.once('close', () => {
           if (!res.writableEnded) {
             upstreamRes.destroy();
+            if (activeTransform && !activeTransform.destroyed) {
+              activeTransform.destroy();
+            }
           }
           cleanupInFlight();
           recordAudit(isSse ? 'SSE stream closed' : null);
@@ -2180,7 +2203,8 @@ export class AuthProxyServer {
    *   httpMethod: string,
    *   rawUrl: string,
    *   activeToken: string,
-   *   startedAt: number
+   *   startedAt: number,
+   *   forceReadOnly?: boolean
    * }} ctx
    * @returns {Promise<void>}
    */
@@ -2199,6 +2223,7 @@ export class AuthProxyServer {
       rawUrl,
       activeToken,
       startedAt,
+      forceReadOnly = false,
     } = ctx;
 
     const isInspectorTool = SYNTHETIC_INSPECTOR_TOOLS.has(syntheticToolName);
@@ -2396,16 +2421,17 @@ export class AuthProxyServer {
           }
         },
       };
-      const result =
+      const result = await browserAgent.runWithReadOnly(Boolean(forceReadOnly), () =>
         syntheticToolName === 'browser_batch_steps'
-          ? await browserAgent.runBatchSteps(runCtx)
+          ? browserAgent.runBatchSteps(runCtx)
           : syntheticToolName === 'browser_inspect_page'
-            ? await browserAgent.runInspectPage(runCtx)
+            ? browserAgent.runInspectPage(runCtx)
             : syntheticToolName === 'browser_extract'
-              ? await browserAgent.runExtract(runCtx)
+              ? browserAgent.runExtract(runCtx)
               : syntheticToolName === 'browser_scroll_capture'
-                ? await browserAgent.runScrollCapture(runCtx)
-                : await browserAgent.runTask(runCtx);
+                ? browserAgent.runScrollCapture(runCtx)
+                : browserAgent.runTask(runCtx)
+      );
 
       if (res.writableEnded || res.destroyed) return;
 
