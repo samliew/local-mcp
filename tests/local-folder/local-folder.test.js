@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
@@ -579,4 +580,86 @@ test('search_files uses ripgrep with Secret Guard and file_outline/read_symbol e
   assert.equal(mdSection.matches.length, 1);
   assert.match(mdSection.matches[0].content, /Run npm start/);
   assert.doesNotMatch(mdSection.matches[0].content, /Done/);
+});
+
+test('SnapshotStore persists snapshots in node:sqlite across restarts and LocalFolderService compresses large JSON responses', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-sqlite-zlib-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const dbPath = path.join(dir, 'snapshots.db');
+  const filePath = path.join(dir, 'note.txt');
+  await writeFile(filePath, 'v1\n', 'utf8');
+
+  const store1 = new SnapshotStore({ dbPath });
+  const rec = store1.record({
+    tool: 'write_file',
+    mountName: 'ws',
+    relPath: 'note.txt',
+    absPath: filePath,
+    existedBefore: true,
+    beforeContent: 'v1\n',
+    afterContent: 'v2\n',
+  });
+  await writeFile(filePath, 'v2\n', 'utf8');
+  store1.close();
+
+  // Re-open with same SQLite file and revert
+  const store2 = new SnapshotStore({ dbPath });
+  t.after(() => store2.close());
+  assert.equal(store2.list().length, 1);
+  assert.equal(store2.list()[0].id, rec.id);
+  const reverted = await store2.revert(rec.id);
+  assert.equal(reverted.action, 'restored');
+  assert.equal(await readFile(filePath, 'utf8'), 'v1\n');
+
+  // Verify persistence of reverted=true
+  store2.close();
+  const store3 = new SnapshotStore({ dbPath });
+  t.after(() => store3.close());
+  assert.equal(store3.list()[0].reverted, true);
+  store3.close();
+
+  // Verify Brotli compression on LocalFolderService HTTP MCP endpoint
+  const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+  await svc.start();
+  const server = http.createServer((req, res) => {
+    void svc.handleMcpRequest(req, res, '/mcp', { method: 'token', scopes: ['folder:read'] });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+    await svc.stop();
+  });
+  const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+
+  const rpcPayload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const brRes = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: addr.port,
+        path: '/mcp',
+        method: 'POST',
+        agent: false,
+        headers: {
+          'content-type': 'application/json',
+          'accept-encoding': 'br',
+          'content-length': Buffer.byteLength(rpcPayload),
+        },
+      },
+      (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+      }
+    );
+    req.on('error', reject);
+    req.end(rpcPayload);
+  });
+  assert.equal(brRes.headers['content-encoding'], 'br');
+  const decoded = JSON.parse(zlib.brotliDecompressSync(brRes.body).toString('utf8'));
+  assert.ok(Array.isArray(decoded.result.tools) && decoded.result.tools.length > 5);
 });

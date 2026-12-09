@@ -1,8 +1,9 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 /**
  * @typedef {Object} FileSnapshotRecord
@@ -38,15 +39,96 @@ function sha256(content) {
  */
 export class SnapshotStore {
   /**
-   * @param {{ maxEntries?: number, maxBytes?: number }} [options]
+   * @param {{ maxEntries?: number, maxBytes?: number, dbPath?: string | null }} [options]
    */
   constructor(options = {}) {
     this.maxEntries = options.maxEntries ?? 30;
     this.maxBytes = options.maxBytes ?? 20 * 1024 * 1024;
+    this.dbPath = options.dbPath ?? null;
     /** @type {FileSnapshotRecord[]} */
     this._entries = [];
     /** @type {Set<string>} */
     this._reverting = new Set();
+    /** @type {DatabaseSync | null} */
+    this._db = null;
+
+    if (this.dbPath) {
+      mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });
+      this._db = new DatabaseSync(this.dbPath);
+      this._db.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS snapshots (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT UNIQUE NOT NULL,
+          timestamp TEXT NOT NULL,
+          tool TEXT NOT NULL,
+          mount_name TEXT NOT NULL,
+          rel_path TEXT NOT NULL,
+          abs_path TEXT NOT NULL,
+          moved_from_abs TEXT,
+          moved_from_mount_name TEXT,
+          existed_before INTEGER NOT NULL,
+          before_content TEXT,
+          after_content TEXT,
+          after_sha256 TEXT,
+          byte_size INTEGER NOT NULL,
+          reverted INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      this._hydrateFromDb();
+    }
+  }
+
+  /**
+   * Loads persisted snapshots from SQLite (newest first) within configured retention limits.
+   */
+  _hydrateFromDb() {
+    if (!this._db) return;
+    const rows = /** @type {Array<Record<string, unknown>>} */ (
+      this._db
+        .prepare(
+          `SELECT id, timestamp, tool, mount_name, rel_path, abs_path, moved_from_abs, moved_from_mount_name,
+                  existed_before, before_content, after_content, after_sha256, byte_size, reverted
+           FROM snapshots ORDER BY seq DESC LIMIT ?`
+        )
+        .all(this.maxEntries)
+    );
+    let totalBytes = 0;
+    for (const row of rows) {
+      const byteSize = Number(row.byte_size) || 0;
+      if (this._entries.length >= 1 && totalBytes + byteSize > this.maxBytes) break;
+      totalBytes += byteSize;
+      this._entries.push({
+        id: String(row.id),
+        timestamp: String(row.timestamp),
+        tool: String(row.tool),
+        mountName: String(row.mount_name),
+        relPath: String(row.rel_path),
+        absPath: String(row.abs_path),
+        movedFromAbs: row.moved_from_abs !== null ? String(row.moved_from_abs) : null,
+        movedFromMountName: row.moved_from_mount_name !== null ? String(row.moved_from_mount_name) : null,
+        existedBefore: Boolean(row.existed_before),
+        beforeContent: row.before_content !== null ? String(row.before_content) : null,
+        afterContent: row.after_content !== null ? String(row.after_content) : null,
+        afterSha256: row.after_sha256 !== null ? String(row.after_sha256) : null,
+        byteSize,
+        reverted: Boolean(row.reverted),
+      });
+    }
+  }
+
+  /**
+   * Closes the SQLite database handle if open.
+   */
+  close() {
+    if (this._db) {
+      try {
+        this._db.close();
+      } catch {
+        // Ignore close errors during shutdown.
+      }
+      this._db = null;
+    }
   }
 
   /**
@@ -95,6 +177,35 @@ export class SnapshotStore {
       const removed = this._entries.pop();
       if (removed) totalBytes -= removed.byteSize;
     }
+    if (this._db) {
+      this._db
+        .prepare(
+          `INSERT INTO snapshots (
+            id, timestamp, tool, mount_name, rel_path, abs_path, moved_from_abs, moved_from_mount_name,
+            existed_before, before_content, after_content, after_sha256, byte_size, reverted
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+        )
+        .run(
+          rec.id,
+          rec.timestamp,
+          rec.tool,
+          rec.mountName,
+          rec.relPath,
+          rec.absPath,
+          rec.movedFromAbs ?? null,
+          rec.movedFromMountName ?? null,
+          rec.existedBefore ? 1 : 0,
+          rec.beforeContent,
+          rec.afterContent,
+          rec.afterSha256,
+          rec.byteSize
+        );
+      const keepIds = this._entries.map((e) => e.id);
+      if (keepIds.length > 0) {
+        const placeholders = keepIds.map(() => '?').join(', ');
+        this._db.prepare(`DELETE FROM snapshots WHERE id NOT IN (${placeholders})`).run(...keepIds);
+      }
+    }
     return rec;
   }
 
@@ -103,6 +214,9 @@ export class SnapshotStore {
    */
   clear() {
     this._entries = [];
+    if (this._db) {
+      this._db.exec('DELETE FROM snapshots');
+    }
   }
 
   /**
@@ -189,6 +303,7 @@ export class SnapshotStore {
           }
         }
         rec.reverted = true;
+        this._db?.prepare('UPDATE snapshots SET reverted = 1 WHERE id = ?').run(rec.id);
         return { ok: true, id: rec.id, action: 'moved_back' };
       }
 
@@ -212,12 +327,14 @@ export class SnapshotStore {
         await mkdir(path.dirname(rec.absPath), { recursive: true });
         await writeFile(rec.absPath, rec.beforeContent, 'utf8');
         rec.reverted = true;
+        this._db?.prepare('UPDATE snapshots SET reverted = 1 WHERE id = ?').run(rec.id);
         return { ok: true, id: rec.id, action: 'restored' };
       } else {
         if (existsSync(rec.absPath)) {
           await unlink(rec.absPath);
         }
         rec.reverted = true;
+        this._db?.prepare('UPDATE snapshots SET reverted = 1 WHERE id = ?').run(rec.id);
         return { ok: true, id: rec.id, action: 'deleted' };
       }
     } finally {

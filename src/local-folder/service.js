@@ -1,5 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { extractClientIp } from '../shared/rate-limiter.js';
 import { TelemetryTracker } from '../shared/telemetry.js';
 import { MountManager } from './mount-manager.js';
@@ -65,6 +66,7 @@ export class LocalFolderService {
    *   presets?: import('./tools/preset-shell-tools.js').CommandPreset[],
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog,
+   *   snapshotDbPath?: string | null,
    *   isGlobalReadOnly?: () => boolean,
    * }} [options]
    */
@@ -88,7 +90,7 @@ export class LocalFolderService {
     this.lastError = null;
 
     this.mounts = new MountManager(options.initialMounts ?? []);
-    this.snapshots = new SnapshotStore();
+    this.snapshots = new SnapshotStore({ dbPath: options.snapshotDbPath ?? null });
     this._telemetryTracker = new TelemetryTracker();
     /** @type {{ totalRequests: number, filesRead: number, filesWritten: number, commandsRun: number, snapshotsCreated: number, snapshotsReverted: number }} */
     this._telemetry = {
@@ -153,6 +155,7 @@ export class LocalFolderService {
       if (!res.writableEnded) res.end();
     }
     this._sseClients.clear();
+    this.snapshots.close();
     this.state = 'stopped';
   }
 
@@ -319,7 +322,7 @@ export class LocalFolderService {
         secretGuardEnabled: this.secretGuardEnabled,
       }),
     });
-    if (name === 'read_file' || name === 'read_files' || name === 'file_outline') {
+    if (name === 'read_file' || name === 'read_files' || name === 'file_outline' || name === 'read_symbol') {
       this._telemetry.filesRead += 1;
     } else if (tool.category === 'write') {
       this._telemetry.filesWritten += 1;
@@ -398,7 +401,7 @@ export class LocalFolderService {
           jsonrpc: '2.0',
           id,
           result: {
-            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+            content: [{ type: 'text', text: JSON.stringify(result) }],
             isError: false,
           },
         };
@@ -438,6 +441,44 @@ export class LocalFolderService {
       id,
       error: { code: -32601, message: `Method not found: ${method}` },
     };
+  }
+
+  /**
+   * Sends a JSON response with optional Brotli/Gzip compression for payloads >= 512 bytes.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {number} statusCode
+   * @param {unknown} payload
+   */
+  _sendJson(req, res, statusCode, payload) {
+    const rawBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+    const accept = String(req.headers['accept-encoding'] || '').toLowerCase();
+    /** @type {Record<string, string>} */
+    const headers = {
+      'content-type': 'application/json; charset=utf-8',
+      vary: 'Accept-Encoding',
+    };
+    if (rawBuf.length >= 512) {
+      if (accept.includes('br')) {
+        const compressed = zlib.brotliCompressSync(rawBuf, {
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+        });
+        headers['content-encoding'] = 'br';
+        res.writeHead(statusCode, headers);
+        res.end(compressed);
+        return;
+      }
+      if (accept.includes('gzip')) {
+        const compressed = zlib.gzipSync(rawBuf, { level: 6 });
+        headers['content-encoding'] = 'gzip';
+        res.writeHead(statusCode, headers);
+        res.end(compressed);
+        return;
+      }
+    }
+    res.writeHead(statusCode, headers);
+    res.end(rawBuf);
   }
 
   /**
@@ -580,14 +621,12 @@ export class LocalFolderService {
           return;
         }
       }
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(replies));
+      this._sendJson(req, res, 200, replies);
       return;
     }
 
     if (!parsed || typeof parsed !== 'object') {
-      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }));
+      this._sendJson(req, res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
       return;
     }
 
@@ -611,12 +650,10 @@ export class LocalFolderService {
         return;
       } catch {
         if (sseSessionId) this._sseClients.delete(sseSessionId);
-        res.writeHead(410, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'SSE session closed' }));
+        this._sendJson(req, res, 410, { error: 'SSE session closed' });
         return;
       }
     }
-    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(reply));
+    this._sendJson(req, res, 200, reply);
   }
 }

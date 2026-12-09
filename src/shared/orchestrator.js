@@ -335,6 +335,7 @@ export class LocalBrowserMcpOrchestrator {
       shellEnabled: initialSettings.services.folder.shellEnabled,
       disabledTools: initialSettings.services.folder.disabledTools,
       auditLog: this.auditLog,
+      snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
     this.registry.register(this.browserService);
