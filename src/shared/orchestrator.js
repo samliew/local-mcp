@@ -16,9 +16,11 @@ import { LlmProviderRouter } from '../local-browser/llm-providers.js';
 import { LlmSecretsStore } from '../local-browser/llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
+import { LocalDesktopService } from '../local-desktop/service.js';
 import { pickFolderNative } from '../local-folder/folder-picker.js';
 import { LocalFolderService } from '../local-folder/service.js';
 import { suggestPresetsForMount } from '../local-folder/tools/preset-shell-tools.js';
+import { LocalTerminalService } from '../local-terminal/service.js';
 import { DesktopNotifier } from './notifier.js';
 import { OAuthServer } from './oauth-server.js';
 import { PlaywrightManager } from '../local-browser/playwright-manager.js';
@@ -338,8 +340,35 @@ export class LocalBrowserMcpOrchestrator {
       snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
+    this.terminalService = new LocalTerminalService({
+      enabled: initialSettings.services.terminal.enabled,
+      trayEnabled: initialSettings.services.terminal.trayEnabled,
+      readOnly: initialSettings.services.terminal.readOnly,
+      approvalRequired: initialSettings.services.terminal.approvalRequired,
+      maxSessions: initialSettings.services.terminal.maxSessions,
+      idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
+      allowedShells: initialSettings.services.terminal.allowedShells,
+      disabledTools: initialSettings.services.terminal.disabledTools,
+      auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+    });
+    this.desktopService = new LocalDesktopService({
+      enabled: initialSettings.services.desktop.enabled,
+      trayEnabled: initialSettings.services.desktop.trayEnabled,
+      readOnly: initialSettings.services.desktop.readOnly,
+      allowScreenCapture: initialSettings.services.desktop.allowScreenCapture,
+      allowClipboardWrite: initialSettings.services.desktop.allowClipboardWrite,
+      maxImageWidth: initialSettings.services.desktop.maxImageWidth,
+      imageQuality: initialSettings.services.desktop.imageQuality,
+      disabledTools: initialSettings.services.desktop.disabledTools,
+      auditLog: this.auditLog,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+    });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
+    this.registry.register(this.terminalService);
+    this.registry.register(this.desktopService);
 
     this.gateway = new GatewayServer({
       host: '127.0.0.1',
@@ -528,6 +557,101 @@ export class LocalBrowserMcpOrchestrator {
             },
           };
         },
+        getTerminalDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            sessions: this.terminalService.pty.listSessions(),
+            readOnly: this.terminalService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            approvalRequired: this.terminalService.approvalRequired,
+            maxSessions: this.terminalService.pty.maxSessions,
+            registeredTools: this.terminalService.listRegisteredTools(),
+            audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'terminal'),
+            urls: {
+              localMcp: `http://127.0.0.1:${this.config.proxyPort}/terminal/mcp`,
+              publicMcp: allUrls.publicBase ? `${allUrls.publicBase}/terminal/mcp` : null,
+            },
+            proxy: this.proxy.getStats(),
+            telemetry: this.terminalService.getTelemetry(),
+          };
+        },
+        updateTerminalSettings: async (patch) => {
+          if (typeof patch.readOnly === 'boolean') this.terminalService.readOnly = patch.readOnly;
+          if (typeof patch.approvalRequired === 'boolean') {
+            this.terminalService.approvalRequired = patch.approvalRequired;
+          }
+          if (typeof patch.maxSessions === 'number' && Number.isFinite(patch.maxSessions)) {
+            this.terminalService.pty.maxSessions = Math.min(32, Math.max(1, Math.round(patch.maxSessions)));
+          }
+          await this.settingsStore.update({
+            services: /** @type {any} */ ({
+              terminal: {
+                readOnly: this.terminalService.readOnly,
+                approvalRequired: this.terminalService.approvalRequired,
+                maxSessions: this.terminalService.pty.maxSessions,
+              },
+            }),
+          });
+          this.terminalService.notifyToolsListChanged();
+          return { ok: true };
+        },
+        killTerminalSession: async (sessionId) => {
+          const killed = await this.terminalService.pty.killSession(sessionId);
+          return { killed };
+        },
+        getDesktopDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            readOnly: this.desktopService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            allowScreenCapture: this.desktopService.allowScreenCapture,
+            allowClipboardWrite: this.desktopService.allowClipboardWrite,
+            maxImageWidth: this.desktopService.maxImageWidth,
+            imageQuality: this.desktopService.imageQuality,
+            registeredTools: this.desktopService.listRegisteredTools(),
+            audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'desktop'),
+            urls: {
+              localMcp: `http://127.0.0.1:${this.config.proxyPort}/desktop/mcp`,
+              publicMcp: allUrls.publicBase ? `${allUrls.publicBase}/desktop/mcp` : null,
+            },
+            proxy: this.proxy.getStats(),
+            telemetry: this.desktopService.getTelemetry(),
+          };
+        },
+        updateDesktopSettings: async (patch) => {
+          if (typeof patch.readOnly === 'boolean') this.desktopService.readOnly = patch.readOnly;
+          if (typeof patch.allowScreenCapture === 'boolean') {
+            this.desktopService.allowScreenCapture = patch.allowScreenCapture;
+          }
+          if (typeof patch.allowClipboardWrite === 'boolean') {
+            this.desktopService.allowClipboardWrite = patch.allowClipboardWrite;
+          }
+          if (typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)) {
+            this.desktopService.maxImageWidth = Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)));
+          }
+          if (typeof patch.imageQuality === 'number' && Number.isFinite(patch.imageQuality)) {
+            this.desktopService.imageQuality = Math.min(100, Math.max(20, Math.round(patch.imageQuality)));
+          }
+          await this.settingsStore.update({
+            services: /** @type {any} */ ({
+              desktop: {
+                readOnly: this.desktopService.readOnly,
+                allowScreenCapture: this.desktopService.allowScreenCapture,
+                allowClipboardWrite: this.desktopService.allowClipboardWrite,
+                maxImageWidth: this.desktopService.maxImageWidth,
+                imageQuality: this.desktopService.imageQuality,
+              },
+            }),
+          });
+          this.desktopService.notifyToolsListChanged();
+          return { ok: true };
+        },
         updateSharedSettings: async (patch) => {
           const sPatch = /** @type {Record<string, unknown>} */ ({});
           if (patch.linkMode === 'oauth' || patch.linkMode === 'token') sPatch.linkMode = patch.linkMode;
@@ -541,6 +665,8 @@ export class LocalBrowserMcpOrchestrator {
           const updated = await this.settingsStore.update(sPatch);
           if (typeof patch.readOnlyMode === 'boolean') {
             this.folderService.notifyToolsListChanged();
+            this.terminalService.notifyToolsListChanged();
+            this.desktopService.notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
           this._syncTray();
@@ -611,6 +737,12 @@ export class LocalBrowserMcpOrchestrator {
           } else if (svc === this.folderService) {
             this.folderService.trayEnabled = enabled;
             cur.folder.trayEnabled = enabled;
+          } else if (svc === this.terminalService) {
+            this.terminalService.trayEnabled = enabled;
+            cur.terminal.trayEnabled = enabled;
+          } else if (svc === this.desktopService) {
+            this.desktopService.trayEnabled = enabled;
+            cur.desktop.trayEnabled = enabled;
           }
           await this.settingsStore.update({ services: cur });
           await this.trayManager.setServiceTrayEnabled(serviceId, enabled, this._buildTrayConfig(svc));
@@ -1344,6 +1476,12 @@ export class LocalBrowserMcpOrchestrator {
       if (loadedSettings.services.folder.enabled) {
         await this.folderService.start();
       }
+      if (loadedSettings.services.terminal.enabled) {
+        await this.terminalService.start();
+      }
+      if (loadedSettings.services.desktop.enabled) {
+        await this.desktopService.start();
+      }
       const gatewayPort = await this.gateway.start();
       this._log(
         `[gateway] Multi-service gateway listening on http://127.0.0.1:${gatewayPort} (browser proxy internal :${internalProxyPort})`
@@ -1492,6 +1630,8 @@ export class LocalBrowserMcpOrchestrator {
 
     await safeStop('gateway', () => this.gateway.stop());
     await safeStop('folderService', () => this.folderService.stop());
+    await safeStop('terminalService', () => this.terminalService.stop());
+    await safeStop('desktopService', () => this.desktopService.stop());
     await safeStop('browserService', () => this.browserService.stop());
     await safeStop('dashboard', () => this.dashboard.stop());
     await safeStop('proxy', () => this.proxy.stop());

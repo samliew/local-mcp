@@ -1,0 +1,512 @@
+// @ts-check
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import stripAnsi from 'strip-ansi';
+import treeKill from 'tree-kill';
+
+const DEFAULT_BUFFER_LIMIT = 512 * 1024;
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_MAX_SESSIONS = 8;
+
+/**
+ * @typedef {Object} TerminalSessionInfo
+ * @property {string} id
+ * @property {string} shell
+ * @property {string} cwd
+ * @property {number | null} pid
+ * @property {'pty' | 'pipe'} backend
+ * @property {boolean} alive
+ * @property {number | null} exitCode
+ * @property {number} cols
+ * @property {number} rows
+ * @property {number} bufferedBytes
+ * @property {number} nextOffset
+ * @property {string} createdAt
+ * @property {string} lastActivityAt
+ */
+
+/**
+ * Resolves the default platform shell executable.
+ *
+ * @returns {string}
+ */
+export function defaultShell() {
+  if (process.platform === 'win32') {
+    return process.env.COMSPEC || 'powershell.exe';
+  }
+  return process.env.SHELL || '/bin/sh';
+}
+
+/**
+ * Kills a process tree cleanly via `tree-kill`, falling back to `process.kill`.
+ *
+ * @param {number} pid
+ * @returns {Promise<void>}
+ */
+function killProcessTree(pid) {
+  return new Promise((resolve) => {
+    const fallbackTimer = setTimeout(() => resolve(undefined), 1500);
+    fallbackTimer.unref?.();
+    try {
+      /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+        /** @type {unknown} */ (treeKill)
+      )(pid, 'SIGTERM', () => {
+        clearTimeout(fallbackTimer);
+        resolve(undefined);
+      });
+    } catch {
+      clearTimeout(fallbackTimer);
+      try {
+        process.kill(pid);
+      } catch {
+        // Already exited.
+      }
+      resolve(undefined);
+    }
+  });
+}
+
+/**
+ * Manages interactive PTY sessions (`node-pty` with `child_process.spawn` fallback),
+ * bounded output ring buffers, ANSI stripping, and idle/process-tree cleanup.
+ */
+export class PtyManager {
+  /**
+   * @param {{
+   *   maxSessions?: number,
+   *   idleTimeoutMs?: number,
+   *   bufferLimitBytes?: number,
+   *   allowFallbackSpawn?: boolean,
+   *   onChange?: () => void,
+   * }} [options]
+   */
+  constructor(options = {}) {
+    this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.bufferLimitBytes = options.bufferLimitBytes ?? DEFAULT_BUFFER_LIMIT;
+    this.allowFallbackSpawn = options.allowFallbackSpawn ?? true;
+    this._onChange = options.onChange ?? null;
+    /** @type {Map<string, {
+     *   id: string,
+     *   shell: string,
+     *   cwd: string,
+     *   pid: number | null,
+     *   backend: 'pty' | 'pipe',
+     *   alive: boolean,
+     *   exitCode: number | null,
+     *   cols: number,
+     *   rows: number,
+     *   buffer: string,
+     *   baseOffset: number,
+     *   nextOffset: number,
+     *   createdAt: string,
+     *   lastActivityMs: number,
+     *   write: (data: string) => void,
+     *   resize: (cols: number, rows: number) => void,
+     *   kill: () => Promise<void>,
+     * }>} */
+    this._sessions = new Map();
+    /** @type {ReturnType<typeof setInterval> | null} */
+    this._reapTimer = null;
+  }
+
+  /** Starts periodic idle session reaping. */
+  startReaper() {
+    if (this._reapTimer) return;
+    this._reapTimer = setInterval(() => {
+      const now = Date.now();
+      for (const s of this._sessions.values()) {
+        if (s.alive && this.idleTimeoutMs > 0 && now - s.lastActivityMs > this.idleTimeoutMs) {
+          void this.killSession(s.id);
+        }
+      }
+    }, 30_000);
+    this._reapTimer.unref?.();
+  }
+
+  /** Stops the idle reaper and terminates all active sessions. */
+  async stopAll() {
+    if (this._reapTimer) {
+      clearInterval(this._reapTimer);
+      this._reapTimer = null;
+    }
+    const ids = [...this._sessions.keys()];
+    await Promise.all(ids.map((id) => this.killSession(id)));
+    this._sessions.clear();
+  }
+
+  /**
+   * Lists all tracked sessions.
+   *
+   * @returns {TerminalSessionInfo[]}
+   */
+  listSessions() {
+    return Array.from(this._sessions.values()).map((s) => ({
+      id: s.id,
+      shell: s.shell,
+      cwd: s.cwd,
+      pid: s.pid,
+      backend: s.backend,
+      alive: s.alive,
+      exitCode: s.exitCode,
+      cols: s.cols,
+      rows: s.rows,
+      bufferedBytes: Buffer.byteLength(s.buffer, 'utf8'),
+      nextOffset: s.nextOffset,
+      createdAt: s.createdAt,
+      lastActivityAt: new Date(s.lastActivityMs).toISOString(),
+    }));
+  }
+
+  /**
+   * Returns metadata for a single session, or `null` if unknown.
+   *
+   * @param {string} id
+   * @returns {TerminalSessionInfo | null}
+   */
+  getSession(id) {
+    return this.listSessions().find((s) => s.id === id) ?? null;
+  }
+
+  /**
+   * Creates a new interactive terminal session.
+   *
+   * @param {{
+   *   shell?: string,
+   *   args?: string[],
+   *   cwd?: string,
+   *   cols?: number,
+   *   rows?: number,
+   *   env?: Record<string, string>,
+   * }} [opts]
+   * @returns {Promise<TerminalSessionInfo>}
+   */
+  async createSession(opts = {}) {
+    const activeCount = Array.from(this._sessions.values()).filter((s) => s.alive).length;
+    if (activeCount >= this.maxSessions) {
+      throw new Error(
+        `Maximum active terminal sessions reached (${this.maxSessions}). Kill an existing session first.`
+      );
+    }
+
+    const shell = (opts.shell && opts.shell.trim()) || defaultShell();
+    const args = Array.isArray(opts.args) ? opts.args.map(String) : [];
+    const cwd = path.resolve(opts.cwd || os.homedir());
+    const st = await stat(cwd);
+    if (!st.isDirectory()) {
+      throw new Error(`Working directory "${cwd}" is not a directory.`);
+    }
+    const cols = Math.min(300, Math.max(20, Number(opts.cols) || 120));
+    const rows = Math.min(120, Math.max(5, Number(opts.rows) || 32));
+    const id = crypto.randomBytes(6).toString('hex');
+    const createdAt = new Date().toISOString();
+
+    /** @type {{
+     *   id: string,
+     *   shell: string,
+     *   cwd: string,
+     *   pid: number | null,
+     *   backend: 'pty' | 'pipe',
+     *   alive: boolean,
+     *   exitCode: number | null,
+     *   cols: number,
+     *   rows: number,
+     *   buffer: string,
+     *   baseOffset: number,
+     *   nextOffset: number,
+     *   createdAt: string,
+     *   lastActivityMs: number,
+     *   write: (data: string) => void,
+     *   resize: (cols: number, rows: number) => void,
+     *   kill: () => Promise<void>,
+     * }} */
+    const session = {
+      id,
+      shell,
+      cwd,
+      pid: null,
+      backend: 'pty',
+      alive: true,
+      exitCode: null,
+      cols,
+      rows,
+      buffer: '',
+      baseOffset: 0,
+      nextOffset: 0,
+      createdAt,
+      lastActivityMs: Date.now(),
+      write: () => {},
+      resize: () => {},
+      kill: async () => {},
+    };
+
+    const appendOutput = (/** @type {string} */ chunk) => {
+      if (!chunk) return;
+      session.lastActivityMs = Date.now();
+      session.buffer += chunk;
+      session.nextOffset += chunk.length;
+      if (session.buffer.length > this.bufferLimitBytes) {
+        const overflow = session.buffer.length - this.bufferLimitBytes;
+        session.buffer = session.buffer.slice(overflow);
+        session.baseOffset += overflow;
+      }
+    };
+
+    /** @type {any} */
+    let ptyMod;
+    try {
+      ptyMod = await import('node-pty');
+    } catch {
+      ptyMod = null;
+    }
+
+    const ptySpawn = ptyMod?.spawn ?? ptyMod?.default?.spawn;
+    let startedPty = false;
+    if (typeof ptySpawn === 'function') {
+      try {
+        const ptyProc = ptySpawn(shell, args, {
+          name: 'xterm-256color',
+          cols,
+          rows,
+          cwd,
+          env: { ...process.env, ...(opts.env ?? {}) },
+        });
+        startedPty = true;
+        session.backend = 'pty';
+        session.pid = typeof ptyProc.pid === 'number' ? ptyProc.pid : null;
+        ptyProc.onData((/** @type {string} */ data) => appendOutput(data));
+        ptyProc.onExit((/** @type {{ exitCode?: number }} */ ev) => {
+          session.alive = false;
+          session.exitCode = typeof ev?.exitCode === 'number' ? ev.exitCode : 0;
+          this._onChange?.();
+        });
+        session.write = (data) => {
+          session.lastActivityMs = Date.now();
+          ptyProc.write(data);
+        };
+        session.resize = (c, r) => {
+          session.cols = c;
+          session.rows = r;
+          ptyProc.resize(c, r);
+        };
+        session.kill = async () => {
+          session.alive = false;
+          try {
+            ptyProc.kill();
+          } catch {
+            // Ignore already exited.
+          }
+          if (session.pid !== null) {
+            await killProcessTree(session.pid);
+          }
+        };
+      } catch {
+        startedPty = false;
+      }
+    }
+
+    if (!startedPty) {
+      if (!this.allowFallbackSpawn) {
+        throw new Error('node-pty failed to initialize and fallback spawn is disabled.');
+      }
+      const child = spawn(shell, args, {
+        cwd,
+        env: { ...process.env, ...(opts.env ?? {}) },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      session.backend = 'pipe';
+      session.pid = child.pid ?? null;
+      child.stdout?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? d.toString('utf8') : String(d)));
+      child.stderr?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? d.toString('utf8') : String(d)));
+      child.on('exit', (code) => {
+        session.alive = false;
+        session.exitCode = code ?? 0;
+        this._onChange?.();
+      });
+      child.on('error', (err) => {
+        appendOutput(`\n[terminal error] ${err.message}\n`);
+        session.alive = false;
+        this._onChange?.();
+      });
+      session.write = (data) => {
+        session.lastActivityMs = Date.now();
+        child.stdin?.write(data);
+      };
+      session.resize = (c, r) => {
+        session.cols = c;
+        session.rows = r;
+      };
+      session.kill = async () => {
+        session.alive = false;
+        if (session.pid !== null) {
+          await killProcessTree(session.pid);
+        } else {
+          try {
+            child.kill();
+          } catch {
+            // Ignore.
+          }
+        }
+      };
+    }
+
+    this._sessions.set(id, session);
+    this.startReaper();
+    this._onChange?.();
+    return /** @type {TerminalSessionInfo} */ (this.getSession(id));
+  }
+
+  /**
+   * Writes input to an active session and optionally waits briefly for settled output.
+   *
+   * @param {string} id
+   * @param {string} input
+   * @param {{ waitMs?: number, strip?: boolean }} [opts]
+   * @returns {Promise<{ output: string, nextOffset: number, alive: boolean }>}
+   */
+  async writeSession(id, input, opts = {}) {
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Unknown terminal session "${id}".`);
+    if (!s.alive) throw new Error(`Terminal session "${id}" has already exited (code ${s.exitCode ?? 0}).`);
+    const beforeOffset = s.nextOffset;
+    s.write(input);
+    const waitMs = Math.min(10_000, Math.max(0, Number(opts.waitMs) || 150));
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    const read = this.readSession(id, { offset: beforeOffset, strip: opts.strip !== false });
+    return { output: read.output, nextOffset: read.nextOffset, alive: read.alive };
+  }
+
+  /**
+   * Reads buffered output from a session starting at `offset`.
+   *
+   * @param {string} id
+   * @param {{ offset?: number, maxChars?: number, strip?: boolean }} [opts]
+   * @returns {{ id: string, output: string, nextOffset: number, truncated: boolean, alive: boolean, exitCode: number | null }}
+   */
+  readSession(id, opts = {}) {
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Unknown terminal session "${id}".`);
+    const reqOffset = opts.offset !== undefined ? Math.max(0, Number(opts.offset) || 0) : s.baseOffset;
+    const clamped = Math.max(s.baseOffset, reqOffset);
+    const relStart = clamped - s.baseOffset;
+    let slice = s.buffer.slice(relStart);
+    if (opts.strip !== false) {
+      slice = stripAnsi(slice);
+    }
+    const maxChars = Math.min(64_000, Math.max(256, Number(opts.maxChars) || 16_000));
+    const truncated = slice.length > maxChars;
+    if (truncated) {
+      slice = slice.slice(-maxChars);
+    }
+    return {
+      id: s.id,
+      output: slice,
+      nextOffset: s.nextOffset,
+      truncated,
+      alive: s.alive,
+      exitCode: s.exitCode,
+    };
+  }
+
+  /**
+   * Resizes a session PTY.
+   *
+   * @param {string} id
+   * @param {number} cols
+   * @param {number} rows
+   */
+  resizeSession(id, cols, rows) {
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Unknown terminal session "${id}".`);
+    if (!s.alive) throw new Error(`Terminal session "${id}" is not alive.`);
+    s.resize(Math.min(300, Math.max(20, cols)), Math.min(120, Math.max(5, rows)));
+  }
+
+  /**
+   * Terminates a session and removes it from active tracking.
+   *
+   * @param {string} id
+   * @returns {Promise<boolean>}
+   */
+  async killSession(id) {
+    const s = this._sessions.get(id);
+    if (!s) return false;
+    await s.kill();
+    this._sessions.delete(id);
+    this._onChange?.();
+    return true;
+  }
+
+  /**
+   * Executes a one-shot command cleanly with timeout and `AbortSignal` support.
+   *
+   * @param {string} command
+   * @param {{ cwd?: string, timeoutMs?: number, strip?: boolean, signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ exitCode: number, output: string, timedOut: boolean }>}
+   */
+  async execOneShot(command, opts = {}) {
+    if (!command || !command.trim()) throw new Error('command is required.');
+    if (opts.signal?.aborted) throw new Error('Request cancelled.');
+    const cwd = path.resolve(opts.cwd || os.homedir());
+    const timeoutMs = Math.min(120_000, Math.max(500, Number(opts.timeoutMs) || 30_000));
+
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, {
+        shell: true,
+        cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let output = '';
+      let timedOut = false;
+      let settled = false;
+      const cap = 128 * 1024;
+      const append = (/** @type {Buffer | string} */ chunk) => {
+        if (output.length >= cap) return;
+        output += (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)).slice(0, cap - output.length);
+      };
+      child.stdout?.on('data', append);
+      child.stderr?.on('data', append);
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (child.pid) void killProcessTree(child.pid);
+      }, timeoutMs);
+      timer.unref?.();
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (child.pid) void killProcessTree(child.pid);
+        reject(new Error('Request cancelled.'));
+      };
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        resolve({
+          exitCode: code ?? (timedOut ? 124 : 0),
+          output: opts.strip === false ? output : stripAnsi(output),
+          timedOut,
+        });
+      });
+    });
+  }
+}

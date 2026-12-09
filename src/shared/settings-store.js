@@ -72,9 +72,35 @@ import path from 'node:path';
  */
 
 /**
+ * @typedef {Object} TerminalServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
+ * @property {boolean} approvalRequired
+ * @property {number} maxSessions
+ * @property {number} idleTimeoutMs
+ * @property {string[]} allowedShells
+ * @property {string[]} disabledTools
+ */
+
+/**
+ * @typedef {Object} DesktopServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
+ * @property {boolean} allowScreenCapture
+ * @property {boolean} allowClipboardWrite
+ * @property {number} maxImageWidth
+ * @property {number} imageQuality
+ * @property {string[]} disabledTools
+ */
+
+/**
  * @typedef {Object} ServicesSettings
  * @property {BrowserServiceSettings} browser
  * @property {FolderServiceSettings} folder
+ * @property {TerminalServiceSettings} terminal
+ * @property {DesktopServiceSettings} desktop
  */
 
 /**
@@ -210,6 +236,26 @@ export const DEFAULT_USER_SETTINGS = {
       shellEnabled: false,
       mounts: [],
       presets: [],
+      disabledTools: [],
+    },
+    terminal: {
+      enabled: true,
+      trayEnabled: false,
+      readOnly: false,
+      approvalRequired: false,
+      maxSessions: 8,
+      idleTimeoutMs: 15 * 60_000,
+      allowedShells: [],
+      disabledTools: [],
+    },
+    desktop: {
+      enabled: true,
+      trayEnabled: false,
+      readOnly: false,
+      allowScreenCapture: true,
+      allowClipboardWrite: false,
+      maxImageWidth: 1280,
+      imageQuality: 80,
       disabledTools: [],
     },
   },
@@ -400,6 +446,17 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
         disabledTools: [...(base.services?.folder?.disabledTools ?? [])],
       },
+      terminal: {
+        ...DEFAULT_USER_SETTINGS.services.terminal,
+        ...(base.services?.terminal ?? {}),
+        allowedShells: [...(base.services?.terminal?.allowedShells ?? [])],
+        disabledTools: [...(base.services?.terminal?.disabledTools ?? [])],
+      },
+      desktop: {
+        ...DEFAULT_USER_SETTINGS.services.desktop,
+        ...(base.services?.desktop ?? {}),
+        disabledTools: [...(base.services?.desktop?.disabledTools ?? [])],
+      },
     },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
@@ -502,6 +559,52 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
       if (fp.disabledTools !== undefined) {
         next.services.folder.disabledTools = normalizeStringList(fp.disabledTools, next.services.folder.disabledTools);
+      }
+    }
+    if (svcPatch.terminal && typeof svcPatch.terminal === 'object' && !Array.isArray(svcPatch.terminal)) {
+      const tp = /** @type {Record<string, unknown>} */ (svcPatch.terminal);
+      if (typeof tp.enabled === 'boolean') next.services.terminal.enabled = tp.enabled;
+      if (typeof tp.trayEnabled === 'boolean') next.services.terminal.trayEnabled = tp.trayEnabled;
+      if (typeof tp.readOnly === 'boolean') next.services.terminal.readOnly = tp.readOnly;
+      if (typeof tp.approvalRequired === 'boolean') next.services.terminal.approvalRequired = tp.approvalRequired;
+      if (typeof tp.maxSessions === 'number' && Number.isFinite(tp.maxSessions)) {
+        next.services.terminal.maxSessions = Math.min(32, Math.max(1, Math.round(tp.maxSessions)));
+      }
+      if (typeof tp.idleTimeoutMs === 'number' && Number.isFinite(tp.idleTimeoutMs)) {
+        next.services.terminal.idleTimeoutMs = Math.max(10_000, Math.round(tp.idleTimeoutMs));
+      }
+      if (tp.allowedShells !== undefined) {
+        next.services.terminal.allowedShells = normalizeStringList(
+          tp.allowedShells,
+          next.services.terminal.allowedShells
+        );
+      }
+      if (tp.disabledTools !== undefined) {
+        next.services.terminal.disabledTools = normalizeStringList(
+          tp.disabledTools,
+          next.services.terminal.disabledTools
+        );
+      }
+    }
+    if (svcPatch.desktop && typeof svcPatch.desktop === 'object' && !Array.isArray(svcPatch.desktop)) {
+      const dp = /** @type {Record<string, unknown>} */ (svcPatch.desktop);
+      if (typeof dp.enabled === 'boolean') next.services.desktop.enabled = dp.enabled;
+      if (typeof dp.trayEnabled === 'boolean') next.services.desktop.trayEnabled = dp.trayEnabled;
+      if (typeof dp.readOnly === 'boolean') next.services.desktop.readOnly = dp.readOnly;
+      if (typeof dp.allowScreenCapture === 'boolean') next.services.desktop.allowScreenCapture = dp.allowScreenCapture;
+      if (typeof dp.allowClipboardWrite === 'boolean')
+        next.services.desktop.allowClipboardWrite = dp.allowClipboardWrite;
+      if (typeof dp.maxImageWidth === 'number' && Number.isFinite(dp.maxImageWidth)) {
+        next.services.desktop.maxImageWidth = Math.min(3840, Math.max(320, Math.round(dp.maxImageWidth)));
+      }
+      if (typeof dp.imageQuality === 'number' && Number.isFinite(dp.imageQuality)) {
+        next.services.desktop.imageQuality = Math.min(100, Math.max(20, Math.round(dp.imageQuality)));
+      }
+      if (dp.disabledTools !== undefined) {
+        next.services.desktop.disabledTools = normalizeStringList(
+          dp.disabledTools,
+          next.services.desktop.disabledTools
+        );
       }
     }
   }

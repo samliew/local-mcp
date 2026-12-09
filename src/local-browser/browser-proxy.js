@@ -23,6 +23,9 @@ import {
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 import { extractClientIp } from '../shared/rate-limiter.js';
+import { selectResponseEncoding } from '../shared/mcp-service-base.js';
+
+export { selectResponseEncoding };
 import { redactToken, verifyToken } from '../shared/keyring-store.js';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
@@ -184,35 +187,6 @@ export function stripUnsupportedClientCapabilities(bodyText) {
   } catch {
     return null;
   }
-}
-
-/**
- * Picks the best supported HTTP response compression algorithm from `Accept-Encoding`,
- * properly honoring `;q=0` exclusions.
- *
- * @param {string | string[] | undefined} acceptEncoding
- * @returns {'br' | 'gzip' | null}
- */
-export function selectResponseEncoding(acceptEncoding) {
-  const raw = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
-  let brQ = 0;
-  let gzipQ = 0;
-  for (const part of raw.split(',')) {
-    const [encRaw, ...params] = part.split(';').map((s) => s.trim().toLowerCase());
-    if (!encRaw) continue;
-    let q = 1;
-    for (const p of params) {
-      if (p.startsWith('q=')) {
-        const parsed = Number(p.slice(2));
-        q = Number.isFinite(parsed) ? parsed : 0;
-      }
-    }
-    if (q <= 0) continue;
-    if (encRaw === 'br') brQ = Math.max(brQ, q);
-    if (encRaw === 'gzip') gzipQ = Math.max(gzipQ, q);
-  }
-  if (brQ === 0 && gzipQ === 0) return null;
-  return brQ >= gzipQ ? 'br' : 'gzip';
 }
 
 /**

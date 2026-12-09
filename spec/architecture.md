@@ -131,3 +131,9 @@
 
 ## Local Folder MCP protocol modules
 `src/local-folder/`: `resources.js` (resources + completion helpers), `prompts.js` (prompt templates), `cursor.js` (opaque pagination cursors), `perf.js` (`LruCache`, `Semaphore`, shared caches), `tools/output-schemas.js` (tool `outputSchema`s), `tools/batch-tools.js` (`batch_edit`). Dev dependency: `@modelcontextprotocol/sdk` (conformance tests only).
+
+## Shared MCP Protocol Base, Local Terminal & Local Desktop
+- `src/shared/mcp-service-base.js`: `McpServiceBase` + shared `SUPPORTED_PROTOCOL_VERSIONS`, `negotiateProtocolVersion`, `selectResponseEncoding`, `sendCompressedJson`, `readJsonBody`, `raceAbort`, `LOG_LEVELS`.
+- `src/shared/cursor.js` & `src/shared/perf.js`: Shared pagination cursors, `LruCache`, and `Semaphore`.
+- `src/local-terminal/`: `LocalTerminalService` (`/terminal`, `terminal:read`/`terminal:write`), `PtyManager` (`node-pty` with `spawn` fallback, `strip-ansi`, `tree-kill`), `tools.js`, `dashboard-view.js`.
+- `src/local-desktop/`: `LocalDesktopService` (`/desktop`, `desktop:read`/`desktop:write`), `tools.js` (`clipboardy`, `screenshot-desktop` + `sharp`, active-window query), `dashboard-view.js`.

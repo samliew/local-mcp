@@ -1,0 +1,121 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { LocalTerminalService } from '../../src/local-terminal/service.js';
+
+/**
+ * Starts LocalTerminalService behind an HTTP server and connects the official MCP SDK client.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {ConstructorParameters<typeof LocalTerminalService>[0]} [opts]
+ * @param {string[]} [scopes]
+ */
+async function connectTerminal(t, opts = {}, scopes = ['terminal:read', 'terminal:write']) {
+  const svc = new LocalTerminalService(opts);
+  await svc.start();
+  const server = http.createServer((req, res) => {
+    void svc.handleMcpRequest(req, res, '/mcp', { method: 'token', scopes });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+  const client = new Client({ name: 'terminal-test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${addr.port}/mcp`)));
+  t.after(async () => {
+    await client.close().catch(() => {});
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+    await svc.stop();
+  });
+  return { client, svc };
+}
+
+test('LocalTerminalService runs interactive sessions, strips ANSI, exposes resources, and cleans up', async (t) => {
+  const { client } = await connectTerminal(t);
+  const { tools } = await client.listTools();
+  assert.ok(tools.some((x) => x.name === 'terminal_exec'));
+
+  const execRes = await client.callTool({
+    name: 'terminal_exec',
+    arguments: { command: 'node -e "console.log(\'\\x1b[32mok-ansi\\x1b[0m\')"' },
+  });
+  const execSc = /** @type {{ exitCode: number, output: string }} */ (execRes.structuredContent);
+  assert.equal(execSc.exitCode, 0);
+  assert.equal(execSc.output.trim(), 'ok-ansi');
+
+  const created = await client.callTool({ name: 'terminal_create', arguments: {} });
+  const sid = /** @type {{ id: string }} */ (created.structuredContent).id;
+  assert.ok(sid);
+
+  const list = await client.callTool({ name: 'terminal_list', arguments: {} });
+  assert.equal(/** @type {{ sessions: unknown[] }} */ (list.structuredContent).sessions.length, 1);
+
+  const resList = await client.listResources();
+  assert.ok(resList.resources.some((r) => r.uri.endsWith(`/${sid}`)));
+
+  await client.callTool({ name: 'terminal_resize', arguments: { sessionId: sid, cols: 100, rows: 30 } });
+  const written = await client.callTool({
+    name: 'terminal_write',
+    arguments: { sessionId: sid, input: 'echo hello_pty\n', waitMs: 300 },
+  });
+  assert.equal(/** @type {{ alive: boolean }} */ (written.structuredContent).alive, true);
+
+  const read = await client.callTool({ name: 'terminal_read', arguments: { sessionId: sid } });
+  assert.equal(/** @type {{ id: string }} */ (read.structuredContent).id, sid);
+
+  const killed = await client.callTool({ name: 'terminal_kill', arguments: { sessionId: sid } });
+  assert.equal(/** @type {{ killed: boolean }} */ (killed.structuredContent).killed, true);
+});
+
+test('LocalTerminalService enforces Read-Only mode and ApprovalQueue gating', async (t) => {
+  const queue = new ApprovalQueue(() => 2000);
+  const { client } = await connectTerminal(t, { approvalRequired: true, approvalQueue: queue });
+
+  // Deny once
+  queue.once('requested', (item) => queue.decide(item.id, false, 'Nope'));
+  const denied = await client.callTool({ name: 'terminal_exec', arguments: { command: 'echo blocked' } });
+  assert.equal(denied.isError, true);
+  assert.match(/** @type {Array<{ text: string }>} */ (denied.content)[0].text, /denied/i);
+
+  // Approve once
+  queue.once('requested', (item) => queue.decide(item.id, true));
+  const ok = await client.callTool({ name: 'terminal_exec', arguments: { command: 'echo approved' } });
+  assert.equal(ok.isError, false);
+
+  // Read-only blocks write tools
+  const { client: roClient } = await connectTerminal(t, { readOnly: true });
+  const roTools = await roClient.listTools();
+  assert.ok(!roTools.tools.some((x) => x.name === 'terminal_exec'));
+  const roCall = await roClient.callTool({ name: 'terminal_exec', arguments: { command: 'echo hi' } });
+  assert.equal(roCall.isError, true);
+});
+
+test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions, and zero inline styles', async () => {
+  const { renderTerminalDashboardView } = await import('../../src/local-terminal/dashboard-view.js');
+  const html = renderTerminalDashboardView({
+    services: [
+      {
+        id: 'terminal',
+        name: 'Local Terminal',
+        enabled: true,
+        state: 'running',
+        port: null,
+        routePrefix: '/terminal',
+        dashboardPath: '/terminal',
+        trayEnabled: false,
+      },
+    ],
+    sessions: [],
+    readOnly: false,
+    approvalRequired: true,
+    maxSessions: 8,
+    registeredTools: [{ name: 'terminal_list', category: 'read' }],
+    audit: [],
+  });
+  assert.match(html, /Security Posture/);
+  assert.match(html, /Active PTY Sessions/);
+  assert.equal(/<style\b/i.test(html), false);
+});

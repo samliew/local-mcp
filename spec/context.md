@@ -386,3 +386,9 @@
 - `src/shared/ssrf-guard.js` & `src/local-folder/tools/web-tools.js`: added `etag` + `AbortSignal` support in `pinnedFetch`/`pinnedHttpGet` and ETag `If-None-Match` / `304` revalidation in `fetch_url`.
 - `src/local-browser/browser-proxy.js`: tracked active synthetic agent `AbortController`s by session + request ID and aborted them on `notifications/cancelled`.
 - `src/local-folder/service.js`: isolated `logging/setLevel` per session (`sseSessionId` / `Mcp-Session-Id` / `keyId` / IP).
+
+## 00058 — Shared MCP Protocol Base, Local Terminal & Local Desktop
+- Extracted `McpServiceBase` (`src/shared/mcp-service-base.js`), `src/shared/cursor.js`, and `src/shared/perf.js`; refactored `LocalFolderService` to extend `McpServiceBase` and `AuthProxyServer` (`src/local-browser/browser-proxy.js`) to reuse `selectResponseEncoding`.
+- Implemented `LocalTerminalService` (`src/local-terminal/`: `PtyManager` using `node-pty` + `spawn` fallback, `strip-ansi`, `tree-kill`, `ApprovalQueue` gating, `/terminal` dashboard view) and `tests/local-terminal/terminal.test.js`.
+- Implemented `LocalDesktopService` (`src/local-desktop/`: `clipboardy`, `screenshot-desktop` + `sharp`, active-window inspection, `/desktop` dashboard view) and `tests/local-desktop/desktop.test.js`.
+- Wired `terminal` and `desktop` into `settings-store.js`, `orchestrator.js`, `dashboard-server.js`, and `package.json` test scripts.

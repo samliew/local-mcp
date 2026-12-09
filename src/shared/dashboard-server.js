@@ -4,7 +4,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderSVG } from 'uqr';
+import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
+import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
@@ -37,6 +39,11 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [clearScreenshots]
  * @property {() => Promise<Record<string, unknown>>} [getSharedDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
+ * @property {() => Promise<Record<string, unknown>>} [getTerminalDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateTerminalSettings]
+ * @property {(sessionId: string) => Promise<Record<string, unknown>>} [killTerminalSession]
+ * @property {() => Promise<Record<string, unknown>>} [getDesktopDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDesktopSettings]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
@@ -491,6 +498,50 @@ export class DashboardServer {
         const html = renderFolderDashboardView(
           /** @type {Parameters<typeof renderFolderDashboardView>[0]} */ (
             await this._controller.getFolderDashboardState()
+          )
+        );
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/terminal') {
+        if (!this._controller.getTerminalDashboardState) {
+          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+          return;
+        }
+        const html = renderTerminalDashboardView(
+          /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ (
+            await this._controller.getTerminalDashboardState()
+          )
+        );
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/desktop') {
+        if (!this._controller.getDesktopDashboardState) {
+          sendJson(res, 501, { error: 'Local Desktop service is not enabled.' });
+          return;
+        }
+        const html = renderDesktopDashboardView(
+          /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ (
+            await this._controller.getDesktopDashboardState()
           )
         );
         res.writeHead(200, {
@@ -1116,6 +1167,42 @@ export class DashboardServer {
         }
         const body = await readJsonBody(req);
         const result = await this._controller.revertFolderSnapshot(folderSnapMatch[1], Boolean(body.force));
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/settings') {
+        if (!this._controller.updateTerminalSettings) {
+          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this._controller.updateTerminalSettings(body);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/sessions/kill') {
+        if (!this._controller.killTerminalSession) {
+          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this._controller.killTerminalSession(String(body.sessionId || ''));
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/settings') {
+        if (!this._controller.updateDesktopSettings) {
+          sendJson(res, 501, { error: 'Local Desktop service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this._controller.updateDesktopSettings(body);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

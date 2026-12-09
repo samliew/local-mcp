@@ -1,0 +1,901 @@
+// @ts-check
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
+import { Semaphore } from './perf.js';
+import { extractClientIp } from './rate-limiter.js';
+import { TelemetryTracker } from './telemetry.js';
+
+/** MCP protocol revisions supported across services, newest first. */
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-06-18', '2025-03-26', '2024-11-05']);
+
+/** MCP logging levels (RFC 5424), least to most severe. */
+export const LOG_LEVELS = Object.freeze([
+  'debug',
+  'info',
+  'notice',
+  'warning',
+  'error',
+  'critical',
+  'alert',
+  'emergency',
+]);
+
+/**
+ * Negotiates the MCP protocol version against `SUPPORTED_PROTOCOL_VERSIONS`.
+ *
+ * @param {unknown} requested
+ * @returns {string}
+ */
+export function negotiateProtocolVersion(requested) {
+  const v = typeof requested === 'string' ? requested : '';
+  return SUPPORTED_PROTOCOL_VERSIONS.includes(v) ? v : SUPPORTED_PROTOCOL_VERSIONS[0];
+}
+
+/**
+ * Selects the best supported compression encoding (`br` or `gzip`) from `Accept-Encoding`.
+ *
+ * @param {string | string[] | undefined} acceptEncoding
+ * @returns {'br' | 'gzip' | null}
+ */
+export function selectResponseEncoding(acceptEncoding) {
+  const raw = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
+  let brQ = 0;
+  let gzipQ = 0;
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const [token, ...params] = trimmed.split(';').map((s) => s.trim().toLowerCase());
+    let q = 1;
+    for (const p of params) {
+      if (p.startsWith('q=')) {
+        const parsed = Number.parseFloat(p.slice(2));
+        if (Number.isFinite(parsed)) q = Math.max(0, Math.min(1, parsed));
+      }
+    }
+    if (q <= 0) continue;
+    if (token === 'br') brQ = Math.max(brQ, q);
+    else if (token === 'gzip') gzipQ = Math.max(gzipQ, q);
+  }
+  if (brQ === 0 && gzipQ === 0) return null;
+  return brQ >= gzipQ ? 'br' : 'gzip';
+}
+
+/**
+ * Sends a JSON HTTP response, applying Brotli or Gzip compression when beneficial (>= 512 bytes).
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {number} statusCode
+ * @param {unknown} payload
+ */
+export function sendCompressedJson(req, res, statusCode, payload) {
+  const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encoding = raw.length >= 512 ? selectResponseEncoding(req.headers['accept-encoding']) : null;
+  /** @type {Record<string, string>} */
+  const headers = { 'content-type': 'application/json; charset=utf-8' };
+  let out = raw;
+  if (encoding === 'br') {
+    out = zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
+    headers['content-encoding'] = 'br';
+    headers.vary = 'Accept-Encoding';
+  } else if (encoding === 'gzip') {
+    out = zlib.gzipSync(raw, { level: 6 });
+    headers['content-encoding'] = 'gzip';
+    headers.vary = 'Accept-Encoding';
+  }
+  headers['content-length'] = String(out.length);
+  res.writeHead(statusCode, headers);
+  res.end(out);
+}
+
+/**
+ * Reads an HTTP request body up to `maxBytes`.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} [maxBytes]
+ * @returns {Promise<string>}
+ */
+export async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(value);
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        finish(new Error('JSON-RPC payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    req.on('close', () => {
+      if (!settled) finish(new Error('Client disconnected before completing JSON-RPC body'));
+    });
+  });
+}
+
+/**
+ * Rejects as soon as `signal` aborts, otherwise settles with `promise`.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} signal
+ * @returns {Promise<T>}
+ */
+export function raceAbort(promise, signal) {
+  promise.catch(() => {});
+  if (signal.aborted) return Promise.reject(new Error('Request cancelled.'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error('Request cancelled.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      }
+    );
+  });
+}
+
+/**
+ * Per-request transport hooks threaded into JSON-RPC dispatch.
+ *
+ * @typedef {Object} RpcContext
+ * @property {string} [sessionKey] Stable per-client key used for `notifications/cancelled` and `logging/setLevel`.
+ * @property {AbortSignal} [signal] Aborted when the HTTP connection closes before a reply is sent.
+ * @property {(message: Record<string, unknown>) => void} [notify] Pushes a server notification to the requesting client.
+ */
+
+/**
+ * Generic MCP tool entry registered on {@link McpServiceBase}.
+ *
+ * @typedef {Object} McpToolEntry
+ * @property {string} name
+ * @property {string} category
+ * @property {string} requiredScope
+ * @property {string} description
+ * @property {Record<string, unknown>} inputSchema
+ * @property {Record<string, unknown>} [outputSchema]
+ * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
+ */
+
+/**
+ * Shared in-process MCP server base implementing `McpServicePlugin` transport, JSON-RPC dispatch,
+ * protocol-version negotiation, `tools/list` pagination, `outputSchema`/`structuredContent`,
+ * `notifications/progress`, `notifications/cancelled`, per-session `logging/setLevel`,
+ * `GET /<prefix>/mcp` + legacy `/sse` streams, `Semaphore` concurrency limits, and Brotli/Gzip compression.
+ */
+export class McpServiceBase {
+  /**
+   * @param {{
+   *   id: string,
+   *   name: string,
+   *   description: string,
+   *   routePrefix: string,
+   *   dashboardPath?: string,
+   *   scopes: string[],
+   *   version?: string,
+   *   enabled?: boolean,
+   *   trayEnabled?: boolean,
+   *   readOnly?: boolean,
+   *   isGlobalReadOnly?: () => boolean,
+   *   auditLog?: import('./audit-log.js').AuditLog | null,
+   *   approvalQueue?: import('./approval-queue.js').ApprovalQueue | null,
+   *   maxConcurrentTools?: number,
+   *   toolsPageSize?: number,
+   * }} options
+   */
+  constructor(options) {
+    this.id = options.id;
+    this.name = options.name;
+    this.description = options.description;
+    this.routePrefix = options.routePrefix;
+    this.dashboardPath = options.dashboardPath ?? options.routePrefix;
+    this.scopes = [...options.scopes];
+    this.serverVersion = options.version ?? '0.5.0';
+
+    this.enabled = options.enabled ?? true;
+    this.trayEnabled = options.trayEnabled ?? true;
+    this.readOnly = options.readOnly ?? false;
+    this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
+    this._auditLog = options.auditLog ?? null;
+    this._approvalQueue = options.approvalQueue ?? null;
+
+    /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
+    this.state = this.enabled ? 'running' : 'stopped';
+    /** @type {string | null} */
+    this.lastError = null;
+
+    this._telemetryTracker = new TelemetryTracker();
+    /** @type {Map<string, import('node:http').ServerResponse>} */
+    this._sseClients = new Map();
+    /** @type {Map<string, AbortController>} */
+    this._inflight = new Map();
+    /** @type {Map<string, McpToolEntry>} */
+    this._tools = new Map();
+    /** @type {Set<string>} */
+    this.disabledTools = new Set();
+
+    this.toolsPageSize = options.toolsPageSize ?? DEFAULT_PAGE_SIZE;
+    this._toolLimiter = new Semaphore(options.maxConcurrentTools ?? 8);
+    this._logLevel = 'info';
+    /** @type {Map<string, string>} */
+    this._sessionLogLevels = new Map();
+  }
+
+  /** @param {McpToolEntry} tool */
+  registerTool(tool) {
+    this._tools.set(tool.name, tool);
+  }
+
+  /** @returns {Promise<void>} */
+  async start() {
+    this.state = this.enabled ? 'running' : 'stopped';
+    this.lastError = null;
+  }
+
+  /** @returns {Promise<void>} */
+  async stop() {
+    for (const ac of this._inflight.values()) {
+      ac.abort(new Error('Service stopped.'));
+    }
+    this._inflight.clear();
+    for (const res of this._sseClients.values()) {
+      if (!res.writableEnded) res.end();
+    }
+    this._sseClients.clear();
+  }
+
+  /** @returns {Promise<void>} */
+  async quickRestart() {
+    this.state = this.enabled ? 'running' : 'stopped';
+    this.notifyToolsListChanged();
+  }
+
+  /** @returns {Promise<void>} */
+  async fullRestart() {
+    await this.stop();
+    await this.start();
+    this.notifyToolsListChanged();
+  }
+
+  /** Notifies connected MCP clients that the active tool list changed. */
+  notifyToolsListChanged() {
+    this._broadcast({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+  }
+
+  /** Notifies connected MCP clients that the resource list changed. */
+  notifyResourcesListChanged() {
+    this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/list_changed' });
+  }
+
+  /**
+   * Emits an MCP `notifications/message` log entry when `level` meets the session (or default) threshold.
+   *
+   * @param {string} level
+   * @param {unknown} data
+   * @param {string} [sessionKey]
+   */
+  _log(level, data, sessionKey) {
+    const threshold = (sessionKey && this._sessionLogLevels.get(sessionKey)) || this._logLevel;
+    if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(threshold)) return;
+    this._broadcast({
+      jsonrpc: '2.0',
+      method: 'notifications/message',
+      params: { level, logger: this.id, data },
+    });
+  }
+
+  /**
+   * Pushes a JSON-RPC notification to every connected SSE / Streamable HTTP GET stream.
+   *
+   * @param {Record<string, unknown>} message
+   */
+  _broadcast(message) {
+    const payload = `event: message\ndata: ${JSON.stringify(message)}\n\n`;
+    for (const [id, res] of this._sseClients.entries()) {
+      if (res.writableEnded || res.destroyed) {
+        this._sseClients.delete(id);
+        continue;
+      }
+      try {
+        res.write(payload);
+      } catch {
+        this._sseClients.delete(id);
+      }
+    }
+  }
+
+  /** @returns {import('./service-plugin.js').ServiceHealthStatus} */
+  getStatus() {
+    return {
+      id: this.id,
+      name: this.name,
+      enabled: this.enabled,
+      state: this.state,
+      port: null,
+      routePrefix: this.routePrefix,
+      dashboardPath: this.dashboardPath,
+      trayEnabled: this.trayEnabled,
+      lastError: this.lastError,
+      details: {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+      },
+    };
+  }
+
+  /**
+   * Lists all registered tools with their categories.
+   *
+   * @returns {Array<{ name: string, category: string }>}
+   */
+  listRegisteredTools() {
+    return Array.from(this._tools.values()).map((t) => ({ name: t.name, category: t.category }));
+  }
+
+  /**
+   * Override in subclasses to filter tools in `tools/list`.
+   *
+   * @param {McpToolEntry} tool
+   * @param {string[] | undefined} grantedScopes
+   * @returns {boolean}
+   */
+  _isToolVisible(tool, grantedScopes) {
+    if (this.disabledTools.has(tool.name)) return false;
+    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
+    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') return false;
+    if (grantedScopes && !grantedScopes.includes(tool.requiredScope)) return false;
+    return true;
+  }
+
+  /**
+   * Override in subclasses to supply an `outputSchema` for a tool.
+   *
+   * @param {McpToolEntry} tool
+   * @returns {Record<string, unknown> | undefined}
+   */
+  _getToolOutputSchema(tool) {
+    return tool.outputSchema;
+  }
+
+  /**
+   * Lists currently enabled MCP tools.
+   *
+   * @param {string[]} [grantedScopes]
+   * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown> }>}
+   */
+  listActiveTools(grantedScopes) {
+    /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown> }>} */
+    const out = [];
+    for (const t of this._tools.values()) {
+      if (!this._isToolVisible(t, grantedScopes)) continue;
+      const outputSchema = this._getToolOutputSchema(t);
+      out.push({
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        ...(outputSchema ? { outputSchema } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Override in subclasses to build the `ctx` argument passed to tool handlers.
+   *
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} runtime
+   * @returns {Record<string, unknown>}
+   */
+  _buildToolContext(runtime) {
+    return {
+      getSecurity: () => ({
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+      }),
+      ...(runtime.signal ? { signal: runtime.signal } : {}),
+      ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
+    };
+  }
+
+  /**
+   * Override in subclasses to update counters or telemetry after a tool finishes.
+   *
+   * @param {McpToolEntry} _tool
+   * @param {unknown} _result
+   */
+  _onToolExecuted(_tool, _result) {}
+
+  /**
+   * Override in subclasses to advertise MCP capabilities (`resources`, `prompts`, `completions`, etc.).
+   *
+   * @returns {Record<string, unknown>}
+   */
+  _getServerCapabilities() {
+    return {
+      tools: { listChanged: true },
+      logging: {},
+    };
+  }
+
+  /**
+   * Override in subclasses to handle `resources/*`, `prompts/*`, or `completion/complete`.
+   * Return `undefined` if the method is not handled.
+   *
+   * @param {unknown} _id
+   * @param {string} _method
+   * @param {Record<string, unknown>} _params
+   * @param {{ scopes: string[] }} _authContext
+   * @param {RpcContext} _rpcCtx
+   * @returns {Promise<Record<string, unknown> | undefined>}
+   */
+  async _handleExtendedRpc(_id, _method, _params, _authContext, _rpcCtx) {
+    return undefined;
+  }
+
+  /**
+   * Formats a successful `tools/call` result into an MCP CallToolResult.
+   * Subclasses may override to emit native `image` blocks alongside `structuredContent`.
+   *
+   * @param {unknown} result
+   * @returns {Record<string, unknown>}
+   */
+  _formatToolResult(result) {
+    return {
+      content: [{ type: 'text', text: JSON.stringify(result) }],
+      ...(result && typeof result === 'object' && !Array.isArray(result)
+        ? { structuredContent: /** @type {Record<string, unknown>} */ (result) }
+        : {}),
+      isError: false,
+    };
+  }
+
+  /**
+   * Executes a single tool by name with scope, Read-Only, concurrency, and abort checks.
+   *
+   * @param {string} name
+   * @param {Record<string, unknown>} args
+   * @param {{ scopes: string[] }} authContext
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
+   * @returns {Promise<unknown>}
+   */
+  async callTool(name, args, authContext, runtime = {}) {
+    const tool = this._tools.get(name);
+    if (!tool) {
+      throw new Error(`Unknown tool "${name}".`);
+    }
+    if (this.disabledTools.has(tool.name)) {
+      throw new Error(`Tool "${name}" is disabled in ${this.name} settings.`);
+    }
+    if (!authContext.scopes.includes(tool.requiredScope)) {
+      throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
+    }
+    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
+    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') {
+      throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
+    }
+    const running = this._toolLimiter.run(() => tool.handler(args, this._buildToolContext(runtime)), runtime.signal);
+    const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
+    this._onToolExecuted(tool, result);
+    return result;
+  }
+
+  /**
+   * Evaluates a single JSON-RPC message and returns `{ jsonrpc, id, result|error }`, or `null` for notifications.
+   *
+   * @param {Record<string, unknown>} rpc
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string }} authContext
+   * @param {string} clientIp
+   * @param {string} httpMethod
+   * @param {string} rawPath
+   * @param {RpcContext} [rpcCtx]
+   * @returns {Promise<Record<string, unknown> | null>}
+   */
+  async _dispatchRpc(rpc, authContext, clientIp, httpMethod, rawPath, rpcCtx = {}) {
+    const id = rpc.id ?? null;
+    const method = String(rpc.method || '');
+    const params = /** @type {Record<string, unknown>} */ (rpc.params ?? {});
+    const isNotification = rpc.id === undefined;
+
+    if (method === 'notifications/cancelled') {
+      const key = `${rpcCtx.sessionKey ?? ''}:${String(params.requestId)}`;
+      this._inflight.get(key)?.abort();
+      return null;
+    }
+
+    if (isNotification || method === 'notifications/initialized') {
+      return null;
+    }
+
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+
+    if (method === 'initialize') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: negotiateProtocolVersion(params.protocolVersion),
+          capabilities: this._getServerCapabilities(),
+          serverInfo: { name: this.name, version: this.serverVersion },
+        },
+      };
+    }
+
+    if (method === 'logging/setLevel') {
+      const level = String(params.level ?? '');
+      if (!LOG_LEVELS.includes(level)) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid log level "${level}".` } };
+      }
+      if (rpcCtx.sessionKey) {
+        this._sessionLogLevels.set(rpcCtx.sessionKey, level);
+      } else {
+        this._logLevel = level;
+      }
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+
+    const extended = await this._handleExtendedRpc(id, method, params, authContext, rpcCtx);
+    if (extended !== undefined) {
+      return extended;
+    }
+
+    if (method === 'tools/list') {
+      try {
+        const toolsPage = paginate(
+          this.listActiveTools(authContext.scopes),
+          typeof params.cursor === 'string' ? params.cursor : undefined,
+          this.toolsPageSize
+        );
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { tools: toolsPage.page, ...(toolsPage.nextCursor ? { nextCursor: toolsPage.nextCursor } : {}) },
+        };
+      } catch (err) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: err instanceof Error ? err.message : String(err) },
+        };
+      }
+    }
+
+    if (method === 'tools/call') {
+      const startedAt = Date.now();
+      const toolName = String(params.name || '');
+      const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      const abort = new AbortController();
+      const inflightKey = id === null ? null : `${rpcCtx.sessionKey ?? ''}:${String(id)}`;
+      if (inflightKey) this._inflight.set(inflightKey, abort);
+      rpcCtx.signal?.addEventListener('abort', () => abort.abort(), { once: true });
+      if (rpcCtx.signal?.aborted) abort.abort();
+      const progressToken = /** @type {{ progressToken?: string | number } | undefined} */ (params._meta)
+        ?.progressToken;
+      /** @type {((progress: number, total?: number, message?: string) => void) | undefined} */
+      const progress =
+        progressToken === undefined || !rpcCtx.notify
+          ? undefined
+          : (value, total, message) =>
+              rpcCtx.notify?.({
+                jsonrpc: '2.0',
+                method: 'notifications/progress',
+                params: {
+                  progressToken,
+                  progress: value,
+                  ...(total === undefined ? {} : { total }),
+                  ...(message ? { message } : {}),
+                },
+              });
+      try {
+        const result = await this.callTool(toolName, toolArgs, authContext, { signal: abort.signal, progress });
+        const durationMs = Date.now() - startedAt;
+        this._telemetryTracker.recordRequest(durationMs, toolName);
+        this._auditLog?.record({
+          clientIp,
+          httpMethod,
+          transport: /** @type {any} */ (this.id),
+          path: rawPath,
+          rpcMethod: 'tools/call',
+          toolName,
+          argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+          statusCode: 200,
+          durationMs,
+          outcome: 'allowed',
+          note: null,
+        });
+        this._log('debug', `tools/call ${toolName} ok in ${durationMs}ms`, rpcCtx.sessionKey);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: this._formatToolResult(result),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const durationMs = Date.now() - startedAt;
+        this._telemetryTracker.recordRequest(durationMs, toolName);
+        const blocked =
+          msg.includes('Secret Guard') ||
+          msg.includes('Read-Only') ||
+          msg.includes('Insufficient scope') ||
+          msg.includes('denied') ||
+          msg.includes('Approval');
+        this._auditLog?.record({
+          clientIp,
+          httpMethod,
+          transport: /** @type {any} */ (this.id),
+          path: rawPath,
+          rpcMethod: 'tools/call',
+          toolName,
+          argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+          statusCode: 200,
+          durationMs,
+          outcome: blocked ? 'policy_blocked' : 'error',
+          note: msg,
+        });
+        this._log(blocked ? 'warning' : 'error', `tools/call ${toolName} failed: ${msg}`, rpcCtx.sessionKey);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: msg }],
+            isError: true,
+          },
+        };
+      } finally {
+        if (inflightKey) this._inflight.delete(inflightKey);
+      }
+    }
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  }
+
+  /**
+   * Handles authenticated MCP Streamable HTTP (`/mcp`) and Legacy SSE (`/sse`, `/messages`) requests.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {string} subPath
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} authContext
+   */
+  async handleMcpRequest(req, res, subPath, authContext) {
+    const httpMethod = (req.method || 'GET').toUpperCase();
+    const clientIp = extractClientIp(req);
+
+    // SSE streams: legacy (GET /<prefix>/sse) and Streamable HTTP server-to-client (GET /<prefix>/mcp)
+    const isStreamableGet =
+      subPath === '/mcp' && httpMethod === 'GET' && String(req.headers.accept ?? '').includes('text/event-stream');
+    if ((subPath === '/sse' && httpMethod === 'GET') || isStreamableGet) {
+      const sessionId = crypto.randomBytes(12).toString('hex');
+      const tokenSeg = authContext.pathToken ? `/${encodeURIComponent(authContext.pathToken)}` : '';
+      res.setTimeout(0);
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-content-type-options': 'nosniff',
+      });
+      if (!isStreamableGet) {
+        res.write(`event: endpoint\ndata: ${this.routePrefix}/messages${tokenSeg}?sessionId=${sessionId}\n\n`);
+      } else {
+        res.write(': connected\n\n');
+      }
+      this._sseClients.set(sessionId, res);
+      const keepalive = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          clearInterval(keepalive);
+          this._sseClients.delete(sessionId);
+          return;
+        }
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          clearInterval(keepalive);
+          this._sseClients.delete(sessionId);
+        }
+      }, 25_000);
+      keepalive.unref?.();
+      const cleanupSse = () => {
+        clearInterval(keepalive);
+        this._sseClients.delete(sessionId);
+      };
+      res.on('error', cleanupSse);
+      res.on('close', cleanupSse);
+      req.on('close', cleanupSse);
+      return;
+    }
+
+    if (subPath === '/mcp' && httpMethod === 'DELETE') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if ((subPath !== '/mcp' && subPath !== '/messages') || httpMethod !== 'POST') {
+      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          error: `Use POST ${this.routePrefix}/mcp (or GET ${this.routePrefix}/sse + POST ${this.routePrefix}/messages).`,
+        })
+      );
+      return;
+    }
+
+    /** @type {unknown} */
+    let parsed;
+    try {
+      const raw = await readJsonBody(req);
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
+        })
+      );
+      return;
+    }
+
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
+    const sseRes = sseSessionId ? (this._sseClients.get(sseSessionId) ?? null) : null;
+    if (subPath === '/messages' && (!sseRes || sseRes.writableEnded || sseRes.destroyed)) {
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Unknown or expired SSE session' }));
+      return;
+    }
+
+    if (Array.isArray(parsed)) {
+      if (parsed.length === 0) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }));
+        return;
+      }
+      if (parsed.length > 50) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Batch size exceeds limit (50).' },
+          })
+        );
+        return;
+      }
+      const replies = [];
+      for (const item of parsed) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const reply = await this._dispatchRpc(
+            /** @type {Record<string, unknown>} */ (item),
+            authContext,
+            clientIp,
+            httpMethod,
+            `${this.routePrefix}${subPath}`
+          );
+          if (reply) replies.push(reply);
+        } else {
+          replies.push({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+        }
+      }
+      if (replies.length === 0) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+        try {
+          for (const r of replies) {
+            sseRes.write(`event: message\ndata: ${JSON.stringify(r)}\n\n`);
+          }
+          res.writeHead(202);
+          res.end();
+          return;
+        } catch {
+          if (sseSessionId) this._sseClients.delete(sseSessionId);
+          res.writeHead(410, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'SSE session closed' }));
+          return;
+        }
+      }
+      sendCompressedJson(req, res, 200, replies);
+      return;
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      sendCompressedJson(req, res, 400, {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid Request' },
+      });
+      return;
+    }
+
+    const rawMcpSession = req.headers['mcp-session-id'];
+    const mcpSessionId = Array.isArray(rawMcpSession) ? rawMcpSession[0] : (rawMcpSession ?? null);
+    const sessionKey = sseSessionId ?? mcpSessionId ?? authContext.keyId ?? clientIp;
+    const wantsStream =
+      !sseRes &&
+      String(req.headers.accept ?? '').includes('text/event-stream') &&
+      /** @type {{ params?: { _meta?: { progressToken?: unknown } } }} */ (parsed).params?._meta?.progressToken !==
+        undefined;
+    let streaming = false;
+    const connectionAbort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) connectionAbort.abort();
+    });
+    /** @param {Record<string, unknown>} msg */
+    const notify = (msg) => {
+      try {
+        if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+          sseRes.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+          return;
+        }
+        if (!wantsStream || res.writableEnded || res.destroyed) return;
+        if (!streaming) {
+          streaming = true;
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+        }
+        res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+      } catch {
+        // Client went away; the abort signal handles cleanup.
+      }
+    };
+    const reply = await this._dispatchRpc(
+      /** @type {Record<string, unknown>} */ (parsed),
+      authContext,
+      clientIp,
+      httpMethod,
+      `${this.routePrefix}${subPath}`,
+      { sessionKey, signal: connectionAbort.signal, notify }
+    );
+    if (!reply) {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (streaming && !res.writableEnded) {
+      res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+      res.end();
+      return;
+    }
+    if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+      try {
+        sseRes.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+        res.writeHead(202);
+        res.end();
+        return;
+      } catch {
+        if (sseSessionId) this._sseClients.delete(sseSessionId);
+        sendCompressedJson(req, res, 410, { error: 'SSE session closed' });
+        return;
+      }
+    }
+    sendCompressedJson(req, res, 200, reply);
+  }
+}

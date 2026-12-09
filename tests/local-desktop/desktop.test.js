@@ -1,0 +1,113 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import sharp from 'sharp';
+import { LocalDesktopService } from '../../src/local-desktop/service.js';
+
+/**
+ * Starts LocalDesktopService behind an HTTP server and connects the official MCP SDK client.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {ConstructorParameters<typeof LocalDesktopService>[0]} [opts]
+ * @param {string[]} [scopes]
+ */
+async function connectDesktop(t, opts = {}, scopes = ['desktop:read', 'desktop:write']) {
+  const svc = new LocalDesktopService(opts);
+  await svc.start();
+  const server = http.createServer((req, res) => {
+    void svc.handleMcpRequest(req, res, '/mcp', { method: 'token', scopes });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+  const client = new Client({ name: 'desktop-test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${addr.port}/mcp`)));
+  t.after(async () => {
+    await client.close().catch(() => {});
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+    await svc.stop();
+  });
+  return { client, svc };
+}
+
+test('LocalDesktopService handles clipboard, sharp screen capture, displays, active window, and safety gates', async (t) => {
+  let clipText = 'initial clipboard';
+  const samplePng = await sharp({
+    create: { width: 1600, height: 900, channels: 3, background: { r: 20, g: 40, b: 80 } },
+  })
+    .png()
+    .toBuffer();
+
+  const providers = {
+    clipboard: {
+      read: async () => clipText,
+      write: async (/** @type {string} */ txt) => {
+        clipText = txt;
+      },
+    },
+    screenshot: {
+      listDisplays: async () => [{ id: '0', name: 'Primary' }],
+      capture: async () => samplePng,
+    },
+    activeWindow: async () => ({ supported: true, title: 'Editor', processName: 'code' }),
+  };
+
+  const { client, svc } = await connectDesktop(t, { providers, allowClipboardWrite: false });
+  const cr = await client.callTool({ name: 'clipboard_read', arguments: {} });
+  assert.equal(/** @type {{ text: string }} */ (cr.structuredContent).text, 'initial clipboard');
+
+  const blockedWrite = await client.callTool({ name: 'clipboard_write', arguments: { text: 'new' } });
+  assert.equal(blockedWrite.isError, true);
+
+  svc.allowClipboardWrite = true;
+  const cw = await client.callTool({ name: 'clipboard_write', arguments: { text: 'updated' } });
+  assert.equal(/** @type {{ ok: boolean }} */ (cw.structuredContent).ok, true);
+  assert.equal(clipText, 'updated');
+
+  const disp = await client.callTool({ name: 'screen_displays', arguments: {} });
+  assert.equal(/** @type {{ displays: unknown[] }} */ (disp.structuredContent).displays.length, 1);
+
+  const cap = await client.callTool({ name: 'screen_capture', arguments: { maxWidth: 800, format: 'jpeg' } });
+  const content = /** @type {Array<{ type: string, mimeType?: string, data?: string }>} */ (cap.content);
+  assert.equal(content[0].type, 'image');
+  assert.equal(content[0].mimeType, 'image/jpeg');
+  assert.equal(/** @type {{ width: number }} */ (cap.structuredContent).width, 800);
+
+  const aw = await client.callTool({ name: 'active_window', arguments: {} });
+  assert.equal(/** @type {{ processName: string }} */ (aw.structuredContent).processName, 'code');
+
+  svc.allowScreenCapture = false;
+  const capBlocked = await client.callTool({ name: 'screen_capture', arguments: {} });
+  assert.equal(capBlocked.isError, true);
+});
+
+test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and zero inline styles', async () => {
+  const { renderDesktopDashboardView } = await import('../../src/local-desktop/dashboard-view.js');
+  const html = renderDesktopDashboardView({
+    services: [
+      {
+        id: 'desktop',
+        name: 'Local Desktop',
+        enabled: true,
+        state: 'running',
+        port: null,
+        routePrefix: '/desktop',
+        dashboardPath: '/desktop',
+        trayEnabled: false,
+      },
+    ],
+    readOnly: false,
+    allowScreenCapture: true,
+    allowClipboardWrite: false,
+    maxImageWidth: 1280,
+    imageQuality: 80,
+    registeredTools: [{ name: 'clipboard_read', category: 'read' }],
+    audit: [],
+  });
+  assert.match(html, /Security Posture/);
+  assert.match(html, /Desktop Settings/);
+  assert.equal(/<style\b/i.test(html), false);
+});
