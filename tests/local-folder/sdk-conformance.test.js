@@ -130,3 +130,65 @@ test('progress notifications stream during find_files and cancellation aborts in
   );
   assert.equal(controller.signal.aborted, true);
 });
+
+test('resources: list, templates, read, secret guard, completion and subscriptions', async (t) => {
+  const { client, svc, dir, mountName } = await connectSdkClient(t);
+  await writeFile(path.join(dir, '.env'), 'SECRET=1', 'utf8');
+  const caps = client.getServerCapabilities();
+  assert.equal(caps?.resources?.subscribe, true);
+
+  const { resources } = await client.listResources();
+  const uris = resources.map((r) => r.uri);
+  assert.ok(uris.some((u) => u.endsWith('/a.js')));
+  assert.ok(!uris.some((u) => u.endsWith('/.env')), 'secret files are not listed');
+
+  const { resourceTemplates } = await client.listResourceTemplates();
+  assert.match(resourceTemplates[0].uriTemplate, /\{mount\}/);
+
+  const aUri = uris.find((u) => u.endsWith('/a.js')) ?? '';
+  const read = await client.readResource({ uri: aUri });
+  assert.match(String(/** @type {{ text?: string }} */ (read.contents[0]).text), /hello/);
+  const dir0 = await client.readResource({ uri: uris[0] });
+  assert.match(String(/** @type {{ text?: string }} */ (dir0.contents[0]).text), /a\.js/);
+
+  await assert.rejects(client.readResource({ uri: aUri.replace('a.js', '.env') }), /Secret Guard|secret|blocked/i);
+  await assert.rejects(client.readResource({ uri: aUri.replace('a.js', '../../etc/passwd') }));
+
+  const completion = await client.complete({
+    ref: { type: 'ref/resource', uri: 'lmcp-folder:///{mount}/{+path}' },
+    argument: { name: 'path', value: 'a' },
+    context: { arguments: { mount: mountName } },
+  });
+  assert.deepEqual(completion.completion.values, ['a.js']);
+  const mc = await client.complete({
+    ref: { type: 'ref/resource', uri: 'lmcp-folder:///{mount}/{+path}' },
+    argument: { name: 'mount', value: mountName.slice(0, 4) },
+  });
+  assert.ok(mc.completion.values.includes(mountName));
+
+  /** @type {string[]} */
+  const updated = [];
+  /** @type {number} */
+  let listChanged = 0;
+  const { ResourceUpdatedNotificationSchema, ResourceListChangedNotificationSchema } =
+    await import('@modelcontextprotocol/sdk/types.js');
+  client.setNotificationHandler(ResourceUpdatedNotificationSchema, (n) => {
+    updated.push(n.params.uri);
+  });
+  client.setNotificationHandler(ResourceListChangedNotificationSchema, () => {
+    listChanged += 1;
+  });
+  await client.subscribeResource({ uri: aUri });
+  await new Promise((r) => setTimeout(r, 300)); // let the GET /mcp SSE stream attach
+  await writeFile(path.join(dir, 'a.js'), 'export const x = 2;\n', 'utf8');
+  for (let i = 0; i < 40 && updated.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(updated.includes(aUri), 'resources/updated received');
+  await client.unsubscribeResource({ uri: aUri });
+  assert.equal(svc._subscriptions.size, 0);
+
+  const extra = await mkdtemp(path.join(os.tmpdir(), 'lmcp-extra-'));
+  t.after(() => rm(extra, { recursive: true, force: true }));
+  svc.mounts.addMount(extra, { readOnly: true });
+  for (let i = 0; i < 40 && listChanged === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(listChanged >= 1, 'resources/list_changed received');
+});

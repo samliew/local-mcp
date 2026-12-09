@@ -28,6 +28,8 @@ export class MountManager {
   constructor(initialMounts = []) {
     /** @type {FolderMount[]} */
     this._mounts = [];
+    /** @type {(() => void) | null} Invoked after a mount is added or removed. */
+    this.onChange = null;
     for (const m of initialMounts) {
       this._mounts.push({ ...m });
     }
@@ -94,6 +96,7 @@ export class MountManager {
       addedAt: new Date().toISOString(),
     };
     this._mounts.push(mount);
+    this.onChange?.();
     return { ...mount };
   }
 
@@ -108,6 +111,7 @@ export class MountManager {
     const idx = this._mounts.findIndex((m) => this._normKey(m.name) === key);
     if (idx === -1) return false;
     this._mounts.splice(idx, 1);
+    this.onChange?.();
     return true;
   }
 

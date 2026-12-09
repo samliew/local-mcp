@@ -39,7 +39,16 @@ import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './cod
  * @property {(args: Record<string, unknown>, ctx: FolderToolContext) => Promise<unknown>} handler
  */
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '__pycache__', '.venv']);
+export const IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  '.next',
+  'coverage',
+  '__pycache__',
+  '.venv',
+]);
 const READ_FILE_MAX_BYTES = 256 * 1024;
 const MAX_SAFE_READ_BYTES = 5 * 1024 * 1024;
 const READ_FILES_TOTAL_BUDGET = 1024 * 1024;

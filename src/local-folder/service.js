@@ -1,9 +1,18 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { watch } from 'node:fs';
 import zlib from 'node:zlib';
 import { extractClientIp } from '../shared/rate-limiter.js';
 import { TelemetryTracker } from '../shared/telemetry.js';
 import { MountManager } from './mount-manager.js';
+import {
+  completeArgument,
+  DEFAULT_PAGE_SIZE,
+  listAllResources,
+  paginate,
+  parseResourceUri,
+  readResourceContents,
+} from './resources.js';
 import { SnapshotStore } from './snapshot-store.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createGitTools } from './tools/git-tools.js';
@@ -130,6 +139,7 @@ export class LocalFolderService {
     this.lastError = null;
 
     this.mounts = new MountManager(options.initialMounts ?? []);
+    this.mounts.onChange = () => this.notifyResourcesListChanged();
     this.snapshots = new SnapshotStore({ dbPath: options.snapshotDbPath ?? null });
     this._telemetryTracker = new TelemetryTracker();
     /** @type {{ totalRequests: number, filesRead: number, filesWritten: number, commandsRun: number, snapshotsCreated: number, snapshotsReverted: number }} */
@@ -162,6 +172,8 @@ export class LocalFolderService {
     this._sseClients = new Map();
     /** @type {Map<string, AbortController>} */
     this._inflight = new Map();
+    /** @type {Map<string, { close: () => void }>} */
+    this._subscriptions = new Map();
 
     const {
       tools: presetShellTools,
@@ -192,6 +204,8 @@ export class LocalFolderService {
    * @returns {Promise<void>}
    */
   async stop() {
+    for (const sub of this._subscriptions.values()) sub.close();
+    this._subscriptions.clear();
     this._stopAllJobs();
     for (const res of this._sseClients.values()) {
       if (!res.writableEnded) res.end();
@@ -224,7 +238,23 @@ export class LocalFolderService {
    * Notifies connected legacy SSE MCP clients that the active tool list changed.
    */
   notifyToolsListChanged() {
-    const payload = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`;
+    this._broadcast({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+  }
+
+  /**
+   * Notifies connected MCP clients that the mounted-resource list changed.
+   */
+  notifyResourcesListChanged() {
+    this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/list_changed' });
+  }
+
+  /**
+   * Pushes a JSON-RPC notification to every connected SSE / Streamable HTTP GET stream.
+   *
+   * @param {Record<string, unknown>} message
+   */
+  _broadcast(message) {
+    const payload = `event: message\ndata: ${JSON.stringify(message)}\n\n`;
     for (const [id, res] of this._sseClients.entries()) {
       if (res.writableEnded || res.destroyed) {
         this._sseClients.delete(id);
@@ -385,6 +415,140 @@ export class LocalFolderService {
   }
 
   /**
+   * Handles `resources/list`, `resources/templates/list` and `resources/read`.
+   *
+   * @param {unknown} id
+   * @param {string} method
+   * @param {Record<string, unknown>} params
+   * @param {{ scopes: string[] }} authContext
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async _dispatchResourceRpc(id, method, params, authContext) {
+    if (!authContext.scopes.includes('folder:read')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Insufficient scope: resources require "folder:read".' },
+      };
+    }
+    const opts = { secretGuardEnabled: this.secretGuardEnabled };
+    try {
+      if (method === 'resources/templates/list') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            resourceTemplates: [
+              {
+                uriTemplate: 'lmcp-folder:///{mount}/{+path}',
+                name: 'Mounted file or directory',
+                description: 'Any non-secret file or directory inside a mounted folder.',
+              },
+            ],
+          },
+        };
+      }
+      if (method === 'resources/list') {
+        const all = await listAllResources(this.mounts, opts);
+        const { page, nextCursor } = paginate(
+          all,
+          typeof params.cursor === 'string' ? params.cursor : undefined,
+          DEFAULT_PAGE_SIZE
+        );
+        return { jsonrpc: '2.0', id, result: { resources: page, ...(nextCursor ? { nextCursor } : {}) } };
+      }
+      const contents = await readResourceContents(this.mounts, String(params.uri ?? ''), opts);
+      return { jsonrpc: '2.0', id, result: { contents: [contents] } };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const code = /not found|ENOENT|does not exist/i.test(message) ? -32002 : -32602;
+      return { jsonrpc: '2.0', id, error: { code, message } };
+    }
+  }
+
+  /**
+   * Handles `resources/subscribe` and `resources/unsubscribe` using native `fs.watch`.
+   *
+   * @param {unknown} id
+   * @param {string} method
+   * @param {Record<string, unknown>} params
+   * @param {{ scopes: string[] }} authContext
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async _dispatchResourceSubscription(id, method, params, authContext) {
+    if (!authContext.scopes.includes('folder:read')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Insufficient scope: resources require "folder:read".' },
+      };
+    }
+    const uri = String(params.uri ?? '');
+    if (method === 'resources/unsubscribe') {
+      this._subscriptions.get(uri)?.close();
+      this._subscriptions.delete(uri);
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+    try {
+      if (this._subscriptions.has(uri)) return { jsonrpc: '2.0', id, result: {} };
+      if (this._subscriptions.size >= 100) throw new Error('Too many resource subscriptions (max 100).');
+      const parsed = parseResourceUri(uri);
+      const { absPath } = await this.mounts.resolvePath({ mount: parsed.mount, path: parsed.path, mustExist: true });
+      /** @type {NodeJS.Timeout | null} */
+      let timer = null;
+      const watcher = watch(absPath, { persistent: false }, () => {
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = null;
+          this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } });
+        }, 100);
+        timer.unref?.();
+      });
+      watcher.on('error', () => {
+        this._subscriptions.delete(uri);
+      });
+      this._subscriptions.set(uri, {
+        close: () => {
+          if (timer) clearTimeout(timer);
+          watcher.close();
+        },
+      });
+      return { jsonrpc: '2.0', id, result: {} };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: err instanceof Error ? err.message : String(err) } };
+    }
+  }
+
+  /**
+   * Handles `completion/complete` for prompt and resource-template arguments.
+   *
+   * @param {unknown} id
+   * @param {Record<string, unknown>} params
+   * @param {{ scopes: string[] }} authContext
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async _dispatchCompletion(id, params, authContext) {
+    if (!authContext.scopes.includes('folder:read')) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Insufficient scope: completion requires "folder:read".' },
+      };
+    }
+    const arg = /** @type {{ name?: string, value?: string }} */ (params.argument ?? {});
+    const context = /** @type {{ arguments?: Record<string, string> }} */ (params.context ?? {}).arguments ?? {};
+    const all = await completeArgument(this.mounts, String(arg.name ?? ''), String(arg.value ?? ''), context, {
+      secretGuardEnabled: this.secretGuardEnabled,
+    });
+    const values = all.slice(0, 100);
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: { completion: { values, total: all.length, hasMore: all.length > values.length } },
+    };
+  }
+
+  /**
    * Evaluates a single JSON-RPC message and returns `{ statusCode, body }`, or `null` for 202 notifications.
    *
    * @param {Record<string, unknown>} rpc
@@ -423,10 +587,25 @@ export class LocalFolderService {
           protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(String(params.protocolVersion))
             ? String(params.protocolVersion)
             : SUPPORTED_PROTOCOL_VERSIONS[0],
-          capabilities: { tools: { listChanged: true } },
+          capabilities: {
+            tools: { listChanged: true },
+            resources: { subscribe: true, listChanged: true },
+          },
           serverInfo: { name: 'Local Folder', version: '0.5.0' },
         },
       };
+    }
+
+    if (method === 'resources/list' || method === 'resources/templates/list' || method === 'resources/read') {
+      return this._dispatchResourceRpc(id, method, params, authContext);
+    }
+
+    if (method === 'resources/subscribe' || method === 'resources/unsubscribe') {
+      return this._dispatchResourceSubscription(id, method, params, authContext);
+    }
+
+    if (method === 'completion/complete') {
+      return this._dispatchCompletion(id, params, authContext);
     }
 
     if (method === 'tools/list') {
@@ -581,8 +760,10 @@ export class LocalFolderService {
     const httpMethod = (req.method || 'GET').toUpperCase();
     const clientIp = extractClientIp(req);
 
-    // Legacy SSE stream (GET /folder/sse)
-    if (subPath === '/sse' && httpMethod === 'GET') {
+    // SSE streams: legacy (GET /folder/sse) and Streamable HTTP server-to-client (GET /folder/mcp)
+    const isStreamableGet =
+      subPath === '/mcp' && httpMethod === 'GET' && String(req.headers.accept ?? '').includes('text/event-stream');
+    if ((subPath === '/sse' && httpMethod === 'GET') || isStreamableGet) {
       const sessionId = crypto.randomBytes(12).toString('hex');
       const tokenSeg = authContext.pathToken ? `/${encodeURIComponent(authContext.pathToken)}` : '';
       res.setTimeout(0);
@@ -592,7 +773,11 @@ export class LocalFolderService {
         connection: 'keep-alive',
         'x-content-type-options': 'nosniff',
       });
-      res.write(`event: endpoint\ndata: /folder/messages${tokenSeg}?sessionId=${sessionId}\n\n`);
+      if (!isStreamableGet) {
+        res.write(`event: endpoint\ndata: /folder/messages${tokenSeg}?sessionId=${sessionId}\n\n`);
+      } else {
+        res.write(': connected\n\n');
+      }
       this._sseClients.set(sessionId, res);
       const keepalive = setInterval(() => {
         if (res.writableEnded || res.destroyed) {
