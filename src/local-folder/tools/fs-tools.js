@@ -19,6 +19,8 @@ import ignore from 'ignore';
 import { glob, isDynamicPattern } from 'tinyglobby';
 import { checkSecretGuard } from '../secret-guard.js';
 import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
+import { decodeCursor, encodeCursor } from '../cursor.js';
+import { fileIntelCache } from '../perf.js';
 
 /**
  * @typedef {Object} FolderToolContext
@@ -490,8 +492,13 @@ export function createFsTools() {
         if (st.size > MAX_SAFE_READ_BYTES) {
           throw new Error(`File exceeds maximum safe outline size (${MAX_SAFE_READ_BYTES} bytes).`);
         }
+        const outlineKey = `outline|${absPath}|${st.mtimeMs}|${st.size}`;
+        const cachedOutline = /** @type {unknown[] | undefined} */ (fileIntelCache.get(outlineKey));
+        if (cachedOutline) return { mount: mount.name, path: relPath, symbols: cachedOutline };
         const content = await readFile(absPath, 'utf8');
-        return { mount: mount.name, path: relPath, symbols: extractAstOutline(content, relPath) };
+        const symbols = extractAstOutline(content, relPath);
+        fileIntelCache.set(outlineKey, symbols);
+        return { mount: mount.name, path: relPath, symbols };
       },
     },
     {
@@ -524,10 +531,15 @@ export function createFsTools() {
         if (st.size > MAX_SAFE_READ_BYTES) {
           throw new Error(`File exceeds maximum safe symbol read size (${MAX_SAFE_READ_BYTES} bytes).`);
         }
-        const rawBuf = await readFile(absPath);
-        if (rawBuf.includes(0)) throw new Error('Cannot read symbols from binary file (contains NUL bytes).');
-        const content = utf8FatalDecoder.decode(rawBuf);
-        const matches = extractSymbolBodies(content, relPath, symbol);
+        const symbolKey = `symbol|${absPath}|${st.mtimeMs}|${st.size}|${symbol}`;
+        let matches = /** @type {ReturnType<typeof extractSymbolBodies> | undefined} */ (fileIntelCache.get(symbolKey));
+        if (!matches) {
+          const rawBuf = await readFile(absPath);
+          if (rawBuf.includes(0)) throw new Error('Cannot read symbols from binary file (contains NUL bytes).');
+          const content = utf8FatalDecoder.decode(rawBuf);
+          matches = extractSymbolBodies(content, relPath, symbol);
+          fileIntelCache.set(symbolKey, matches);
+        }
         return { mount: mount.name, path: relPath, symbol, matches };
       },
     },
@@ -544,6 +556,7 @@ export function createFsTools() {
           path: { type: 'string' },
           pattern: { type: 'string' },
           maxResults: { type: 'number' },
+          cursor: { type: 'string', description: 'Opaque nextCursor from a previous find_files result.' },
         },
         required: ['mount', 'pattern'],
       },
@@ -558,6 +571,14 @@ export function createFsTools() {
         } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: subPath });
         const rawPattern = String(args.pattern || '').trim();
         const maxResults = Math.min(200, Math.max(1, Number(args.maxResults) || 50));
+        const offset = decodeCursor(args.cursor);
+        const cap = offset + maxResults + 1;
+        /** @param {string[]} all */
+        const finishPage = (all) => ({
+          mount: mount.name,
+          matches: all.slice(offset, offset + maxResults),
+          ...(all.length > offset + maxResults ? { nextCursor: encodeCursor(offset + maxResults) } : {}),
+        });
         const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {string[]} */
         const matches = [];
@@ -572,14 +593,14 @@ export function createFsTools() {
             ignore: globIgnore,
           });
           for (const rel of candidates) {
-            if (matches.length >= maxResults) break;
+            if (matches.length >= cap) break;
             const full = path.join(absPath, rel);
             const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
             if (!safe.ok || !safe.isFile) continue;
             if (isGitignored(safe.canonicalRel, false)) continue;
             matches.push(safe.canonicalRel);
           }
-          return { mount: mount.name, matches };
+          return finishPage(matches);
         }
 
         const needle = rawPattern.toLowerCase();
@@ -591,7 +612,7 @@ export function createFsTools() {
         /** @param {string} dir @param {string} rel @param {number} depth */
         async function walk(dir, rel, depth) {
           if (
-            matches.length >= maxResults ||
+            matches.length >= cap ||
             depth > WALK_MAX_DEPTH ||
             filesScanned >= WALK_MAX_FILES ||
             Date.now() > deadline
@@ -608,7 +629,7 @@ export function createFsTools() {
             throw err;
           }
           for (const e of entries) {
-            if (matches.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
+            if (matches.length >= cap || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const full = path.join(dir, e.name);
             if (ctx.signal?.aborted) throw new Error('Request cancelled.');
@@ -630,7 +651,7 @@ export function createFsTools() {
           }
         }
         await walk(absPath, baseRel, 0);
-        return { mount: mount.name, matches };
+        return finishPage(matches);
       },
     },
     {

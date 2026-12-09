@@ -3,6 +3,7 @@ import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
+import { fetchCache } from '../perf.js';
 
 const turndown = new TurndownService({
   headingStyle: 'atx',
@@ -119,6 +120,9 @@ export function createWebTools() {
         const rawUrl = String(args.url || '').trim();
         const format = args.format === 'text' || args.format === 'raw' ? args.format : 'markdown';
         const maxChars = Math.min(64_000, Math.max(500, Number(args.maxChars) || 16_000));
+        const cacheKey = `${rawUrl}|${format}|${maxChars}`;
+        const cached = fetchCache.get(cacheKey);
+        if (cached) return { .../** @type {Record<string, unknown>} */ (cached), cached: true };
         const res = await pinnedFetch(rawUrl, {
           maxBytes: 2 * 1024 * 1024,
           timeoutMs: 15_000,
@@ -134,7 +138,7 @@ export function createWebTools() {
           title = extracted.title;
           text = extracted.text;
         }
-        return {
+        const out = {
           url: res.finalUrl,
           status: res.status,
           contentType: res.contentType,
@@ -143,6 +147,8 @@ export function createWebTools() {
           text: text.slice(0, maxChars),
           truncated: text.length > maxChars,
         };
+        if (res.status === 200) fetchCache.set(cacheKey, out);
+        return out;
       },
     },
   ];

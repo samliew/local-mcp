@@ -235,3 +235,106 @@ test('logging: setLevel filters notifications/message pushed over the server SSE
   for (let i = 0; i < 30 && logs.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(logs.some((l) => l.level === 'error' && /read_file failed/.test(String(l.data))));
 });
+
+test('pagination: tools/list and find_files cursors walk every item exactly once', async (t) => {
+  const { client, svc, dir, mountName } = await connectSdkClient(t);
+  svc.toolsPageSize = 5;
+  const total = svc.listActiveTools(['folder:read', 'folder:write']).length;
+  /** @type {string[]} */
+  const names = [];
+  /** @type {string | undefined} */
+  let cursor;
+  let pages = 0;
+  do {
+    const r = await client.listTools(cursor ? { cursor } : undefined);
+    names.push(...r.tools.map((x) => x.name));
+    cursor = r.nextCursor;
+    pages += 1;
+  } while (cursor);
+  assert.ok(pages > 1);
+  assert.equal(names.length, total);
+  assert.equal(new Set(names).size, total);
+  await assert.rejects(client.listTools({ cursor: 'not-a-cursor!!' }));
+
+  await mkdir(path.join(dir, 'pg'));
+  for (let i = 0; i < 7; i++) await writeFile(path.join(dir, 'pg', `p${i}.txt`), 'x', 'utf8');
+  /** @type {string[]} */
+  const found = [];
+  /** @type {string | undefined} */
+  let fc;
+  do {
+    const r = await client.callTool({
+      name: 'find_files',
+      arguments: { mount: mountName, pattern: 'pg/p', maxResults: 3, ...(fc ? { cursor: fc } : {}) },
+    });
+    const sc = /** @type {{ matches: string[], nextCursor?: string }} */ (r.structuredContent);
+    found.push(...sc.matches);
+    fc = sc.nextCursor;
+  } while (fc);
+  assert.equal(found.length, 7);
+  assert.equal(new Set(found).size, 7);
+});
+
+test('caching, concurrency limit and batch_edit', async (t) => {
+  const { client, dir, mountName } = await connectSdkClient(t);
+  const { fileIntelCache, Semaphore } = await import('../../src/local-folder/perf.js');
+  fileIntelCache.clear();
+  await client.callTool({ name: 'file_outline', arguments: { mount: mountName, path: 'a.js' } });
+  await client.callTool({ name: 'read_symbol', arguments: { mount: mountName, path: 'a.js', symbol: 'hello' } });
+  assert.equal(fileIntelCache.size, 2);
+  await writeFile(path.join(dir, 'a.js'), 'export function hello() {\n  return 3;\n}\n// changed\n', 'utf8');
+  const again = await client.callTool({
+    name: 'read_symbol',
+    arguments: { mount: mountName, path: 'a.js', symbol: 'hello' },
+  });
+  assert.match(JSON.stringify(again.structuredContent), /return 3/, 'cache invalidates on mtime/size change');
+
+  const sem = new Semaphore(2);
+  let running = 0;
+  let peak = 0;
+  await Promise.all(
+    Array.from({ length: 6 }, () =>
+      sem.run(async () => {
+        running += 1;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 10));
+        running -= 1;
+      })
+    )
+  );
+  assert.equal(peak, 2);
+  assert.equal(sem.active, 0);
+
+  /** @type {number[]} */
+  const progress = [];
+  const ok = await client.callTool(
+    {
+      name: 'batch_edit',
+      arguments: {
+        files: [
+          { mount: mountName, path: 'a.js', oldText: 'return 3', newText: 'return 4' },
+          { mount: mountName, path: 'b.md', oldText: 'body', newText: 'text' },
+        ],
+      },
+    },
+    undefined,
+    { onprogress: (p) => progress.push(p.progress) }
+  );
+  const okSc = /** @type {{ ok: boolean, applied: number }} */ (ok.structuredContent);
+  assert.equal(okSc.ok, true);
+  assert.equal(okSc.applied, 2);
+  assert.deepEqual(progress, [1, 2]);
+
+  const partial = await client.callTool({
+    name: 'batch_edit',
+    arguments: {
+      continueOnError: true,
+      files: [
+        { mount: mountName, path: 'b.md', oldText: 'NOT-THERE', newText: 'x' },
+        { mount: mountName, path: 'a.js', oldText: 'return 4', newText: 'return 5' },
+      ],
+    },
+  });
+  const ps = /** @type {{ ok: boolean, applied: number, failed: number }} */ (partial.structuredContent);
+  assert.deepEqual([ps.ok, ps.applied, ps.failed], [false, 1, 1]);
+});

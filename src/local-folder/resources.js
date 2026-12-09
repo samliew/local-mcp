@@ -8,8 +8,6 @@ import { IGNORED_DIRS } from './tools/fs-tools.js';
 const MAX_RESOURCE_BYTES = 2 * 1024 * 1024;
 /** Maximum bytes of a binary file returned as a base64 blob. */
 const MAX_BLOB_BYTES = 1024 * 1024;
-/** Default `resources/list` and `tools/list` page size. */
-export const DEFAULT_PAGE_SIZE = 100;
 
 /** @type {Readonly<Record<string, string>>} */
 const MIME_BY_EXT = Object.freeze({
@@ -87,27 +85,6 @@ export function parseResourceUri(uri) {
   const [mount, ...rest] = segments;
   if (!mount) throw new Error('Resource URI is missing a mount name.');
   return { mount, path: rest.join('/') };
-}
-
-/**
- * Slices `items` using an opaque offset cursor.
- *
- * @template T
- * @param {T[]} items
- * @param {string | undefined} cursor
- * @param {number} [pageSize]
- * @returns {{ page: T[], nextCursor?: string }}
- */
-export function paginate(items, cursor, pageSize = DEFAULT_PAGE_SIZE) {
-  let offset = 0;
-  if (cursor !== undefined && cursor !== '') {
-    const decoded = Number(Buffer.from(String(cursor), 'base64url').toString('utf8'));
-    if (!Number.isInteger(decoded) || decoded < 0) throw new Error('Invalid cursor.');
-    offset = decoded;
-  }
-  const page = items.slice(offset, offset + pageSize);
-  const end = offset + page.length;
-  return end < items.length ? { page, nextCursor: Buffer.from(String(end)).toString('base64url') } : { page };
 }
 
 /**

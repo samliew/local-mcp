@@ -6,14 +6,10 @@ import { extractClientIp } from '../shared/rate-limiter.js';
 import { TelemetryTracker } from '../shared/telemetry.js';
 import { MountManager } from './mount-manager.js';
 import { getPrompt, listPrompts } from './prompts.js';
-import {
-  completeArgument,
-  DEFAULT_PAGE_SIZE,
-  listAllResources,
-  paginate,
-  parseResourceUri,
-  readResourceContents,
-} from './resources.js';
+import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
+import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
+import { Semaphore } from './perf.js';
+import { createBatchTools } from './tools/batch-tools.js';
 import { SnapshotStore } from './snapshot-store.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createGitTools } from './tools/git-tools.js';
@@ -176,6 +172,10 @@ export class LocalFolderService {
     this._sseClients = new Map();
     /** @type {Map<string, AbortController>} */
     this._inflight = new Map();
+    /** Page size for `tools/list`. */
+    this.toolsPageSize = DEFAULT_PAGE_SIZE;
+    /** Bounds concurrent tool executions so a client burst cannot starve the event loop. */
+    this._toolLimiter = new Semaphore(8);
     /** Minimum severity pushed via `notifications/message` (set by `logging/setLevel`). */
     this._logLevel = 'info';
     /** @type {Map<string, { close: () => void }>} */
@@ -193,7 +193,13 @@ export class LocalFolderService {
 
     /** @type {Map<string, import('./tools/fs-tools.js').FolderToolDefinition>} */
     this._tools = new Map();
-    for (const t of [...createFsTools(), ...createGitTools(), ...presetShellTools, ...createWebTools()]) {
+    for (const t of [
+      ...createFsTools(),
+      ...createGitTools(),
+      ...presetShellTools,
+      ...createWebTools(),
+      ...createBatchTools(),
+    ]) {
       this._tools.set(t.name, t);
     }
   }
@@ -413,17 +419,21 @@ export class LocalFolderService {
     if (!this.shellEnabled && tool.category === 'shell') {
       throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
     }
-    const running = tool.handler(args, {
-      mounts: this.mounts,
-      snapshots: this.snapshots,
-      getSecurity: () => ({
-        readOnly: effectiveReadOnly,
-        shellEnabled: this.shellEnabled,
-        secretGuardEnabled: this.secretGuardEnabled,
-      }),
-      ...(runtime.signal ? { signal: runtime.signal } : {}),
-      ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
-    });
+    const running = this._toolLimiter.run(
+      () =>
+        tool.handler(args, {
+          mounts: this.mounts,
+          snapshots: this.snapshots,
+          getSecurity: () => ({
+            readOnly: effectiveReadOnly,
+            shellEnabled: this.shellEnabled,
+            secretGuardEnabled: this.secretGuardEnabled,
+          }),
+          ...(runtime.signal ? { signal: runtime.signal } : {}),
+          ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
+        }),
+      runtime.signal
+    );
     const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
     if (name === 'read_file' || name === 'read_files' || name === 'file_outline' || name === 'read_symbol') {
       this._telemetry.filesRead += 1;
@@ -673,10 +683,24 @@ export class LocalFolderService {
     }
 
     if (method === 'tools/list') {
+      let toolsPage;
+      try {
+        toolsPage = paginate(
+          this.listActiveTools(authContext.scopes),
+          typeof params.cursor === 'string' ? params.cursor : undefined,
+          this.toolsPageSize
+        );
+      } catch (err) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: err instanceof Error ? err.message : String(err) },
+        };
+      }
       return {
         jsonrpc: '2.0',
         id,
-        result: { tools: this.listActiveTools(authContext.scopes) },
+        result: { tools: toolsPage.page, ...(toolsPage.nextCursor ? { nextCursor: toolsPage.nextCursor } : {}) },
       };
     }
 

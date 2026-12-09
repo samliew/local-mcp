@@ -7,6 +7,16 @@
  * @type {Readonly<Record<string, Record<string, unknown>>>}
  */
 export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
+  batch_edit: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      applied: { type: 'integer' },
+      failed: { type: 'integer' },
+      results: { type: 'array' },
+    },
+    required: ['ok', 'applied', 'failed', 'results'],
+  },
   read_file: {
     type: 'object',
     properties: {
