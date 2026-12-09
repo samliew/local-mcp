@@ -12,6 +12,7 @@ import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
 import { buildScrubbedEnv, suggestPresetsForMount } from '../../src/local-folder/tools/preset-shell-tools.js';
+import { extractReadableContent } from '../../src/local-folder/tools/web-tools.js';
 
 test('MountManager starts empty, rejects duplicate basenames, and blocks traversal', async () => {
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mounts-'));
@@ -475,4 +476,33 @@ test('find_files, search_files, edit_file, and apply_patch support .gitignore ne
   assert.match(await readFile(path.join(dir, 'src', 'app.js'), 'utf8'), /const b = 4;/);
   await svc.snapshots.revert(patchRes.snapshotId);
   assert.match(await readFile(path.join(dir, 'src', 'app.js'), 'utf8'), /const b = 3;/);
+});
+
+test('extractReadableContent converts HTML articles into clean Markdown and strips scripts/styles', () => {
+  const html = `
+    <!doctype html>
+    <html>
+      <head><title>API Docs</title><style>.hidden{display:none}</style></head>
+      <body>
+        <nav><a href="/home">Home</a></nav>
+        <article>
+          <h1>Getting Started</h1>
+          <p>Install with <code>npm install local-mcp</code> and run it.</p>
+          <pre><code>const x = 1;</code></pre>
+        </article>
+        <script>alert("xss")</script>
+      </body>
+    </html>
+  `;
+  const md = extractReadableContent(html, { format: 'markdown' });
+  assert.equal(md.title, 'API Docs');
+  assert.match(md.text, /Getting Started/);
+  assert.match(md.text, /`npm install local-mcp`/);
+  assert.match(md.text, /```/);
+  assert.doesNotMatch(md.text, /alert\("xss"\)/);
+  assert.doesNotMatch(md.text, /display:none/);
+
+  const plain = extractReadableContent(html, { format: 'text' });
+  assert.match(plain.text, /Getting Started/);
+  assert.doesNotMatch(plain.text, /```/);
 });

@@ -1,5 +1,15 @@
 // @ts-check
+import { Readability } from '@mozilla/readability';
+import { parseHTML } from 'linkedom';
+import TurndownService from 'turndown';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
+
+const turndown = new TurndownService({
+  headingStyle: 'atx',
+  codeBlockStyle: 'fenced',
+  bulletListMarker: '-',
+});
+turndown.remove(['script', 'style', 'noscript', 'template']);
 
 /**
  * Linear-time removal of `<tagName ...>...</tagName>` blocks without backtracking ReDoS.
@@ -52,6 +62,39 @@ function htmlToText(html) {
 }
 
 /**
+ * Extracts clean Markdown (or plain text) from an HTML document using
+ * `linkedom`, `@mozilla/readability`, and `turndown`, falling back to `htmlToText`
+ * if DOM/article parsing yields no content.
+ *
+ * @param {string} html
+ * @param {{ format?: 'markdown' | 'text' }} [options]
+ * @returns {{ title: string | null, text: string }}
+ */
+export function extractReadableContent(html, options = {}) {
+  const format = options.format === 'text' ? 'text' : 'markdown';
+  try {
+    const cleanedHtml = stripHtmlBlockTag(stripHtmlBlockTag(html, 'script'), 'style');
+    const { document } = parseHTML(cleanedHtml);
+    const parsed = new Readability(/** @type {Document} */ (/** @type {unknown} */ (document))).parse();
+    if (format === 'text') {
+      const plain = (parsed?.textContent || htmlToText(cleanedHtml)).replace(/\n{3,}/g, '\n\n').trim();
+      return { title: parsed?.title || null, text: plain };
+    }
+    const targetHtml = parsed?.content || document.body?.innerHTML || cleanedHtml;
+    const markdown = turndown
+      .turndown(targetHtml)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (markdown) {
+      return { title: parsed?.title || null, text: markdown };
+    }
+  } catch {
+    // Fall back to linear HTML text extraction on malformed documents.
+  }
+  return { title: null, text: htmlToText(html) };
+}
+
+/**
  * Builds the SSRF-protected `fetch_url` tool.
  *
  * @returns {import('./fs-tools.js').FolderToolDefinition[]}
@@ -62,17 +105,19 @@ export function createWebTools() {
       name: 'fetch_url',
       category: 'web',
       requiredScope: 'folder:read',
-      description: 'Fetch a public http/https URL with SSRF protection and extract readable text.',
+      description: 'Fetch a public http/https URL with SSRF protection and extract readable Markdown or text.',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
+          format: { type: 'string', enum: ['markdown', 'text', 'raw'] },
           maxChars: { type: 'number' },
         },
         required: ['url'],
       },
       handler: async (args) => {
         const rawUrl = String(args.url || '').trim();
+        const format = args.format === 'text' || args.format === 'raw' ? args.format : 'markdown';
         const maxChars = Math.min(64_000, Math.max(500, Number(args.maxChars) || 16_000));
         const res = await pinnedFetch(rawUrl, {
           maxBytes: 2 * 1024 * 1024,
@@ -81,11 +126,20 @@ export function createWebTools() {
           headers: { 'user-agent': 'local-mcp-folder/0.5' },
         });
         const bodyStr = res.body.toString('utf8');
-        const text = res.contentType.toLowerCase().includes('text/html') ? htmlToText(bodyStr) : bodyStr;
+        const isHtml = res.contentType.toLowerCase().includes('text/html');
+        let title = null;
+        let text = bodyStr;
+        if (isHtml && format !== 'raw') {
+          const extracted = extractReadableContent(bodyStr, { format });
+          title = extracted.title;
+          text = extracted.text;
+        }
         return {
           url: res.finalUrl,
           status: res.status,
           contentType: res.contentType,
+          ...(title ? { title } : {}),
+          format,
           text: text.slice(0, maxChars),
           truncated: text.length > maxChars,
         };
