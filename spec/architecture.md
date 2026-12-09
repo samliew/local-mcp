@@ -128,3 +128,6 @@
 7. Touch `IdleMonitor`, strip `Cookie`/hop-by-hop headers, rewrite `Host` strictly to `127.0.0.1:<playwrightPort>`, and forward via keep-alive `http.Agent`.
 8. Stream response back: rewrite legacy SSE `event: endpoint` URLs on `/sse`, or compress non-SSE JSON/text responses (`>= 1024B`) with native Brotli (`br`) or `gzip` when accepted by the client.
 9. Emit redacted `AuditEntry` to stdout, daily JSONL log, and dashboard SSE subscribers.
+
+## Local Folder MCP protocol modules
+`src/local-folder/`: `resources.js` (resources + completion helpers), `prompts.js` (prompt templates), `cursor.js` (opaque pagination cursors), `perf.js` (`LruCache`, `Semaphore`, shared caches), `tools/output-schemas.js` (tool `outputSchema`s), `tools/batch-tools.js` (`batch_edit`). Dev dependency: `@modelcontextprotocol/sdk` (conformance tests only).

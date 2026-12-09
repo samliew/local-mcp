@@ -370,3 +370,13 @@
   - **`00047` (Ripgrep Search & AST `read_symbol`):** Integrated `@vscode/ripgrep` (`rg --json` with `--no-require-git` and Secret Guard / containment checks) in `search_files` and added `src/local-folder/tools/code-intel.js` using `typescript` AST + Markdown heading parsing for accurate `file_outline` and the new `read_symbol` tool.
   - **`00048` (`node:sqlite` Undo Persistence & Compressed RPC):** Added optional `node:sqlite` (`DatabaseSync` WAL mode) persistence to `SnapshotStore` (`src/local-folder/snapshot-store.js`, wired to `folder-snapshots.db` in `src/shared/orchestrator.js`), plus compact JSON and `node:zlib` Brotli/Gzip response compression in `LocalFolderService` (`src/local-folder/service.js`).
 - **Verification:** `npm run format` and `npm run ci` exited `0` at every commit (finishing at **156/156** tests passing across 28 suites).
+
+## 00049–00055 — MCP protocol surface (local-folder)
+- 00049: `@modelcontextprotocol/sdk` (devDependency) conformance test (`tests/local-folder/sdk-conformance.test.js`); `initialize` negotiates 2025-06-18 / 2025-03-26 / 2024-11-05.
+- 00050: `outputSchema` + `structuredContent` for read_file, find_files, search_files, file_outline, read_symbol, edit_file, batch_edit (`tools/output-schemas.js`).
+- 00051: `notifications/progress` (POST SSE or legacy SSE), `notifications/cancelled`, abort on disconnect, ripgrep `signal`.
+- 00052: `resources/list|templates/list|read|subscribe|unsubscribe` (`resources.js`, `lmcp-folder:///{mount}/{+path}`), `completion/complete`, `GET /folder/mcp` server SSE stream, `resources/list_changed` on mount changes.
+- 00053: `prompts/list|get` (`prompts.js`: review_diff, summarize_mount, explain_symbol) and `completions` capability.
+- 00054: `logging/setLevel` + `notifications/message` (RFC 5424 levels).
+- 00055: opaque cursors (`cursor.js`) for `tools/list` and `find_files`; mtime-keyed LRU for file_outline/read_symbol and 60s TTL cache for fetch_url (`perf.js`); `Semaphore(8)` tool limiter; `batch_edit` (`tools/batch-tools.js`).
+- Verified: `npm run ci` exit 0 (164/164) at each commit. Not done: progress/cancel for browser tools, search_files cursor, fetch_url ETag revalidation, per-session subscriptions/log levels (broadcast to all streams).
