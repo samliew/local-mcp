@@ -668,6 +668,7 @@ export function createFsTools() {
           caseSensitive: { type: 'boolean' },
           contextLines: { type: 'number' },
           maxResults: { type: 'number' },
+          cursor: { type: 'string', description: 'Opaque nextCursor from a previous search_files result.' },
         },
         required: ['mount', 'query'],
       },
@@ -752,6 +753,17 @@ export function createFsTools() {
         }
         const needle = caseSensitive ? query : query.toLowerCase();
         const maxResults = Math.min(100, Math.max(1, Number(args.maxResults) || 30));
+        const searchOffset = decodeCursor(args.cursor);
+        const searchCap = searchOffset + maxResults + 1;
+        /** @param {Array<{ path: string, line: number, text: string, context?: string[] }>} allHits @param {string} [engine] */
+        const finishSearchPage = (allHits, engine) => ({
+          mount: mount.name,
+          hits: allHits.slice(searchOffset, searchOffset + maxResults),
+          ...(allHits.length > searchOffset + maxResults
+            ? { nextCursor: encodeCursor(searchOffset + maxResults) }
+            : {}),
+          ...(engine ? { engine } : {}),
+        });
         const rgHits = await searchWithRipgrep({
           mountRoot: mount.rootPath,
           searchRoot: absPath,
@@ -759,7 +771,7 @@ export function createFsTools() {
           isRegex,
           caseSensitive,
           contextLines,
-          maxResults,
+          maxResults: searchCap,
           secretGuardEnabled: sgEnabled,
           ignoredDirs: IGNORED_DIRS,
           timeoutMs: WALK_TIMEOUT_MS,
@@ -767,7 +779,7 @@ export function createFsTools() {
         });
         if (ctx.signal?.aborted) throw new Error('Request cancelled.');
         if (rgHits !== null) {
-          return { mount: mount.name, hits: rgHits, engine: 'ripgrep' };
+          return finishSearchPage(rgHits, 'ripgrep');
         }
         const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {Array<{ path: string, line: number, text: string, context?: string[] }>} */
@@ -780,7 +792,7 @@ export function createFsTools() {
         /** @param {string} dir @param {string} rel @param {number} depth */
         async function walk(dir, rel, depth) {
           if (
-            hits.length >= maxResults ||
+            hits.length >= searchCap ||
             depth > WALK_MAX_DEPTH ||
             filesScanned >= WALK_MAX_FILES ||
             Date.now() > deadline
@@ -797,7 +809,7 @@ export function createFsTools() {
             throw err;
           }
           for (const e of entries) {
-            if (hits.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
+            if (hits.length >= searchCap || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const childRel = rel ? `${rel}/${e.name}` : e.name;
             const full = path.join(dir, e.name);
@@ -816,7 +828,7 @@ export function createFsTools() {
                 const text = await readFile(safe.realPath, 'utf8');
                 if (text.includes('\0')) continue;
                 const lines = text.split(/\r?\n/);
-                for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
+                for (let i = 0; i < lines.length && hits.length < searchCap; i++) {
                   if (Date.now() > deadline) return;
                   const matched = regex
                     ? lines[i].length <= 16_384 && regex.test(lines[i])
@@ -839,7 +851,7 @@ export function createFsTools() {
           }
         }
         await walk(absPath, '', 0);
-        return { mount: mount.name, hits };
+        return finishSearchPage(hits);
       },
     },
     {

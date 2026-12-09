@@ -3,7 +3,11 @@ import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
-import { fetchCache } from '../perf.js';
+import { LruCache } from '../perf.js';
+
+/** Cache for `fetch_url` storing both the response payload and optional ETag for conditional revalidation. */
+const etagFetchCache = new LruCache(50);
+const FETCH_FRESH_MS = 60_000;
 
 const turndown = new TurndownService({
   headingStyle: 'atx',
@@ -98,9 +102,12 @@ export function extractReadableContent(html, options = {}) {
 /**
  * Builds the SSRF-protected `fetch_url` tool.
  *
+ * @param {{ fetchFn?: typeof pinnedFetch, ttlMs?: number }} [options]
  * @returns {import('./fs-tools.js').FolderToolDefinition[]}
  */
-export function createWebTools() {
+export function createWebTools(options = {}) {
+  const doFetch = options.fetchFn ?? pinnedFetch;
+  const freshMs = options.ttlMs ?? FETCH_FRESH_MS;
   return [
     {
       name: 'fetch_url',
@@ -116,19 +123,34 @@ export function createWebTools() {
         },
         required: ['url'],
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const rawUrl = String(args.url || '').trim();
         const format = args.format === 'text' || args.format === 'raw' ? args.format : 'markdown';
         const maxChars = Math.min(64_000, Math.max(500, Number(args.maxChars) || 16_000));
         const cacheKey = `${rawUrl}|${format}|${maxChars}`;
-        const cached = fetchCache.get(cacheKey);
-        if (cached) return { .../** @type {Record<string, unknown>} */ (cached), cached: true };
-        const res = await pinnedFetch(rawUrl, {
+        const cached = /** @type {{ at: number, etag?: string, out: Record<string, unknown> } | undefined} */ (
+          etagFetchCache.get(cacheKey)
+        );
+        if (cached && Date.now() - cached.at <= freshMs) {
+          return { ...cached.out, cached: true };
+        }
+        /** @type {Record<string, string>} */
+        const headers = { 'user-agent': 'local-mcp-folder/0.5' };
+        if (cached?.etag) {
+          headers['if-none-match'] = cached.etag;
+        }
+        const res = await doFetch(rawUrl, {
           maxBytes: 2 * 1024 * 1024,
           timeoutMs: 15_000,
           maxRedirects: 3,
-          headers: { 'user-agent': 'local-mcp-folder/0.5' },
+          headers,
+          signal: ctx?.signal,
         });
+        if (res.status === 304 && cached) {
+          const refreshed = { at: Date.now(), etag: res.etag ?? cached.etag, out: cached.out };
+          etagFetchCache.set(cacheKey, refreshed);
+          return { ...cached.out, cached: true, revalidated: true };
+        }
         const bodyStr = res.body.toString('utf8');
         const isHtml = res.contentType.toLowerCase().includes('text/html');
         let title = null;
@@ -147,7 +169,9 @@ export function createWebTools() {
           text: text.slice(0, maxChars),
           truncated: text.length > maxChars,
         };
-        if (res.status === 200) fetchCache.set(cacheKey, out);
+        if (res.status === 200) {
+          etagFetchCache.set(cacheKey, { at: Date.now(), etag: res.etag, out });
+        }
         return out;
       },
     },

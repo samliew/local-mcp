@@ -178,6 +178,8 @@ export class LocalFolderService {
     this._toolLimiter = new Semaphore(8);
     /** Minimum severity pushed via `notifications/message` (set by `logging/setLevel`). */
     this._logLevel = 'info';
+    /** @type {Map<string, string>} Per-session minimum log level keyed by `sessionKey`. */
+    this._sessionLogLevels = new Map();
     /** @type {Map<string, { close: () => void }>} */
     this._subscriptions = new Map();
 
@@ -261,13 +263,15 @@ export class LocalFolderService {
   }
 
   /**
-   * Emits an MCP `notifications/message` log entry when `level` meets the client-selected threshold.
+   * Emits an MCP `notifications/message` log entry when `level` meets the session (or default) threshold.
    *
    * @param {string} level
    * @param {unknown} data
+   * @param {string} [sessionKey]
    */
-  _log(level, data) {
-    if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(this._logLevel)) return;
+  _log(level, data, sessionKey) {
+    const threshold = (sessionKey && this._sessionLogLevels.get(sessionKey)) || this._logLevel;
+    if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(threshold)) return;
     this._broadcast({
       jsonrpc: '2.0',
       method: 'notifications/message',
@@ -643,7 +647,11 @@ export class LocalFolderService {
       if (!LOG_LEVELS.includes(level)) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid log level "${level}".` } };
       }
-      this._logLevel = level;
+      if (rpcCtx.sessionKey) {
+        this._sessionLogLevels.set(rpcCtx.sessionKey, level);
+      } else {
+        this._logLevel = level;
+      }
       return { jsonrpc: '2.0', id, result: {} };
     }
 
@@ -747,7 +755,7 @@ export class LocalFolderService {
           outcome: 'allowed',
           note: null,
         });
-        this._log('debug', `tools/call ${toolName} ok in ${durationMs}ms`);
+        this._log('debug', `tools/call ${toolName} ok in ${durationMs}ms`, rpcCtx.sessionKey);
         return {
           jsonrpc: '2.0',
           id,
@@ -783,7 +791,8 @@ export class LocalFolderService {
           msg.includes('Secret Guard') || msg.includes('Read-Only') || msg.includes('Insufficient scope')
             ? 'warning'
             : 'error',
-          `tools/call ${toolName} failed: ${msg}`
+          `tools/call ${toolName} failed: ${msg}`,
+          rpcCtx.sessionKey
         );
         return {
           jsonrpc: '2.0',
@@ -998,7 +1007,9 @@ export class LocalFolderService {
       return;
     }
 
-    const sessionKey = sseSessionId ?? authContext.keyId ?? clientIp;
+    const rawMcpSession = req.headers['mcp-session-id'];
+    const mcpSessionId = Array.isArray(rawMcpSession) ? rawMcpSession[0] : (rawMcpSession ?? null);
+    const sessionKey = sseSessionId ?? mcpSessionId ?? authContext.keyId ?? clientIp;
     const wantsStream =
       !sseRes &&
       String(req.headers.accept ?? '').includes('text/event-stream') &&

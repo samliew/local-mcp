@@ -282,20 +282,32 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
  * @param {Record<string, string>} headers
  * @param {number} timeoutMs
  * @param {number} maxBytes
- * @returns {Promise<{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, body: Buffer }>}
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, etag?: string, body: Buffer }>}
  */
-function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes) {
+function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Request cancelled.'));
+      return;
+    }
     const mod = targetUrl.protocol === 'https:' ? https : http;
     let settled = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let deadlineTimer = null;
+    /** @type {import('node:http').ClientRequest | null} */
+    let activeReq = null;
+    const onAbort = () => {
+      activeReq?.destroy(new Error('Request cancelled.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     const done = (
       /** @type {Error | null} */ err,
-      /** @type {{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, body: Buffer } | null} */ val = null
+      /** @type {{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, etag?: string, body: Buffer } | null} */ val = null
     ) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       if (deadlineTimer) {
         clearTimeout(deadlineTimer);
         deadlineTimer = null;
@@ -355,9 +367,12 @@ function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes) {
         });
         incoming.on('end', () => {
           if (aborted || settled) return;
+          const rawEtag = incoming.headers.etag;
+          const etag = typeof rawEtag === 'string' && rawEtag.trim() ? rawEtag.trim() : undefined;
           done(null, {
             status,
             contentType: String(incoming.headers['content-type'] || ''),
+            ...(etag ? { etag } : {}),
             body: Buffer.concat(chunks),
           });
         });
@@ -370,6 +385,7 @@ function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes) {
       }
     );
 
+    activeReq = req;
     deadlineTimer = setTimeout(() => {
       req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
     }, timeoutMs);
@@ -394,8 +410,9 @@ function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes) {
  *   maxRedirects?: number,
  *   headers?: Record<string, string>,
  *   lookupFn?: typeof lookup,
+ *   signal?: AbortSignal,
  * }} [options]
- * @returns {Promise<{ finalUrl: string, status: number, contentType: string, body: Buffer }>}
+ * @returns {Promise<{ finalUrl: string, status: number, contentType: string, etag?: string, body: Buffer }>}
  */
 export async function pinnedFetch(rawUrl, options = {}) {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
@@ -416,7 +433,7 @@ export async function pinnedFetch(rawUrl, options = {}) {
     let lastIpErr = null;
     for (const pinned of check.resolvedIps) {
       try {
-        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, timeoutMs, maxBytes);
+        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, timeoutMs, maxBytes, options.signal);
         lastIpErr = null;
         break;
       } catch (err) {
@@ -445,11 +462,12 @@ export async function pinnedFetch(rawUrl, options = {}) {
       continue;
     }
 
-    const finalRes = /** @type {{ status: number, contentType: string, body: Buffer }} */ (res);
+    const finalRes = /** @type {{ status: number, contentType: string, etag?: string, body: Buffer }} */ (res);
     return {
       finalUrl: targetUrl.toString(),
       status: finalRes.status,
       contentType: finalRes.contentType,
+      ...(finalRes.etag ? { etag: finalRes.etag } : {}),
       body: finalRes.body,
     };
   }

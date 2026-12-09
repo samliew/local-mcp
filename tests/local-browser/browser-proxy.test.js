@@ -1178,4 +1178,53 @@ describe('AuthProxyServer', () => {
       await new Promise((r) => batchServer.close(() => r(undefined)));
     }
   });
+
+  it('aborts active synthetic agent controllers when notifications/cancelled arrives', async () => {
+    const mockUpstream = http.createServer((_req, res) => {
+      res.writeHead(202);
+      res.end();
+    });
+    await new Promise((r) => mockUpstream.listen(0, '127.0.0.1', () => r(undefined)));
+    const upPort = /** @type {import('node:net').AddressInfo} */ (mockUpstream.address()).port;
+
+    const token = generateToken();
+    const localProxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort: upPort,
+      getActiveToken: () => token,
+      rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 10_000, lockoutMs: 10_000 }),
+      auditLog: new AuditLog(),
+      approvalQueue: new ApprovalQueue(() => 5000),
+      screenshotGallery: new ScreenshotGallery(5),
+      telemetry: new TelemetryTracker(50),
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      getDashboardPort: () => 42999,
+      getPolicy: () => ({
+        readOnlyMode: false,
+        blockInternalUrls: false,
+        blockedDomains: [],
+        allowedDomains: [],
+        approvalEnabled: false,
+        approvalTools: [],
+      }),
+    });
+    const port = await localProxy.start();
+    try {
+      const ac = new AbortController();
+      localProxy._activeAgentByRequestId.set('sess-cancel:42', ac);
+      const res = await rawRequest(
+        port,
+        'POST',
+        `/mcp/${token}`,
+        { 'content-type': 'application/json', 'mcp-session-id': 'sess-cancel' },
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 42 } })
+      );
+      assert.equal(res.statusCode, 202);
+      assert.equal(ac.signal.aborted, true);
+    } finally {
+      await localProxy.stop();
+      await new Promise((r) => mockUpstream.close(() => r(undefined)));
+    }
+  });
 });

@@ -380,3 +380,9 @@
 - 00054: `logging/setLevel` + `notifications/message` (RFC 5424 levels).
 - 00055: opaque cursors (`cursor.js`) for `tools/list` and `find_files`; mtime-keyed LRU for file_outline/read_symbol and 60s TTL cache for fetch_url (`perf.js`); `Semaphore(8)` tool limiter; `batch_edit` (`tools/batch-tools.js`).
 - Verified: `npm run ci` exit 0 (164/164) at each commit. Not done: progress/cancel for browser tools, search_files cursor, fetch_url ETag revalidation, per-session subscriptions/log levels (broadcast to all streams).
+
+## 00057 — Finish MCP gap items (search_files cursor, ETag revalidation, browser cancel, per-session log level)
+- `src/local-folder/tools/fs-tools.js` & `output-schemas.js`: added opaque `cursor` / `nextCursor` pagination to `search_files` (both ripgrep and JS fallback).
+- `src/shared/ssrf-guard.js` & `src/local-folder/tools/web-tools.js`: added `etag` + `AbortSignal` support in `pinnedFetch`/`pinnedHttpGet` and ETag `If-None-Match` / `304` revalidation in `fetch_url`.
+- `src/local-browser/browser-proxy.js`: tracked active synthetic agent `AbortController`s by session + request ID and aborted them on `notifications/cancelled`.
+- `src/local-folder/service.js`: isolated `logging/setLevel` per session (`sseSessionId` / `Mcp-Session-Id` / `keyId` / IP).

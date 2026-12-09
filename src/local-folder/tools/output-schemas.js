@@ -52,6 +52,7 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
         },
       },
       engine: { type: 'string' },
+      nextCursor: { type: 'string' },
     },
     required: ['mount', 'hits'],
   },

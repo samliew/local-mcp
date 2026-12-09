@@ -531,6 +531,8 @@ export class AuthProxyServer {
     this._inFlight = new Set();
     /** @type {Set<AbortController>} */
     this._activeAgentControllers = new Set();
+    /** @type {Map<string, AbortController>} */
+    this._activeAgentByRequestId = new Map();
 
     // Transparent stale-session recovery state
     /** @type {Buffer | null} */
@@ -1384,6 +1386,35 @@ export class AuthProxyServer {
             if (handled) {
               return;
             }
+          }
+        }
+
+        if (
+          (parsed.endpoint === 'mcp' || parsed.endpoint === 'messages') &&
+          httpMethod === 'POST' &&
+          !batchInfo.isBatch &&
+          rpcInfo.rpcMethod === 'notifications/cancelled'
+        ) {
+          try {
+            const parsedReq = JSON.parse(bodyText);
+            const reqId = parsedReq?.params?.requestId;
+            if (reqId !== undefined && reqId !== null) {
+              const sessionKey = clientSessionId ?? legacySseSessionId ?? clientIp;
+              const exact = this._activeAgentByRequestId.get(`${sessionKey}:${String(reqId)}`);
+              if (exact) {
+                exact.abort(new Error('Request cancelled by client.'));
+              } else {
+                const suffix = `:${String(reqId)}`;
+                for (const [k, ac] of this._activeAgentByRequestId.entries()) {
+                  if (k.endsWith(suffix)) {
+                    ac.abort(new Error('Request cancelled by client.'));
+                    break;
+                  }
+                }
+              }
+            }
+          } catch {
+            // Ignore malformed cancellation notifications and let normal forwarding handle them.
           }
         }
 
@@ -2693,6 +2724,13 @@ export class AuthProxyServer {
 
     const abortController = new AbortController();
     this._activeAgentControllers.add(abortController);
+    const cancelKey =
+      rpcReq.id !== undefined && rpcReq.id !== null
+        ? `${clientSessionId ?? mappedSessionId ?? clientIp}:${String(rpcReq.id)}`
+        : null;
+    if (cancelKey) {
+      this._activeAgentByRequestId.set(cancelKey, abortController);
+    }
     const onClose = () => {
       if (!sseTargetRes && !res.writableEnded) {
         abortController.abort(new Error('Client disconnected'));
@@ -2932,6 +2970,9 @@ export class AuthProxyServer {
       res.off('close', onClose);
       sseTargetRes?.off('close', onSseClose);
       this._activeAgentControllers.delete(abortController);
+      if (cancelKey) {
+        this._activeAgentByRequestId.delete(cancelKey);
+      }
     }
   }
 }

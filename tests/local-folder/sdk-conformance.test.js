@@ -338,3 +338,84 @@ test('caching, concurrency limit and batch_edit', async (t) => {
   const ps = /** @type {{ ok: boolean, applied: number, failed: number }} */ (partial.structuredContent);
   assert.deepEqual([ps.ok, ps.applied, ps.failed], [false, 1, 1]);
 });
+
+test('search_files cursor pagination, fetch_url ETag revalidation, and per-session log levels', async (t) => {
+  const { client, svc, dir, mountName } = await connectSdkClient(t);
+
+  // 1. search_files cursor pagination walks all hits without duplicates
+  await writeFile(path.join(dir, 'hits.txt'), Array.from({ length: 7 }, (_, i) => `needle_${i}`).join('\n'), 'utf8');
+  /** @type {Array<{ path: string, line: number, text: string }>} */
+  const hits = [];
+  /** @type {string | undefined} */
+  let sc;
+  do {
+    const r = await client.callTool({
+      name: 'search_files',
+      arguments: { mount: mountName, query: 'needle_', maxResults: 3, ...(sc ? { cursor: sc } : {}) },
+    });
+    const out = /** @type {{ hits: Array<{ path: string, line: number, text: string }>, nextCursor?: string }} */ (
+      r.structuredContent
+    );
+    hits.push(...out.hits);
+    sc = out.nextCursor;
+  } while (sc);
+  assert.equal(hits.length, 7);
+  assert.equal(new Set(hits.map((h) => `${h.path}:${h.line}`)).size, 7);
+
+  // 2. fetch_url ETag caching and 304 revalidation
+  const { createWebTools } = await import('../../src/local-folder/tools/web-tools.js');
+  let fetchCalls = 0;
+  let sawIfNoneMatch = '';
+  const [fetchTool] = createWebTools({
+    ttlMs: 25,
+    fetchFn: async (_url, opts) => {
+      fetchCalls += 1;
+      sawIfNoneMatch = opts?.headers?.['if-none-match'] ?? '';
+      if (fetchCalls === 1) {
+        return {
+          finalUrl: 'https://example.test/doc',
+          status: 200,
+          contentType: 'text/plain',
+          etag: '"v1"',
+          body: Buffer.from('hello world', 'utf8'),
+        };
+      }
+      return {
+        finalUrl: 'https://example.test/doc',
+        status: 304,
+        contentType: 'text/plain',
+        etag: '"v1"',
+        body: Buffer.alloc(0),
+      };
+    },
+  });
+  const ctx = {
+    mounts: svc.mounts,
+    snapshots: svc.snapshots,
+    getSecurity: () => ({ readOnly: false, shellEnabled: false, secretGuardEnabled: true }),
+  };
+  const r1 = /** @type {any} */ (await fetchTool.handler({ url: 'https://example.test/doc' }, ctx));
+  assert.equal(r1.text, 'hello world');
+  const r2 = /** @type {any} */ (await fetchTool.handler({ url: 'https://example.test/doc' }, ctx));
+  assert.equal(r2.cached, true);
+  assert.equal(fetchCalls, 1);
+  await new Promise((r) => setTimeout(r, 40));
+  const r3 = /** @type {any} */ (await fetchTool.handler({ url: 'https://example.test/doc' }, ctx));
+  assert.equal(fetchCalls, 2);
+  assert.equal(sawIfNoneMatch, '"v1"');
+  assert.equal(r3.cached, true);
+  assert.equal(r3.revalidated, true);
+  assert.equal(r3.text, 'hello world');
+
+  // 3. Per-session log levels isolate session A from session B
+  await svc._dispatchRpc(
+    { jsonrpc: '2.0', id: 10, method: 'logging/setLevel', params: { level: 'debug' } },
+    { method: 'token', scopes: ['folder:read'] },
+    '127.0.0.1',
+    'POST',
+    '/folder/mcp',
+    { sessionKey: 'sess-a' }
+  );
+  assert.equal(svc._sessionLogLevels.get('sess-a'), 'debug');
+  assert.equal(svc._sessionLogLevels.get('sess-b'), undefined);
+});
