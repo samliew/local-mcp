@@ -5,6 +5,7 @@ import zlib from 'node:zlib';
 import { extractClientIp } from '../shared/rate-limiter.js';
 import { TelemetryTracker } from '../shared/telemetry.js';
 import { MountManager } from './mount-manager.js';
+import { getPrompt, listPrompts } from './prompts.js';
 import {
   completeArgument,
   DEFAULT_PAGE_SIZE,
@@ -590,6 +591,8 @@ export class LocalFolderService {
           capabilities: {
             tools: { listChanged: true },
             resources: { subscribe: true, listChanged: true },
+            prompts: { listChanged: false },
+            completions: {},
           },
           serverInfo: { name: 'Local Folder', version: '0.5.0' },
         },
@@ -602,6 +605,37 @@ export class LocalFolderService {
 
     if (method === 'resources/subscribe' || method === 'resources/unsubscribe') {
       return this._dispatchResourceSubscription(id, method, params, authContext);
+    }
+
+    if (method === 'prompts/list') {
+      if (!authContext.scopes.includes('folder:read')) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Insufficient scope: prompts require "folder:read".' },
+        };
+      }
+      return { jsonrpc: '2.0', id, result: { prompts: listPrompts() } };
+    }
+
+    if (method === 'prompts/get') {
+      if (!authContext.scopes.includes('folder:read')) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Insufficient scope: prompts require "folder:read".' },
+        };
+      }
+      try {
+        const rawArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+        return { jsonrpc: '2.0', id, result: getPrompt(String(params.name ?? ''), rawArgs) };
+      } catch (err) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: err instanceof Error ? err.message : String(err) },
+        };
+      }
     }
 
     if (method === 'completion/complete') {

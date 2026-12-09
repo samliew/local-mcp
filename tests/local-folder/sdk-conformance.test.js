@@ -192,3 +192,21 @@ test('resources: list, templates, read, secret guard, completion and subscriptio
   for (let i = 0; i < 40 && listChanged === 0; i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(listChanged >= 1, 'resources/list_changed received');
 });
+
+test('prompts: list, get with validation, and prompt argument completion', async (t) => {
+  const { client, mountName } = await connectSdkClient(t);
+  assert.ok(client.getServerCapabilities()?.prompts);
+  assert.ok(client.getServerCapabilities()?.completions);
+  const { prompts } = await client.listPrompts();
+  assert.deepEqual(prompts.map((p) => p.name).sort(), ['explain_symbol', 'review_diff', 'summarize_mount']);
+  const got = await client.getPrompt({ name: 'summarize_mount', arguments: { mount: mountName } });
+  assert.match(/** @type {any} */ (got.messages[0].content).text, new RegExp(mountName));
+  await assert.rejects(client.getPrompt({ name: 'explain_symbol', arguments: { mount: mountName } }), /required/i);
+  await assert.rejects(client.getPrompt({ name: 'nope' }), /Unknown prompt/);
+  const c = await client.complete({
+    ref: { type: 'ref/prompt', name: 'explain_symbol' },
+    argument: { name: 'path', value: 'b' },
+    context: { arguments: { mount: mountName } },
+  });
+  assert.deepEqual(c.completion.values, ['b.md']);
+});
