@@ -57,6 +57,9 @@ function raceAbort(promise, signal) {
   });
 }
 
+/** MCP logging levels (RFC 5424), least to most severe. */
+const LOG_LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'];
+
 /** MCP protocol revisions this server can speak, newest first. */
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -173,6 +176,8 @@ export class LocalFolderService {
     this._sseClients = new Map();
     /** @type {Map<string, AbortController>} */
     this._inflight = new Map();
+    /** Minimum severity pushed via `notifications/message` (set by `logging/setLevel`). */
+    this._logLevel = 'info';
     /** @type {Map<string, { close: () => void }>} */
     this._subscriptions = new Map();
 
@@ -247,6 +252,21 @@ export class LocalFolderService {
    */
   notifyResourcesListChanged() {
     this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/list_changed' });
+  }
+
+  /**
+   * Emits an MCP `notifications/message` log entry when `level` meets the client-selected threshold.
+   *
+   * @param {string} level
+   * @param {unknown} data
+   */
+  _log(level, data) {
+    if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(this._logLevel)) return;
+    this._broadcast({
+      jsonrpc: '2.0',
+      method: 'notifications/message',
+      params: { level, logger: 'local-folder', data },
+    });
   }
 
   /**
@@ -592,6 +612,7 @@ export class LocalFolderService {
             tools: { listChanged: true },
             resources: { subscribe: true, listChanged: true },
             prompts: { listChanged: false },
+            logging: {},
             completions: {},
           },
           serverInfo: { name: 'Local Folder', version: '0.5.0' },
@@ -605,6 +626,15 @@ export class LocalFolderService {
 
     if (method === 'resources/subscribe' || method === 'resources/unsubscribe') {
       return this._dispatchResourceSubscription(id, method, params, authContext);
+    }
+
+    if (method === 'logging/setLevel') {
+      const level = String(params.level ?? '');
+      if (!LOG_LEVELS.includes(level)) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid log level "${level}".` } };
+      }
+      this._logLevel = level;
+      return { jsonrpc: '2.0', id, result: {} };
     }
 
     if (method === 'prompts/list') {
@@ -693,6 +723,7 @@ export class LocalFolderService {
           outcome: 'allowed',
           note: null,
         });
+        this._log('debug', `tools/call ${toolName} ok in ${durationMs}ms`);
         return {
           jsonrpc: '2.0',
           id,
@@ -724,6 +755,12 @@ export class LocalFolderService {
               : 'error',
           note: msg,
         });
+        this._log(
+          msg.includes('Secret Guard') || msg.includes('Read-Only') || msg.includes('Insufficient scope')
+            ? 'warning'
+            : 'error',
+          `tools/call ${toolName} failed: ${msg}`
+        );
         return {
           jsonrpc: '2.0',
           id,

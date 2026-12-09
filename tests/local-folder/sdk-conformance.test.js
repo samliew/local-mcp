@@ -210,3 +210,28 @@ test('prompts: list, get with validation, and prompt argument completion', async
   });
   assert.deepEqual(c.completion.values, ['b.md']);
 });
+
+test('logging: setLevel filters notifications/message pushed over the server SSE stream', async (t) => {
+  const { client, mountName } = await connectSdkClient(t);
+  assert.ok(client.getServerCapabilities()?.logging);
+  const { LoggingMessageNotificationSchema } = await import('@modelcontextprotocol/sdk/types.js');
+  /** @type {Array<{ level: string, data: unknown }>} */
+  const logs = [];
+  client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => {
+    logs.push({ level: n.params.level, data: n.params.data });
+  });
+  await new Promise((r) => setTimeout(r, 300)); // let the GET /mcp SSE stream attach
+  await client.callTool({ name: 'find_files', arguments: { mount: mountName, pattern: 'a' } });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(logs.length, 0, 'debug logs suppressed at default info level');
+
+  await client.setLoggingLevel('debug');
+  await client.callTool({ name: 'find_files', arguments: { mount: mountName, pattern: 'a' } });
+  for (let i = 0; i < 30 && logs.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(logs.some((l) => l.level === 'debug' && /find_files ok/.test(String(l.data))));
+
+  logs.length = 0;
+  await client.callTool({ name: 'read_file', arguments: { mount: mountName, path: 'missing.txt' } });
+  for (let i = 0; i < 30 && logs.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(logs.some((l) => l.level === 'error' && /read_file failed/.test(String(l.data))));
+});
