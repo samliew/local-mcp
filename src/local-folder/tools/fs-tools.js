@@ -14,6 +14,9 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { applyPatch, createTwoFilesPatch } from 'diff';
+import ignore from 'ignore';
+import { glob, isDynamicPattern } from 'tinyglobby';
 import { checkSecretGuard } from '../secret-guard.js';
 
 /**
@@ -92,38 +95,24 @@ async function inspectSafeChild(mountRoot, fullPath, secretGuardEnabled) {
 }
 
 /**
- * Loads simple `.gitignore` basename/prefix rules from a mount root.
+ * Loads `.gitignore` rules from a mount root using the `ignore` spec parser
+ * (supporting negations `!`, `**`, and directory-only rules).
  *
  * @param {string} rootPath
- * @returns {Promise<string[]>}
+ * @returns {Promise<(relPath: string, isDir?: boolean) => boolean>}
  */
-async function loadGitignorePatterns(rootPath) {
+async function loadGitignoreFilter(rootPath) {
   try {
     const raw = await readFile(path.join(rootPath, '.gitignore'), 'utf8');
-    return raw
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith('#') && !l.startsWith('!'))
-      .map((l) => l.replace(/^\/+/, '').replace(/\/+$/, ''));
+    const ig = ignore().add(raw);
+    return (relPath, isDir = false) => {
+      const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!norm || !ignore.isPathValid(norm)) return false;
+      return ig.ignores(isDir ? `${norm}/` : norm);
+    };
   } catch {
-    return [];
+    return () => false;
   }
-}
-
-/**
- * Checks whether a relative path matches a loaded `.gitignore` pattern.
- *
- * @param {string} relPath
- * @param {string} name
- * @param {string[]} patterns
- * @returns {boolean}
- */
-function isGitignored(relPath, name, patterns) {
-  for (const pat of patterns) {
-    if (pat === name || pat === relPath || relPath.startsWith(`${pat}/`)) return true;
-    if (pat.startsWith('*.') && name.endsWith(pat.slice(1))) return true;
-  }
-  return false;
 }
 
 /**
@@ -520,11 +509,13 @@ export function createFsTools() {
       name: 'find_files',
       category: 'read',
       requiredScope: 'folder:read',
-      description: 'Find files matching a case-insensitive substring or filename pattern within a mount.',
+      description:
+        'Find files matching a glob pattern (e.g. "src/**/*.js") or case-insensitive substring within a mount (.gitignore & Secret Guard enforced).',
       inputSchema: {
         type: 'object',
         properties: {
           mount: { type: 'string' },
+          path: { type: 'string' },
           pattern: { type: 'string' },
           maxResults: { type: 'number' },
         },
@@ -533,13 +524,41 @@ export function createFsTools() {
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
-        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const needle = String(args.pattern || '').toLowerCase();
+        const subPath = typeof args.path === 'string' ? args.path : '';
+        const {
+          mount,
+          absPath,
+          relPath: baseRel,
+        } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: subPath });
+        const rawPattern = String(args.pattern || '').trim();
         const maxResults = Math.min(200, Math.max(1, Number(args.maxResults) || 50));
+        const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {string[]} */
         const matches = [];
+
+        if (rawPattern && isDynamicPattern(rawPattern)) {
+          const globIgnore = Array.from(IGNORED_DIRS).map((d) => `**/${d}/**`);
+          const candidates = await glob(rawPattern, {
+            cwd: absPath,
+            dot: true,
+            onlyFiles: true,
+            followSymbolicLinks: false,
+            ignore: globIgnore,
+          });
+          for (const rel of candidates) {
+            if (matches.length >= maxResults) break;
+            const full = path.join(absPath, rel);
+            const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
+            if (!safe.ok || !safe.isFile) continue;
+            if (isGitignored(safe.canonicalRel, false)) continue;
+            matches.push(safe.canonicalRel);
+          }
+          return { mount: mount.name, matches };
+        }
+
+        const needle = rawPattern.toLowerCase();
         /** @type {Set<string>} */
-        const visitedRealDirs = new Set([mount.rootPath]);
+        const visitedRealDirs = new Set([absPath]);
         const deadline = Date.now() + WALK_TIMEOUT_MS;
         let filesScanned = 0;
 
@@ -569,6 +588,7 @@ export function createFsTools() {
             const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
             if (!safe.ok) continue;
             const childRel = rel ? `${rel}/${e.name}` : e.name;
+            if (isGitignored(safe.canonicalRel, safe.isDir)) continue;
             if (safe.isDir) {
               if (visitedRealDirs.has(safe.realPath)) continue;
               visitedRealDirs.add(safe.realPath);
@@ -576,12 +596,12 @@ export function createFsTools() {
             } else {
               filesScanned += 1;
               if (!needle || childRel.toLowerCase().includes(needle)) {
-                matches.push(childRel);
+                matches.push(safe.canonicalRel || childRel);
               }
             }
           }
         }
-        await walk(absPath, '', 0);
+        await walk(absPath, baseRel, 0);
         return { mount: mount.name, matches };
       },
     },
@@ -683,7 +703,7 @@ export function createFsTools() {
         }
         const needle = caseSensitive ? query : query.toLowerCase();
         const maxResults = Math.min(100, Math.max(1, Number(args.maxResults) || 30));
-        const gitignorePatterns = await loadGitignorePatterns(mount.rootPath);
+        const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {Array<{ path: string, line: number, text: string, context?: string[] }>} */
         const hits = [];
         /** @type {Set<string>} */
@@ -714,10 +734,10 @@ export function createFsTools() {
             if (hits.length >= maxResults || filesScanned >= WALK_MAX_FILES || Date.now() > deadline) return;
             if (IGNORED_DIRS.has(e.name)) continue;
             const childRel = rel ? `${rel}/${e.name}` : e.name;
-            if (isGitignored(childRel, e.name, gitignorePatterns)) continue;
             const full = path.join(dir, e.name);
             const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
             if (!safe.ok) continue;
+            if (isGitignored(safe.canonicalRel, safe.isDir)) continue;
             if (safe.isDir) {
               if (visitedRealDirs.has(safe.realPath)) continue;
               visitedRealDirs.add(safe.realPath);
@@ -997,7 +1017,93 @@ export function createFsTools() {
           beforeContent,
           afterContent,
         });
-        return { ok: true, mount: mount.name, path: relPath, snapshotId: snap.id };
+        const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, afterContent, 'before', 'after', {
+          context: 3,
+        });
+        const diffTruncated = fullDiff.length > 16_000;
+        return {
+          ok: true,
+          mount: mount.name,
+          path: relPath,
+          snapshotId: snap.id,
+          diff: diffTruncated ? fullDiff.slice(0, 16_000) : fullDiff,
+          ...(diffTruncated ? { diffTruncated: true } : {}),
+        };
+      },
+    },
+    {
+      name: 'apply_patch',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Apply a unified diff patch to a file within a mounted folder (records 1-click Undo snapshot).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          path: { type: 'string' },
+          patch: { type: 'string' },
+        },
+        required: ['path', 'patch'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Local Folder is in Read-Only mode.');
+        const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+          mount: typeof args.mount === 'string' ? args.mount : undefined,
+          path: String(args.path || ''),
+          mustExist: true,
+        });
+        if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
+        const guard = checkSecretGuard(relPath, {
+          isWrite: true,
+          shellEnabled: sec.shellEnabled,
+          enabled: sec.secretGuardEnabled !== false,
+        });
+        if (guard.blocked) throw new Error(guard.reason);
+
+        const patchText = String(args.patch || '');
+        if (!patchText.trim()) throw new Error('patch is required.');
+        const st = await stat(absPath);
+        if (st.size > MAX_SAFE_READ_BYTES) {
+          throw new Error(`File exceeds maximum safe edit size (${MAX_SAFE_READ_BYTES} bytes).`);
+        }
+        const rawBuf = await readFile(absPath);
+        if (rawBuf.includes(0)) {
+          throw new Error('Cannot patch binary file (contains NUL bytes).');
+        }
+        let beforeContent;
+        try {
+          beforeContent = utf8FatalDecoder.decode(rawBuf);
+        } catch {
+          throw new Error('Cannot patch non-UTF-8 binary file.');
+        }
+
+        const patched = applyPatch(beforeContent, patchText);
+        if (patched === false) {
+          throw new Error('Patch failed to apply cleanly against current file contents.');
+        }
+        await writeFile(absPath, patched, 'utf8');
+        const snap = ctx.snapshots.record({
+          tool: 'apply_patch',
+          mountName: mount.name,
+          relPath,
+          absPath,
+          existedBefore: true,
+          beforeContent,
+          afterContent: patched,
+        });
+        const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, patched, 'before', 'after', {
+          context: 3,
+        });
+        const diffTruncated = fullDiff.length > 16_000;
+        return {
+          ok: true,
+          mount: mount.name,
+          path: relPath,
+          snapshotId: snap.id,
+          diff: diffTruncated ? fullDiff.slice(0, 16_000) : fullDiff,
+          ...(diffTruncated ? { diffTruncated: true } : {}),
+        };
       },
     },
     {

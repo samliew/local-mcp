@@ -418,3 +418,61 @@ test('LocalFolderService getTelemetry tracks latency percentiles and topTools', 
   assert.equal(typeof tel.p95Ms, 'number');
   assert.deepEqual(tel.topTools, [{ tool: 'read_file', count: 1 }]);
 });
+
+test('find_files, search_files, edit_file, and apply_patch support .gitignore negations, globs, and unified diffs', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-glob-diff-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  await mkdir(path.join(dir, 'src'), { recursive: true });
+  await mkdir(path.join(dir, 'logs'), { recursive: true });
+  await writeFile(path.join(dir, '.gitignore'), '*.log\n!logs/keep.log\nignored_dir/\n', 'utf8');
+  await writeFile(path.join(dir, 'src', 'app.js'), 'const a = 1;\nconst b = 2;\n', 'utf8');
+  await writeFile(path.join(dir, 'src', 'helper.ts'), 'export const helper = true;\n', 'utf8');
+  await writeFile(path.join(dir, 'logs', 'drop.log'), 'needle_token_xyz\n', 'utf8');
+  await writeFile(path.join(dir, 'logs', 'keep.log'), 'needle_token_xyz\n', 'utf8');
+
+  const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+  await svc.start();
+  const mount = svc.mounts.addMount(dir);
+  const auth = { scopes: ['folder:read', 'folder:write'] };
+
+  // Dynamic glob matching + .gitignore negation
+  const globRes = /** @type {any} */ (
+    await svc.callTool('find_files', { mount: mount.name, pattern: 'src/**/*.js' }, auth)
+  );
+  assert.deepEqual(globRes.matches, ['src/app.js']);
+
+  const logRes = /** @type {any} */ (
+    await svc.callTool('find_files', { mount: mount.name, pattern: '**/*.log' }, auth)
+  );
+  assert.deepEqual(logRes.matches, ['logs/keep.log']);
+
+  // search_files honors .gitignore negation
+  const searchRes = /** @type {any} */ (
+    await svc.callTool('search_files', { mount: mount.name, query: 'needle_token_xyz' }, auth)
+  );
+  assert.equal(searchRes.hits.length, 1);
+  assert.equal(searchRes.hits[0].path, 'logs/keep.log');
+
+  // edit_file returns unified diff
+  const editRes = /** @type {any} */ (
+    await svc.callTool(
+      'edit_file',
+      { mount: mount.name, path: 'src/app.js', oldText: 'const b = 2;', newText: 'const b = 3;' },
+      auth
+    )
+  );
+  assert.match(editRes.diff, /-const b = 2;/);
+  assert.match(editRes.diff, /\+const b = 3;/);
+
+  // apply_patch applies unified diff and records snapshot for undo
+  const patch = '--- a/src/app.js\n+++ b/src/app.js\n@@ -1,2 +1,2 @@\n const a = 1;\n-const b = 3;\n+const b = 4;\n';
+  const patchRes = /** @type {any} */ (
+    await svc.callTool('apply_patch', { mount: mount.name, path: 'src/app.js', patch }, auth)
+  );
+  assert.ok(patchRes.snapshotId);
+  assert.match(await readFile(path.join(dir, 'src', 'app.js'), 'utf8'), /const b = 4;/);
+  await svc.snapshots.revert(patchRes.snapshotId);
+  assert.match(await readFile(path.join(dir, 'src', 'app.js'), 'utf8'), /const b = 3;/);
+});
