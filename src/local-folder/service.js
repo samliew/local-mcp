@@ -8,6 +8,7 @@ import { SnapshotStore } from './snapshot-store.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createGitTools } from './tools/git-tools.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
+import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createWebTools } from './tools/web-tools.js';
 
 /** MCP protocol revisions this server can speak, newest first. */
@@ -264,11 +265,11 @@ export class LocalFolderService {
    * Lists currently enabled MCP tools filtered by Read-Only / Shell / disabledTools state.
    *
    * @param {string[]} [grantedScopes]
-   * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown> }>}
+   * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown> }>}
    */
   listActiveTools(grantedScopes) {
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
-    /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown> }>} */
+    /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown> }>} */
     const out = [];
     for (const t of this._tools.values()) {
       if (this.disabledTools.has(t.name)) continue;
@@ -282,7 +283,13 @@ export class LocalFolderService {
       ) {
         continue;
       }
-      out.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
+      const outputSchema = TOOL_OUTPUT_SCHEMAS[t.name];
+      out.push({
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        ...(outputSchema ? { outputSchema } : {}),
+      });
     }
     return out;
   }
@@ -407,6 +414,9 @@ export class LocalFolderService {
           id,
           result: {
             content: [{ type: 'text', text: JSON.stringify(result) }],
+            ...(result && typeof result === 'object' && !Array.isArray(result)
+              ? { structuredContent: /** @type {Record<string, unknown>} */ (result) }
+              : {}),
             isError: false,
           },
         };

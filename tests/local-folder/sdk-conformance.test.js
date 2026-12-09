@@ -53,3 +53,29 @@ test('official MCP SDK client negotiates protocol, lists tools and calls a tool'
   assert.ok(Array.isArray(res.content));
   await client.ping();
 });
+
+test('tools expose outputSchema and return schema-valid structuredContent (validated by the SDK client)', async (t) => {
+  const { client, mountName } = await connectSdkClient(t);
+  const { tools } = await client.listTools();
+  for (const name of ['read_file', 'find_files', 'search_files', 'file_outline', 'read_symbol', 'edit_file']) {
+    assert.ok(tools.find((x) => x.name === name)?.outputSchema, `${name} outputSchema`);
+  }
+  const rf = await client.callTool({ name: 'read_file', arguments: { mount: mountName, path: 'a.js' } });
+  assert.equal(/** @type {any} */ (rf.structuredContent).totalLines, 4);
+  const ff = await client.callTool({ name: 'find_files', arguments: { mount: mountName, pattern: '*.md' } });
+  assert.deepEqual(/** @type {any} */ (ff.structuredContent).matches, ['b.md']);
+  const fo = await client.callTool({ name: 'file_outline', arguments: { mount: mountName, path: 'a.js' } });
+  assert.ok(Array.isArray(/** @type {any} */ (fo.structuredContent).symbols));
+  const rs = await client.callTool({
+    name: 'read_symbol',
+    arguments: { mount: mountName, path: 'a.js', symbol: 'hello' },
+  });
+  assert.ok(/** @type {any} */ (rs.structuredContent).matches.length >= 1);
+  const sf = await client.callTool({ name: 'search_files', arguments: { mount: mountName, query: 'hello' } });
+  assert.ok(/** @type {any} */ (sf.structuredContent).hits.length >= 1);
+  const ef = await client.callTool({
+    name: 'edit_file',
+    arguments: { mount: mountName, path: 'a.js', oldText: 'return 1', newText: 'return 2' },
+  });
+  assert.equal(/** @type {any} */ (ef.structuredContent).ok, true);
+});
