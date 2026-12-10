@@ -178,7 +178,7 @@ export class LocalBrowserMcpOrchestrator {
     const getPolicy = () => {
       const s = this.settingsStore.get();
       return {
-        readOnlyMode: s.readOnlyMode,
+        readOnlyMode: Boolean(s.services?.browser?.readOnly || s.readOnlyMode),
         blockInternalUrls: s.blockInternalUrls,
         blockedDomains: s.blockedDomains,
         allowedDomains: s.allowedDomains,
@@ -1259,7 +1259,7 @@ export class LocalBrowserMcpOrchestrator {
               ? this.terminalService.readOnly || s.readOnlyMode
               : svc.id === 'desktop'
                 ? this.desktopService.readOnly || s.readOnlyMode
-                : s.readOnlyMode,
+                : Boolean(s.services?.browser?.readOnly || s.readOnlyMode),
         funnelActive: Boolean(this.tunnelManager.getStatus().active),
       },
       callbacks: {

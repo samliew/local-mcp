@@ -840,7 +840,12 @@ export function renderDashboardHtml(navItems) {
           const el = $(id);
           if (el && document.activeElement !== el) el.value = val;
         };
-        $('set-readonly').checked = Boolean(s.readOnlyMode);
+        const globalRo = Boolean(s.readOnlyMode);
+        const browserRo = Boolean(s.services?.browser?.readOnly);
+        const roEl = $('set-readonly');
+        roEl.checked = browserRo || globalRo;
+        roEl.disabled = globalRo;
+        roEl.title = globalRo ? 'Locked ON by Global Read-Only.' : '';
         $('set-ssrf').checked = Boolean(s.blockInternalUrls);
         $('set-approval').checked = Boolean(s.approvalEnabled);
         $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
@@ -876,8 +881,7 @@ export function renderDashboardHtml(navItems) {
 
       function collectSecuritySettingsPatch() {
         const splitCsv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
-        return {
-          readOnlyMode: $('set-readonly').checked,
+        const patch = {
           blockInternalUrls: $('set-ssrf').checked,
           approvalEnabled: $('set-approval').checked,
           autoRestartPlaywright: $('set-autorestart').checked,
@@ -901,6 +905,10 @@ export function renderDashboardHtml(navItems) {
           playwrightCaps: $('set-pw-caps').value.trim(),
           playwrightRedactUrlParams: $('set-pw-redact').value.trim(),
         };
+        if (!state?.settings?.readOnlyMode) {
+          patch.services = { browser: { readOnly: $('set-readonly').checked } };
+        }
+        return patch;
       }
 
       function collectAgentSettingsPatch() {
@@ -1015,11 +1023,19 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         document.getElementById('global-paused-banner')?.classList.toggle('show', paused);
 
         const s = state.settings || {};
-        const ro = Boolean(s.readOnlyMode);
+        const globalRo = Boolean(s.readOnlyMode);
+        const browserRo = Boolean(s.services?.browser?.readOnly);
+        const ro = browserRo || globalRo;
         const roBtn = $('btn-readonly');
         if (roBtn) {
           roBtn.textContent = ro ? 'Read-Only: ON' : 'Read-Only: OFF';
           roBtn.className = ro ? 'btn warn' : 'btn';
+          roBtn.disabled = globalRo;
+          if (globalRo) {
+            roBtn.title = 'Global Read-Only is ON on the Shared Dashboard.';
+          } else {
+            roBtn.removeAttribute('title');
+          }
         }
         const postureEl = $('browser-sec-posture');
         if (postureEl) {
@@ -1140,7 +1156,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const disabledList = Array.isArray(state?.settings?.services?.browser?.disabledTools)
           ? state.settings.services.browser.disabledTools
           : [];
-        const readOnly = Boolean(state?.settings?.readOnlyMode);
+        const readOnly = Boolean(state?.settings?.readOnlyMode || state?.settings?.services?.browser?.readOnly);
         const sig = JSON.stringify({ tools, disabledList, readOnly });
         if (sig === lastBrowserToolsKey) return;
         lastBrowserToolsKey = sig;
@@ -1161,7 +1177,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
               .map((t) => {
                 const blocked = readOnly && g.key !== 'read';
                 const enabled = !disabledSet.has(t.name) && !blocked;
-                return '<label class="pill' + (blocked ? ' disabled' : ' cursor-pointer') + '">'
+                return '<label class="pill' + (!enabled ? ' disabled' : '') + (blocked ? '' : ' cursor-pointer') + '">'
                   + '<input type="checkbox" class="w-auto" data-action="toggle-browser-tool" data-tool="' + escapeHtml(t.name) + '" '
                   + (enabled ? 'checked ' : '') + (blocked ? 'disabled ' : '') + '/>'
                   + '<span class="mono">' + escapeHtml(t.name) + '</span>'
@@ -1327,9 +1343,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       }
 
       $('btn-readonly').addEventListener('click', async () => {
+        if (state?.settings?.readOnlyMode) return;
         try {
-          const next = !Boolean(state?.settings?.readOnlyMode);
-          await saveSettingPatch({ readOnlyMode: next }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
+          const next = !Boolean(state?.settings?.services?.browser?.readOnly);
+          await saveSettingPatch({ services: { browser: { readOnly: next } } }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
         } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
       $('btn-restart-pw').addEventListener('click', async () => {

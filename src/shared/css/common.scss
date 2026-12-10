@@ -225,6 +225,12 @@ a {
   border: 1px solid var(--border);
   color: var(--text);
 
+  &.disabled {
+    opacity: 0.48;
+    filter: grayscale(1);
+    color: var(--muted);
+  }
+
   &.err,
   &.denied,
   &.policy_blocked,

@@ -69,6 +69,7 @@ import path from 'node:path';
  * @typedef {Object} BrowserServiceSettings
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
  */
@@ -271,6 +272,7 @@ export const DEFAULT_USER_SETTINGS = {
     browser: {
       enabled: true,
       trayEnabled: true,
+      readOnly: false,
       disabledTools: [],
       taskAgent: {
         ...DEFAULT_TASK_AGENT_SETTINGS,
@@ -697,6 +699,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       const bp = /** @type {Record<string, unknown>} */ (svcPatch.browser);
       if (typeof bp.enabled === 'boolean') next.services.browser.enabled = bp.enabled;
       if (typeof bp.trayEnabled === 'boolean') next.services.browser.trayEnabled = bp.trayEnabled;
+      if (typeof bp.readOnly === 'boolean') next.services.browser.readOnly = bp.readOnly;
       if (bp.disabledTools !== undefined) {
         next.services.browser.disabledTools = normalizeStringList(
           bp.disabledTools,

@@ -125,6 +125,7 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
   assert.equal(/Allow Clipboard Write/.test(html), false);
   assert.match(html, /data-tool="screen_capture"\s+disabled/);
   assert.match(html, /data-tool="screen_displays"\s+disabled/);
+  assert.match(html, /class="pill disabled"/);
   assert.match(html, /id="sec-desktop-agent"/);
   assert.match(html, /id="desktop-local-fallback-order"/);
   assert.match(html, /id="desktop-cloud-fallback-order"/);

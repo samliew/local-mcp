@@ -242,7 +242,7 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
         .map((t) => {
           const blocked = (readOnly && g.key !== 'read') || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
-          return `<label class="pill${blocked ? ' disabled' : ' cursor-pointer'}">
+          return `<label class="pill${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
             <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;

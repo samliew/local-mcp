@@ -596,5 +596,14 @@ describe('Dashboard UI markup and inline script contract', () => {
     vmRun.emitWindow('lmcp:reconnected');
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(statusFetchCount, 2);
+
+    // Global Read-Only locks Browser's Read-Only button and toggle disabled
+    const globalRoStatus = structuredClone(baseStatus);
+    globalRoStatus.settings.readOnlyMode = true;
+    vmRun.emitWindow('lmcp:state', globalRoStatus);
+    assert.equal(vmRun.getEl('btn-readonly').disabled, true);
+    assert.equal(vmRun.getEl('btn-readonly').textContent, 'Read-Only: ON');
+    assert.equal(vmRun.getEl('set-readonly').disabled, true);
+    assert.equal(vmRun.getEl('set-readonly').checked, true);
   });
 });
