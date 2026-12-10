@@ -1022,7 +1022,8 @@ details.sec-details {
 }
 
 .qr-box {
-  background: #ffffff;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 10px;
   text-align: center;
@@ -1143,10 +1144,9 @@ pre.snippet {
 }
 
 .tool-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  margin-top: 6px;
 }
 
 .chip {
@@ -1269,9 +1269,10 @@ pre.snippet {
 }
 
 .qr-placeholder {
-  color: #1e293b;
+  color: var(--text);
   font-size: 13px;
   padding: 12px 6px;
+  border-radius: var(--radius-sm);
 
   &[role='button'] {
     cursor: pointer;
@@ -1280,7 +1281,7 @@ pre.snippet {
       transform 0.1s ease;
 
     &:hover {
-      background: #cbd5e1 !important;
+      background: var(--surface-3) !important;
     }
 
     &:focus-visible {
@@ -1291,7 +1292,7 @@ pre.snippet {
 }
 
 .qr-caption {
-  color: #334155;
+  color: var(--muted);
   font-size: 13px;
   margin-top: 6px;
   font-weight: 600;

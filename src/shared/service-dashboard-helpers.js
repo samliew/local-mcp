@@ -29,9 +29,9 @@ export function sectionOpenAttr(collapsedMap, id) {
  * @returns {string}
  */
 export function renderTopToolsHtml(topTools) {
-  const list = topTools ?? [];
+  const list = (topTools ?? []).slice(0, 3);
   if (list.length === 0) return '<span class="muted">No tool calls yet</span>';
-  return list.map((t) => `<span class="pill">${escapeHtml(t.tool)} <strong>${t.count}</strong></span>`).join('');
+  return escapeHtml(list.map((t) => t.tool).join(', '));
 }
 
 /**

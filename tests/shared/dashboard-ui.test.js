@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
+import { renderTopToolsHtml } from '../../src/shared/service-dashboard-helpers.js';
 
 describe('Dashboard UI markup and inline script contract', () => {
   it('renders valid HTML with syntax-checked inline JavaScript and required operator controls', () => {
@@ -605,5 +606,26 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.equal(vmRun.getEl('btn-readonly').textContent, 'Read-Only: ON');
     assert.equal(vmRun.getEl('set-readonly').disabled, true);
     assert.equal(vmRun.getEl('set-readonly').checked, true);
+
+    // Extension Token label omits "(PLAYWRIGHT_MCP_EXTENSION_TOKEN)" and status badge prevents wrapping
+    assert.ok(html.includes('<span>Extension Token</span>'));
+    assert.ok(!html.includes('Extension Token (PLAYWRIGHT_MCP_EXTENSION_TOKEN)'));
+    assert.match(html, /id="pw-ext-token-status"[^>]*white-space:nowrap/);
+
+    // Top MCP Tools renders top 3 comma-separated without counts
+    /** @type {Array<{ tool: string, count: number }>} */
+    const sampleTopTools = [
+      { tool: 'browser_navigate', count: 12 },
+      { tool: 'browser_click', count: 8 },
+      { tool: 'browser_snapshot', count: 5 },
+      { tool: 'browser_type', count: 2 },
+    ];
+    const toolsStatus = {
+      ...baseStatus,
+      telemetry: { ...baseStatus.telemetry, topTools: sampleTopTools },
+    };
+    vmRun.emitWindow('lmcp:state', toolsStatus);
+    assert.equal(vmRun.getEl('tel-tools').innerHTML, 'browser_navigate, browser_click, browser_snapshot');
+    assert.equal(renderTopToolsHtml(sampleTopTools), 'browser_navigate, browser_click, browser_snapshot');
   });
 });

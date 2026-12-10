@@ -118,13 +118,9 @@ export function renderFolderDashboardView(state) {
     p95Ms: Number(state.telemetry?.p95Ms ?? 0),
     topTools: Array.isArray(state.telemetry?.topTools) ? state.telemetry.topTools : [],
   };
-  const topToolsHtml = tel.topTools.length
-    ? tel.topTools
-        .map(
-          (t) =>
-            `<span class="pill">${escapeHtml(t.tool)} <span class="mono">×${escapeHtml(String(t.count))}</span></span>`
-        )
-        .join('')
+  const topTools = tel.topTools.slice(0, 3);
+  const topToolsHtml = topTools.length
+    ? escapeHtml(topTools.map((t) => t.tool).join(', '))
     : '<span class="meta">No tool calls yet</span>';
   const localUrl = state.urls?.localMcp || state.urls?.localUrl || 'http://127.0.0.1:8932/folder/mcp';
   const publicUrl =

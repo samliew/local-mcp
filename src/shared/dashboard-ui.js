@@ -362,8 +362,8 @@ export function renderDashboardHtml(navItems) {
                 <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
                 <input id="set-pw-redact" type="text" data-save-on-change-only="true" placeholder="access_token,code,token,key,secret" />
                 <label for="set-pw-ext-token" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
-                  <span>Extension Token (PLAYWRIGHT_MCP_EXTENSION_TOKEN)</span>
-                  <span id="pw-ext-token-status" class="mono" style="font-size:12px;color:var(--muted);">NOT SET</span>
+                  <span>Extension Token</span>
+                  <span id="pw-ext-token-status" class="mono" style="font-size:12px;color:var(--muted);white-space:nowrap;flex-shrink:0;">NOT SET</span>
                 </label>
                 <div class="row" style="gap:6px;align-items:center;">
                   <input id="set-pw-ext-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Paste PLAYWRIGHT_MCP_EXTENSION_TOKEN" style="flex:1;min-width:0;" />
@@ -1126,9 +1126,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           ' • LLM: ' + (tel.agentLlmCalls || 0) +
           ' • Vis: ' + (tel.agentVisionFallbacks || 0) +
           ' • H/O: ' + ((tel.agentHandoffs || 0) + (tel.agentTimeouts || 0));
-        const tools = tel.topTools || [];
+        const tools = (tel.topTools || []).slice(0, 3);
         $('tel-tools').innerHTML = tools.length
-          ? tools.map((t) => '<span class="chip">' + escapeHtml(t.tool) + ' ×' + escapeHtml(t.count) + '</span>').join('')
+          ? escapeHtml(tools.map((t) => t.tool).join(', '))
           : '<span class="meta">No tool calls yet</span>';
 
         if (Array.isArray(state.screenshots)) {
