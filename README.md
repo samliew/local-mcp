@@ -1,52 +1,171 @@
 # Local MCP (`local-mcp`)
 
-Expose local private MCP services — **Local Browser** (`@playwright/mcp`), **Local Folder**, **Local Terminal**, and **Local Desktop** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) over a unified authenticating gateway (`127.0.0.1:8932`), **Tailscale Funnel** or **Cloudflare Tunnel** HTTPS URLs, and a loopback-only live dashboard (`127.0.0.1:8933`).
+Expose private local capabilities — **browser**, **files**, **terminal**, and **desktop** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
-## Services
+## Contents
 
-- **Local Browser (`/browser/mcp`)**: Wraps pinned `@playwright/mcp` with Bridge extension auto-detection (`mmlmfjhmonkocbjadbfplnigmagldckm`) + managed Chrome fallback, Read-Only Mode, SSRF/domain guardrails, interactive ApprovalQueue, `sharp` screenshot optimization, behavioral humanization, zero-LLM fast-path + self-healing semantic recipes, and local/cloud LLM `browser_run_task`.
-- **Local Folder (`/folder/mcp`)**: Scoped multi-mount filesystem, `@vscode/ripgrep` search, `git` read/inspect tools, code-intel/outline tools, safe `batch_edit`, web fetch/markdown extraction (`linkedom` + `@mozilla/readability` + `turndown`), preset shell commands, resources/prompts, and snapshot rollback.
-- **Local Terminal (`/terminal/mcp`)**: Interactive PTY sessions (`node-pty` with `spawn` fallback, `strip-ansi`, `tree-kill`), Read-Only Mode, and **ApprovalQueue** gating (enabled by default; toggle **Disable ApprovalQueue** in `/terminal`).
-- **Local Desktop (`/desktop/mcp`)**: System clipboard (`clipboard_read`, `clipboard_write` gated by Read-Only Mode), display listing (`screen_displays`), `sharp`-compressed screenshots (`screen_capture` gated by **Allow Screen Capture**), and active window metadata (`active_window`).
+- [Features](#features)
+- [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Connecting AI Clients](#connecting-ai-clients)
+- [CLI Reference](#cli-reference)
+- [Configuration & Data Locations](#configuration--data-locations)
+- [Security Model](#security-model)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 
-## Key Features
+## Features
 
-- **Unified Gateway & Tunnels**: Multi-service router (`127.0.0.1:8932`) with **Tailscale Funnel** (conflict-checked, surgical `off` teardown) or **Cloudflare Tunnel** (`cloudflared` quick/named tunnels), Brotli/Gzip compression, and idle Funnel auto-off.
-- **Dual Auth Modes**:
-  - **URL Only (OAuth 2.1)**: Root OAuth 2.1 + PKCE + Dynamic Client Registration (`/.well-known/oauth-authorization-server`).
-  - **URL + Token (Master Keyring)**: Scoped 256-bit keys (`lmcp_…`) verified via SHA-256 `crypto.timingSafeEqual`, with masked Connector URLs and click-to-reveal (30s) QR codes.
-- **Unified Loopback Dashboard (`http://127.0.0.1:8933`)**: Shared Overview (`/`) plus dedicated `/browser`, `/folder`, `/terminal`, and `/desktop` views with auto-saving settings, Per-Tool Access toggles, Telemetry, Pending Approvals, Kill-Switch Pause, searchable daily-rotated JSONL Audit Log, system tray (`systray2`), and desktop notifications (`node-notifier`).
+| Service | Endpoint | Highlights |
+| --- | --- | --- |
+| **Local Browser** | `/browser/mcp` | Pinned `@playwright/mcp`; Bridge extension auto-detect (`mmlmfjhmonkocbjadbfplnigmagldckm`) with managed Chrome fallback; Read-Only Mode; SSRF/domain guardrails; ApprovalQueue; `sharp` screenshot optimization; behavioral humanization; self-healing recipes; LLM-driven `browser_run_task`. |
+| **Local Folder** | `/folder/mcp` | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
+| **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
+| **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), `active_window`. |
+
+Cross-cutting:
+
+- **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip; idle Funnel auto-off.
+- **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
+- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["AI client<br/>(Claude, ChatGPT, Cursor, ...)"] -->|HTTPS| Tunnel["Tailscale Funnel /<br/>Cloudflare Tunnel"]
+    Tunnel --> Proxy["Auth gateway<br/>127.0.0.1:8932"]
+    Local["Local client"] --> Proxy
+    Proxy -->|/browser| B["Local Browser<br/>(Playwright :8931)"]
+    Proxy -->|/folder| F["Local Folder"]
+    Proxy -->|/terminal| T["Local Terminal"]
+    Proxy -->|/desktop| D["Local Desktop"]
+    Dash["Dashboard<br/>127.0.0.1:8933<br/>(never tunneled)"] -.manages.- Proxy
+```
+
+Every request is authenticated, rate-limited, checked against per-service policy, and audit-logged before reaching a service. See [`spec/architecture.md`](spec/architecture.md) for details.
+
+## Prerequisites
+
+- **Node.js ≥ 22**
+- **Chrome or Edge** (Local Browser)
+- **Optional**: [Tailscale](https://tailscale.com) with Funnel enabled, or `cloudflared`, for public HTTPS access
+- **Platform**: Windows, macOS, and Linux run in CI. `install-startup`/`uninstall-startup` (login autostart) are Windows-only; some desktop features may vary by OS.
+
+## Installation
+
+```powershell
+git clone <repo-url> local-mcp
+cd local-mcp
+npm install
+npm run build
+npm run doctor   # verify Node, Playwright, sharp, Tailscale, and ports
+```
 
 ## Quick Start
 
 ```powershell
-# Foreground launch (Gateway :8932, Dashboard :8933, Playwright :8931)
-npm start
-
-# Start detached in the background (logs to ~/.local-mcp/logs/daemon.log)
-npm run start:daemon
-
-# Local-only mode (no Tailscale Funnel exposure)
-npm run start:local
-
-# Check status, run diagnostics, inspect/rotate token, or stop cleanly
+npm start                 # foreground: Gateway :8932, Dashboard :8933, Playwright :8931
+npm run start:local       # loopback only (no Funnel)
+npm run start:daemon      # detached; logs to ~/.local-mcp/logs/daemon.log
 npm run status
-npm run doctor
-npm run token
-npm run rotate-token
 npm run stop
-
-# Register/remove Windows login autostart
-npm run install-startup
-npm run uninstall-startup
 ```
 
-## Development & Verification
+Then open the dashboard at <http://127.0.0.1:8933> to copy your Connector URL, choose the auth mode, and enable/disable services.
+
+## Connecting AI Clients
+
+1. Start `local-mcp` with a tunnel enabled (omit `--no-funnel`), or use `start:local` for same-machine clients.
+2. In the dashboard, copy the **Connector URL** (masked by default; click to reveal, or scan the QR code, which hides again after 30s).
+3. Add it in your client as a remote MCP server:
+
+| Auth mode | URL shape | Use when |
+| --- | --- | --- |
+| **URL Only (OAuth 2.1)** | `https://<host>/<svc>/mcp` | Client supports OAuth discovery (`/.well-known/oauth-authorization-server`). |
+| **URL + Token** | `https://<host>/<svc>/mcp/<TOKEN>` | Client only accepts a URL. Tokens are `lmcp_…` keys scoped per service. |
+
+`<svc>` is `browser`, `folder`, `terminal`, or `desktop`. Legacy SSE is available at `/<svc>/sse` and `/<svc>/messages`. Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
+
+## CLI Reference
+
+Run `node bin/local-mcp.js help` for the full list.
+
+| Command | Purpose |
+| --- | --- |
+| `start` (default) | Launch Playwright, gateway, dashboard, and Funnel. |
+| `status` | Show live status. |
+| `doctor` | Diagnose environment, Playwright, sharp, Tailscale, ports. |
+| `token` / `rotate-token` | Print or rotate the secret token. |
+| `stop` | Stop gracefully and remove only our Funnel mount. |
+| `install-startup` / `uninstall-startup` | Windows login autostart. |
+
+Common `start` options:
+
+| Option | Effect |
+| --- | --- |
+| `--daemon` | Run detached in the background. |
+| `--no-funnel` | Stay local-only. |
+| `--read-only` | Block mutating browser tools. |
+| `--require-approval` | Hold high-risk tools in the Approval Queue. |
+| `--allow-domain` / `--block-domain <pattern>` | Restrict or block navigation (repeatable). |
+| `--idle-timeout <dur>` | Auto-disable Funnel when idle (default `30m`, `0` disables). |
+| `--extension` / `--isolated` / `--profile [dir]` / `--headless` | Browser mode. |
+| `--proxy-port`, `--dashboard-port`, `--playwright-port` | Override ports (8932 / 8933 / 8931). |
+| `--data-dir <dir>` | Custom runtime directory. |
+| `--open`, `--no-tray`, `--no-notify` | Dashboard/UX toggles. |
+
+## Configuration & Data Locations
+
+Runtime data lives in `~/.local-mcp/` (override with `--data-dir`).
+
+| Path | Contents |
+| --- | --- |
+| `config.json` | Settings, including LLM provider secrets. |
+| `keys.json` | Master Keyring (mode `0600`). |
+| `recipes.json` | Learned browser recipes. |
+| `logs/` | `daemon.log` and daily-rotated, secret-redacted JSONL audit logs. |
+| `chrome-profile/` | Dedicated browser profile (`--profile`). |
+| `bin/` | Optional `cloudflared` binary. |
+
+Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.json` > defaults.
+
+## Security Model
+
+- **Fail closed**: unmatched paths, bad tokens, missing scopes, or foreign origins return `401`/`403`.
+- **Constant-time key checks**: SHA-256 with `crypto.timingSafeEqual`.
+- **Rate limiting**: per-IP lockout after repeated auth failures (default 20 / 60s, 5m lockout).
+- **Loopback-only dashboard**: never tunneled; strict `Host` and `Origin`/`Sec-Fetch-Site` checks.
+- **Service guardrails**: SSRF and domain controls (browser), mount allowlist, secret-file guard and symlink-escape protection (folder), shell allowlist (terminal), screen-capture opt-in (desktop).
+- **Read-Only Mode & ApprovalQueue**: global and per-service; block or hold mutating tools.
+- **Kill switch**: Pause returns `503` instantly.
+- **Tunnel safety**: Tailscale Funnel state is inspected first; only our own `(port, path)` is removed — never `funnel reset`.
+
+> Treat the Connector URL and tokens like passwords. Prefer read-only mode and approvals when exposing to cloud clients.
+
+## Troubleshooting
+
+| Symptom | Try |
+| --- | --- |
+| Anything unexpected | `npm run doctor` |
+| Port already in use | Change with `--proxy-port` / `--dashboard-port` / `--playwright-port`. |
+| Funnel refuses to enable | An unrelated Funnel mount exists; `local-mcp` will not overwrite it. Check `tailscale funnel status`. |
+| Client gets `403` | Wrong/rotated token or service scope; re-copy URL from the dashboard. |
+| Client gets `429` | IP locked out after failed auth; wait for the lockout to expire. |
+| Client gets `503` | Kill switch is Paused in the dashboard. |
+| Browser lacks logins | Install the Bridge extension, or use `--profile` and sign in once. |
+| Daemon exited immediately | Read `~/.local-mcp/logs/daemon.log`. |
+
+## Development
 
 ```powershell
-npm run build       # Bundle MCP App HTML and compile shared CSS (common.scss -> dist/common.css)
-npm run format      # Format with Prettier
-npm run typecheck   # // @ts-check + JSDoc verifier + strict tsc --noEmit
+npm run build       # Bundle MCP App HTML and compile shared CSS
+npm run format      # Prettier
+npm run typecheck   # // @ts-check + JSDoc + tsc --noEmit
 npm test            # Native Node.js unit & security tests
-npm run ci          # Full verification pipeline (build:check, lint, format:check, typecheck, test)
+npm run ci          # build:check, lint, format:check, typecheck, test
 ```
+
+Specs live in [`spec/`](spec/) (`requirements.md`, `architecture.md`, `rules.md`, `task.md`). Contributor and agent conventions are in [`AGENTS.md`](AGENTS.md).
