@@ -173,5 +173,5 @@ Specs live in [`spec/`](spec/) (`requirements.md`, `architecture.md`, `rules.md`
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENCE).
 
