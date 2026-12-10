@@ -8,6 +8,9 @@ import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } fro
  *   settings?: {
  *     readOnlyMode?: boolean,
  *     notifyEnabled?: boolean,
+ *     trayEnabled?: boolean,
+ *     autoOpenDashboard?: boolean,
+ *     auditRetentionDays?: number,
  *     cloudflareHostname?: string,
  *     tunnelSecrets?: { cloudflareTokenConfigured?: boolean },
  *     linkMode?: 'oauth' | 'token',
@@ -43,6 +46,9 @@ export function renderSharedDashboardView(state) {
   const totalRequests = state.proxy?.totalRequests ?? 0;
   const readOnlyMode = Boolean(state.settings?.readOnlyMode);
   const notifyEnabled = state.settings?.notifyEnabled !== false;
+  const trayEnabled = state.settings?.trayEnabled !== false;
+  const autoOpenDashboard = Boolean(state.settings?.autoOpenDashboard);
+  const auditRetentionDays = state.settings?.auditRetentionDays ?? 14;
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
   const cfHostname = state.settings?.cloudflareHostname ?? '';
@@ -390,16 +396,6 @@ export function renderSharedDashboardView(state) {
               <button type="button" class="btn" id="btn-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
                 Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
               </button>
-              <button type="button" class="btn" id="btn-global-notify" data-action="toggle-global-setting" data-key="notifyEnabled" data-value="${notifyEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable Windows desktop toast notifications.">
-                Notifications: ${notifyEnabled ? 'ON' : 'OFF'}
-              </button>
-              ${
-                startupSupported
-                  ? `<button type="button" class="btn" id="btn-startup" data-action="toggle-startup" data-enabled="${startupEnabled ? 'false' : 'true'}" data-tooltip="Register or remove local-mcp from Windows Startup.">
-                      Launch on Login: ${startupEnabled ? 'ON' : 'OFF'}
-                    </button>`
-                  : ''
-              }
             </div>
             <div class="row">
               <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
@@ -409,6 +405,59 @@ export function renderSharedDashboardView(state) {
         </details>
       </div>
     </section>
+
+    <div class="card section" id="sec-shared-settings">
+      <details class="sec-details" data-section-id="sec-shared-settings"${secOpen('sec-shared-settings')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Shared Settings</span>
+        </summary>
+        <div class="sec-body">
+          <div class="settings-grid">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field" id="startup-toggle-field">
+                  <label class="toggle-row" for="set-startup">
+                    <span class="toggle-title">Launch at Windows Startup</span>
+                    <span class="switch"><input id="set-startup" type="checkbox"${startupEnabled ? ' checked' : ''}${startupSupported ? '' : ' disabled'} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc" id="set-startup-desc">${startupSupported ? 'Runs <code>start --daemon</code> (with Tailscale Funnel ON) hidden on Windows login via Startup folder VBS.' : 'Windows login autostart is only supported on Windows (win32).'}</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-shared-notify">
+                    <span class="toggle-title">Desktop Toast Notifications</span>
+                    <span class="switch"><input id="set-shared-notify" type="checkbox" data-shared-setting="notifyEnabled"${notifyEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Shows OS desktop alerts for pending approvals, rate-limit lockouts, and idle shutoffs.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-shared-tray">
+                    <span class="toggle-title">System Tray Icon</span>
+                    <span class="switch"><input id="set-shared-tray" type="checkbox" data-shared-setting="trayEnabled"${trayEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Shows system tray icons with quick status and pause/resume controls for active services.</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-shared-auto-open">
+                    <span class="toggle-title">Auto-Open Dashboard on Start</span>
+                    <span class="switch"><input id="set-shared-auto-open" type="checkbox" data-shared-setting="autoOpenDashboard"${autoOpenDashboard ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Automatically opens the loopback dashboard in your default browser when the daemon starts.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-shared-retention">Audit Log Retention (Days)</label>
+              <input id="set-shared-retention" type="number" min="1" max="365" data-shared-setting="auditRetentionDays" value="${escapeHtml(String(auditRetentionDays))}" />
+              <div class="field-desc" style="margin-top:6px;">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
 
     <div class="card section" id="sec-keyring">
       <details class="sec-details" data-section-id="sec-keyring"${secOpen('sec-keyring')}>
@@ -549,6 +598,7 @@ export function renderSharedDashboardView(state) {
             'sec-services',
             'sec-tunnel-link',
             'sec-gateway-controls',
+            'sec-shared-settings',
             'sec-keyring',
             'sec-oauth-clients',
           ];
@@ -643,6 +693,25 @@ export function renderSharedDashboardView(state) {
           const authEl = document.getElementById('overview-auth-count');
           if (authEl) authEl.textContent = st.keys.length + ' / ' + st.oauthClients.length;
         }
+        if (st.settings && typeof st.settings === 'object') {
+          const nEl = document.getElementById('set-shared-notify');
+          if (nEl instanceof HTMLInputElement && document.activeElement !== nEl) nEl.checked = st.settings.notifyEnabled !== false;
+          const tEl = document.getElementById('set-shared-tray');
+          if (tEl instanceof HTMLInputElement && document.activeElement !== tEl) tEl.checked = st.settings.trayEnabled !== false;
+          const aEl = document.getElementById('set-shared-auto-open');
+          if (aEl instanceof HTMLInputElement && document.activeElement !== aEl) aEl.checked = Boolean(st.settings.autoOpenDashboard);
+          const rEl = document.getElementById('set-shared-retention');
+          if (rEl instanceof HTMLInputElement && document.activeElement !== rEl && st.settings.auditRetentionDays != null) {
+            rEl.value = String(st.settings.auditRetentionDays);
+          }
+        }
+        if (st.startup && typeof st.startup === 'object') {
+          const sEl = document.getElementById('set-startup');
+          if (sEl instanceof HTMLInputElement && document.activeElement !== sEl) {
+            sEl.disabled = st.startup.supported === false;
+            sEl.checked = st.startup.supported === false ? false : Boolean(st.startup.enabled);
+          }
+        }
       }
 
       document.addEventListener('click', async (ev) => {
@@ -735,11 +804,6 @@ export function renderSharedDashboardView(state) {
             await window.lmcpPostJson('/api/shared/settings', { [key]: value });
             window.showToast('Settings updated');
             await refreshSharedView();
-          } else if (action === 'toggle-startup') {
-            const enabled = el.getAttribute('data-enabled') === 'true';
-            await window.lmcpPostJson('/api/startup', { enabled });
-            window.showToast('Startup setting updated');
-            await refreshSharedView();
           } else if (action === 'add-key') {
             const name = ((document.getElementById('new-key-name') || {}).value || '').trim() || 'API Key';
             const allowedServices = Array.from(document.querySelectorAll('.new-key-svc:checked')).map((c) => c.value);
@@ -809,6 +873,35 @@ export function renderSharedDashboardView(state) {
             if (cfBox) cfBox.hidden = true;
             await window.lmcpPostJson('/api/tunnel/provider', { provider: el.value });
             window.showToast('Tunnel switched to ' + el.value);
+            await refreshSharedView();
+          } else if (el.id === 'set-startup' && el instanceof HTMLInputElement) {
+            const next = el.checked;
+            el.disabled = true;
+            try {
+              await window.lmcpPostJson('/api/startup', { enabled: next });
+              window.showToast(next ? 'Windows startup autostart enabled' : 'Windows startup autostart disabled');
+              await refreshSharedView();
+            } catch (startupErr) {
+              el.checked = !next;
+              throw startupErr;
+            } finally {
+              el.disabled = false;
+            }
+          } else if (el.hasAttribute('data-shared-setting')) {
+            const key = el.getAttribute('data-shared-setting') || '';
+            if (!key) return;
+            let value;
+            if (el instanceof HTMLInputElement && el.type === 'checkbox') {
+              value = el.checked;
+            } else if (el instanceof HTMLInputElement && el.type === 'number') {
+              const raw = Math.round(Number(el.value || 14));
+              value = Math.max(1, Math.min(365, Number.isFinite(raw) ? raw : 14));
+              el.value = String(value);
+            } else {
+              return;
+            }
+            await window.lmcpPostJson('/api/shared/settings', { [key]: value });
+            window.showToast('Shared setting saved');
             await refreshSharedView();
           } else if (el.id === 'import-settings-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
             const file = el.files[0];

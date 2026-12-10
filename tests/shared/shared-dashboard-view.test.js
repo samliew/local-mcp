@@ -220,5 +220,13 @@ describe('Shared Dashboard View', () => {
       assert.match(html, new RegExp(`class="new-key-svc w-auto" value="${id}"`));
     }
     assert.equal(/>Save Tunnel</i.test(html), false);
+    assert.match(html, /id="sec-shared-settings"/);
+    assert.match(html, /id="set-startup"/);
+    assert.match(html, /id="set-shared-notify"/);
+    assert.match(html, /id="set-shared-tray"/);
+    assert.match(html, /id="set-shared-auto-open"/);
+    assert.match(html, /id="set-shared-retention"/);
+    assert.doesNotMatch(html, /id="btn-startup"/);
+    assert.doesNotMatch(html, /id="btn-global-notify"/);
   });
 });

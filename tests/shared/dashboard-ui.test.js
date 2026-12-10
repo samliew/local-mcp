@@ -46,8 +46,6 @@ describe('Dashboard UI markup and inline script contract', () => {
       'browser-tool-toggles',
       'sec-agent',
       'btn-reopen-setup',
-      'set-startup',
-      'set-startup-desc',
       'set-pw-ignore-roots',
       'set-pw-block-sw',
       'set-pw-background',
@@ -98,8 +96,10 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.ok(viewScript.includes('buildSnippetText(kind, false)'));
     assert.ok(viewScript.includes('Disable individual MCP tools immediately without stopping the service.'));
 
-    // Verify removed legacy IDs and classes are absent
+    // Verify removed legacy IDs and shared settings moved out of Browser are absent
     for (const removed of [
+      'id="set-startup"',
+      'id="set-notify"',
       'id="sec-logs"',
       'id="sec-api-keys"',
       'id="sec-settings-io"',

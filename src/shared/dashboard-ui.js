@@ -239,7 +239,7 @@ export function renderDashboardHtml(navItems) {
           </div>
 
           <div class="subpanel">
-            <div class="subpanel-title">Screenshots, Sessions &amp; Desktop</div>
+            <div class="subpanel-title">Screenshots &amp; Sessions</div>
             <div class="settings-grid">
               <div class="field">
                 <div class="toggle-list">
@@ -267,20 +267,6 @@ export function renderDashboardHtml(navItems) {
                       <span class="switch"><input id="set-autorestart" type="checkbox" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Automatically restarts @playwright/mcp with exponential backoff if the browser process crashes.</div>
-                  </div>
-                  <div class="toggle-field">
-                    <label class="toggle-row" for="set-notify">
-                      <span class="toggle-title">Desktop Toast Notifications</span>
-                      <span class="switch"><input id="set-notify" type="checkbox" /><span class="slider"></span></span>
-                    </label>
-                    <div class="field-desc">Shows OS desktop alerts for pending approvals, rate-limit lockouts, and idle shutoffs.</div>
-                  </div>
-                  <div class="toggle-field" id="startup-toggle-field">
-                    <label class="toggle-row" for="set-startup">
-                      <span class="toggle-title">Launch at Windows Startup</span>
-                      <span class="switch"><input id="set-startup" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
-                    </label>
-                    <div class="field-desc" id="set-startup-desc">Runs <code>start --daemon</code> (with Tailscale Funnel ON) hidden on Windows login via Startup folder VBS.</div>
                   </div>
                 </div>
               </div>
@@ -896,7 +882,6 @@ export function renderDashboardHtml(navItems) {
         $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
         $('set-session-rec').checked = Boolean(s.sessionRecovery);
         $('set-shot-opt').checked = Boolean(s.screenshotOptimize);
-        $('set-notify').checked = Boolean(s.notifyEnabled);
         setVal('set-blocked', (s.blockedDomains || []).join(', '));
         setVal('set-allowed', (s.allowedDomains || []).join(', '));
         setVal('set-shot-fmt', s.screenshotFormat || 'jpeg');
@@ -936,7 +921,6 @@ export function renderDashboardHtml(navItems) {
           screenshotFormat: $('set-shot-fmt').value,
           screenshotMaxWidth: Number($('set-shot-width').value || 1280),
           screenshotQuality: Number($('set-shot-qual').value || 80),
-          notifyEnabled: $('set-notify').checked,
           blockedDomains: splitCsv($('set-blocked').value),
           allowedDomains: splitCsv($('set-allowed').value),
           approvalTools: splitCsv($('set-approval-tools').value),
@@ -1368,20 +1352,6 @@ export function renderDashboardHtml(navItems) {
         syncCollapsedSections();
         populateSettingsForm();
 
-        const startup = state.startup;
-        const startupEl = $('set-startup');
-        const startupDesc = $('set-startup-desc');
-        if (startupEl) {
-          if (startup && startup.supported === false) {
-            startupEl.checked = false;
-            startupEl.disabled = true;
-            if (startupDesc) startupDesc.textContent = 'Windows login autostart is only supported on Windows (win32).';
-          } else if (startup) {
-            startupEl.disabled = false;
-            startupEl.checked = Boolean(startup.enabled);
-          }
-        }
-
         const paused = Boolean(state.proxy?.paused);
         document.getElementById('global-paused-banner')?.classList.toggle('show', paused);
 
@@ -1787,25 +1757,6 @@ export function renderDashboardHtml(navItems) {
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
             triggerQrReveal();
-          }
-        });
-      }
-
-      const startupCheckbox = $('set-startup');
-      if (startupCheckbox) {
-        startupCheckbox.addEventListener('change', async () => {
-          const next = startupCheckbox.checked;
-          startupCheckbox.disabled = true;
-          try {
-            await apiPost('/api/startup', { enabled: next });
-            showToast(next ? 'Windows startup autostart enabled' : 'Windows startup autostart disabled', { type: 'success' });
-          } catch (err) {
-            startupCheckbox.checked = !next;
-            showToast('Startup update failed: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
-          } finally {
-            if (state?.startup?.supported !== false) {
-              startupCheckbox.disabled = false;
-            }
           }
         });
       }

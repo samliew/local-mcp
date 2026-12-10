@@ -695,6 +695,15 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.readOnlyMode === 'boolean') sPatch.readOnlyMode = patch.readOnlyMode;
           if (typeof patch.notifyEnabled === 'boolean') sPatch.notifyEnabled = patch.notifyEnabled;
           if (typeof patch.trayEnabled === 'boolean') sPatch.trayEnabled = patch.trayEnabled;
+          if (typeof patch.autoOpenDashboard === 'boolean') sPatch.autoOpenDashboard = patch.autoOpenDashboard;
+          if (
+            typeof patch.auditRetentionDays === 'number' &&
+            Number.isInteger(patch.auditRetentionDays) &&
+            patch.auditRetentionDays >= 1 &&
+            patch.auditRetentionDays <= 365
+          ) {
+            sPatch.auditRetentionDays = patch.auditRetentionDays;
+          }
           const updated = await this.settingsStore.update(sPatch);
           if (typeof patch.readOnlyMode === 'boolean') {
             this.folderService.notifyToolsListChanged();
@@ -702,6 +711,7 @@ export class LocalBrowserMcpOrchestrator {
             this.desktopService.notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
+          this.auditLog.retentionDays = updated.auditRetentionDays;
           this._syncTray();
           return { linkMode: updated.linkMode, cloudflareHostname: updated.cloudflareHostname };
         },
