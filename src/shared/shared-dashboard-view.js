@@ -128,7 +128,7 @@ export function renderSharedDashboardView(state) {
             ${s.enabled ? 'Disable' : 'Enable'}
           </button>
           <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
-          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
+          <button type="button" class="btn danger" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
         </div>
       </div>`;
     })
@@ -287,7 +287,7 @@ export function renderSharedDashboardView(state) {
             <p class="field-desc">Review Global Read-Only mode, desktop notifications, and the Gateway Kill-Switch.</p>
           </div>
           <div class="setup-step-actions">
-            <a class="btn" href="#sec-gateway-controls" data-tooltip="Jump to Gateway Controls.">Security Controls</a>
+            <a class="btn" href="#sec-overview" data-tooltip="Jump to Overview security controls.">Security Controls</a>
             <button type="button" class="btn ${step5Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-security" data-step-val="${step5Done ? 'pending' : 'done'}" data-tooltip="${step5Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step5Done ? 'Undo' : 'Done'}</button>
           </div>
         </div>
@@ -341,6 +341,10 @@ export function renderSharedDashboardView(state) {
               <h2>Active Services</h2>
               <div class="metric" id="overview-services-count">${activeServicesCount} / ${state.services.length}</div>
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
+              <div class="controls">
+                <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
+                <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
+              </div>
             </div>
             <div class="card overview-card">
               <h2>Keyring Keys / OAuth Clients</h2>
@@ -364,61 +368,6 @@ export function renderSharedDashboardView(state) {
         </div>
       </details>
     </div>
-
-    <section class="grid">
-      <div class="card section" id="sec-tunnel-link" style="margin-bottom:0;">
-        <details class="sec-details" data-section-id="sec-tunnel-link"${secOpen('sec-tunnel-link')}>
-          <summary class="section-summary">
-            <span class="summary-left"><span class="chevron">▾</span>Tunnel &amp; Auth</span>
-          </summary>
-          <div class="sec-body">
-            <div class="row" style="margin-bottom:12px;">
-              <label for="link-mode-select"><strong>Link Mode:</strong></label>
-              <select id="link-mode-select" style="width:auto;" data-action="set-link-mode">
-                <option value="oauth"${state.linkMode === 'oauth' ? ' selected' : ''}>URL Only (OAuth 2.1)</option>
-                <option value="token"${state.linkMode === 'token' ? ' selected' : ''}>URL + Token</option>
-              </select>
-            </div>
-            <div class="row" style="margin-bottom:12px;">
-              <label for="tunnel-select"><strong>Tunnel Provider:</strong></label>
-              <select id="tunnel-select" style="width:auto;" data-action="set-tunnel-provider">
-                <option value="tailscale"${state.tunnel.provider === 'tailscale' ? ' selected' : ''}>Tailscale Funnel (:443 /)</option>
-                <option value="cloudflare-quick"${state.tunnel.provider === 'cloudflare-quick' ? ' selected' : ''}>Cloudflare Quick Tunnel</option>
-                <option value="cloudflare-named"${state.tunnel.provider === 'cloudflare-named' ? ' selected' : ''}>Cloudflare Named Tunnel</option>
-                <option value="none"${state.tunnel.provider === 'none' ? ' selected' : ''}>Off (Local-Only)</option>
-              </select>
-            </div>
-            <div id="cf-named-box" class="mb-12"${state.tunnel.provider === 'cloudflare-named' ? '' : ' hidden'}>
-              <div class="row mt-8">
-                <input type="text" id="cf-hostname" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
-                <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
-              </div>
-            </div>
-            <p class="muted">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
-            ${state.tunnel.lastError ? `<p class="pill err">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
-          </div>
-        </details>
-      </div>
-
-      <div class="card section" id="sec-gateway-controls" style="margin-bottom:0;">
-        <details class="sec-details" data-section-id="sec-gateway-controls"${secOpen('sec-gateway-controls')}>
-          <summary class="section-summary">
-            <span class="summary-left"><span class="chevron">▾</span>Gateway Controls</span>
-          </summary>
-          <div class="sec-body">
-            <div class="row" style="margin-bottom:12px;">
-              <button type="button" class="btn" id="btn-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
-                Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
-              </button>
-            </div>
-            <div class="row">
-              <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
-              <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
-            </div>
-          </div>
-        </details>
-      </div>
-    </section>
 
     <div class="card section" id="sec-shared-settings">
       <details class="sec-details" data-section-id="sec-shared-settings"${secOpen('sec-shared-settings')}>
@@ -468,6 +417,35 @@ export function renderSharedDashboardView(state) {
               <input id="set-shared-retention" type="number" min="1" max="365" data-shared-setting="auditRetentionDays" value="${escapeHtml(String(auditRetentionDays))}" />
               <div class="field-desc" style="margin-top:6px;">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
             </div>
+          </div>
+          <div class="subpanel" id="sec-tunnel-link">
+            <div class="subpanel-title">Tunnel &amp; Auth</div>
+            <div class="settings-grid">
+              <div class="field">
+                <label for="link-mode-select">Link Mode</label>
+                <select id="link-mode-select" data-action="set-link-mode">
+                  <option value="oauth"${state.linkMode === 'oauth' ? ' selected' : ''}>URL Only (OAuth 2.1)</option>
+                  <option value="token"${state.linkMode === 'token' ? ' selected' : ''}>URL + Token</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tunnel-select">Tunnel Provider</label>
+                <select id="tunnel-select" data-action="set-tunnel-provider">
+                  <option value="tailscale"${state.tunnel.provider === 'tailscale' ? ' selected' : ''}>Tailscale Funnel (:443 /)</option>
+                  <option value="cloudflare-quick"${state.tunnel.provider === 'cloudflare-quick' ? ' selected' : ''}>Cloudflare Quick Tunnel</option>
+                  <option value="cloudflare-named"${state.tunnel.provider === 'cloudflare-named' ? ' selected' : ''}>Cloudflare Named Tunnel</option>
+                  <option value="none"${state.tunnel.provider === 'none' ? ' selected' : ''}>Off (Local-Only)</option>
+                </select>
+              </div>
+            </div>
+            <div id="cf-named-box" class="mt-10"${state.tunnel.provider === 'cloudflare-named' ? '' : ' hidden'}>
+              <div class="row mt-8">
+                <input type="text" id="cf-hostname" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
+                <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
+              </div>
+            </div>
+            <p class="muted" style="margin-top:10px;margin-bottom:0;">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
+            ${state.tunnel.lastError ? `<p class="pill err" style="margin-top:8px;">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
           </div>
         </div>
       </details>
@@ -631,8 +609,6 @@ export function renderSharedDashboardView(state) {
             'sec-setup',
             'sec-overview',
             'sec-services',
-            'sec-tunnel-link',
-            'sec-gateway-controls',
             'sec-shared-settings',
             'sec-shared-providers',
             'sec-keyring',

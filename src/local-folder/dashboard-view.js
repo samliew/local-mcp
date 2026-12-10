@@ -370,7 +370,7 @@ export function renderFolderDashboardView(state) {
               <div class="controls">
                 <button type="button" id="btn-folder-toggle" class="btn" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">

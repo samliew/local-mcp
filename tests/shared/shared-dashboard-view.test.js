@@ -152,7 +152,9 @@ describe('Shared Dashboard View', () => {
     assert.match(html, /64 \* 1024/);
     assert.ok(!html.includes('id="setup-reopen-bar"'), 'Show Setup Guide should be in header topbar-actions');
     assert.match(html, /data-section-id="sec-overview"/);
-    assert.match(html, /data-section-id="sec-tunnel-link"/);
+    assert.match(html, /data-section-id="sec-shared-settings"/);
+    assert.match(html, /id="sec-tunnel-link"/);
+    assert.ok(!html.includes('id="sec-gateway-controls"'), 'Gateway Controls section should be removed');
     assert.match(html, /lmcpInitCollapsibleSections/);
 
     // Dismissed state hides #sec-setup

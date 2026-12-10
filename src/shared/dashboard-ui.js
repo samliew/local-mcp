@@ -57,7 +57,7 @@ export function renderDashboardHtml(navItems) {
               <div class="controls">
                 <button type="button" id="btn-browser-toggle" class="btn" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
                 <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" id="btn-browser-full-restart" class="btn" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
+                <button type="button" id="btn-browser-full-restart" class="btn danger" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
