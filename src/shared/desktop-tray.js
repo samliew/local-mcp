@@ -184,7 +184,7 @@ export class DesktopTray {
       checked: false,
     };
     this._pauseItem = {
-      title: 'Stop Local MCP',
+      title: 'Pause Proxy',
       tooltip: 'Stop or start incoming Local MCP traffic',
       enabled: true,
       checked: false,
@@ -354,7 +354,7 @@ export class DesktopTray {
     const modeLabel = this._state.paused ? 'STOPPED' : this._state.readOnlyMode ? 'READ-ONLY' : 'ACTIVE';
     const funnelLabel = this._state.funnelActive ? 'Tunnel ON' : 'Local Only';
     this._statusItem.title = `${this.serviceName}: ${modeLabel} • ${funnelLabel}`;
-    this._pauseItem.title = this._state.paused ? 'Start Local MCP' : 'Stop Local MCP';
+    this._pauseItem.title = this._state.paused ? 'Resume Proxy' : 'Pause Proxy';
     this._pauseItem.checked = this._state.paused;
     this._readOnlyItem.checked = this._state.readOnlyMode;
     this._funnelItem.checked = this._state.funnelActive;

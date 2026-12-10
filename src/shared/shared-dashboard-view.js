@@ -324,10 +324,10 @@ export function renderSharedDashboardView(state) {
               <div class="field-desc" style="margin-top:6px;">Authenticates incoming MCP requests and enforces global security guardrails.</div>
               <div class="controls">
                 <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately stop or start all incoming Local MCP proxy traffic.">
-                  ${isPaused ? 'Start Local MCP' : 'Stop Local MCP'}
+                  ${isPaused ? 'Resume Proxy' : 'Pause Proxy'}
                 </button>
-                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Restart the global Local MCP daemon process and loopback dashboard.">
-                  Restart Daemon
+                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Restart Local MCP via restart.bat (stops and relaunches the daemon and dashboard).">
+                  Restart Local MCP
                 </button>
               </div>
             </div>
@@ -751,7 +751,7 @@ export function renderSharedDashboardView(state) {
         }
         const pauseBtn = document.getElementById('btn-global-pause');
         if (pauseBtn) {
-          pauseBtn.textContent = paused ? 'Start Local MCP' : 'Stop Local MCP';
+          pauseBtn.textContent = paused ? 'Resume Proxy' : 'Pause Proxy';
           pauseBtn.setAttribute('data-paused', paused ? 'false' : 'true');
           pauseBtn.className = 'btn ' + (paused ? 'primary' : 'danger');
         }
@@ -928,7 +928,7 @@ export function renderSharedDashboardView(state) {
           } else if (action === 'toggle-pause') {
             const paused = el.getAttribute('data-paused') === 'true';
             await window.lmcpPostJson('/api/pause', { paused });
-            window.showToast(paused ? 'Local MCP stopped' : 'Local MCP started');
+            window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
             await refreshSharedView();
           } else if (action === 'restart-daemon') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
@@ -942,7 +942,7 @@ export function renderSharedDashboardView(state) {
                 const probe = await fetch('/api/status', { cache: 'no-store' });
                 if (probe.ok) {
                   if (el instanceof HTMLButtonElement) el.disabled = false;
-                  el.textContent = 'Restart Daemon';
+                  el.textContent = 'Restart Local MCP';
                   window.showToast('Daemon and dashboard restarted');
                   await refreshSharedView();
                   return;
@@ -953,7 +953,7 @@ export function renderSharedDashboardView(state) {
               await new Promise((r) => setTimeout(r, 500));
             }
             if (el instanceof HTMLButtonElement) el.disabled = false;
-            el.textContent = 'Restart Daemon';
+            el.textContent = 'Restart Local MCP';
             window.showToast('Daemon restart timed out; check daemon.log', true);
           } else if (action === 'toggle-funnel') {
             const enabled = el.getAttribute('data-enabled') === 'true';

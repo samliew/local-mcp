@@ -120,7 +120,7 @@ export function renderDashboardShell(options) {
     <main>
       <div id="global-paused-banner" role="alert" class="banner${options.paused ? ' show' : ''}">
         <span>Local MCP is stopped — incoming MCP requests are blocked (HTTP 503) while background services remain running.</span>
-        <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Start Local MCP and resume accepting incoming MCP requests.">Start Local MCP</button>
+        <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Resume the proxy and accept incoming MCP requests.">Resume Proxy</button>
       </div>
       <div id="global-oauth-banner" role="status" aria-live="polite" class="card banner-card banner-accent"></div>
       <div id="global-approval-banner" role="alert" class="card banner-card banner-warn"></div>

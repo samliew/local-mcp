@@ -166,7 +166,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(sharedHtml, /href="\/api\/audit\/export\?format=jsonl"/);
   assert.match(sharedHtml, /id="btn-clear-shared-audit"/);
   assert.match(sharedHtml, /<th>RPC Method \/ Tool<\/th>\s*<th>Args \/ Note<\/th>\s*<th>Latency<\/th>/);
-  assert.match(sharedHtml, /Stop Local MCP/);
+  assert.match(sharedHtml, /Pause Proxy/);
   assert.match(sharedHtml, /Enable Public Access/);
   assert.match(sharedHtml, /Authenticates incoming MCP requests and enforces global security guardrails\./);
   assert.match(sharedHtml, /Exposes enabled MCP services to cloud AI clients over HTTPS\./);

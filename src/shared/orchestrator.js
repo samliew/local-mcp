@@ -1800,6 +1800,22 @@ export class LocalBrowserMcpOrchestrator {
   async _spawnRestartDaemon() {
     await mkdir(this.config.logsDir, { recursive: true, mode: 0o700 });
     const logFile = path.join(this.config.logsDir, 'daemon.log');
+    const projectRoot = path.dirname(path.dirname(CLI_SCRIPT_PATH));
+    if (process.platform === 'win32') {
+      const batOut = openSync(logFile, 'a', 0o600);
+      try {
+        const batChild = spawn(process.env.ComSpec ?? 'cmd.exe', ['/c', path.join(projectRoot, 'restart.bat')], {
+          cwd: projectRoot,
+          detached: true,
+          stdio: ['ignore', batOut, batOut],
+          windowsHide: true,
+        });
+        batChild.unref();
+      } finally {
+        closeSync(batOut);
+      }
+      return;
+    }
     const rawExtra = process.argv.slice(2).filter((a) => a !== '--daemon' && a !== '--daemon-child');
     const hasSubcommand = rawExtra.length > 0 && !rawExtra[0].startsWith('-');
     const passthroughIdx = rawExtra.indexOf('--');
