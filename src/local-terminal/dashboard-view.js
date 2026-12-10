@@ -155,9 +155,9 @@ export function renderTerminalDashboardView(state) {
               <div class="metric">${escapeHtml(termStatusText)}</div>
               <div class="meta">Endpoint: <span class="mono">/terminal/mcp</span></div>
               <div class="controls">
-                <button type="button" class="btn" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn${termEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="terminal" data-mode="full">Full Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="full">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">

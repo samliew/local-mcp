@@ -325,7 +325,7 @@ export function renderAuditSection(opts) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>

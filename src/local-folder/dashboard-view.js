@@ -364,9 +364,9 @@ export function renderFolderDashboardView(state) {
               <div class="metric" id="folder-svc-status">${escapeHtml(folderStatusText)}</div>
               <div class="meta">Endpoint: <span class="mono">/folder/mcp</span></div>
               <div class="controls">
-                <button type="button" id="btn-folder-toggle" class="btn" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -602,7 +602,7 @@ export function renderFolderDashboardView(state) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-folder-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button" id="btn-clear-folder-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -1103,6 +1103,7 @@ export function renderFolderDashboardView(state) {
         const toggleBtn = document.getElementById('btn-folder-toggle');
         if (toggleBtn) {
           toggleBtn.textContent = enabled ? 'Disable' : 'Enable';
+          toggleBtn.classList.toggle('danger', enabled);
           toggleBtn.setAttribute('data-enabled', enabled ? 'false' : 'true');
         }
         const postureEl = document.getElementById('folder-sec-posture');

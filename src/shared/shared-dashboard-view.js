@@ -132,7 +132,7 @@ export function renderSharedDashboardView(state) {
             ${s.enabled ? 'Disable' : 'Enable'}
           </button>
           <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
-          <button type="button" class="btn danger" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
+          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
         </div>
       </div>`;
     })
@@ -350,7 +350,7 @@ export function renderSharedDashboardView(state) {
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
               <div class="controls">
                 <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
-                <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
+                <button type="button" class="btn" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -559,7 +559,7 @@ export function renderSharedDashboardView(state) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-shared-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button" id="btn-clear-shared-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>

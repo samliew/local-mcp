@@ -55,9 +55,9 @@ export function renderDashboardHtml(navItems) {
               <div class="metric" id="browser-svc-status">—</div>
               <div class="meta">Endpoint: <span class="mono">/browser/mcp</span></div>
               <div class="controls">
-                <button type="button" id="btn-browser-toggle" class="btn" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
+                <button type="button" id="btn-browser-toggle" class="btn danger" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
                 <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" id="btn-browser-full-restart" class="btn danger" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
+                <button type="button" id="btn-browser-full-restart" class="btn" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -464,7 +464,7 @@ export function renderDashboardHtml(navItems) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-audit" class="btn" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button" id="btn-clear-audit" class="btn danger" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -1079,6 +1079,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const browserToggleBtn = $('btn-browser-toggle');
         if (browserToggleBtn) {
           browserToggleBtn.textContent = browserEnabled ? 'Disable' : 'Enable';
+          browserToggleBtn.classList.toggle('danger', browserEnabled);
           browserToggleBtn.setAttribute('data-enabled', browserEnabled ? 'false' : 'true');
         }
         $('pw-status').textContent = (pw.status || 'unknown').toUpperCase();

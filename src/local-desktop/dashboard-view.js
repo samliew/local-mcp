@@ -139,9 +139,9 @@ export function renderDesktopDashboardView(state) {
               <div class="metric">${escapeHtml(deskStatusText)}</div>
               <div class="meta">Endpoint: <span class="mono">/desktop/mcp</span></div>
               <div class="controls">
-                <button type="button" class="btn" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn${deskEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full">Full Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="full">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
