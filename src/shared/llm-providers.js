@@ -1064,7 +1064,7 @@ export class LlmProviderRouter {
       headers.authorization = `Bearer ${candidate.apiKey}`;
     }
     if (candidate.id === 'openrouter') {
-      headers['http-referer'] = 'https://github.com/samliew/local-mcp';
+      headers['http-referer'] = 'http://127.0.0.1:8933';
       headers['x-title'] = 'local-mcp';
     }
 

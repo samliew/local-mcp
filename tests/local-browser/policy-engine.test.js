@@ -131,7 +131,7 @@ describe('PolicyEngine', () => {
       'http://[::ffff:7f00:1]:8933/',
       'http://localhost.:8933/',
       'https://sam-pc.pigeon-adelie.ts.net/',
-      'file:///C:/Users/samliew/.local-mcp/token',
+      'file:///C:/Users/user/.local-mcp/token',
       'chrome://settings',
       'https://login.my.bank.com/account',
     ];
