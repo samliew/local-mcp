@@ -8,6 +8,7 @@ import {
   generateToken,
   isValidTokenFormat,
   KeyringStore,
+  maskKeySecret,
   redactToken,
   verifyToken,
 } from '../../src/shared/keyring-store.js';
@@ -52,6 +53,10 @@ describe('KeyringStore and token utilities', () => {
         store.createKey({ name: 'Concurrent-2' }),
       ]);
       assert.equal(store.listPublicKeys().length, 4);
+      const listed = store.listPublicKeys().find((k) => k.id === scoped.id);
+      assert.equal(listed?.maskedKey, `${scoped.secret.slice(0, 6)}…`);
+      assert.equal(maskKeySecret('abcdef123456'), 'abcdef…');
+      assert.equal(maskKeySecret(''), '…');
 
       await store.setActiveKey(scoped.id);
       assert.equal(store.getActiveSecret(), scoped.secret);

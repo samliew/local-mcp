@@ -3,7 +3,9 @@ import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
   renderConnectionSection,
+  renderReopenSetupButton,
   renderServiceClientScript,
+  renderSetupSection,
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
@@ -24,7 +26,11 @@ import {
  *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
  *   audit?: Array<Record<string, unknown>>,
- *   settings?: { dashboardCollapsedSections?: Record<string, boolean> },
+ *   settings?: {
+ *     dashboardSetupDismissed?: boolean,
+ *     dashboardSetupSteps?: Record<string, 'done' | 'pending'>,
+ *     dashboardCollapsedSections?: Record<string, boolean>,
+ *   },
  *   telemetry?: {
  *     totalRequests?: number,
  *     clipboardReads?: number,
@@ -53,6 +59,8 @@ export function renderDesktopDashboardView(state) {
   ];
 
   const collapsed = state.settings?.dashboardCollapsedSections;
+  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupSteps = state.settings?.dashboardSetupSteps;
   const deskSvc = state.services.find((s) => s.id === 'desktop');
   const deskEnabled = deskSvc ? deskSvc.enabled !== false : true;
   const deskStatusText = deskSvc ? deskSvc.state.toUpperCase() : 'RUNNING';
@@ -64,6 +72,43 @@ export function renderDesktopDashboardView(state) {
   const localUrl = state.urls?.localMcp ?? '/desktop/mcp';
 
   const bodyHtml = `
+    ${renderSetupSection({
+      subtitle:
+        'Configure screen capture and clipboard guardrails, tune image quality, and connect your MCP client to <span class="mono">/desktop/mcp</span>.',
+      setupDismissed,
+      setupSteps,
+      steps: [
+        {
+          id: 'desktop-security',
+          title: '1. Configure Capture & Clipboard Guardrails',
+          descriptionHtml:
+            'Verify <strong>Screen Capture</strong>, <strong>Clipboard Write</strong>, and <strong>Read-Only Mode</strong> settings.',
+          href: '#sec-desktop-settings',
+          linkLabel: 'Guardrails',
+          linkTooltip: 'Jump to Security & Guardrails.',
+          autoDone: Boolean(state.readOnly || !state.allowClipboardWrite),
+        },
+        {
+          id: 'desktop-profile',
+          title: '2. Tune Screenshot Profile',
+          descriptionHtml:
+            'Adjust <strong>Max Screenshot Width</strong> and <strong>JPEG Quality</strong> to balance clarity and token usage.',
+          href: '#sec-desktop-settings',
+          linkLabel: 'Capture Settings',
+          linkTooltip: 'Jump to Screenshot Profile settings.',
+        },
+        {
+          id: 'desktop-connect',
+          title: '3. Connect MCP Client',
+          descriptionHtml:
+            'Copy the <span class="mono">/desktop/mcp</span> connector URL into Claude, Cursor, or Antigravity.',
+          href: '#sec-connector',
+          linkLabel: 'Connection',
+          linkTooltip: 'Jump to Connection URLs and snippets.',
+        },
+      ],
+    })}
+
     <div id="sec-overview" class="card section">
       <details class="sec-details" data-section-id="sec-desktop-overview"${sectionOpenAttr(collapsed, 'sec-desktop-overview')}>
         <summary class="section-summary">
@@ -93,11 +138,6 @@ export function renderDesktopDashboardView(state) {
               <h2>Capture Profile</h2>
               <div class="metric">${state.maxImageWidth}px</div>
               <div class="meta">JPEG Quality: ${state.imageQuality}% • Sharp optimization ON</div>
-            </div>
-            <div class="card overview-card">
-              <h2>Usage &amp; Latency</h2>
-              <div class="metric">${tel.totalRequests ?? 0}</div>
-              <div class="meta">${tel.screenshotsCaptured ?? 0} captures • ${tel.sampleCount ? `p50 ${tel.p50Ms ?? 0}ms` : 'No samples'}</div>
             </div>
           </div>
         </div>
@@ -209,13 +249,20 @@ export function renderDesktopDashboardView(state) {
     qrLocalTarget: 'desktopLocalMcp',
     disabledTools: state.disabledTools ?? [],
     auditEntries: state.audit ?? [],
-    refreshSectionIds: ['sec-overview', 'sec-desktop-telemetry', 'sec-desktop-audit'],
+    refreshSectionIds: [
+      'sec-setup',
+      'sec-overview',
+      'sec-desktop-telemetry',
+      'sec-desktop-settings',
+      'sec-desktop-audit',
+    ],
   });
 
   return renderDashboardShell({
     title: 'Local Desktop — Local MCP',
     activeId: 'desktop',
     navItems,
+    topbarActionsHtml: renderReopenSetupButton(setupDismissed),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
     scriptHtml,

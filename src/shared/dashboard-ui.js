@@ -1,5 +1,5 @@
 // @ts-check
-import { renderDashboardShell } from './dashboard-shell.js';
+import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 
 /**
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
@@ -65,7 +65,7 @@ export function renderDashboardHtml(navItems) {
               <div class="meta" id="pw-meta">127.0.0.1:—</div>
               <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window (profile) if not installed.</div>
               <div class="controls">
-                <a class="btn primary" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Playwright Bridge extension to reuse existing browser logins.">Install Bridge Extension ↗</a>
+                <a class="btn primary" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Playwright Bridge extension to reuse existing browser logins.">Install Bridge Extension ↗</a>
                 <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the @playwright/mcp browser process.">Restart Playwright</button>
               </div>
             </div>
@@ -153,10 +153,6 @@ export function renderDashboardHtml(navItems) {
       <details class="sec-details" data-section-id="sec-connector" open>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Connection</span>
-          <div class="controls no-toggle" style="margin:0;">
-            <button type="button" id="btn-reveal" class="btn" data-tooltip="Reveal or mask the bearer token in connection URLs and QR code.">Reveal Token</button>
-            <button type="button" id="btn-rotate" class="btn danger" data-tooltip="Generate a new bearer token and immediately invalidate old token URLs.">Rotate Token</button>
-          </div>
         </summary>
         <div class="sec-body">
           <div class="split">
@@ -164,17 +160,17 @@ export function renderDashboardHtml(navItems) {
               <div class="url-row">
                 <div class="url-label">Public MCP (HTTP)</div>
                 <div class="url-val" id="url-public-mcp">—</div>
-                <button type="button" class="btn" data-copy="publicMcp" data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Public MCP URL" data-copy="publicMcp" data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
                 <div class="url-label">Public SSE (Legacy)</div>
                 <div class="url-val" id="url-public-sse">—</div>
-                <button type="button" class="btn" data-copy="publicSse" data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Public SSE URL" data-copy="publicSse" data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
                 <div class="url-label">Local MCP (Loopback)</div>
                 <div class="url-val" id="url-local-mcp">—</div>
-                <button type="button" class="btn" data-copy="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" data-copy="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="meta" id="mounts-meta"></div>
 
@@ -182,8 +178,7 @@ export function renderDashboardHtml(navItems) {
                 <button type="button" role="tab" aria-selected="true" class="btn tab active" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
                 <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
                 <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL Test</button>
-                <button type="button" id="btn-copy-snippet" class="btn primary" style="margin-left:auto;" data-tooltip="Copy the currently selected connection snippet (with unmasked token).">Copy Snippet</button>
+                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL</button>
               </div>
               <pre id="snippet-box" class="snippet"></pre>
             </div>
@@ -487,7 +482,7 @@ export function renderDashboardHtml(navItems) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-audit" class="btn" data-tooltip="Clear all entries from the audit log view.">Clear View</button>
+            <button type="button" id="btn-clear-audit" class="btn" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -569,7 +564,9 @@ export function renderDashboardHtml(navItems) {
               'Click <strong>Restart Playwright</strong> below after installing so it switches to <span class="setup-code">extension</span> mode (or skip to use the managed chrome-profile window).',
             ],
             actionHtml:
-              '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>'
+              (pw.browserMode === 'extension'
+                ? '<span class="pill allowed">Installed</span>'
+                : '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>')
               + '<button type="button" class="btn" data-setup-action="restart-pw">Restart Playwright</button>',
           },
           {
@@ -751,7 +748,7 @@ export function renderDashboardHtml(navItems) {
                 await navigator.clipboard.writeText(url);
                 showToast('Copied MCP URL to clipboard', { type: 'success' });
               } catch {
-                showToast('Clipboard blocked; click Reveal Token in Connector URLs.', { type: 'error' });
+                showToast('Clipboard blocked; copy from the Shared Dashboard Master Keyring.', { type: 'error' });
               }
             } else if (action === 'probe-agent') {
               btn.disabled = true;
@@ -1429,6 +1426,12 @@ export function renderDashboardHtml(navItems) {
             pwNote.textContent = 'Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window if not installed.';
           }
         }
+        const installBridgeBtn = $('btn-install-bridge');
+        if (installBridgeBtn) {
+          const isInstalled = pw.browserMode === 'extension';
+          installBridgeBtn.hidden = isInstalled;
+          installBridgeBtn.style.display = isInstalled ? 'none' : '';
+        }
 
         const tel = state.telemetry || {};
         const totalReqs = tel.totalRequests != null ? tel.totalRequests : (tel.sampleCount || 0);
@@ -1470,7 +1473,6 @@ export function renderDashboardHtml(navItems) {
         $('url-public-mcp').textContent = maskUrl(urls.publicMcp);
         $('url-public-sse').textContent = maskUrl(urls.publicSse);
         $('url-local-mcp').textContent = maskUrl(urls.localMcp);
-        $('btn-reveal').textContent = revealToken ? 'Hide Token' : 'Reveal Token';
         $('snippet-box').textContent = buildSnippetText(activeSnippet, !revealToken);
 
         const qrTarget = urls.publicMcp ? 'publicMcp' : 'localMcp';
@@ -1660,12 +1662,6 @@ export function renderDashboardHtml(navItems) {
           showToast('Restart failed: ' + err.message, { type: 'error' });
         }
       });
-      $('btn-reveal').addEventListener('click', () => { revealToken = !revealToken; renderState(); });
-      $('btn-rotate').addEventListener('click', async () => {
-        if (!confirm('Rotate secret token? Existing MCP clients will immediately get 403 until updated with the new URL.')) return;
-        try { await apiPost('/api/token/rotate'); showToast('Secret token rotated live', { type: 'success' }); }
-        catch (err) { showToast('Rotate failed: ' + err.message, { type: 'error' }); }
-      });
       $('btn-clear-audit').addEventListener('click', async () => {
         try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }
         catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
@@ -1747,18 +1743,13 @@ export function renderDashboardHtml(navItems) {
         });
       });
 
-      $('btn-copy-snippet').addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(buildSnippetText(activeSnippet, false)); showToast('Copied snippet (with live token)', { type: 'success' }); }
-        catch { showToast('Clipboard blocked; click Reveal Token to copy manually.', { type: 'error' }); }
-      });
-
       document.querySelectorAll('button[data-copy]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const key = btn.getAttribute('data-copy');
           const value = state?.urls?.[key];
           if (!value) { showToast('URL not available', { type: 'error' }); return; }
           try { await navigator.clipboard.writeText(value); showToast('Copied URL to clipboard', { type: 'success' }); }
-          catch { showToast('Clipboard blocked; click Reveal Token to copy manually.', { type: 'error' }); }
+          catch { showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' }); }
         });
       });
 

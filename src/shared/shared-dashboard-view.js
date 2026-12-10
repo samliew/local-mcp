@@ -1,5 +1,5 @@
 // @ts-check
-import { escapeHtml, renderDashboardShell } from './dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 
 /**
  * Renders the Shared Settings & Multi-Service Overview view (`/`).
@@ -80,9 +80,6 @@ export function renderSharedDashboardView(state) {
       const publicUrl = state.linkMode === 'token' ? urls.tokenUrl || urls.oauthUrl || '' : urls.oauthUrl || '';
       const activeUrl = publicUrl || urls.localUrl || '';
       const urlKindLabel = publicUrl ? `Connector URL (${state.linkMode.toUpperCase()})` : 'Local Connector URL';
-      const mcpConfigSnippet = activeUrl
-        ? JSON.stringify({ mcpServers: { [`local-${s.id}`]: { type: 'http', url: activeUrl } } }, null, 2)
-        : '';
       return `<div class="card" data-service-card="${escapeHtml(s.id)}">
         <h2>
           <span>${escapeHtml(s.name)}</span>
@@ -95,8 +92,7 @@ export function renderSharedDashboardView(state) {
                 <div class="muted">${escapeHtml(urlKindLabel)}:</div>
                 <div class="row mt-6">
                   <input type="text" readonly aria-label="${escapeHtml(s.name)} connector URL" value="${escapeHtml(activeUrl)}" class="w-auto" style="flex:1;min-width:180px;" />
-                  <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}" data-tooltip="Copy the active connector URL for this service.">Copy URL</button>
-                  <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(mcpConfigSnippet)}" data-tooltip="Copy an mcpServers JSON snippet for this service.">Copy JSON</button>
+                  <button type="button" class="btn btn-icon" aria-label="Copy connector URL" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}" data-tooltip="Copy the active connector URL for this service.">${COPY_ICON_SVG}</button>
                 </div>
               </div>`
             : '<p class="muted">Connector URL unavailable until tunnel or token is active.</p>'
@@ -122,7 +118,7 @@ export function renderSharedDashboardView(state) {
     .map(
       (k) => `<tr>
         <td>${escapeHtml(k.name)} ${k.active ? '<span class="pill ok">ACTIVE</span>' : ''}</td>
-        <td class="mono">${escapeHtml(k.fingerprint)}</td>
+        <td class="mono">${escapeHtml(k.maskedKey ?? k.fingerprint ?? '…')}</td>
         <td>${escapeHtml(k.allowedServices ? k.allowedServices.join(', ') : 'All services')}</td>
         <td class="row">
           ${
@@ -130,7 +126,7 @@ export function renderSharedDashboardView(state) {
               ? ''
               : `<button type="button" class="btn" data-action="activate-key" data-key-id="${escapeHtml(k.id)}">Set Active</button>`
           }
-          <button type="button" class="btn" data-action="rotate-key" data-key-id="${escapeHtml(k.id)}">Rotate</button>
+          <button type="button" class="btn danger" data-action="rotate-key" data-key-id="${escapeHtml(k.id)}">Rotate</button>
           ${
             state.keys.length > 1 && k.name !== 'Default Master Key'
               ? `<button type="button" class="btn danger" data-action="delete-key" data-key-id="${escapeHtml(k.id)}">Delete</button>`
@@ -423,7 +419,7 @@ export function renderSharedDashboardView(state) {
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
           <div class="table-wrap"><table>
             <thead>
-              <tr><th>Key Name</th><th>Fingerprint</th><th>Allowed Services</th><th>Actions</th></tr>
+              <tr><th>Key Name</th><th>Key</th><th>Allowed Services</th><th>Actions</th></tr>
             </thead>
             <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
             <tfoot>
@@ -481,7 +477,7 @@ export function renderSharedDashboardView(state) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-shared-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear View</button>
+            <button type="button" id="btn-clear-shared-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -756,9 +752,9 @@ export function renderSharedDashboardView(state) {
                 '<strong>New Key Created (copy now — shown once):</strong> ' +
                 '<span class="mono">' +
                 window.escapeHtml(secret) +
-                '</span> <button type="button" class="btn" data-action="copy-text" data-copy="' +
+                '</span> <button type="button" class="btn btn-icon" aria-label="Copy key" data-action="copy-text" data-copy="' +
                 window.escapeHtml(secret) +
-                '">Copy</button>';
+                '" data-tooltip="Copy the new master key to clipboard.">${COPY_ICON_SVG}</button>';
             }
             await refreshSharedView();
             window.showToast('Added key: ' + name);

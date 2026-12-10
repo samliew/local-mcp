@@ -349,10 +349,11 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /id="folder-url-public">https:\/\/demo\.ts\.net\/folder\/mcp</);
   assert.match(html, /\/api\/qr\?target=folderPublicMcp/);
   assert.match(html, /id="folder-snippet-box"/);
-  assert.match(html, /id="btn-copy-folder-snippet"/);
+  assert.doesNotMatch(html, /id="btn-copy-folder-snippet"/);
   assert.match(html, /id="btn-reopen-setup"/);
-  assert.match(html, /id="btn-folder-reveal"/);
-  assert.match(html, /id="btn-folder-rotate"/);
+  assert.doesNotMatch(html, /id="btn-folder-reveal"/);
+  assert.doesNotMatch(html, /id="btn-folder-rotate"/);
+  assert.match(html, /Clear Log/);
   assert.match(html, /data-section-id="sec-folder-overview"/);
   assert.match(html, /data-section-id="sec-folder-connector"/);
   assert.match(html, /lmcpInitCollapsibleSections/);

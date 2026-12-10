@@ -3,7 +3,9 @@ import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
   renderConnectionSection,
+  renderReopenSetupButton,
   renderServiceClientScript,
+  renderSetupSection,
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
@@ -24,7 +26,11 @@ import {
  *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
  *   audit?: Array<Record<string, unknown>>,
- *   settings?: { dashboardCollapsedSections?: Record<string, boolean> },
+ *   settings?: {
+ *     dashboardSetupDismissed?: boolean,
+ *     dashboardSetupSteps?: Record<string, 'done' | 'pending'>,
+ *     dashboardCollapsedSections?: Record<string, boolean>,
+ *   },
  *   telemetry?: {
  *     totalRequests?: number,
  *     sessionsCreated?: number,
@@ -52,6 +58,8 @@ export function renderTerminalDashboardView(state) {
   ];
 
   const collapsed = state.settings?.dashboardCollapsedSections;
+  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupSteps = state.settings?.dashboardSetupSteps;
   const termSvc = state.services.find((s) => s.id === 'terminal');
   const termEnabled = termSvc ? termSvc.enabled !== false : true;
   const termStatusText = termSvc ? termSvc.state.toUpperCase() : 'RUNNING';
@@ -78,6 +86,44 @@ export function renderTerminalDashboardView(state) {
         </table></div>`;
 
   const bodyHtml = `
+    ${renderSetupSection({
+      subtitle:
+        'Configure shell guardrails, connect your MCP client to <span class="mono">/terminal/mcp</span>, and monitor PTY sessions.',
+      setupDismissed,
+      setupSteps,
+      steps: [
+        {
+          id: 'terminal-security',
+          title: '1. Review Security & Guardrails',
+          descriptionHtml:
+            'Keep <strong>Approval Queue</strong> or <strong>Read-Only Mode</strong> configured before exposing shell access.',
+          href: '#sec-terminal-settings',
+          linkLabel: 'Guardrails',
+          linkTooltip: 'Jump to Security & Guardrails.',
+          autoDone: Boolean(state.readOnly || state.approvalRequired),
+        },
+        {
+          id: 'terminal-connect',
+          title: '2. Connect MCP Client',
+          descriptionHtml:
+            'Copy the <span class="mono">/terminal/mcp</span> connector URL into Claude, Cursor, or Antigravity.',
+          href: '#sec-connector',
+          linkLabel: 'Connection',
+          linkTooltip: 'Jump to Connection URLs and snippets.',
+        },
+        {
+          id: 'terminal-sessions',
+          title: '3. Monitor PTY Sessions',
+          descriptionHtml:
+            'Inspect active shells, working directories, and kill idle processes in <strong>Active PTY Sessions</strong>.',
+          href: '#sec-terminal-sessions',
+          linkLabel: 'View Sessions',
+          linkTooltip: 'Jump to Active PTY Sessions.',
+          autoDone: state.sessions.length > 0,
+        },
+      ],
+    })}
+
     <div id="sec-overview" class="card section">
       <details class="sec-details" data-section-id="sec-terminal-overview"${sectionOpenAttr(collapsed, 'sec-terminal-overview')}>
         <summary class="section-summary">
@@ -107,11 +153,6 @@ export function renderTerminalDashboardView(state) {
               <h2>Active PTY Sessions</h2>
               <div class="metric">${aliveCount} / ${state.maxSessions}</div>
               <div class="meta">${state.sessions.length - aliveCount} exited • Idle timeout: ${idleMinutes}m</div>
-            </div>
-            <div class="card overview-card">
-              <h2>Commands &amp; Latency</h2>
-              <div class="metric">${tel.commandsExecuted ?? 0}</div>
-              <div class="meta">${tel.sessionsCreated ?? 0} sessions • ${tel.sampleCount ? `p50 ${tel.p50Ms ?? 0}ms` : 'No samples'}</div>
             </div>
           </div>
         </div>
@@ -213,7 +254,14 @@ export function renderTerminalDashboardView(state) {
     qrLocalTarget: 'terminalLocalMcp',
     disabledTools: state.disabledTools ?? [],
     auditEntries: state.audit ?? [],
-    refreshSectionIds: ['sec-overview', 'sec-terminal-telemetry', 'sec-terminal-sessions', 'sec-terminal-audit'],
+    refreshSectionIds: [
+      'sec-setup',
+      'sec-overview',
+      'sec-terminal-telemetry',
+      'sec-terminal-settings',
+      'sec-terminal-sessions',
+      'sec-terminal-audit',
+    ],
     extraActionsJs: `
       if (action === 'kill-session') {
         const sid = btn.getAttribute('data-sid');
@@ -233,6 +281,7 @@ export function renderTerminalDashboardView(state) {
     title: 'Local Terminal — Local MCP',
     activeId: 'terminal',
     navItems,
+    topbarActionsHtml: renderReopenSetupButton(setupDismissed),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
     scriptHtml,

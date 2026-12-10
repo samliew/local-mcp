@@ -32,8 +32,7 @@ describe('Dashboard UI markup and inline script contract', () => {
       'btn-restart-pw',
       'browser-sec-posture',
       'browser-sec-meta',
-      'btn-reveal',
-      'btn-rotate',
+      'btn-install-bridge',
       'btn-agent-probe',
       'btn-agent-test',
       'local-runners-grid',
@@ -127,9 +126,9 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /data-secret-provider/);
     assert.match(html, /class="field-desc"/);
     assert.ok(!html.includes('llm-secrets.json'), 'llm-secrets.json should no longer appear in dashboard HTML');
-    assert.match(html, /class="btn" data-copy="publicMcp"/);
-    assert.match(html, /class="btn" data-copy="publicSse"/);
-    assert.match(html, /class="btn" data-copy="localMcp"/);
+    assert.match(html, /class="btn btn-icon"[^>]*data-copy="publicMcp"/);
+    assert.match(html, /class="btn btn-icon"[^>]*data-copy="publicSse"/);
+    assert.match(html, /class="btn btn-icon"[^>]*data-copy="localMcp"/);
     assert.match(html, /data-section-id="sec-overview"/);
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);

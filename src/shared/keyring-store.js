@@ -83,6 +83,7 @@ export function redactToken(text, activeTokens) {
  * @property {string} id
  * @property {string} name
  * @property {string} fingerprint - Short non-secret SHA-256 prefix for UI display.
+ * @property {string} maskedKey - First 6 characters of the key followed by an ellipsis.
  * @property {boolean} active
  * @property {string} createdAt
  * @property {string | null} lastUsedAt
@@ -105,6 +106,18 @@ export function redactToken(text, activeTokens) {
  */
 export function computeKeyFingerprint(secret) {
   return crypto.createHash('sha256').update(secret, 'utf8').digest('hex').slice(0, 12);
+}
+
+/**
+ * Formats a master key secret for safe UI display (first 6 characters + ellipsis).
+ *
+ * @param {string} secret
+ * @returns {string}
+ */
+export function maskKeySecret(secret) {
+  const s = String(secret || '');
+  if (!s) return '…';
+  return `${s.slice(0, 6)}…`;
 }
 
 /**
@@ -220,6 +233,7 @@ export class KeyringStore {
       id: k.id,
       name: k.name,
       fingerprint: computeKeyFingerprint(k.secret),
+      maskedKey: maskKeySecret(k.secret),
       active: k.id === this.activeKeyId,
       createdAt: k.createdAt,
       lastUsedAt: k.lastUsedAt,

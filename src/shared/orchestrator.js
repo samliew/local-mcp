@@ -583,6 +583,8 @@ export class LocalBrowserMcpOrchestrator {
             proxy: this.proxy.getStats(),
             telemetry: this.terminalService.getTelemetry(),
             settings: {
+              dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardSetupSteps: s.dashboardSetupSteps,
               dashboardCollapsedSections: s.dashboardCollapsedSections,
             },
           };
@@ -644,6 +646,8 @@ export class LocalBrowserMcpOrchestrator {
             proxy: this.proxy.getStats(),
             telemetry: this.desktopService.getTelemetry(),
             settings: {
+              dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardSetupSteps: s.dashboardSetupSteps,
               dashboardCollapsedSections: s.dashboardCollapsedSections,
             },
           };

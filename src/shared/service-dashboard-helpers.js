@@ -1,5 +1,5 @@
 // @ts-check
-import { escapeHtml } from './dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml } from './dashboard-shell.js';
 
 const ALLOWED_OUTCOMES = new Set([
   'allowed',
@@ -32,6 +32,72 @@ export function renderTopToolsHtml(topTools) {
   const list = topTools ?? [];
   if (list.length === 0) return '<span class="muted">No tool calls yet</span>';
   return list.map((t) => `<span class="pill">${escapeHtml(t.tool)} <strong>${t.count}</strong></span>`).join('');
+}
+
+/**
+ * Renders the header "Show Setup Guide" button for a service dashboard.
+ *
+ * @param {boolean} setupDismissed
+ * @returns {string}
+ */
+export function renderReopenSetupButton(setupDismissed) {
+  return `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup" style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
+}
+
+/**
+ * Renders the collapsible/dismissible Setup Guide section for service dashboards.
+ *
+ * @param {{
+ *   subtitle: string,
+ *   steps: Array<{
+ *     id: string,
+ *     title: string,
+ *     descriptionHtml: string,
+ *     href: string,
+ *     linkLabel: string,
+ *     linkTooltip: string,
+ *     autoDone?: boolean,
+ *   }>,
+ *   setupDismissed?: boolean,
+ *   setupSteps?: Record<string, 'done' | 'pending'>,
+ * }} opts
+ * @returns {string}
+ */
+export function renderSetupSection(opts) {
+  const stepMap = opts.setupSteps ?? {};
+  const resolved = opts.steps.map((step) => {
+    const manual = stepMap[step.id];
+    const done = manual === 'done' ? true : manual === 'pending' ? false : Boolean(step.autoDone);
+    return { ...step, done };
+  });
+  const doneCount = resolved.filter((s) => s.done).length;
+  const stepsHtml = resolved
+    .map(
+      (s) => `
+        <div class="setup-step${s.done ? ' done' : ''}" data-step-card="${escapeHtml(s.id)}">
+          <div>
+            <div class="setup-step-title"><span>${escapeHtml(s.title)}</span>${s.done ? '<span class="pill ok">Done</span>' : ''}</div>
+            <div class="muted">${s.descriptionHtml}</div>
+          </div>
+          <div class="setup-step-actions">
+            <a class="btn" href="${escapeHtml(s.href)}" data-tooltip="${escapeHtml(s.linkTooltip)}">${escapeHtml(s.linkLabel)}</a>
+            <button type="button" class="btn ${s.done ? '' : 'success'}" data-action="setup-step" data-step-id="${escapeHtml(s.id)}" data-step-val="${s.done ? 'pending' : 'done'}" data-tooltip="${s.done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${s.done ? 'Undo' : 'Done'}</button>
+          </div>
+        </div>`
+    )
+    .join('\n');
+
+  return `<section id="sec-setup" class="card setup-card${opts.setupDismissed ? ' hidden' : ''}">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span id="setup-progress" class="pill" style="margin-left:8px;">${doneCount} / ${resolved.length}</span>
+          <div class="muted" style="margin-top:2px;">${opts.subtitle}</div>
+        </div>
+        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
+      </div>
+      <div class="setup-steps">${stepsHtml}</div>
+    </section>`;
 }
 
 /**
@@ -113,10 +179,6 @@ export function renderConnectionSection(opts) {
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Connection</span>
-          <div class="controls no-toggle" style="margin:0;">
-            <button type="button" id="btn-${idPrefix}-reveal" class="btn" data-action="toggle-reveal" data-tooltip="Reveal or mask the bearer token in connection URLs and QR code.">Reveal Token</button>
-            <button type="button" id="btn-${idPrefix}-rotate" class="btn danger" data-action="rotate-token" data-tooltip="Generate a new bearer token and immediately invalidate old token URLs.">Rotate Token</button>
-          </div>
         </summary>
         <div class="sec-body">
           <div class="split">
@@ -124,24 +186,23 @@ export function renderConnectionSection(opts) {
               <div class="url-row">
                 <div class="url-label">Public MCP (HTTP)</div>
                 <div class="url-val" id="${idPrefix}-url-public">${opts.publicUrl ? escapeHtml(maskUrl(opts.publicUrl)) : 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>'}</div>
-                <button type="button" class="btn" data-action="copy-url" data-url-kind="publicMcp" ${opts.publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Public MCP URL" data-action="copy-url" data-url-kind="publicMcp" ${opts.publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
                 <div class="url-label">Public SSE (Legacy)</div>
                 <div class="url-val" id="${idPrefix}-url-public-sse">${escapeHtml(maskUrl(opts.publicSseUrl) || '—')}</div>
-                <button type="button" class="btn" data-action="copy-url" data-url-kind="publicSse" ${opts.publicSseUrl ? '' : 'disabled'} data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Public SSE URL" data-action="copy-url" data-url-kind="publicSse" ${opts.publicSseUrl ? '' : 'disabled'} data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
                 <div class="url-label">Local MCP (Loopback)</div>
                 <div class="url-val" id="${idPrefix}-url-local">${escapeHtml(maskUrl(opts.localUrl))}</div>
-                <button type="button" class="btn" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="tabs" role="tablist" aria-label="Client configuration snippets">
                 <button type="button" role="tab" aria-selected="true" class="btn tab active" data-action="select-snippet" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
                 <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
                 <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL Test</button>
-                <button type="button" class="btn primary" id="btn-copy-${idPrefix}-snippet" data-action="copy-snippet" style="margin-left:auto;" data-tooltip="Copy the currently selected connection snippet (with unmasked token).">Copy Snippet</button>
+                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL</button>
               </div>
               <pre id="${idPrefix}-snippet-box" class="snippet"></pre>
             </div>
@@ -263,7 +324,7 @@ export function renderAuditSection(opts) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear View</button>
+            <button type="button" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -359,8 +420,6 @@ export function renderServiceClientScript(opts) {
         }
         if (sseEl) sseEl.textContent = connectorUrls.publicSse ? maskUrl(connectorUrls.publicSse) : '—';
         if (locEl) locEl.textContent = maskUrl(connectorUrls.localMcp);
-        const revealBtn = document.getElementById('btn-' + SERVICE_ID + '-reveal');
-        if (revealBtn) revealBtn.textContent = revealToken ? 'Mask Token' : 'Reveal Token';
         const qrImg = document.getElementById(SERVICE_ID + '-qr-img');
         const qrPh = document.getElementById(SERVICE_ID + '-qr-placeholder');
         const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);
@@ -435,11 +494,12 @@ export function renderServiceClientScript(opts) {
       }
 
       async function saveSettings(patch) {
-        await fetch(SETTINGS_ENDPOINT, {
+        const r = await fetch(SETTINGS_ENDPOINT, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(patch),
         });
+        if (!r.ok) return;
         await refreshView();
       }
 
@@ -470,6 +530,14 @@ export function renderServiceClientScript(opts) {
             const nextEl = doc.getElementById(id);
             const curEl = document.getElementById(id);
             if (nextEl && curEl) {
+              const active = document.activeElement;
+              if (
+                active instanceof HTMLInputElement &&
+                active.type !== 'checkbox' &&
+                curEl.contains(active)
+              ) {
+                continue;
+              }
               const wasOpen = curEl.querySelector('details')?.open;
               curEl.innerHTML = nextEl.innerHTML;
               const det = curEl.querySelector('details');
@@ -592,6 +660,31 @@ export function renderServiceClientScript(opts) {
         if (action === 'clear-audit') {
           auditEntries = [];
           renderAuditTable();
+          return;
+        }
+        if (action === 'dismiss-setup' || action === 'reopen-setup') {
+          const dismissed = action === 'dismiss-setup';
+          const secSetup = document.getElementById('sec-setup');
+          const reopenBtn = document.getElementById('btn-reopen-setup');
+          if (secSetup) secSetup.classList.toggle('hidden', dismissed);
+          if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+          await fetch('/api/shared/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ dashboardSetupDismissed: dismissed }),
+          });
+          return;
+        }
+        if (action === 'setup-step') {
+          const stepId = btn.getAttribute('data-step-id');
+          const stepVal = btn.getAttribute('data-step-val') || 'done';
+          if (!stepId) return;
+          await fetch('/api/shared/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ dashboardSetupSteps: { [stepId]: stepVal } }),
+          });
+          await refreshView();
           return;
         }
         ${opts.extraActionsJs ?? ''}

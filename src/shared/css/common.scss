@@ -292,6 +292,16 @@ button,
     cursor: not-allowed;
   }
 
+  &.btn-icon {
+    padding: 7px 9px;
+    min-width: 34px;
+    line-height: 1;
+
+    svg {
+      display: block;
+    }
+  }
+
   &.primary {
     background: var(--accent-strong);
     border-color: var(--accent);

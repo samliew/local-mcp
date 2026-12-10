@@ -1,5 +1,5 @@
 // @ts-check
-import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 
 /**
  * Renders the `Local Folder` dashboard view (`/folder`).
@@ -376,11 +376,6 @@ export function renderFolderDashboardView(state) {
               <div class="metric" id="folder-mounts-count">${state.mounts.length}</div>
               <div class="meta">${state.mounts.length - readOnlyMountCount} read/write • ${readOnlyMountCount} read-only</div>
             </div>
-            <div class="card overview-card">
-              <h2>Jobs &amp; Snapshots</h2>
-              <div class="metric" id="folder-jobs-snaps">${runningJobsCount} running / ${state.snapshots.length} undo</div>
-              <div class="meta">Background jobs: ${jobs.length} • Undo buffer: ${state.snapshots.length}</div>
-            </div>
           </div>
         </div>
       </details>
@@ -422,6 +417,10 @@ export function renderFolderDashboardView(state) {
               <div class="metric" id="tel-snapshots-reverted">${tel.snapshotsReverted}</div>
             </div>
             <div>
+              <div class="meta">Jobs (Running / Total)</div>
+              <div class="metric" id="tel-jobs">${runningJobsCount} / ${jobs.length}</div>
+            </div>
+            <div>
               <div class="meta">Top MCP Tools</div>
               <div id="tel-folder-tools" class="tool-chips">${topToolsHtml}</div>
             </div>
@@ -434,10 +433,6 @@ export function renderFolderDashboardView(state) {
       <details class="sec-details" data-section-id="sec-folder-connector"${secOpen('sec-folder-connector')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Connection</span>
-          <div class="controls no-toggle" style="margin:0;">
-            <button type="button" id="btn-folder-reveal" class="btn" data-action="toggle-reveal" data-tooltip="Reveal or mask the bearer token in connection URLs and QR code.">Reveal Token</button>
-            <button type="button" id="btn-folder-rotate" class="btn danger" data-action="rotate-token" data-tooltip="Generate a new bearer token and immediately invalidate old token URLs.">Rotate Token</button>
-          </div>
         </summary>
         <div class="sec-body">
           <div class="split">
@@ -445,24 +440,23 @@ export function renderFolderDashboardView(state) {
               <div class="url-row">
                 <div class="url-label">Public MCP (HTTP)</div>
                 <div class="url-val" id="folder-url-public">${publicUrl ? escapeHtml(maskedPublicUrl) : 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>'}</div>
-                <button type="button" class="btn" id="btn-copy-folder-public" data-action="copy-url" data-url-kind="publicMcp" ${publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Public MCP URL" id="btn-copy-folder-public" data-action="copy-url" data-url-kind="publicMcp" ${publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
                 <div class="url-label">Public SSE (Legacy)</div>
                 <div class="url-val" id="folder-url-public-sse">${escapeHtml(maskedPublicSseUrl || '—')}</div>
-                <button type="button" class="btn" id="btn-copy-folder-sse" data-action="copy-url" data-url-kind="publicSse" ${publicSseUrl ? '' : 'disabled'} data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Public SSE URL" id="btn-copy-folder-sse" data-action="copy-url" data-url-kind="publicSse" ${publicSseUrl ? '' : 'disabled'} data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
                 <div class="url-label">Local MCP (Loopback)</div>
                 <div class="url-val" id="folder-url-local">${escapeHtml(maskedLocalUrl)}</div>
-                <button type="button" class="btn" id="btn-copy-folder-local" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">Copy</button>
+                <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" id="btn-copy-folder-local" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="tabs" role="tablist" aria-label="Client configuration snippets">
                 <button type="button" role="tab" aria-selected="true" class="btn tab active" data-action="select-snippet" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
                 <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
                 <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL Test</button>
-                <button type="button" class="btn primary" id="btn-copy-folder-snippet" data-action="copy-snippet" style="margin-left:auto;" data-tooltip="Copy the currently selected connection snippet (with unmasked token).">Copy Snippet</button>
+                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL</button>
               </div>
               <pre id="folder-snippet-box" class="snippet"></pre>
             </div>
@@ -601,7 +595,7 @@ export function renderFolderDashboardView(state) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-folder-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear View</button>
+            <button type="button" id="btn-clear-folder-audit" class="btn" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -660,8 +654,6 @@ export function renderFolderDashboardView(state) {
         }
         if (sseEl) sseEl.textContent = connectorUrls.publicSse ? maskUrl(connectorUrls.publicSse) : '—';
         if (locEl) locEl.textContent = maskUrl(connectorUrls.localMcp);
-        const revealBtn = document.getElementById('btn-folder-reveal');
-        if (revealBtn) revealBtn.textContent = revealToken ? 'Mask Token' : 'Reveal Token';
         const qrImg = document.getElementById('folder-qr-img');
         const qrPh = document.getElementById('folder-qr-placeholder');
         const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);

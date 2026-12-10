@@ -51,6 +51,7 @@ describe('Shared Dashboard View', () => {
           id: 'k1',
           name: 'Default Key',
           fingerprint: 'sha256:abcd',
+          maskedKey: 'lmcp_1…',
           active: true,
           createdAt: '2026-01-01T00:00:00Z',
           lastUsedAt: null,
@@ -80,6 +81,10 @@ describe('Shared Dashboard View', () => {
   it('renders Setup Guide, Overview metrics, Export/Import card, and valid inline scripts', () => {
     const html = renderSharedDashboardView(makeState(false));
     assert.match(html, /^<!doctype html>/i);
+    assert.ok(html.includes('lmcp_1…'), 'Expected masked key preview in keyring table');
+    assert.ok(html.includes('class="btn danger" data-action="rotate-key"'), 'Expected danger Rotate button');
+    assert.ok(!html.includes('Copy JSON'), 'Expected Copy JSON button to be removed from services');
+    assert.ok(html.includes('Clear Log'), 'Expected Clear Log button in audit section');
 
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptMatches.length >= 2, 'Expected shell and shared-view <script> blocks');
