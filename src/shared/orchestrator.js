@@ -1,5 +1,7 @@
 // @ts-check
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { closeSync, openSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +47,7 @@ const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {PlaywrightManager} [playwrightManager]
  * @property {typeof fetch} [llmFetchFn]
  * @property {() => void} [onShutdown]
+ * @property {() => Promise<void> | void} [onRestart]
  */
 
 /**
@@ -59,6 +62,8 @@ export class LocalBrowserMcpOrchestrator {
     this.config = options.config;
     this._log = options.log ?? ((line) => console.log(line));
     this._onShutdown = options.onShutdown ?? (() => process.exit(0));
+    this._onRestart = options.onRestart ?? null;
+    this._restarting = false;
 
     this.settingsStore = new SettingsStore(this.config.configFile, {
       funnelEnabled: this.config.funnelEnabled,
@@ -1037,6 +1042,20 @@ export class LocalBrowserMcpOrchestrator {
             this._onShutdown();
           }
         },
+        requestRestart: async () => {
+          if (this._restarting) return;
+          this._restarting = true;
+          try {
+            await this.stop();
+            if (this._onRestart) {
+              await this._onRestart();
+            } else {
+              await this._spawnRestartDaemon();
+            }
+          } finally {
+            this._onShutdown();
+          }
+        },
       },
     });
 
@@ -1754,6 +1773,38 @@ export class LocalBrowserMcpOrchestrator {
       await unlink(this.config.stateFile);
     } catch {
       // Ignore if already absent.
+    }
+  }
+
+  /**
+   * Spawns a detached replacement daemon process after shutdown frees all loopback ports.
+   *
+   * @returns {Promise<void>}
+   */
+  async _spawnRestartDaemon() {
+    await mkdir(this.config.logsDir, { recursive: true, mode: 0o700 });
+    const logFile = path.join(this.config.logsDir, 'daemon.log');
+    const rawExtra = process.argv.slice(2).filter((a) => a !== '--daemon' && a !== '--daemon-child');
+    const hasSubcommand = rawExtra.length > 0 && !rawExtra[0].startsWith('-');
+    const passthroughIdx = rawExtra.indexOf('--');
+    const mainArgs = passthroughIdx === -1 ? rawExtra : rawExtra.slice(0, passthroughIdx);
+    const extraArgs = passthroughIdx === -1 ? [] : rawExtra.slice(passthroughIdx);
+    const childArgs = [
+      CLI_SCRIPT_PATH,
+      ...(hasSubcommand ? mainArgs : ['start', ...mainArgs]),
+      '--daemon-child',
+      ...extraArgs,
+    ];
+    const outFd = openSync(logFile, 'a', 0o600);
+    try {
+      const child = spawn(process.execPath, childArgs, {
+        detached: true,
+        stdio: ['ignore', outFd, outFd],
+        windowsHide: true,
+      });
+      child.unref();
+    } finally {
+      closeSync(outFd);
     }
   }
 }

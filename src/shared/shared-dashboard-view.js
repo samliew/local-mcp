@@ -322,6 +322,9 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately stop or start all incoming Local MCP proxy traffic.">
                   ${isPaused ? 'Start Local MCP' : 'Stop Local MCP'}
                 </button>
+                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Restart the global Local MCP daemon process and loopback dashboard.">
+                  Restart Daemon
+                </button>
               </div>
             </div>
             <div class="card overview-card">
@@ -815,6 +818,31 @@ export function renderSharedDashboardView(state) {
             await window.lmcpPostJson('/api/pause', { paused });
             window.showToast(paused ? 'Local MCP stopped' : 'Local MCP started');
             await refreshSharedView();
+          } else if (action === 'restart-daemon') {
+            if (el instanceof HTMLButtonElement) el.disabled = true;
+            el.textContent = 'Restarting...';
+            await window.lmcpPostJson('/api/restart', {});
+            window.showToast('Restarting global daemon and dashboard...');
+            await new Promise((r) => setTimeout(r, 800));
+            const deadline = Date.now() + 30000;
+            while (Date.now() < deadline) {
+              try {
+                const probe = await fetch('/api/status', { cache: 'no-store' });
+                if (probe.ok) {
+                  if (el instanceof HTMLButtonElement) el.disabled = false;
+                  el.textContent = 'Restart Daemon';
+                  window.showToast('Daemon and dashboard restarted');
+                  await refreshSharedView();
+                  return;
+                }
+              } catch {
+                // Dashboard is still restarting.
+              }
+              await new Promise((r) => setTimeout(r, 500));
+            }
+            if (el instanceof HTMLButtonElement) el.disabled = false;
+            el.textContent = 'Restart Daemon';
+            window.showToast('Daemon restart timed out; check daemon.log', true);
           } else if (action === 'toggle-funnel') {
             const enabled = el.getAttribute('data-enabled') === 'true';
             await window.lmcpPostJson('/api/funnel', { enabled });

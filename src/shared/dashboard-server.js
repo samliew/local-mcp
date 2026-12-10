@@ -65,6 +65,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
  * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
  * @property {() => Promise<void>} requestShutdown
+ * @property {() => Promise<void>} [requestRestart]
  */
 
 /**
@@ -1215,6 +1216,20 @@ export class DashboardServer {
         const result = await this._controller.updateDesktopSettings(body);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/restart') {
+        if (!this._controller.requestRestart) {
+          sendJson(res, 501, { error: 'Daemon restart is not supported in this mode.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, message: 'Restarting global daemon and dashboard.' });
+        setTimeout(() => {
+          void Promise.resolve()
+            .then(() => this._controller.requestRestart?.())
+            .catch(() => {});
+        }, 50).unref();
         return;
       }
 

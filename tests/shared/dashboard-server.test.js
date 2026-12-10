@@ -783,4 +783,69 @@ describe('DashboardServer', () => {
       }
     }
   });
+
+  it('handles POST /api/restart (501 when unsupported, 200 and invokes requestRestart when configured)', async () => {
+    const localAudit = new AuditLog(10);
+    const noRestartDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: localAudit,
+      controller: {
+        getStatusSnapshot: async () => ({}),
+        setPaused: async () => ({}),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({}),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+      },
+    });
+    const noRestartPort = await noRestartDash.start();
+    try {
+      const res501 = await rawReq(
+        noRestartPort,
+        'POST',
+        '/api/restart',
+        { host: `127.0.0.1:${noRestartPort}`, 'content-type': 'application/json' },
+        '{}'
+      );
+      assert.equal(res501.statusCode, 501);
+    } finally {
+      await noRestartDash.stop();
+    }
+
+    let restartCalled = 0;
+    const withRestartDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: localAudit,
+      controller: {
+        getStatusSnapshot: async () => ({}),
+        setPaused: async () => ({}),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({}),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+        requestRestart: async () => {
+          restartCalled++;
+        },
+      },
+    });
+    const withRestartPort = await withRestartDash.start();
+    try {
+      const res200 = await rawReq(
+        withRestartPort,
+        'POST',
+        '/api/restart',
+        { host: `127.0.0.1:${withRestartPort}`, 'content-type': 'application/json' },
+        '{}'
+      );
+      assert.equal(res200.statusCode, 200);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(restartCalled, 1);
+    } finally {
+      await withRestartDash.stop();
+    }
+  });
 });
