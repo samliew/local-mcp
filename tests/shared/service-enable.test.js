@@ -73,7 +73,7 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
     /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
       settings: {},
       services,
-      tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null },
+      tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
       linkMode: 'oauth',
       keys: [],
       pendingOAuth: [],
