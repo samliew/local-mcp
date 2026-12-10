@@ -517,8 +517,12 @@ export class LocalBrowserMcpOrchestrator {
             pendingOAuth: this.oauthServer.listPendingAuthorizations(),
             oauthClients: this.oauthServer.listClients(),
             urls: (() => {
-              /** @type {Record<string, { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>} */
-              const out = {};
+              /** @type {Record<string, string | null | { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>} */
+              const out = {
+                sharedPublicMcp: flatUrls.sharedPublicMcp ?? null,
+                sharedPublicSse: flatUrls.sharedPublicSse ?? null,
+                sharedLocalMcp: flatUrls.sharedLocalMcp ?? null,
+              };
               const gatewayPort = this.gateway.port || this.proxy.getPort();
               const localBase = `http://127.0.0.1:${gatewayPort}`;
               for (const svc of this.registry.list()) {
