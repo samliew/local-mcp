@@ -133,6 +133,8 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.match(html, /id="sec-terminal-agent"/);
   assert.match(html, /id="terminal-local-fallback-order"/);
   assert.match(html, /id="terminal-cloud-fallback-order"/);
+  assert.match(html, /lmcp:view-refreshed/);
+  assert.match(html, /el\.children\.length > 0/);
   assert.equal(/<style\b/i.test(html), false);
   assert.equal(/>Save</i.test(html), false);
 });

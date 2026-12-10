@@ -588,6 +588,8 @@ export function renderTaskAgentClientScript(opts) {
         renderTaskAgentOrders();
       });
 
+      window.addEventListener('lmcp:view-refreshed', renderTaskAgentOrders);
+
       renderTaskAgentOrders();
     })();
   </script>`;
@@ -629,7 +631,7 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
           }
           const disabledIds = items.filter((p) => !p.enabled).map((p) => p.id);
           const sig = JSON.stringify(enabledOrdered.map((p) => [p.id, p.online, p.configured]));
-          if (sig === lastKeys.get(opts.containerId)) return;
+          if (sig === lastKeys.get(opts.containerId) && el.children.length > 0) return;
           lastKeys.set(opts.containerId, sig);
 
           if (!enabledOrdered.length) {
@@ -927,6 +929,7 @@ export function renderServiceClientScript(opts) {
               }
             }
           }
+          window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
         } catch {
           // Ignore transient polling errors.
         } finally {

@@ -759,6 +759,7 @@ export function renderFolderDashboardView(state) {
           if (typeof window.lmcpInitCollapsibleSections === 'function') {
             window.lmcpInitCollapsibleSections();
           }
+          window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
         } catch {
           // Ignore transient refresh errors.
         }
