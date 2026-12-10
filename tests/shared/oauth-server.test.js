@@ -48,8 +48,25 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.equal(prRes.status, 200);
     const pr = await prRes.json();
     assert.equal(pr.resource, 'https://example.ts.net/folder/mcp');
+    assert.deepEqual(pr.authorization_servers, ['https://example.ts.net/folder']);
     assert.ok(pr.scopes_supported.includes('folder:read'));
     assert.ok(!pr.scopes_supported.includes('browser:read'));
+
+    // Per-service RFC 8414 path-inserted & prefixed metadata discovery
+    for (const metaPath of [
+      '/.well-known/oauth-authorization-server/folder',
+      '/folder/.well-known/oauth-authorization-server',
+    ]) {
+      const svcMetaRes = await fetch(`${base}${metaPath}`);
+      assert.equal(svcMetaRes.status, 200);
+      const svcMeta = await svcMetaRes.json();
+      assert.equal(svcMeta.issuer, 'https://example.ts.net/folder');
+      assert.equal(svcMeta.authorization_endpoint, 'https://example.ts.net/folder/oauth/authorize');
+      assert.equal(svcMeta.token_endpoint, 'https://example.ts.net/folder/oauth/token');
+      assert.equal(svcMeta.registration_endpoint, 'https://example.ts.net/folder/oauth/register');
+      assert.ok(svcMeta.scopes_supported.includes('folder:read'));
+      assert.ok(!svcMeta.scopes_supported.includes('browser:read'));
+    }
 
     // 2. Dynamic Client Registration
     const regRes = await fetch(`${base}/oauth/register`, {
@@ -158,6 +175,100 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
 
     await oauth.revokeClient(reg.client_id);
     assert.equal(oauth.verifyAccessToken(refTok.access_token, { requiredScope: 'folder:read' }).valid, false);
+  } finally {
+    if (server) await new Promise((r) => server?.close(() => r(undefined)));
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OAuthServer isolates multiple services via /<service>/oauth/* endpoints without cross-service scope leakage', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-multi-'));
+  /** @type {http.Server | null} */
+  let server = null;
+  try {
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    await keyring.ensure();
+
+    const oauth = new OAuthServer({
+      oauthFile: path.join(tmpDir, 'oauth.json'),
+      keyring,
+    });
+    await oauth.load();
+
+    server = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      void oauth.handleRequest(req, res, url, { publicBaseUrl: 'https://example.ts.net' }).then((handled) => {
+        if (!handled) {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+    });
+
+    await new Promise((resolve) => server?.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    /** @type {Record<string, string>} */
+    const tokens = {};
+    for (const svc of ['browser', 'folder']) {
+      const regRes = await fetch(`${base}/${svc}/oauth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_name: `Client ${svc}`,
+          redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        }),
+      });
+      assert.equal(regRes.status, 201);
+      const reg = await regRes.json();
+
+      const verifier = `verifier_for_${svc}_0123456789abcdefghijklmnopqrstuvwxyz`;
+      const authUrl = new URL(`${base}/${svc}/oauth/authorize`);
+      authUrl.searchParams.set('client_id', reg.client_id);
+      authUrl.searchParams.set('redirect_uri', 'https://claude.ai/api/mcp/auth_callback');
+      authUrl.searchParams.set('code_challenge', computePkceS256(verifier));
+      authUrl.searchParams.set('code_challenge_method', 'S256');
+      authUrl.searchParams.set('state', `state_${svc}`);
+
+      const pageRes = await fetch(authUrl);
+      assert.equal(pageRes.status, 200);
+      const html = await pageRes.text();
+      assert.ok(html.includes(`/${svc}/oauth/authorize/complete`));
+      assert.ok(html.includes(`/${svc}/oauth/authorize/status`));
+
+      const pending = oauth.listPendingAuthorizations().find((p) => p.clientId === reg.client_id);
+      assert.ok(pending);
+      assert.ok(pending.requestedScopes.every((s) => s.startsWith(`${svc}:`)));
+
+      oauth.approvePendingAuthorization(pending.requestId);
+      const statusRes = await fetch(
+        `${base}/${svc}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(pending.statusSecret || '')}`
+      );
+      const statusData = await statusRes.json();
+      const code = new URL(statusData.redirectUrl).searchParams.get('code') || '';
+
+      const tokRes = await fetch(`${base}/${svc}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          code_verifier: verifier,
+          client_id: reg.client_id,
+          redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        }),
+      });
+      assert.equal(tokRes.status, 200);
+      const tok = await tokRes.json();
+      tokens[svc] = tok.access_token;
+    }
+
+    assert.equal(oauth.verifyAccessToken(tokens.browser, { requiredScope: 'browser:read' }).valid, true);
+    assert.equal(oauth.verifyAccessToken(tokens.browser, { requiredScope: 'folder:read' }).valid, false);
+    assert.equal(oauth.verifyAccessToken(tokens.folder, { requiredScope: 'folder:read' }).valid, true);
+    assert.equal(oauth.verifyAccessToken(tokens.folder, { requiredScope: 'browser:read' }).valid, false);
   } finally {
     if (server) await new Promise((r) => server?.close(() => r(undefined)));
     await rm(tmpDir, { recursive: true, force: true });

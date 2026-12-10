@@ -493,46 +493,104 @@ export class OAuthServer {
    * @param {{ publicBaseUrl?: string | null }} [opts]
    * @returns {Promise<boolean>}
    */
+  /**
+   * Handles incoming OAuth 2.1 / OIDC / Protected Resource HTTP requests.
+   * Supports both root endpoints (`/oauth/*`, `/.well-known/*`) and per-service
+   * isolated endpoints (`/<service>/oauth/*`, `/.well-known/oauth-authorization-server/<service>`).
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {URL} url
+   * @param {{ publicBaseUrl?: string | null, serviceId?: string | null }} [opts]
+   * @returns {Promise<boolean>} True if the request matched an OAuth route and was handled.
+   */
   async handleRequest(req, res, url, opts = {}) {
-    const pathname = url.pathname;
+    const rawPathname = url.pathname;
     const method = req.method || 'GET';
     const origin = this._resolveOrigin(req, opts.publicBaseUrl ?? null);
 
-    // 1. RFC 8414 Authorization Server Metadata (+ OIDC alias)
-    if (
-      method === 'GET' &&
-      (pathname === '/.well-known/oauth-authorization-server' || pathname === '/.well-known/openid-configuration')
-    ) {
-      this._sendJson(res, 200, {
-        issuer: origin,
-        authorization_endpoint: `${origin}/oauth/authorize`,
-        token_endpoint: `${origin}/oauth/token`,
-        registration_endpoint: `${origin}/oauth/register`,
-        response_types_supported: ['code'],
-        grant_types_supported: ['authorization_code', 'refresh_token'],
-        code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: this._getAvailableScopes(),
-      });
-      return true;
+    // 1. RFC 8414 Authorization Server Metadata (+ OIDC alias), root or per-service
+    if (method === 'GET') {
+      /** @type {string | null | undefined} */
+      let asServiceId;
+      const asRootMatch =
+        /^\/\.well-known\/(?:oauth-authorization-server|openid-configuration)(?:\/([a-z0-9-]+)(?:\/(?:mcp|sse))?)?\/?$/.exec(
+          rawPathname
+        );
+      const asPrefixedMatch =
+        /^\/([a-z0-9-]+)\/\.well-known\/(?:oauth-authorization-server|openid-configuration)\/?$/.exec(rawPathname);
+      if (asRootMatch) {
+        asServiceId = opts.serviceId ?? asRootMatch[1] ?? null;
+      } else if (asPrefixedMatch) {
+        asServiceId = opts.serviceId ?? asPrefixedMatch[1];
+      }
+
+      if (asServiceId !== undefined) {
+        const allScopes = this._getAvailableScopes();
+        const svcScopes = asServiceId ? allScopes.filter((s) => s.startsWith(`${asServiceId}:`)) : allScopes;
+        const issuerBase = asServiceId ? `${origin}/${asServiceId}` : origin;
+        const oauthPrefix = asServiceId ? `${origin}/${asServiceId}/oauth` : `${origin}/oauth`;
+        this._sendJson(res, 200, {
+          issuer: issuerBase,
+          authorization_endpoint: `${oauthPrefix}/authorize`,
+          token_endpoint: `${oauthPrefix}/token`,
+          registration_endpoint: `${oauthPrefix}/register`,
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code', 'refresh_token'],
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none'],
+          scopes_supported: svcScopes.length > 0 ? svcScopes : allScopes,
+        });
+        return true;
+      }
     }
 
-    // 2. RFC 9728 Protected Resource Metadata (root or per-service /<service>/mcp)
-    if (method === 'GET' && pathname.startsWith('/.well-known/oauth-protected-resource')) {
-      const suffix = pathname.slice('/.well-known/oauth-protected-resource'.length);
-      const resourcePath = suffix && suffix !== '/' ? suffix : '';
-      const serviceMatch = /^\/([a-z0-9-]+)\b/.exec(resourcePath);
-      const serviceId = serviceMatch?.[1] ?? null;
-      const allScopes = this._getAvailableScopes();
-      const scopes = serviceId ? allScopes.filter((s) => s.startsWith(`${serviceId}:`)) : allScopes;
-      this._sendJson(res, 200, {
-        resource: `${origin}${resourcePath}`,
-        authorization_servers: [origin],
-        bearer_methods_supported: ['header'],
-        scopes_supported: scopes.length > 0 ? scopes : allScopes,
-      });
-      return true;
+    // 2. RFC 9728 Protected Resource Metadata (root, /.well-known/oauth-protected-resource/<service>/mcp, or /<service>/.well-known/oauth-protected-resource)
+    if (method === 'GET') {
+      /** @type {string | null} */
+      let resourcePath = null;
+      /** @type {string | null} */
+      let serviceId = opts.serviceId ?? null;
+      if (rawPathname.startsWith('/.well-known/oauth-protected-resource')) {
+        const suffix = rawPathname.slice('/.well-known/oauth-protected-resource'.length);
+        resourcePath = suffix && suffix !== '/' ? suffix : '';
+        const serviceMatch = /^\/([a-z0-9-]+)\b/.exec(resourcePath);
+        serviceId = serviceId ?? serviceMatch?.[1] ?? null;
+      } else {
+        const prefixedPrMatch = /^\/([a-z0-9-]+)\/\.well-known\/oauth-protected-resource(\/.*)?$/.exec(rawPathname);
+        if (prefixedPrMatch) {
+          serviceId = serviceId ?? prefixedPrMatch[1];
+          const suffix = prefixedPrMatch[2] && prefixedPrMatch[2] !== '/' ? prefixedPrMatch[2] : '';
+          resourcePath = `/${serviceId}${suffix}`;
+        }
+      }
+
+      if (resourcePath !== null) {
+        const allScopes = this._getAvailableScopes();
+        const scopes = serviceId ? allScopes.filter((s) => s.startsWith(`${serviceId}:`)) : allScopes;
+        const authServer = serviceId ? `${origin}/${serviceId}` : origin;
+        this._sendJson(res, 200, {
+          resource: `${origin}${resourcePath}`,
+          authorization_servers: [authServer],
+          bearer_methods_supported: ['header'],
+          scopes_supported: scopes.length > 0 ? scopes : allScopes,
+        });
+        return true;
+      }
     }
+
+    // Normalize optional /<service>/oauth/... prefix to /oauth/...
+    let pathname = rawPathname;
+    /** @type {string | null} */
+    let routeServiceId = opts.serviceId ?? null;
+    if (!rawPathname.startsWith('/oauth/')) {
+      const svcOAuthMatch = /^\/([a-z0-9-]+)(\/oauth\/.*)$/.exec(rawPathname);
+      if (svcOAuthMatch) {
+        routeServiceId = routeServiceId ?? svcOAuthMatch[1];
+        pathname = svcOAuthMatch[2];
+      }
+    }
+    const oauthBasePath = routeServiceId ? `/${routeServiceId}/oauth` : '/oauth';
 
     // 3. RFC 7591 Dynamic Client Registration
     if (method === 'POST' && pathname === '/oauth/register') {
@@ -639,6 +697,10 @@ export class OAuthServer {
 
       const available = this._getAvailableScopes();
       let defaultScopes = available;
+      if (routeServiceId) {
+        const svcScopes = available.filter((s) => s.startsWith(`${routeServiceId}:`));
+        if (svcScopes.length > 0) defaultScopes = svcScopes;
+      }
       if (resource) {
         try {
           const resPath = resource.startsWith('http') ? new URL(resource).pathname : resource;
@@ -684,7 +746,7 @@ export class OAuthServer {
         this._onPendingAuthCreated(pending);
       }
 
-      const html = this._renderConsentHtml(pending);
+      const html = this._renderConsentHtml(pending, oauthBasePath);
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -978,7 +1040,12 @@ export class OAuthServer {
    * @param {PendingAuthorization} pending
    * @returns {string}
    */
-  _renderConsentHtml(pending) {
+  /**
+   * @param {PendingAuthorization} pending
+   * @param {string} [oauthBasePath='/oauth']
+   * @returns {string}
+   */
+  _renderConsentHtml(pending, oauthBasePath = '/oauth') {
     const scopesHtml = pending.requestedScopes.map((s) => `<span class="scope">${escapeHtml(s)}</span>`).join(' ');
     return `<!doctype html>
 <html lang="en">
@@ -1007,7 +1074,7 @@ export class OAuthServer {
     <p id="status" role="status" aria-live="polite" style="color:#93a3ba;margin-top:14px;">Waiting for approval in Local MCP Dashboard...</p>
     <details>
       <summary style="cursor:pointer;color:#93a3ba;">Or authorize with Master Token</summary>
-      <form method="POST" action="/oauth/authorize/complete">
+      <form method="POST" action="${escapeHtml(oauthBasePath)}/authorize/complete">
         <input type="hidden" name="request_id" value="${escapeHtml(pending.requestId)}" />
         <input type="password" name="master_token" aria-label="Master Token" placeholder="Paste Master Token" required />
         <button type="submit">Approve with Master Token</button>
@@ -1028,7 +1095,7 @@ export class OAuthServer {
         return;
       }
       try {
-        const res = await fetch('/oauth/authorize/status?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
+        const res = await fetch(${JSON.stringify(`${oauthBasePath}/authorize/status`)} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
         if (!res.ok) throw new Error('HTTP ' + res.status);
         errorCount = 0;
         const data = await res.json();

@@ -186,6 +186,45 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
       headers: { authorization: `Bearer ${activeSecret}` },
     });
     assert.equal(pausedRes.status, 503);
+    paused = false;
+
+    // Per-service OAuth discovery, CORS preflight, SSE WWW-Authenticate, and 403 resource_metadata
+    const sseProbe = await fetch(`${base}/folder/sse`);
+    assert.equal(sseProbe.status, 401);
+    assert.match(
+      sseProbe.headers.get('www-authenticate') || '',
+      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/folder\/sse"/
+    );
+
+    const svcAsRes = await fetch(`${base}/folder/.well-known/oauth-authorization-server`);
+    assert.equal(svcAsRes.status, 200);
+    const svcAs = await svcAsRes.json();
+    assert.equal(svcAs.issuer, 'https://sam-pc.pigeon-adelie.ts.net/folder');
+    assert.equal(svcAs.registration_endpoint, 'https://sam-pc.pigeon-adelie.ts.net/folder/oauth/register');
+
+    const svcTokenOpt = await fetch(`${base}/folder/oauth/token`, { method: 'OPTIONS' });
+    assert.equal(svcTokenOpt.status, 204);
+    assert.equal(svcTokenOpt.headers.get('access-control-allow-origin'), null);
+
+    const svcRegRes = await fetch(`${base}/folder/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Gateway Folder Client',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+      }),
+    });
+    assert.equal(svcRegRes.status, 201);
+
+    const browserOAuthTok = await oauth._issueTokenPair('lmcp_client_test', ['browser:read'], null);
+    const wrongOAuthScope = await fetch(`${base}/folder/mcp`, {
+      headers: { authorization: `Bearer ${browserOAuthTok.access_token}` },
+    });
+    assert.equal(wrongOAuthScope.status, 403);
+    assert.match(
+      wrongOAuthScope.headers.get('www-authenticate') || '',
+      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/folder\/mcp"/
+    );
   } finally {
     if (gateway) await gateway.stop();
     await rm(tmpDir, { recursive: true, force: true });

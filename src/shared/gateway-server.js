@@ -110,7 +110,7 @@ export class GatewayServer {
     const pathname = url.pathname;
 
     if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
-      const isSensitiveOAuth = pathname.startsWith('/oauth/authorize') || pathname === '/oauth/token';
+      const isSensitiveOAuth = /(?:^|\/)oauth\/(?:authorize|token)(?:\/|$)/.test(pathname);
       /** @type {Record<string, string>} */
       const headers = {
         'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
@@ -133,7 +133,7 @@ export class GatewayServer {
       if (handled) return;
     }
 
-    // 2. Service routing: /<service>/(mcp|sse|messages)[/<token>]
+    // 2. Service routing: /<service>/(mcp|sse|messages)[/<token>] or /<service>/(oauth|.well-known)/*
     const resolved = this.registry.resolveByPath(pathname);
     if (!resolved) {
       res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
@@ -142,6 +142,13 @@ export class GatewayServer {
     }
 
     const { plugin, subPath } = resolved;
+    if (subPath.startsWith('/.well-known/') || subPath.startsWith('/oauth/')) {
+      const handled = await this.oauth.handleRequest(req, res, url, {
+        publicBaseUrl: this._getPublicBaseUrl(),
+        serviceId: plugin.id,
+      });
+      if (handled) return;
+    }
     const status = plugin.getStatus();
     if (this._isPaused() || status.state === 'paused') {
       res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
@@ -197,6 +204,7 @@ export class GatewayServer {
     }
 
     const cleanSubPath = `/${epMatch[1]}`;
+    const resourceEndpoint = cleanSubPath === '/messages' ? '/sse' : cleanSubPath;
     /** @type {string | null} */
     let pathToken = null;
     if (epMatch[2]) {
@@ -217,7 +225,7 @@ export class GatewayServer {
       const origin = this._resolveOrigin(req);
       res.writeHead(401, {
         'content-type': 'application/json; charset=utf-8',
-        'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}/mcp"`,
+        'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}${resourceEndpoint}"`,
       });
       res.end(JSON.stringify({ error: 'Authentication required' }));
       return;
@@ -257,7 +265,7 @@ export class GatewayServer {
         );
         res.writeHead(401, {
           'content-type': 'application/json; charset=utf-8',
-          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}/mcp", error="invalid_token"`,
+          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}${resourceEndpoint}", error="invalid_token"`,
         });
         res.end(JSON.stringify({ error: oauthRes.reason }));
         return;
@@ -266,7 +274,7 @@ export class GatewayServer {
       if (!hasServiceScope) {
         res.writeHead(403, {
           'content-type': 'application/json; charset=utf-8',
-          'www-authenticate': `Bearer error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}${resourceEndpoint}", error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
         });
         res.end(JSON.stringify({ error: `OAuth token lacks required scope for "${plugin.id}".` }));
         return;
