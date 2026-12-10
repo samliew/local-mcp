@@ -140,7 +140,7 @@ export function renderTerminalDashboardView(state) {
               <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'GATED' : 'STANDARD'}</div>
               <div class="meta">Approval Queue: ${state.approvalRequired ? 'ON' : 'OFF'} • Active Tools: ${availableCount}</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
             </div>
             <div class="card overview-card">

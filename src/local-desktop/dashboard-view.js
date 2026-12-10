@@ -124,7 +124,7 @@ export function renderDesktopDashboardView(state) {
               <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
               <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
             </div>
             <div class="card overview-card">
