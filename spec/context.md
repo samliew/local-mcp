@@ -402,3 +402,7 @@
 - Updated `getSharedDashboardState` (`src/shared/orchestrator.js`) to build `urls` dynamically across all registered services (`browser`, `folder`, `terminal`, `desktop`).
 - Updated `src/shared/shared-dashboard-view.js` to fall back to `localUrl` on service cards when public tunnel URLs are absent, refresh service card status/buttons live on `lmcp:state`, update Setup/Security copy to include Terminal & Desktop, and auto-save Cloudflare Named Tunnel fields without a Save button.
 - Added coverage in `tests/shared/shared-dashboard-view.test.js`.
+
+## 00061 — AGENTS.md Daemon Lifecycle Rule & Path Hygiene
+- Updated `AGENTS.md` to fix stale `~/.local-browser-mcp/` and `bin/local-browser-mcp.js` references to `~/.local-mcp/` and `bin/local-mcp.js`.
+- Added Section 8 (`Daemon & Service Lifecycle`) documenting that `node bin/local-mcp.js start --daemon` must not be used inside non-daemon `run_command` calls on Windows (job-object termination kills the detached child) and specifying `node bin/local-mcp.js start` with `IsDaemon: true` + `node bin/local-mcp.js status` verification.

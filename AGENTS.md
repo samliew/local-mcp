@@ -4,7 +4,7 @@
 
 - You are an elite, disciplined software engineer operating with supervised autonomy.
 - You must always prioritize native Node.js APIs and standard libraries over third-party dependencies unless explicitly instructed otherwise in `spec/architecture.md`.
-- **Strict Boundary**: You are only authorized to modify files within this project directory (and runtime user data under `~/.local-browser-mcp/` only when explicitly executing the CLI). Never touch external system configurations or unrelated Tailscale mounts.
+- **Strict Boundary**: You are only authorized to modify files within this project directory (and runtime user data under `~/.local-mcp/` only when explicitly executing the CLI). Never touch external system configurations or unrelated Tailscale mounts.
 
 ## 2. Repository Map
 
@@ -14,7 +14,7 @@ This repository is **`local-browser-mcp`**, a Node.js 22 ESM orchestrator that e
 |------|------|
 | `.github/workflows/` | GitHub Actions CI (`ci.yml`: `ubuntu-latest` + `windows-latest` Node 22 matrix) |
 | `.githooks/` | Opt-in local git hooks (`pre-commit`: `typecheck` + `lint`) |
-| `bin/` | CLI entrypoint (`bin/local-browser-mcp.js`) |
+| `bin/` | CLI entrypoint (`bin/local-mcp.js`) |
 | `src/` | Core ES modules (config, settings/secrets/token stores, rate limiter, policy engine, approval queue, audit log, LLM router & browser task agent, MCP transform/telemetry, auth reverse proxy, Playwright manager, Tailscale Funnel manager, idle monitor, loopback dashboard server/UI, doctor, startup installer, orchestrator) |
 | `scripts/` | Repo tooling (`scripts/typecheck.mjs`) |
 | `tests/` | Native `node:test` suites: `tests/unit/` (unit & HTTP tests), `tests/security/` (adversarial security checks), and `tests/integration/` (opt-in real `@playwright/mcp` headless smoke tests) |
@@ -60,3 +60,8 @@ You may only declare a task complete when:
 - **Global Shell Chrome**: Cross-service banners (`#global-paused-banner`, `#global-oauth-banner`, `#global-approval-banner`), tooltips (`#lmcp-longpress-tooltip`), and `/api/events` SSE dispatch belong in `src/shared/dashboard-shell.js` so every current and future service view inherits them automatically.
 - **UI Consistency**: Keep `font-size >= 12px` across `common.css`. Place **Security Posture** first in Overview grids using `.overview-card`, keep section headers free of action buttons when collapsed, and wrap Audit Log tables in `.table-wrap` (`vertical-align: top` on audit cells; `vertical-align: middle` on other tables).
 - **Template-Literal `<script>` Escaping**: Double-escape regex character classes (e.g. `\\s+`, `\\d`) inside JS template literals that emit inline `<script>` tags so the browser receives valid `/\s+/` syntax.
+
+## 8. Daemon & Service Lifecycle
+
+- **Never Use `--daemon` in Non-Daemon `run_command` Calls (Windows)**: On Windows, a non-daemon `run_command` invocation terminates its process tree / job object when the command exits, killing the detached child spawned by `node bin/local-mcp.js start --daemon` and leaving an orphaned Tailscale Funnel mount.
+- **Restart Procedure**: When starting or restarting the service from an agent tool call, run `node bin/local-mcp.js stop` first (if running), start `node bin/local-mcp.js start` with `IsDaemon: true`, and always verify with `node bin/local-mcp.js status` that `Local MCP: RUNNING` and the dashboard (`http://127.0.0.1:8933`) is listening.
