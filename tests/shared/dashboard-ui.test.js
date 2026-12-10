@@ -87,9 +87,15 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.ok(settingsGridIdx > 0 && fallbackOrderIdx > settingsGridIdx);
     assert.ok(localRunnersIdx > fallbackOrderIdx && cloudProvidersIdx > localRunnersIdx);
 
-    // Clickable masked QR placeholder with 30s reveal
+    // Clickable masked QR placeholder with 30s reveal (calls renderState immediately)
     assert.match(html, /id="qr-placeholder"[^>]*role="button"/);
     assert.ok(viewScript.includes('qrRevealUntil') && viewScript.includes('30000'));
+    assert.ok(
+      !viewScript.includes('applyState()'),
+      'triggerQrReveal must call renderState(), not undefined applyState()'
+    );
+    assert.doesNotMatch(html, /id="snippet-box"/);
+    assert.ok(viewScript.includes('buildSnippetText(kind, false)'));
     assert.ok(viewScript.includes('Disable individual MCP tools immediately without stopping the service.'));
 
     // Verify removed legacy IDs and classes are absent

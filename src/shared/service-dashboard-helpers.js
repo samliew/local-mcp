@@ -198,13 +198,12 @@ export function renderConnectionSection(opts) {
                 <div class="url-val" id="${idPrefix}-url-local">${escapeHtml(maskUrl(opts.localUrl))}</div>
                 <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
-              <div class="tabs" role="tablist" aria-label="Client configuration snippets">
-                <button type="button" role="tab" aria-selected="true" class="btn tab active" data-action="select-snippet" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL</button>
+              <div class="tabs" aria-label="Copy client configuration snippets">
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="web" data-tooltip="Copy setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="desktop" data-tooltip="Copy mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="cursor" data-tooltip="Copy MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="curl" data-tooltip="Copy a cURL command to test this MCP endpoint.">cURL</button>
               </div>
-              <pre id="${idPrefix}-snippet-box" class="snippet"></pre>
             </div>
             <div class="qr-box">
               <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
@@ -406,7 +405,6 @@ export function renderServiceClientScript(opts) {
       let revealToken = false;
       let qrRevealUntil = 0;
       let qrRevealTimer = null;
-      let currentSnippetTab = 'web';
       let saveTimer = null;
       let refreshInFlight = false;
       let refreshPending = false;
@@ -446,7 +444,6 @@ export function renderServiceClientScript(opts) {
             qrPh.style.display = 'none';
           }
         }
-        renderSnippet();
       }
 
       function buildSnippet(kind, unmasked) {
@@ -461,11 +458,6 @@ export function renderServiceClientScript(opts) {
           return 'curl -s -X POST ' + JSON.stringify(snippetUrl) + ' -H "Content-Type: application/json" -d ' + JSON.stringify('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
         }
         return JSON.stringify({ name: SERVICE_LABEL, url: snippetUrl }, null, 2);
-      }
-
-      function renderSnippet() {
-        const box = document.getElementById(SERVICE_ID + '-snippet-box');
-        if (box) box.textContent = buildSnippet(currentSnippetTab, revealToken);
       }
       renderConnector();
 
@@ -666,24 +658,28 @@ export function renderServiceClientScript(opts) {
           if (r.ok) location.reload();
           return;
         }
-        if (action === 'select-snippet') {
-          currentSnippetTab = btn.getAttribute('data-snippet') || 'web';
-          document.querySelectorAll('[data-action="select-snippet"]').forEach((t) => {
-            const active = t === btn;
-            t.classList.toggle('active', active);
-            t.setAttribute('aria-selected', active ? 'true' : 'false');
-          });
-          renderSnippet();
-          return;
-        }
         if (action === 'copy-url') {
           const kind = btn.getAttribute('data-url-kind');
           const raw = kind ? connectorUrls[kind] : '';
-          if (raw) await navigator.clipboard.writeText(raw);
+          if (raw) {
+            try {
+              await navigator.clipboard.writeText(raw);
+              if (typeof window.showToast === 'function') window.showToast('Copied URL to clipboard', { type: 'success' });
+            } catch {
+              if (typeof window.showToast === 'function') window.showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' });
+            }
+          }
           return;
         }
         if (action === 'copy-snippet') {
-          await navigator.clipboard.writeText(buildSnippet(currentSnippetTab, true));
+          const kind = btn.getAttribute('data-snippet') || 'web';
+          const label = (btn.textContent || 'Client').trim();
+          try {
+            await navigator.clipboard.writeText(buildSnippet(kind, true));
+            if (typeof window.showToast === 'function') window.showToast('Copied ' + label + ' snippet to clipboard', { type: 'success' });
+          } catch {
+            if (typeof window.showToast === 'function') window.showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' });
+          }
           return;
         }
         if (action === 'toggle-readonly-btn') {

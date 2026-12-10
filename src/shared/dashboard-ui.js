@@ -174,13 +174,12 @@ export function renderDashboardHtml(navItems) {
               </div>
               <div class="meta" id="mounts-meta"></div>
 
-              <div class="tabs" role="tablist" aria-label="Client configuration snippets">
-                <button type="button" role="tab" aria-selected="true" class="btn tab active" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL</button>
+              <div class="tabs" aria-label="Copy client configuration snippets">
+                <button type="button" class="btn" data-snippet="web" data-tooltip="Copy setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
+                <button type="button" class="btn" data-snippet="desktop" data-tooltip="Copy mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
+                <button type="button" class="btn" data-snippet="cursor" data-tooltip="Copy MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
+                <button type="button" class="btn" data-snippet="curl" data-tooltip="Copy a cURL command to test this MCP endpoint.">cURL</button>
               </div>
-              <pre id="snippet-box" class="snippet"></pre>
             </div>
             <div class="qr-box">
               <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
@@ -523,7 +522,6 @@ export function renderDashboardHtml(navItems) {
       let revealToken = false;
       let qrRevealUntil = 0;
       let qrRevealTimer = null;
-      let activeSnippet = 'web';
       let lastQrUrl = '';
       let lastShotsKey = '';
       let lastApprovalsKey = '';
@@ -1478,7 +1476,6 @@ export function renderDashboardHtml(navItems) {
         $('url-public-mcp').textContent = maskUrl(urls.publicMcp);
         $('url-public-sse').textContent = maskUrl(urls.publicSse);
         $('url-local-mcp').textContent = maskUrl(urls.localMcp);
-        $('snippet-box').textContent = buildSnippetText(activeSnippet, !revealToken);
 
         const qrTarget = urls.publicMcp ? 'publicMcp' : 'localMcp';
         const qrKey = (urls.publicMcp || urls.localMcp || '');
@@ -1776,12 +1773,12 @@ export function renderDashboardHtml(navItems) {
         const triggerQrReveal = () => {
           clearTimeout(qrRevealTimer);
           qrRevealUntil = Date.now() + 30000;
-          applyState();
+          renderState();
           const capEl = $('qr-caption');
           if (capEl) capEl.textContent = 'Visible for 30s — Scan for Public MCP URL';
           qrRevealTimer = setTimeout(() => {
             qrRevealUntil = 0;
-            applyState();
+            renderState();
             if (capEl) capEl.textContent = 'Scan for Public MCP URL';
           }, 30000);
         };
@@ -1828,15 +1825,17 @@ export function renderDashboardHtml(navItems) {
       $('filter-outcome').addEventListener('change', renderAudit);
       $('search-audit').addEventListener('input', renderAudit);
 
-      document.querySelectorAll('button.tab').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          activeSnippet = btn.getAttribute('data-snippet') || 'web';
-          document.querySelectorAll('button.tab').forEach((b) => {
-            const active = b === btn;
-            b.classList.toggle('active', active);
-            b.setAttribute('aria-selected', active ? 'true' : 'false');
-          });
-          $('snippet-box').textContent = buildSnippetText(activeSnippet, !revealToken);
+      document.querySelectorAll('button[data-snippet]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const kind = btn.getAttribute('data-snippet') || 'web';
+          const label = (btn.textContent || 'Client').trim();
+          const text = buildSnippetText(kind, false);
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast('Copied ' + label + ' snippet to clipboard', { type: 'success' });
+          } catch {
+            showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' });
+          }
         });
       });
 

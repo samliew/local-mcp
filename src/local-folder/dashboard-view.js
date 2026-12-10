@@ -451,13 +451,12 @@ export function renderFolderDashboardView(state) {
                 <div class="url-val" id="folder-url-local">${escapeHtml(maskedLocalUrl)}</div>
                 <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" id="btn-copy-folder-local" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
-              <div class="tabs" role="tablist" aria-label="Client configuration snippets">
-                <button type="button" role="tab" aria-selected="true" class="btn tab active" data-action="select-snippet" data-snippet="web" data-tooltip="Show setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="desktop" data-tooltip="Show mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="cursor" data-tooltip="Show MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" role="tab" aria-selected="false" class="btn tab" data-action="select-snippet" data-snippet="curl" data-tooltip="Show a cURL command to test this MCP endpoint.">cURL</button>
+              <div class="tabs" aria-label="Copy client configuration snippets">
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="web" data-tooltip="Copy setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="desktop" data-tooltip="Copy mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="cursor" data-tooltip="Copy MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
+                <button type="button" class="btn" data-action="copy-snippet" data-snippet="curl" data-tooltip="Copy a cURL command to test this MCP endpoint.">cURL</button>
               </div>
-              <pre id="folder-snippet-box" class="snippet"></pre>
             </div>
             <div class="qr-box">
               <img id="folder-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${publicUrl ? 'folderPublicMcp' : 'folderLocalMcp'}"`} alt="Local Folder MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
@@ -638,7 +637,6 @@ export function renderFolderDashboardView(state) {
       let revealToken = false;
       let qrRevealUntil = 0;
       let qrRevealTimer = null;
-      let currentSnippetTab = 'web';
 
       function maskUrl(u) {
         if (!u) return '';
@@ -671,7 +669,6 @@ export function renderFolderDashboardView(state) {
             qrPh.style.display = 'none';
           }
         }
-        renderSnippet();
       }
 
       function buildSnippet(kind, unmasked) {
@@ -713,11 +710,6 @@ export function renderFolderDashboardView(state) {
           );
         }
         return JSON.stringify({ name: 'Local Folder', url: snippetUrl }, null, 2);
-      }
-
-      function renderSnippet() {
-        const box = document.getElementById('folder-snippet-box');
-        if (box) box.textContent = buildSnippet(currentSnippetTab, revealToken);
       }
       renderConnector();
 
@@ -816,17 +808,11 @@ export function renderFolderDashboardView(state) {
             if (!text) return;
             await navigator.clipboard.writeText(text);
             window.showToast('Copied to clipboard');
-          } else if (action === 'select-snippet') {
-            currentSnippetTab = el.getAttribute('data-snippet') || 'web';
-            document.querySelectorAll('#sec-connector .tab').forEach((t) => {
-              const active = t.getAttribute('data-snippet') === currentSnippetTab;
-              t.classList.toggle('active', active);
-              t.setAttribute('aria-selected', active ? 'true' : 'false');
-            });
-            renderSnippet();
           } else if (action === 'copy-snippet') {
-            await navigator.clipboard.writeText(buildSnippet(currentSnippetTab, true));
-            window.showToast('Copied client snippet');
+            const kind = el.getAttribute('data-snippet') || 'web';
+            const label = (el.textContent || 'Client').trim();
+            await navigator.clipboard.writeText(buildSnippet(kind, true));
+            window.showToast('Copied ' + label + ' snippet to clipboard', { type: 'success' });
           } else if (action === 'pick-folder') {
             const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
             const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));

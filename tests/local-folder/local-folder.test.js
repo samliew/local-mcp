@@ -348,7 +348,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /id="folder-url-local">http:\/\/127\.0\.0\.1:8932\/folder\/mcp</);
   assert.match(html, /id="folder-url-public">https:\/\/demo\.ts\.net\/folder\/mcp</);
   assert.match(html, /\/api\/qr\?target=folderPublicMcp/);
-  assert.match(html, /id="folder-snippet-box"/);
+  assert.doesNotMatch(html, /id="folder-snippet-box"/);
   assert.doesNotMatch(html, /id="btn-copy-folder-snippet"/);
   assert.match(html, /id="btn-reopen-setup"/);
   assert.doesNotMatch(html, /id="btn-folder-reveal"/);
@@ -358,7 +358,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /data-section-id="sec-folder-connector"/);
   assert.match(html, /lmcpInitCollapsibleSections/);
   assert.match(html, /Folder selection cancelled/);
-  assert.match(html, /buildSnippet\(currentSnippetTab, true\)/);
+  assert.match(html, /buildSnippet\(kind, true\)/);
 
   // Read-Only Mode hides write tools (even unchecked ones in disabledTools) and Secret Guard OFF uses danger button
   const roHtml = renderFolderDashboardView({
