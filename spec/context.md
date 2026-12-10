@@ -392,3 +392,8 @@
 - Implemented `LocalTerminalService` (`src/local-terminal/`: `PtyManager` using `node-pty` + `spawn` fallback, `strip-ansi`, `tree-kill`, `ApprovalQueue` gating, `/terminal` dashboard view) and `tests/local-terminal/terminal.test.js`.
 - Implemented `LocalDesktopService` (`src/local-desktop/`: `clipboardy`, `screenshot-desktop` + `sharp`, active-window inspection, `/desktop` dashboard view) and `tests/local-desktop/desktop.test.js`.
 - Wired `terminal` and `desktop` into `settings-store.js`, `orchestrator.js`, `dashboard-server.js`, and `package.json` test scripts.
+
+## 00059 — Completeness fixes & Dashboard UI parity (Terminal, Desktop, Browser auto-save)
+- Fixed completeness gaps from `00058`: restored `raceAbort` in `LocalFolderService.callTool`; persisted `terminal`/`desktop` in `setServiceEnabled`; added Terminal/Desktop URLs to `_buildServiceUrls` and `/api/qr`; added per-service Read-Only tray parity in `_buildTrayConfig`/`_syncTray`; rendered Keyring service checkboxes dynamically from `state.services` in `shared-dashboard-view.js`; added `disabledTools` + `idleTimeoutMs` persistence in `updateTerminalSettings`/`updateDesktopSettings`.
+- Removed `"Apply Now"` (`#btn-save-settings`) from `src/shared/dashboard-ui.js` (Browser UI already auto-saves).
+- Extracted `src/shared/service-dashboard-helpers.js` and aligned `src/local-terminal/dashboard-view.js` and `src/local-desktop/dashboard-view.js` with Browser/Folder UI (collapsible sections, 4-card Overview with Security Posture first, Telemetry, Connection/QR/Snippet tabs, auto-saving `.switch` & numeric controls with zero Save buttons, per-tool toggles, filtered/exportable Audit Log, and live `lmcp:state` SSE refresh).

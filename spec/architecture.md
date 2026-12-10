@@ -137,3 +137,4 @@
 - `src/shared/cursor.js` & `src/shared/perf.js`: Shared pagination cursors, `LruCache`, and `Semaphore`.
 - `src/local-terminal/`: `LocalTerminalService` (`/terminal`, `terminal:read`/`terminal:write`), `PtyManager` (`node-pty` with `spawn` fallback, `strip-ansi`, `tree-kill`), `tools.js`, `dashboard-view.js`.
 - `src/local-desktop/`: `LocalDesktopService` (`/desktop`, `desktop:read`/`desktop:write`), `tools.js` (`clipboardy`, `screenshot-desktop` + `sharp`, active-window query), `dashboard-view.js`.
+- `src/shared/service-dashboard-helpers.js`: Shared telemetry, connector/QR/snippet, per-tool toggle, audit log, and auto-save SSE client helpers for service dashboards.

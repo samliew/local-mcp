@@ -367,10 +367,6 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
           </div>
-
-          <div class="controls">
-            <button id="btn-save-settings" class="btn primary" data-tooltip="Apply and persist all browser & security settings immediately.">Apply Now</button>
-          </div>
         </div>
       </details>
     </div>
@@ -1662,12 +1658,6 @@ export function renderDashboardHtml(navItems) {
         } finally {
           btn.disabled = false;
         }
-      });
-
-      $('btn-save-settings').addEventListener('click', () => {
-        clearTimeout(autoSaveTimers['sec-security']);
-        delete autoSaveTimers['sec-security'];
-        void saveSettingPatch(collectSecuritySettingsPatch(), 'Settings applied to config.json');
       });
 
       wireAutoSave('sec-security', collectSecuritySettingsPatch);

@@ -568,14 +568,22 @@ export class LocalBrowserMcpOrchestrator {
             globalReadOnly: s.readOnlyMode,
             approvalRequired: this.terminalService.approvalRequired,
             maxSessions: this.terminalService.pty.maxSessions,
+            idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
+            disabledTools: Array.from(this.terminalService.disabledTools),
+            availableTools: this.terminalService.listActiveTools(),
             registeredTools: this.terminalService.listRegisteredTools(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'terminal'),
             urls: {
-              localMcp: `http://127.0.0.1:${this.config.proxyPort}/terminal/mcp`,
-              publicMcp: allUrls.publicBase ? `${allUrls.publicBase}/terminal/mcp` : null,
+              localMcp: allUrls.terminalLocalMcp,
+              publicMcp: allUrls.terminalPublicMcp,
+              publicSse: allUrls.terminalPublicSse,
             },
+            linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
             telemetry: this.terminalService.getTelemetry(),
+            settings: {
+              dashboardCollapsedSections: s.dashboardCollapsedSections,
+            },
           };
         },
         updateTerminalSettings: async (patch) => {
@@ -586,12 +594,20 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.maxSessions === 'number' && Number.isFinite(patch.maxSessions)) {
             this.terminalService.pty.maxSessions = Math.min(32, Math.max(1, Math.round(patch.maxSessions)));
           }
+          if (typeof patch.idleTimeoutMs === 'number' && Number.isFinite(patch.idleTimeoutMs)) {
+            this.terminalService.pty.idleTimeoutMs = Math.max(10_000, Math.round(patch.idleTimeoutMs));
+          }
+          if (Array.isArray(patch.disabledTools)) {
+            this.terminalService.disabledTools = new Set(patch.disabledTools.map(String));
+          }
           await this.settingsStore.update({
             services: /** @type {any} */ ({
               terminal: {
                 readOnly: this.terminalService.readOnly,
                 approvalRequired: this.terminalService.approvalRequired,
                 maxSessions: this.terminalService.pty.maxSessions,
+                idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
+                disabledTools: Array.from(this.terminalService.disabledTools),
               },
             }),
           });
@@ -614,14 +630,21 @@ export class LocalBrowserMcpOrchestrator {
             allowClipboardWrite: this.desktopService.allowClipboardWrite,
             maxImageWidth: this.desktopService.maxImageWidth,
             imageQuality: this.desktopService.imageQuality,
+            disabledTools: Array.from(this.desktopService.disabledTools),
+            availableTools: this.desktopService.listActiveTools(),
             registeredTools: this.desktopService.listRegisteredTools(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'desktop'),
             urls: {
-              localMcp: `http://127.0.0.1:${this.config.proxyPort}/desktop/mcp`,
-              publicMcp: allUrls.publicBase ? `${allUrls.publicBase}/desktop/mcp` : null,
+              localMcp: allUrls.desktopLocalMcp,
+              publicMcp: allUrls.desktopPublicMcp,
+              publicSse: allUrls.desktopPublicSse,
             },
+            linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
             telemetry: this.desktopService.getTelemetry(),
+            settings: {
+              dashboardCollapsedSections: s.dashboardCollapsedSections,
+            },
           };
         },
         updateDesktopSettings: async (patch) => {
@@ -638,6 +661,9 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.imageQuality === 'number' && Number.isFinite(patch.imageQuality)) {
             this.desktopService.imageQuality = Math.min(100, Math.max(20, Math.round(patch.imageQuality)));
           }
+          if (Array.isArray(patch.disabledTools)) {
+            this.desktopService.disabledTools = new Set(patch.disabledTools.map(String));
+          }
           await this.settingsStore.update({
             services: /** @type {any} */ ({
               desktop: {
@@ -646,6 +672,7 @@ export class LocalBrowserMcpOrchestrator {
                 allowClipboardWrite: this.desktopService.allowClipboardWrite,
                 maxImageWidth: this.desktopService.maxImageWidth,
                 imageQuality: this.desktopService.imageQuality,
+                disabledTools: Array.from(this.desktopService.disabledTools),
               },
             }),
           });
@@ -694,6 +721,8 @@ export class LocalBrowserMcpOrchestrator {
           const cur = this.settingsStore.get().services;
           if (serviceId === 'browser') cur.browser.enabled = enabled;
           if (serviceId === 'folder') cur.folder.enabled = enabled;
+          if (serviceId === 'terminal') cur.terminal.enabled = enabled;
+          if (serviceId === 'desktop') cur.desktop.enabled = enabled;
           await this.settingsStore.update({ services: cur });
           return { id: serviceId, enabled, status: svc.getStatus() };
         },
@@ -1186,7 +1215,14 @@ export class LocalBrowserMcpOrchestrator {
       enabled: this.config.trayEnabled && svc.getStatus().trayEnabled,
       initialState: {
         paused: this.proxy.isPaused(),
-        readOnlyMode: svc.id === 'folder' ? this.folderService.readOnly || s.readOnlyMode : s.readOnlyMode,
+        readOnlyMode:
+          svc.id === 'folder'
+            ? this.folderService.readOnly || s.readOnlyMode
+            : svc.id === 'terminal'
+              ? this.terminalService.readOnly || s.readOnlyMode
+              : svc.id === 'desktop'
+                ? this.desktopService.readOnly || s.readOnlyMode
+                : s.readOnlyMode,
         funnelActive: Boolean(this.tunnelManager.getStatus().active),
       },
       callbacks: {
@@ -1210,10 +1246,30 @@ export class LocalBrowserMcpOrchestrator {
             this.folderService.readOnly = !this.folderService.readOnly;
             await this._persistFolderSettings();
             this.folderService.notifyToolsListChanged();
+          } else if (svc.id === 'terminal') {
+            if (this.terminalService.readOnly && this.settingsStore.get().readOnlyMode) {
+              return;
+            }
+            this.terminalService.readOnly = !this.terminalService.readOnly;
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ terminal: { readOnly: this.terminalService.readOnly } }),
+            });
+            this.terminalService.notifyToolsListChanged();
+          } else if (svc.id === 'desktop') {
+            if (this.desktopService.readOnly && this.settingsStore.get().readOnlyMode) {
+              return;
+            }
+            this.desktopService.readOnly = !this.desktopService.readOnly;
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ desktop: { readOnly: this.desktopService.readOnly } }),
+            });
+            this.desktopService.notifyToolsListChanged();
           } else {
             const next = !this.settingsStore.get().readOnlyMode;
             await this.settingsStore.update({ readOnlyMode: next });
             this.folderService.notifyToolsListChanged();
+            this.terminalService.notifyToolsListChanged();
+            this.desktopService.notifyToolsListChanged();
           }
           this._syncTray();
           this._scheduleStateBroadcast();
@@ -1311,6 +1367,12 @@ export class LocalBrowserMcpOrchestrator {
       browserLocalMcp: `${localBase}/browser/mcp${activeSecret ? `/${activeSecret}` : ''}`,
       folderLocalMcp: `${localBase}/folder/mcp${activeSecret ? `/${activeSecret}` : ''}`,
       localFolderMcp: `${localBase}/folder/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+      terminalPublicMcp: publicBase ? `${publicBase}/terminal/mcp${tokenSuffix}` : null,
+      terminalPublicSse: publicBase ? `${publicBase}/terminal/sse${tokenSuffix}` : null,
+      terminalLocalMcp: `${localBase}/terminal/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+      desktopPublicMcp: publicBase ? `${publicBase}/desktop/mcp${tokenSuffix}` : null,
+      desktopPublicSse: publicBase ? `${publicBase}/desktop/sse${tokenSuffix}` : null,
+      desktopLocalMcp: `${localBase}/desktop/mcp${activeSecret ? `/${activeSecret}` : ''}`,
     };
   }
 
@@ -1322,7 +1384,14 @@ export class LocalBrowserMcpOrchestrator {
     const tunnelActive = Boolean(this.tunnelManager.getStatus().active);
     this.trayManager.updateAllStates((svcId) => ({
       paused: this.proxy.isPaused(),
-      readOnlyMode: svcId === 'folder' ? this.folderService.readOnly || s.readOnlyMode : s.readOnlyMode,
+      readOnlyMode:
+        svcId === 'folder'
+          ? this.folderService.readOnly || s.readOnlyMode
+          : svcId === 'terminal'
+            ? this.terminalService.readOnly || s.readOnlyMode
+            : svcId === 'desktop'
+              ? this.desktopService.readOnly || s.readOnlyMode
+              : s.readOnlyMode,
       funnelActive: tunnelActive,
     }));
   }

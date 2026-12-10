@@ -116,6 +116,12 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
     audit: [],
   });
   assert.match(html, /Security Posture/);
+  assert.match(html, /Telemetry/);
+  assert.match(html, /Connection/);
+  assert.match(html, /Per-Tool Access/);
   assert.match(html, /Active PTY Sessions/);
+  assert.match(html, /Audit Log/);
+  assert.match(html, /data-autosave-key="readOnly"/);
   assert.equal(/<style\b/i.test(html), false);
+  assert.equal(/>Save</i.test(html), false);
 });

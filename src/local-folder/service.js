@@ -1,7 +1,7 @@
 // @ts-check
 import { watch } from 'node:fs';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { MountManager } from './mount-manager.js';
 import { getPrompt, listPrompts } from './prompts.js';
 import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
@@ -250,7 +250,7 @@ export class LocalFolderService extends McpServiceBase {
       throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
     }
     const running = this._toolLimiter.run(() => tool.handler(args, this._buildToolContext(runtime)), runtime.signal);
-    const result = runtime.signal ? await running : await running;
+    const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
     if (name === 'read_file' || name === 'read_files' || name === 'file_outline' || name === 'read_symbol') {
       this._telemetry.filesRead += 1;
     } else if (tool.category === 'write') {

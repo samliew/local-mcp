@@ -431,8 +431,12 @@ export function renderSharedDashboardView(state) {
                 <td class="muted">—</td>
                 <td>
                   <div class="row">
-                    <label class="pill cursor-pointer"><input type="checkbox" class="new-key-svc w-auto" value="browser" checked /> browser</label>
-                    <label class="pill cursor-pointer"><input type="checkbox" class="new-key-svc w-auto" value="folder" checked /> folder</label>
+                    ${state.services
+                      .map(
+                        (svc) =>
+                          `<label class="pill cursor-pointer"><input type="checkbox" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /> ${escapeHtml(svc.id)}</label>`
+                      )
+                      .join('')}
                   </div>
                 </td>
                 <td>

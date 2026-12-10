@@ -1,5 +1,13 @@
 // @ts-check
 import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import {
+  renderAuditSection,
+  renderConnectionSection,
+  renderServiceClientScript,
+  renderTelemetrySection,
+  renderToolTogglesHtml,
+  sectionOpenAttr,
+} from '../shared/service-dashboard-helpers.js';
 
 /**
  * Renders the `Local Terminal` dashboard view (`/terminal`).
@@ -11,8 +19,12 @@ import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
  *   globalReadOnly?: boolean,
  *   approvalRequired: boolean,
  *   maxSessions: number,
+ *   idleTimeoutMs?: number,
+ *   disabledTools?: string[],
+ *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
  *   audit?: Array<Record<string, unknown>>,
+ *   settings?: { dashboardCollapsedSections?: Record<string, boolean> },
  *   telemetry?: {
  *     totalRequests?: number,
  *     sessionsCreated?: number,
@@ -20,8 +32,9 @@ import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
  *     sampleCount?: number,
  *     p50Ms?: number,
  *     p95Ms?: number,
+ *     topTools?: Array<{ tool: string, count: number }>,
  *   },
- *   urls?: { localMcp?: string, publicMcp?: string | null },
+ *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null },
  *   proxy?: { paused?: boolean },
  * }} state
  * @returns {string}
@@ -38,112 +51,183 @@ export function renderTerminalDashboardView(state) {
     })),
   ];
 
+  const collapsed = state.settings?.dashboardCollapsedSections;
+  const termSvc = state.services.find((s) => s.id === 'terminal');
+  const termEnabled = termSvc ? termSvc.enabled !== false : true;
+  const termStatusText = termSvc ? termSvc.state.toUpperCase() : 'RUNNING';
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
+  const aliveCount = state.sessions.filter((s) => s.alive).length;
+  const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
   const tel = state.telemetry ?? {};
-  const sessionsRows =
+  const publicUrl = state.urls?.publicMcp ?? null;
+  const publicSseUrl = state.urls?.publicSse ?? null;
+  const localUrl = state.urls?.localMcp ?? '/terminal/mcp';
+  const idleMinutes = Math.max(1, Math.round((state.idleTimeoutMs ?? 15 * 60_000) / 60_000));
+
+  const sessionsHtml =
     state.sessions.length === 0
-      ? '<tr><td colspan="6">No active terminal sessions.</td></tr>'
-      : state.sessions
-          .map(
-            (s) =>
-              `<tr><td><code>${escapeHtml(s.id)}</code></td><td>${escapeHtml(s.shell)}</td><td><code>${escapeHtml(s.cwd)}</code></td><td>${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td><button type="button" class="btn danger btn-kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
-          )
-          .join('');
-
-  const auditRows =
-    (state.audit ?? []).length === 0
-      ? '<tr><td colspan="5">No Local Terminal tool calls recorded yet.</td></tr>'
-      : (state.audit ?? [])
-          .slice(0, 40)
-          .map(
-            (a) =>
-              `<tr><td>${escapeHtml(String(a.timestamp ?? ''))}</td><td><code>${escapeHtml(String(a.toolName ?? ''))}</code></td><td>${escapeHtml(String(a.outcome ?? ''))}</td><td>${escapeHtml(String(a.durationMs ?? 0))} ms</td><td>${escapeHtml(String(a.note ?? a.argsSummary ?? ''))}</td></tr>`
-          )
-          .join('');
-
-  const toolsHtml = (state.registeredTools ?? [])
-    .map((t) => `<span class="pill">${escapeHtml(t.name)} <small>(${escapeHtml(t.category || 'read')})</small></span>`)
-    .join(' ');
+      ? '<p class="muted">No active PTY sessions.</p>'
+      : `<div class="table-wrap"><table>
+          <thead><tr><th>ID</th><th>Shell</th><th>CWD</th><th>Backend (PID)</th><th>Status</th><th style="text-align:right;">Action</th></tr></thead>
+          <tbody>${state.sessions
+            .map(
+              (s) =>
+                `<tr><td class="mono">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td style="text-align:right;"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
+            )
+            .join('')}</tbody>
+        </table></div>`;
 
   const bodyHtml = `
-    <div class="overview-grid">
-      <div class="card overview-card">
-        <h3>Security Posture</h3>
-        <p><strong>Mode:</strong> ${effectiveRo ? '<span class="pill warn">Read-Only</span>' : '<span class="pill ok">Read / Execute</span>'}</p>
-        <p><strong>Approval Queue:</strong> ${state.approvalRequired ? '<span class="pill ok">Required for writes</span>' : '<span class="pill">Off</span>'}</p>
-        <p><strong>Active Sessions:</strong> ${state.sessions.filter((s) => s.alive).length} / ${state.maxSessions}</p>
-      </div>
-      <div class="card overview-card">
-        <h3>MCP Endpoint</h3>
-        <p><strong>Local:</strong> <code>${escapeHtml(state.urls?.localMcp ?? '/terminal/mcp')}</code></p>
-        <p><strong>Public:</strong> <code>${escapeHtml(state.urls?.publicMcp ?? 'Tunnel off')}</code></p>
-        <p><strong>Requests:</strong> ${tel.totalRequests ?? 0} (p50 ${tel.p50Ms ?? 0}ms, p95 ${tel.p95Ms ?? 0}ms)</p>
-      </div>
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-terminal-overview"${sectionOpenAttr(collapsed, 'sec-terminal-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" style="margin-bottom:0;">
+            <div class="card overview-card">
+              <h2>Security Posture</h2>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'GATED' : 'STANDARD'}</div>
+              <div class="meta">Approval Queue: ${state.approvalRequired ? 'ON' : 'OFF'} • Active Tools: ${availableCount}</div>
+              <div class="controls">
+                <button type="button" class="btn" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Service Status</h2>
+              <div class="metric">${escapeHtml(termStatusText)}</div>
+              <div class="meta">Endpoint: <span class="mono">/terminal/mcp</span></div>
+              <div class="controls">
+                <button type="button" class="btn" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick">Quick Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="full">Full Restart</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Active PTY Sessions</h2>
+              <div class="metric">${aliveCount} / ${state.maxSessions}</div>
+              <div class="meta">${state.sessions.length - aliveCount} exited • Idle timeout: ${idleMinutes}m</div>
+            </div>
+            <div class="card overview-card">
+              <h2>Commands &amp; Latency</h2>
+              <div class="metric">${tel.commandsExecuted ?? 0}</div>
+              <div class="meta">${tel.sessionsCreated ?? 0} sessions • ${tel.sampleCount ? `p50 ${tel.p50Ms ?? 0}ms` : 'No samples'}</div>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
-    <section class="card">
-      <h2>Terminal Settings</h2>
-      <div class="form-row">
-        <label><input type="checkbox" id="term-ro" ${state.readOnly ? 'checked' : ''} /> Read-Only Mode (block create/write/exec)</label>
-        <label><input type="checkbox" id="term-approval" ${state.approvalRequired ? 'checked' : ''} /> Require ApprovalQueue for create/write/exec</label>
-        <label>Max Sessions <input type="number" id="term-max" min="1" max="32" value="${state.maxSessions}" /></label>
-        <button type="button" id="btn-save-term" class="btn primary">Save</button>
-      </div>
-    </section>
+    ${renderTelemetrySection({
+      sectionId: 'sec-terminal-telemetry',
+      collapsedMap: collapsed,
+      totalRequests: tel.totalRequests ?? 0,
+      sampleCount: tel.sampleCount ?? 0,
+      p50Ms: tel.p50Ms ?? 0,
+      p95Ms: tel.p95Ms ?? 0,
+      metrics: [
+        { label: 'Sessions Created', value: tel.sessionsCreated ?? 0 },
+        { label: 'Commands Executed', value: tel.commandsExecuted ?? 0 },
+      ],
+      topTools: tel.topTools,
+    })}
 
-    <section class="card">
-      <h2>Active PTY Sessions</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>ID</th><th>Shell</th><th>CWD</th><th>Backend (PID)</th><th>Status</th><th>Action</th></tr></thead>
-          <tbody>${sessionsRows}</tbody>
-        </table>
-      </div>
-    </section>
+    ${renderConnectionSection({
+      serviceId: 'terminal',
+      serviceLabel: 'Local Terminal',
+      sectionId: 'sec-terminal-connector',
+      collapsedMap: collapsed,
+      publicUrl,
+      publicSseUrl,
+      localUrl,
+      qrPublicTarget: 'terminalPublicMcp',
+      qrLocalTarget: 'terminalLocalMcp',
+    })}
 
-    <section class="card">
-      <h2>Registered Tools</h2>
-      <div>${toolsHtml}</div>
-    </section>
+    <div id="sec-terminal-security" class="card section">
+      <details class="sec-details" data-section-id="sec-terminal-security"${sectionOpenAttr(collapsed, 'sec-terminal-security')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Terminal Controls</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-term-readonly">
+                    <span class="toggle-title">Read-Only Mode</span>
+                    <span class="switch"><input id="set-term-readonly" type="checkbox" data-autosave-key="readOnly" ${state.readOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks terminal_create, terminal_write, terminal_resize, terminal_kill, and terminal_exec.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
+                  <label class="toggle-row" for="set-term-approval">
+                    <span class="toggle-title">Require ApprovalQueue${state.approvalRequired ? '' : ' (OFF — Auto-Execute)'}</span>
+                    <span class="switch"><input id="set-term-approval" type="checkbox" data-autosave-key="approvalRequired" ${state.approvalRequired ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Prompts the operator in the dashboard before creating PTY sessions or executing commands.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-term-max">Max Concurrent Sessions</label>
+              <input id="set-term-max" type="number" min="1" max="32" data-autosave-key="maxSessions" value="${state.maxSessions}" />
+              <div class="field-desc">Upper bound on simultaneous PTY processes (1–32). Auto-saves on change.</div>
+            </div>
+          </div>
+          ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo)}
+        </div>
+      </details>
+    </div>
 
-    <section class="card">
-      <h2>Audit Log</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Time</th><th>Tool</th><th>Outcome</th><th>Duration</th><th>Details</th></tr></thead>
-          <tbody>${auditRows}</tbody>
-        </table>
-      </div>
-    </section>
+    <div id="sec-terminal-sessions" class="card section">
+      <details class="sec-details" data-section-id="sec-terminal-sessions"${sectionOpenAttr(collapsed, 'sec-terminal-sessions')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Active PTY Sessions (${state.sessions.length})</span>
+        </summary>
+        <div class="sec-body">${sessionsHtml}</div>
+      </details>
+    </div>
+
+    ${renderAuditSection({
+      serviceId: 'terminal',
+      sectionId: 'sec-terminal-audit',
+      collapsedMap: collapsed,
+      auditEntries: state.audit ?? [],
+    })}
   `;
 
-  const scriptHtml = `<script>
-  (() => {
-    document.getElementById('btn-save-term')?.addEventListener('click', async () => {
-      const readOnly = Boolean(document.getElementById('term-ro')?.checked);
-      const approvalRequired = Boolean(document.getElementById('term-approval')?.checked);
-      const maxSessions = Number(document.getElementById('term-max')?.value) || 8;
-      await fetch('/api/terminal/settings', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ readOnly, approvalRequired, maxSessions }),
-      });
-      location.reload();
-    });
-    document.querySelectorAll('.btn-kill-session').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const sessionId = btn.getAttribute('data-sid');
-        if (!sessionId) return;
+  const scriptHtml = renderServiceClientScript({
+    serviceId: 'terminal',
+    serviceLabel: 'Local Terminal',
+    snippetServerName: 'local-terminal',
+    settingsEndpoint: '/api/terminal/settings',
+    publicUrl,
+    publicSseUrl,
+    localUrl,
+    qrPublicTarget: 'terminalPublicMcp',
+    qrLocalTarget: 'terminalLocalMcp',
+    disabledTools: state.disabledTools ?? [],
+    auditEntries: state.audit ?? [],
+    refreshSectionIds: ['sec-overview', 'sec-terminal-telemetry', 'sec-terminal-sessions', 'sec-terminal-audit'],
+    extraActionsJs: `
+      if (action === 'kill-session') {
+        const sid = btn.getAttribute('data-sid');
+        if (!sid) return;
         await fetch('/api/terminal/sessions/kill', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId }),
+          body: JSON.stringify({ sessionId: sid }),
         });
-        location.reload();
-      });
-    });
-  })();
-  </script>`;
+        await refreshView();
+        return;
+      }
+    `,
+  });
 
   return renderDashboardShell({
     title: 'Local Terminal — Local MCP',

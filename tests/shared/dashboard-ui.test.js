@@ -36,7 +36,6 @@ describe('Dashboard UI markup and inline script contract', () => {
       'btn-rotate',
       'btn-agent-probe',
       'btn-agent-test',
-      'btn-save-settings',
       'local-runners-grid',
       'cloud-providers-grid',
       'local-fallback-order',

@@ -1,5 +1,13 @@
 // @ts-check
 import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import {
+  renderAuditSection,
+  renderConnectionSection,
+  renderServiceClientScript,
+  renderTelemetrySection,
+  renderToolTogglesHtml,
+  sectionOpenAttr,
+} from '../shared/service-dashboard-helpers.js';
 
 /**
  * Renders the `Local Desktop` dashboard view (`/desktop`).
@@ -12,17 +20,22 @@ import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
  *   allowClipboardWrite: boolean,
  *   maxImageWidth: number,
  *   imageQuality: number,
+ *   disabledTools?: string[],
+ *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
  *   audit?: Array<Record<string, unknown>>,
+ *   settings?: { dashboardCollapsedSections?: Record<string, boolean> },
  *   telemetry?: {
  *     totalRequests?: number,
  *     clipboardReads?: number,
  *     clipboardWrites?: number,
  *     screenshotsCaptured?: number,
+ *     sampleCount?: number,
  *     p50Ms?: number,
  *     p95Ms?: number,
+ *     topTools?: Array<{ tool: string, count: number }>,
  *   },
- *   urls?: { localMcp?: string, publicMcp?: string | null },
+ *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null },
  *   proxy?: { paused?: boolean },
  * }} state
  * @returns {string}
@@ -39,84 +52,165 @@ export function renderDesktopDashboardView(state) {
     })),
   ];
 
+  const collapsed = state.settings?.dashboardCollapsedSections;
+  const deskSvc = state.services.find((s) => s.id === 'desktop');
+  const deskEnabled = deskSvc ? deskSvc.enabled !== false : true;
+  const deskStatusText = deskSvc ? deskSvc.state.toUpperCase() : 'RUNNING';
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
+  const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
   const tel = state.telemetry ?? {};
-  const auditRows =
-    (state.audit ?? []).length === 0
-      ? '<tr><td colspan="5">No Local Desktop tool calls recorded yet.</td></tr>'
-      : (state.audit ?? [])
-          .slice(0, 40)
-          .map(
-            (a) =>
-              `<tr><td>${escapeHtml(String(a.timestamp ?? ''))}</td><td><code>${escapeHtml(String(a.toolName ?? ''))}</code></td><td>${escapeHtml(String(a.outcome ?? ''))}</td><td>${escapeHtml(String(a.durationMs ?? 0))} ms</td><td>${escapeHtml(String(a.note ?? a.argsSummary ?? ''))}</td></tr>`
-          )
-          .join('');
-
-  const toolsHtml = (state.registeredTools ?? [])
-    .map((t) => `<span class="pill">${escapeHtml(t.name)} <small>(${escapeHtml(t.category || 'read')})</small></span>`)
-    .join(' ');
+  const publicUrl = state.urls?.publicMcp ?? null;
+  const publicSseUrl = state.urls?.publicSse ?? null;
+  const localUrl = state.urls?.localMcp ?? '/desktop/mcp';
 
   const bodyHtml = `
-    <div class="overview-grid">
-      <div class="card overview-card">
-        <h3>Security Posture</h3>
-        <p><strong>Mode:</strong> ${effectiveRo ? '<span class="pill warn">Read-Only</span>' : '<span class="pill ok">Standard</span>'}</p>
-        <p><strong>Screen Capture:</strong> ${state.allowScreenCapture ? '<span class="pill ok">Enabled</span>' : '<span class="pill">Disabled</span>'}</p>
-        <p><strong>Clipboard Write:</strong> ${state.allowClipboardWrite ? '<span class="pill warn">Enabled</span>' : '<span class="pill ok">Blocked</span>'}</p>
-      </div>
-      <div class="card overview-card">
-        <h3>MCP Endpoint</h3>
-        <p><strong>Local:</strong> <code>${escapeHtml(state.urls?.localMcp ?? '/desktop/mcp')}</code></p>
-        <p><strong>Public:</strong> <code>${escapeHtml(state.urls?.publicMcp ?? 'Tunnel off')}</code></p>
-        <p><strong>Usage:</strong> ${tel.totalRequests ?? 0} calls (${tel.screenshotsCaptured ?? 0} captures, ${tel.clipboardReads ?? 0} reads)</p>
-      </div>
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-desktop-overview"${sectionOpenAttr(collapsed, 'sec-desktop-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid" style="margin-bottom:0;">
+            <div class="card overview-card">
+              <h2>Security Posture</h2>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : state.allowClipboardWrite ? 'READ/WRITE' : 'PROTECTED'}</div>
+              <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Clipboard Write: ${state.allowClipboardWrite ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
+              <div class="controls">
+                <button type="button" class="btn" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Service Status</h2>
+              <div class="metric">${escapeHtml(deskStatusText)}</div>
+              <div class="meta">Endpoint: <span class="mono">/desktop/mcp</span></div>
+              <div class="controls">
+                <button type="button" class="btn" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick">Quick Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="full">Full Restart</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Capture Profile</h2>
+              <div class="metric">${state.maxImageWidth}px</div>
+              <div class="meta">JPEG Quality: ${state.imageQuality}% • Sharp optimization ON</div>
+            </div>
+            <div class="card overview-card">
+              <h2>Usage &amp; Latency</h2>
+              <div class="metric">${tel.totalRequests ?? 0}</div>
+              <div class="meta">${tel.screenshotsCaptured ?? 0} captures • ${tel.sampleCount ? `p50 ${tel.p50Ms ?? 0}ms` : 'No samples'}</div>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
-    <section class="card">
-      <h2>Desktop Settings</h2>
-      <div class="form-row">
-        <label><input type="checkbox" id="desk-ro" ${state.readOnly ? 'checked' : ''} /> Read-Only Mode</label>
-        <label><input type="checkbox" id="desk-screen" ${state.allowScreenCapture ? 'checked' : ''} /> Allow Screen Capture</label>
-        <label><input type="checkbox" id="desk-clip-write" ${state.allowClipboardWrite ? 'checked' : ''} /> Allow Clipboard Write</label>
-        <label>Max Width <input type="number" id="desk-width" min="320" max="3840" value="${state.maxImageWidth}" /></label>
-        <label>JPEG Quality <input type="number" id="desk-quality" min="20" max="100" value="${state.imageQuality}" /></label>
-        <button type="button" id="btn-save-desk" class="btn primary">Save</button>
-      </div>
-    </section>
+    ${renderTelemetrySection({
+      sectionId: 'sec-desktop-telemetry',
+      collapsedMap: collapsed,
+      totalRequests: tel.totalRequests ?? 0,
+      sampleCount: tel.sampleCount ?? 0,
+      p50Ms: tel.p50Ms ?? 0,
+      p95Ms: tel.p95Ms ?? 0,
+      metrics: [
+        { label: 'Clipboard Reads', value: tel.clipboardReads ?? 0 },
+        { label: 'Clipboard Writes', value: tel.clipboardWrites ?? 0 },
+        { label: 'Screenshots', value: tel.screenshotsCaptured ?? 0 },
+      ],
+      topTools: tel.topTools,
+    })}
 
-    <section class="card">
-      <h2>Registered Tools</h2>
-      <div>${toolsHtml}</div>
-    </section>
+    ${renderConnectionSection({
+      serviceId: 'desktop',
+      serviceLabel: 'Local Desktop',
+      sectionId: 'sec-desktop-connector',
+      collapsedMap: collapsed,
+      publicUrl,
+      publicSseUrl,
+      localUrl,
+      qrPublicTarget: 'desktopPublicMcp',
+      qrLocalTarget: 'desktopLocalMcp',
+    })}
 
-    <section class="card">
-      <h2>Audit Log</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Time</th><th>Tool</th><th>Outcome</th><th>Duration</th><th>Details</th></tr></thead>
-          <tbody>${auditRows}</tbody>
-        </table>
-      </div>
-    </section>
+    <div id="sec-desktop-security" class="card section">
+      <details class="sec-details" data-section-id="sec-desktop-security"${sectionOpenAttr(collapsed, 'sec-desktop-security')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Desktop Controls</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-readonly">
+                    <span class="toggle-title">Read-Only Mode</span>
+                    <span class="switch"><input id="set-desk-readonly" type="checkbox" data-autosave-key="readOnly" ${state.readOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks mutating clipboard writes and hides write tools from tools/list.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-screen">
+                    <span class="toggle-title">Allow Screen Capture</span>
+                    <span class="switch"><input id="set-desk-screen" type="checkbox" data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Allows screen_displays and screen_capture to snapshot displays.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field${state.allowClipboardWrite ? ' danger-state' : ''}">
+                  <label class="toggle-row" for="set-desk-clip-write">
+                    <span class="toggle-title">Allow Clipboard Write${state.allowClipboardWrite ? ' (ON)' : ''}</span>
+                    <span class="switch"><input id="set-desk-clip-write" type="checkbox" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Permits clipboard_write to replace system clipboard contents (off by default).</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <div class="field">
+              <label for="set-desk-width">Max Screenshot Width (px)</label>
+              <input id="set-desk-width" type="number" min="320" max="3840" data-autosave-key="maxImageWidth" value="${state.maxImageWidth}" />
+              <div class="field-desc">Downscales captured displays via sharp (320–3840). Auto-saves on change.</div>
+            </div>
+            <div class="field">
+              <label for="set-desk-quality">JPEG Quality (20–100)</label>
+              <input id="set-desk-quality" type="number" min="20" max="100" data-autosave-key="imageQuality" value="${state.imageQuality}" />
+              <div class="field-desc">Compression quality for JPEG captures (20–100). Auto-saves on change.</div>
+            </div>
+          </div>
+          ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo)}
+        </div>
+      </details>
+    </div>
+
+    ${renderAuditSection({
+      serviceId: 'desktop',
+      sectionId: 'sec-desktop-audit',
+      collapsedMap: collapsed,
+      auditEntries: state.audit ?? [],
+    })}
   `;
 
-  const scriptHtml = `<script>
-  (() => {
-    document.getElementById('btn-save-desk')?.addEventListener('click', async () => {
-      const readOnly = Boolean(document.getElementById('desk-ro')?.checked);
-      const allowScreenCapture = Boolean(document.getElementById('desk-screen')?.checked);
-      const allowClipboardWrite = Boolean(document.getElementById('desk-clip-write')?.checked);
-      const maxImageWidth = Number(document.getElementById('desk-width')?.value) || 1280;
-      const imageQuality = Number(document.getElementById('desk-quality')?.value) || 80;
-      await fetch('/api/desktop/settings', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ readOnly, allowScreenCapture, allowClipboardWrite, maxImageWidth, imageQuality }),
-      });
-      location.reload();
-    });
-  })();
-  </script>`;
+  const scriptHtml = renderServiceClientScript({
+    serviceId: 'desktop',
+    serviceLabel: 'Local Desktop',
+    snippetServerName: 'local-desktop',
+    settingsEndpoint: '/api/desktop/settings',
+    publicUrl,
+    publicSseUrl,
+    localUrl,
+    qrPublicTarget: 'desktopPublicMcp',
+    qrLocalTarget: 'desktopLocalMcp',
+    disabledTools: state.disabledTools ?? [],
+    auditEntries: state.audit ?? [],
+    refreshSectionIds: ['sec-overview', 'sec-desktop-telemetry', 'sec-desktop-audit'],
+  });
 
   return renderDashboardShell({
     title: 'Local Desktop — Local MCP',
