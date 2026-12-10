@@ -125,11 +125,12 @@ export function buildIcoBase64(lightIcon = true, iconKind = 'browser') {
  * @typedef {Object} TrayCallbacks
  * @property {() => Promise<void> | void} onOpenDashboard
  * @property {() => Promise<void> | void} [onOpenSharedSettings]
+ * @property {() => Promise<void> | void} [onToggleServiceReadOnly]
+ * @property {() => Promise<void> | void} [onDisableService]
  * @property {() => Promise<void> | void} onTogglePause
  * @property {() => Promise<void> | void} onToggleReadOnly
  * @property {() => Promise<void> | void} onToggleFunnel
  * @property {() => Promise<void> | void} [onQuickRestart]
- * @property {() => Promise<void> | void} [onExtendFunnel30m]
  * @property {() => Promise<void> | void} onQuit
  */
 
@@ -137,6 +138,7 @@ export function buildIcoBase64(lightIcon = true, iconKind = 'browser') {
  * @typedef {Object} TrayState
  * @property {boolean} paused
  * @property {boolean} readOnlyMode
+ * @property {boolean} [serviceReadOnly]
  * @property {boolean} funnelActive
  */
 
@@ -163,7 +165,7 @@ export class DesktopTray {
     /** @type {import('systray2').default | null} */
     this._tray = null;
     /** @type {TrayState} */
-    this._state = { paused: false, readOnlyMode: false, funnelActive: false };
+    this._state = { paused: false, readOnlyMode: false, serviceReadOnly: false, funnelActive: false };
 
     this._statusItem = {
       title: `${this.serviceName}: Starting...`,
@@ -177,27 +179,9 @@ export class DesktopTray {
       enabled: true,
       checked: false,
     };
-    this._sharedItem = {
-      title: 'Open Shared Settings',
-      tooltip: 'Open shared gateway & tunnel settings',
-      enabled: true,
-      checked: false,
-    };
-    this._pauseItem = {
-      title: 'Pause Proxy',
-      tooltip: 'Stop or start incoming Local MCP traffic',
-      enabled: true,
-      checked: false,
-    };
-    this._readOnlyItem = {
-      title: 'Read-Only Mode',
-      tooltip: 'Block mutating tools',
-      enabled: true,
-      checked: false,
-    };
-    this._funnelItem = {
-      title: 'Public Tunnel (ON/OFF)',
-      tooltip: 'Toggle public tunnel',
+    this._serviceReadOnlyItem = {
+      title: `${this.serviceName} Read-Only`,
+      tooltip: `Block mutating tools for ${this.serviceName}`,
       enabled: true,
       checked: false,
     };
@@ -207,9 +191,33 @@ export class DesktopTray {
       enabled: true,
       checked: false,
     };
-    this._extendItem = {
-      title: 'Extend Tunnel +30m',
-      tooltip: 'Add 30 minutes to tunnel idle auto-off timer',
+    this._disableItem = {
+      title: `Disable ${this.serviceName}`,
+      tooltip: `Disable the ${this.serviceName} service`,
+      enabled: true,
+      checked: false,
+    };
+    this._sharedItem = {
+      title: 'Global: Open Shared Settings',
+      tooltip: 'Open shared gateway & tunnel settings',
+      enabled: true,
+      checked: false,
+    };
+    this._pauseItem = {
+      title: 'Global: Pause Proxy',
+      tooltip: 'Stop or start incoming Local MCP traffic',
+      enabled: true,
+      checked: false,
+    };
+    this._readOnlyItem = {
+      title: 'Global: Read-Only Mode',
+      tooltip: 'Block mutating tools across all services',
+      enabled: true,
+      checked: false,
+    };
+    this._funnelItem = {
+      title: 'Global: Public Tunnel (ON/OFF)',
+      tooltip: 'Toggle public tunnel',
       enabled: true,
       checked: false,
     };
@@ -250,12 +258,15 @@ export class DesktopTray {
           items: [
             this._statusItem,
             this._openItem,
+            this._serviceReadOnlyItem,
+            this._restartItem,
+            this._disableItem,
+            SysTrayCtor.separator,
             this._sharedItem,
             this._pauseItem,
             this._readOnlyItem,
             this._funnelItem,
-            this._restartItem,
-            this._extendItem,
+            SysTrayCtor.separator,
             this._quitItem,
           ],
         },
@@ -282,24 +293,27 @@ export class DesktopTray {
               runTrayAction(() => this._callbacks.onOpenDashboard());
               break;
             case 2:
-              runTrayAction(() => (this._callbacks.onOpenSharedSettings ?? this._callbacks.onOpenDashboard)());
+              runTrayAction(() => this._callbacks.onToggleServiceReadOnly?.());
               break;
             case 3:
-              runTrayAction(() => this._callbacks.onTogglePause());
-              break;
-            case 4:
-              runTrayAction(() => this._callbacks.onToggleReadOnly());
-              break;
-            case 5:
-              runTrayAction(() => this._callbacks.onToggleFunnel());
-              break;
-            case 6:
               runTrayAction(() => this._callbacks.onQuickRestart?.());
               break;
+            case 4:
+              runTrayAction(() => this._callbacks.onDisableService?.());
+              break;
+            case 6:
+              runTrayAction(() => (this._callbacks.onOpenSharedSettings ?? this._callbacks.onOpenDashboard)());
+              break;
             case 7:
-              runTrayAction(() => this._callbacks.onExtendFunnel30m?.());
+              runTrayAction(() => this._callbacks.onTogglePause());
               break;
             case 8:
+              runTrayAction(() => this._callbacks.onToggleReadOnly());
+              break;
+            case 9:
+              runTrayAction(() => this._callbacks.onToggleFunnel());
+              break;
+            case 11:
               runTrayAction(() => this._callbacks.onQuit());
               break;
             default:
@@ -351,10 +365,13 @@ export class DesktopTray {
    * Synchronizes internal item titles/checked states with `_state`.
    */
   _syncMenuLabels() {
-    const modeLabel = this._state.paused ? 'STOPPED' : this._state.readOnlyMode ? 'READ-ONLY' : 'ACTIVE';
+    const effectiveReadOnly = Boolean(this._state.serviceReadOnly || this._state.readOnlyMode);
+    const modeLabel = this._state.paused ? 'STOPPED' : effectiveReadOnly ? 'READ-ONLY' : 'ACTIVE';
     const funnelLabel = this._state.funnelActive ? 'Tunnel ON' : 'Local Only';
     this._statusItem.title = `${this.serviceName}: ${modeLabel} • ${funnelLabel}`;
-    this._pauseItem.title = this._state.paused ? 'Resume Proxy' : 'Pause Proxy';
+    this._serviceReadOnlyItem.checked = effectiveReadOnly;
+    this._serviceReadOnlyItem.enabled = !this._state.readOnlyMode;
+    this._pauseItem.title = this._state.paused ? 'Global: Resume Proxy' : 'Global: Pause Proxy';
     this._pauseItem.checked = this._state.paused;
     this._readOnlyItem.checked = this._state.readOnlyMode;
     this._funnelItem.checked = this._state.funnelActive;
@@ -374,13 +391,16 @@ export class DesktopTray {
       void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 0, item: this._statusItem })).catch(
         () => {}
       );
-      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 3, item: this._pauseItem })).catch(
+      void Promise.resolve(
+        this._tray.sendAction({ type: 'update-item', seq_id: 2, item: this._serviceReadOnlyItem })
+      ).catch(() => {});
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 7, item: this._pauseItem })).catch(
         () => {}
       );
-      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 4, item: this._readOnlyItem })).catch(
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 8, item: this._readOnlyItem })).catch(
         () => {}
       );
-      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 5, item: this._funnelItem })).catch(
+      void Promise.resolve(this._tray.sendAction({ type: 'update-item', seq_id: 9, item: this._funnelItem })).catch(
         () => {}
       );
     } catch {

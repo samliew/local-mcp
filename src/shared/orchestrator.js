@@ -1288,14 +1288,15 @@ export class LocalBrowserMcpOrchestrator {
       enabled: this.config.trayEnabled && svc.getStatus().trayEnabled,
       initialState: {
         paused: this.proxy.isPaused(),
-        readOnlyMode:
+        readOnlyMode: Boolean(s.readOnlyMode),
+        serviceReadOnly:
           svc.id === 'folder'
-            ? this.folderService.readOnly || s.readOnlyMode
+            ? this.folderService.readOnly
             : svc.id === 'terminal'
-              ? this.terminalService.readOnly || s.readOnlyMode
+              ? this.terminalService.readOnly
               : svc.id === 'desktop'
-                ? this.desktopService.readOnly || s.readOnlyMode
-                : Boolean(s.services?.browser?.readOnly || s.readOnlyMode),
+                ? this.desktopService.readOnly
+                : Boolean(s.services?.browser?.readOnly),
         funnelActive: Boolean(this.tunnelManager.getStatus().active),
       },
       callbacks: {
@@ -1305,6 +1306,44 @@ export class LocalBrowserMcpOrchestrator {
         onOpenSharedSettings: async () => {
           await open(`http://127.0.0.1:${this.dashboard.getPort()}/`).catch(() => {});
         },
+        onToggleServiceReadOnly: async () => {
+          if (this.settingsStore.get().readOnlyMode) {
+            return;
+          }
+          if (svc.id === 'folder') {
+            this.folderService.readOnly = !this.folderService.readOnly;
+            await this._persistFolderSettings();
+            this.folderService.notifyToolsListChanged();
+          } else if (svc.id === 'terminal') {
+            this.terminalService.readOnly = !this.terminalService.readOnly;
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ terminal: { readOnly: this.terminalService.readOnly } }),
+            });
+            this.terminalService.notifyToolsListChanged();
+          } else if (svc.id === 'desktop') {
+            this.desktopService.readOnly = !this.desktopService.readOnly;
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ desktop: { readOnly: this.desktopService.readOnly } }),
+            });
+            this.desktopService.notifyToolsListChanged();
+          } else {
+            const cur = Boolean(this.settingsStore.get().services?.browser?.readOnly);
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ browser: { readOnly: !cur } }),
+            });
+          }
+          this._syncTray();
+          this._scheduleStateBroadcast();
+        },
+        onDisableService: async () => {
+          /** @type {{ enabled?: boolean }} */ (svc).enabled = false;
+          await svc.stop();
+          await this.settingsStore.update({
+            services: /** @type {any} */ ({ [svc.id]: { enabled: false } }),
+          });
+          await this.trayManager.setServiceTrayEnabled(svc.id, false).catch(() => {});
+          this._scheduleStateBroadcast();
+        },
         onTogglePause: () => {
           const next = !this.proxy.isPaused();
           this.proxy.setPaused(next);
@@ -1312,38 +1351,11 @@ export class LocalBrowserMcpOrchestrator {
           this._scheduleStateBroadcast();
         },
         onToggleReadOnly: async () => {
-          if (svc.id === 'folder') {
-            if (this.folderService.readOnly && this.settingsStore.get().readOnlyMode) {
-              return;
-            }
-            this.folderService.readOnly = !this.folderService.readOnly;
-            await this._persistFolderSettings();
-            this.folderService.notifyToolsListChanged();
-          } else if (svc.id === 'terminal') {
-            if (this.terminalService.readOnly && this.settingsStore.get().readOnlyMode) {
-              return;
-            }
-            this.terminalService.readOnly = !this.terminalService.readOnly;
-            await this.settingsStore.update({
-              services: /** @type {any} */ ({ terminal: { readOnly: this.terminalService.readOnly } }),
-            });
-            this.terminalService.notifyToolsListChanged();
-          } else if (svc.id === 'desktop') {
-            if (this.desktopService.readOnly && this.settingsStore.get().readOnlyMode) {
-              return;
-            }
-            this.desktopService.readOnly = !this.desktopService.readOnly;
-            await this.settingsStore.update({
-              services: /** @type {any} */ ({ desktop: { readOnly: this.desktopService.readOnly } }),
-            });
-            this.desktopService.notifyToolsListChanged();
-          } else {
-            const next = !this.settingsStore.get().readOnlyMode;
-            await this.settingsStore.update({ readOnlyMode: next });
-            this.folderService.notifyToolsListChanged();
-            this.terminalService.notifyToolsListChanged();
-            this.desktopService.notifyToolsListChanged();
-          }
+          const next = !this.settingsStore.get().readOnlyMode;
+          await this.settingsStore.update({ readOnlyMode: next });
+          this.folderService.notifyToolsListChanged();
+          this.terminalService.notifyToolsListChanged();
+          this.desktopService.notifyToolsListChanged();
           this._syncTray();
           this._scheduleStateBroadcast();
         },
@@ -1371,11 +1383,6 @@ export class LocalBrowserMcpOrchestrator {
         },
         onQuickRestart: async () => {
           await svc.quickRestart();
-          this._scheduleStateBroadcast();
-        },
-        onExtendFunnel30m: async () => {
-          this.idleMonitor.extend(30 * 60_000);
-          this._syncTray();
           this._scheduleStateBroadcast();
         },
         onQuit: async () => {
@@ -1461,14 +1468,15 @@ export class LocalBrowserMcpOrchestrator {
     const tunnelActive = Boolean(this.tunnelManager.getStatus().active);
     this.trayManager.updateAllStates((svcId) => ({
       paused: this.proxy.isPaused(),
-      readOnlyMode:
+      readOnlyMode: Boolean(s.readOnlyMode),
+      serviceReadOnly:
         svcId === 'folder'
-          ? this.folderService.readOnly || s.readOnlyMode
+          ? this.folderService.readOnly
           : svcId === 'terminal'
-            ? this.terminalService.readOnly || s.readOnlyMode
+            ? this.terminalService.readOnly
             : svcId === 'desktop'
-              ? this.desktopService.readOnly || s.readOnlyMode
-              : s.readOnlyMode,
+              ? this.desktopService.readOnly
+              : Boolean(s.services?.browser?.readOnly),
       funnelActive: tunnelActive,
     }));
   }

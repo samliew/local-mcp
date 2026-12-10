@@ -8,6 +8,7 @@ import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { TrayManager } from '../../src/shared/tray-manager.js';
+import { DesktopTray } from '../../src/shared/desktop-tray.js';
 
 test('Unified dashboard renders H1 service-selector dropdown for Shared and Local Folder views', () => {
   const services = [
@@ -233,4 +234,37 @@ test('TrayManager manages one independent tray icon per active service', async (
   await mgr.stopAll();
   assert.deepEqual(mgr.listActiveTrayServiceIds(), []);
   assert.deepEqual(stopped, ['folder', 'browser']);
+});
+
+test('DesktopTray separates service-specific items from Global items and syncs per-service Read-Only', () => {
+  const dt = new DesktopTray({
+    enabled: false,
+    serviceId: 'folder',
+    serviceName: 'Local Folder',
+    callbacks: {
+      onOpenDashboard: () => {},
+      onTogglePause: () => {},
+      onToggleReadOnly: () => {},
+      onToggleFunnel: () => {},
+      onQuit: () => {},
+    },
+  });
+
+  dt.updateState({ paused: false, readOnlyMode: false, serviceReadOnly: true, funnelActive: false });
+  assert.equal(dt._statusItem.title, 'Local Folder: READ-ONLY • Local Only');
+  assert.equal(dt._serviceReadOnlyItem.title, 'Local Folder Read-Only');
+  assert.equal(dt._serviceReadOnlyItem.checked, true);
+  assert.equal(dt._serviceReadOnlyItem.enabled, true);
+  assert.equal(dt._disableItem.title, 'Disable Local Folder');
+  assert.equal(dt._sharedItem.title, 'Global: Open Shared Settings');
+  assert.equal(dt._pauseItem.title, 'Global: Pause Proxy');
+  assert.equal(dt._readOnlyItem.title, 'Global: Read-Only Mode');
+  assert.equal(dt._readOnlyItem.checked, false);
+  assert.equal(dt._funnelItem.title, 'Global: Public Tunnel (ON/OFF)');
+
+  dt.updateState({ paused: false, readOnlyMode: true, serviceReadOnly: false, funnelActive: true });
+  assert.equal(dt._serviceReadOnlyItem.checked, true);
+  assert.equal(dt._serviceReadOnlyItem.enabled, false);
+  assert.equal(dt._readOnlyItem.checked, true);
+  assert.equal(dt._funnelItem.checked, true);
 });
