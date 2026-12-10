@@ -1,6 +1,8 @@
 // @ts-check
 import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { createDesktopTaskAgentTools } from './task-agent.js';
 import { createDesktopTools } from './tools.js';
+import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
 /**
  * `Local Desktop` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -20,6 +22,8 @@ export class LocalDesktopService extends McpServiceBase {
    *   imageQuality?: number,
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
+   *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   isGlobalReadOnly?: () => boolean,
    *   providers?: Parameters<typeof createDesktopTools>[0],
    * }} [options]
@@ -37,7 +41,9 @@ export class LocalDesktopService extends McpServiceBase {
       readOnly: options.readOnly ?? false,
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
+      llmRouter: options.llmRouter ?? null,
     });
+    this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
@@ -53,7 +59,16 @@ export class LocalDesktopService extends McpServiceBase {
       screenshotsCaptured: 0,
     };
 
-    for (const t of createDesktopTools(options.providers)) {
+    for (const t of [
+      ...createDesktopTools(options.providers),
+      ...createDesktopTaskAgentTools({
+        getLlmRouter: () => this._llmRouter,
+        getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getToolsMap: () => this._tools,
+        buildContext: (signal) => this._buildToolContext({ signal }),
+      }),
+    ]) {
       this.registerTool(t);
     }
   }

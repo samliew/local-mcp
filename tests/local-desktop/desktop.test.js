@@ -125,6 +125,78 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
   assert.equal(/Allow Clipboard Write/.test(html), false);
   assert.match(html, /data-tool="screen_capture"\s+disabled/);
   assert.match(html, /data-tool="screen_displays"\s+disabled/);
+  assert.match(html, /id="sec-desktop-agent"/);
+  assert.match(html, /id="desktop-local-fallback-order"/);
+  assert.match(html, /id="desktop-cloud-fallback-order"/);
   assert.equal(/<style\b/i.test(html), false);
   assert.equal(/>Save</i.test(html), false);
+});
+
+test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_transform', async () => {
+  let clipText = 'a,b\n1,2';
+  const mockPng = await sharp({
+    create: { width: 320, height: 240, channels: 3, background: { r: 20, g: 40, b: 80 } },
+  })
+    .png()
+    .toBuffer();
+  const mockRouter = /** @type {any} */ ({
+    hasAvailableProvider: async () => true,
+    completeWithFallback: async (/** @type {any} */ req) => ({
+      text: req.preferVision ? 'Dialog says OK' : '[{"a":1,"b":2}]',
+      toolCalls: [],
+      providerId: 'ollama',
+      providerName: 'Ollama',
+      kind: 'local',
+      model: 'llava',
+      latencyMs: 5,
+      fellBack: false,
+      attempts: [],
+    }),
+  });
+  const svc = new LocalDesktopService({
+    readOnly: false,
+    allowScreenCapture: true,
+    llmRouter: mockRouter,
+    providers: {
+      clipboard: {
+        read: async () => clipText,
+        write: async (/** @type {string} */ t) => {
+          clipText = t;
+        },
+      },
+      screenshot: {
+        listDisplays: async () => [{ id: '0', name: 'Main' }],
+        capture: async () => mockPng,
+      },
+      activeWindow: async () => ({ supported: true, title: 'Editor', processName: 'code' }),
+    },
+  });
+  await svc._beforeListTools();
+  const names = svc.listActiveTools(['desktop:read']).map((t) => t.name);
+  assert.ok(names.includes('desktop_analyze_screen'));
+  assert.ok(names.includes('desktop_watch_screen'));
+  assert.ok(names.includes('clipboard_transform'));
+
+  const screenRes = /** @type {any} */ (
+    await svc.callTool('desktop_analyze_screen', { question: 'What is on screen?' }, { scopes: ['desktop:read'] })
+  );
+  assert.equal(screenRes.answer, 'Dialog says OK');
+
+  const clipRes = /** @type {any} */ (
+    await svc.callTool(
+      'clipboard_transform',
+      { instruction: 'Convert CSV to JSON', writeBack: true },
+      { scopes: ['desktop:read'] }
+    )
+  );
+  assert.equal(clipRes.wroteBack, true);
+  assert.equal(clipText, '[{"a":1,"b":2}]');
+
+  svc.readOnly = true;
+  await assert.rejects(
+    () =>
+      svc.callTool('clipboard_transform', { instruction: 'Convert', writeBack: true }, { scopes: ['desktop:read'] }),
+    /Read-Only/
+  );
+  await svc.stop();
 });

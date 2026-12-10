@@ -666,3 +666,86 @@ test('SnapshotStore persists snapshots in node:sqlite across restarts and LocalF
   const decoded = JSON.parse(zlib.brotliDecompressSync(brRes.body).toString('utf8'));
   assert.ok(Array.isArray(decoded.result.tools) && decoded.result.tools.length > 5);
 });
+
+test('LocalFolderService exposes folder_run_task and folder_review_diff dynamically when LLM is ready', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-folder-ta-'));
+  try {
+    await writeFile(path.join(tmpDir, 'hello.txt'), 'hello world', 'utf8');
+    let available = false;
+    const mockRouter = /** @type {any} */ ({
+      hasAvailableProvider: async () => available,
+      completeWithFallback: async (/** @type {any} */ req) => {
+        if (req.tools?.length) {
+          return {
+            text: 'Found hello.txt',
+            toolCalls: [],
+            providerId: 'ollama',
+            providerName: 'Ollama',
+            kind: 'local',
+            model: 'qwen',
+            latencyMs: 5,
+            fellBack: false,
+            attempts: [],
+          };
+        }
+        return {
+          text: '{"summary":"Clean diff","riskLevel":"low","findings":[],"filesChanged":[]}',
+          toolCalls: [],
+          providerId: 'ollama',
+          providerName: 'Ollama',
+          kind: 'local',
+          model: 'qwen',
+          latencyMs: 5,
+          fellBack: false,
+          attempts: [],
+        };
+      },
+    });
+    const svc = new LocalFolderService({
+      initialMounts: [{ name: 'ws', rootPath: tmpDir, readOnly: true, addedAt: new Date().toISOString() }],
+      readOnly: true,
+      llmRouter: mockRouter,
+    });
+    await svc._beforeListTools();
+    assert.equal(
+      svc.listActiveTools(['folder:read']).some((t) => t.name === 'folder_run_task'),
+      false
+    );
+
+    available = true;
+    await svc._beforeListTools();
+    const names = svc.listActiveTools(['folder:read']).map((t) => t.name);
+    assert.ok(names.includes('folder_run_task'));
+    assert.ok(names.includes('folder_review_diff'));
+
+    const taskRes = /** @type {any} */ (
+      await svc.callTool(
+        'folder_run_task',
+        { task: 'Inspect workspace', allowWrite: true },
+        { scopes: ['folder:read'] }
+      )
+    );
+    assert.equal(taskRes.summary, 'Found hello.txt');
+
+    const diffRes = /** @type {any} */ (
+      await svc.callTool('folder_review_diff', { mount: 'ws' }, { scopes: ['folder:read'] })
+    );
+    assert.equal(diffRes.riskLevel, 'low');
+
+    const html = renderFolderDashboardView({
+      services: [svc.getStatus()],
+      mounts: svc.mounts.listMounts(),
+      snapshots: [],
+      presets: [],
+      readOnly: true,
+      shellEnabled: false,
+      audit: [],
+    });
+    assert.match(html, /id="sec-folder-agent"/);
+    assert.match(html, /id="folder-local-fallback-order"/);
+    assert.match(html, /id="folder-cloud-fallback-order"/);
+    await svc.stop();
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});

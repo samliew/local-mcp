@@ -53,6 +53,7 @@
 |   |   |-- ssrf-guard.js           # Shared IPv4/IPv6/DNS SSRF guard & `pinnedFetch`
 |   |   |-- startup-installer.js    # Windows Startup autostart installer
 |   |   |-- tailscale-manager.js    # Tailscale Funnel inspection, conflict guard & surgical `off`
+|   |   |-- task-agent-runner.js    # Shared bounded LLM tool-calling loop & single-turn vision/text runner
 |   |   |-- telemetry.js            # Latency p50/p95, bandwidth savings, tool counts
 |   |   |-- tray-manager.js         # Per-service tray coordinator
 |   |   `-- tunnel-manager.js       # Unified Tailscale / Cloudflare tunnel abstraction
@@ -76,15 +77,18 @@
 |   |   |-- secret-guard.js         # Sensitive file/pattern redaction & blocking
 |   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
 |   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
+|   |   |-- task-agent.js           # `folder_run_task` & `folder_review_diff`
 |   |   `-- tools/                  # `fs-tools.js`, `git-tools.js`, `code-intel.js`, `batch-tools.js`, `preset-shell-tools.js`, `web-tools.js`, `output-schemas.js`
 |   |-- local-terminal/
 |   |   |-- dashboard-view.js       # `/terminal` dashboard view
 |   |   |-- pty-manager.js          # `node-pty` + `spawn` fallback, `strip-ansi`, `tree-kill`
 |   |   |-- service.js              # `LocalTerminalService` (`extends McpServiceBase`)
+|   |   |-- task-agent.js           # `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure`
 |   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
 |   `-- local-desktop/
 |       |-- dashboard-view.js       # `/desktop` dashboard view
 |       |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
+|       |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`
 |       `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
 `-- tests/
     |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites

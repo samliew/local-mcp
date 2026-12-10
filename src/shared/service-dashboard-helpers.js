@@ -374,6 +374,226 @@ export function renderFallbackOrderListsHtml(opts = {}) {
 }
 
 /**
+ * Renders a complete collapsible Task Agent settings section (toggles, numeric limits,
+ * and drag-and-drop Local/Cloud fallback order) for any sub-service dashboard.
+ *
+ * @param {{
+ *   serviceId: string,
+ *   sectionId?: string,
+ *   title?: string,
+ *   enabledLabel: string,
+ *   enabledDesc: string,
+ *   showVisionToggle?: boolean,
+ *   taskAgent?: import('./settings-store.js').TaskAgentSettings,
+ *   agentProbe?: import('./llm-providers.js').ProviderProbeSummary | null,
+ *   collapsed?: Record<string, boolean>,
+ * }} opts
+ * @returns {string}
+ */
+export function renderTaskAgentSectionHtml(opts) {
+  const sid = escapeHtml(opts.serviceId);
+  const secId = escapeHtml(opts.sectionId || `sec-${opts.serviceId}-agent`);
+  const ta = opts.taskAgent ?? {
+    enabled: true,
+    fallbackEnabled: true,
+    maxSteps: 15,
+    timeoutMs: 120_000,
+    llmTimeoutMs: 30_000,
+    visionFallback: true,
+    localFallbackOrder: [],
+    cloudFallbackOrder: [],
+  };
+  const probe = opts.agentProbe;
+  const statusLabel = !ta.enabled
+    ? 'DISABLED'
+    : probe?.available && probe.activeProvider
+      ? `${probe.activeProvider.toUpperCase()} (${probe.activeKind === 'cloud' ? 'CLOUD' : 'LOCAL'})`
+      : 'STANDBY';
+  const statusDetail = !ta.enabled
+    ? 'Task Agent tools are turned off in settings'
+    : probe?.available && probe.activeProvider
+      ? `Model: ${probe.activeModel || 'default'} • Online local: ${(probe.localRunners || []).filter((r) => r.online && r.enabled).length}`
+      : 'No enabled runner or cloud key detected (tools hidden)';
+
+  const visionHtml = opts.showVisionToggle
+    ? `<div class="toggle-field">
+                  <label class="toggle-row" for="set-${sid}-agent-vision">
+                    <span class="toggle-title">Vision Screenshot Fallback</span>
+                    <span class="switch"><input id="set-${sid}-agent-vision" type="checkbox" data-no-autosave="true" data-task-agent-field="visionFallback"${ta.visionFallback ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Allows vision-capable LLM providers to inspect compressed screenshots.</div>
+                </div>`
+    : '';
+
+  return `<div id="${secId}" class="card section">
+      <details class="sec-details" data-section-id="${secId}"${sectionOpenAttr(opts.collapsed, secId)}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>${escapeHtml(opts.title || 'Task Agent')}</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <span class="pill ${!ta.enabled ? '' : probe?.available ? 'ok' : 'warn'}" id="${sid}-agent-status">${escapeHtml(statusLabel)}</span>
+              <span class="muted" id="${sid}-agent-meta" style="margin-left:8px;">${escapeHtml(statusDetail)}</span>
+            </div>
+          </div>
+          <div class="settings-grid">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-${sid}-agent-enabled">
+                    <span class="toggle-title">${escapeHtml(opts.enabledLabel)}</span>
+                    <span class="switch"><input id="set-${sid}-agent-enabled" type="checkbox" data-no-autosave="true" data-task-agent-field="enabled"${ta.enabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">${escapeHtml(opts.enabledDesc)}</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-${sid}-agent-fallback">
+                    <span class="toggle-title">Auto-Fallback to Cloud on Local Failure/Offline</span>
+                    <span class="switch"><input id="set-${sid}-agent-fallback" type="checkbox" data-no-autosave="true" data-task-agent-field="fallbackEnabled"${ta.fallbackEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Automatically fails over to enabled cloud providers when local runners are offline or return an error.</div>
+                </div>
+                ${visionHtml}
+              </div>
+            </div>
+            <div class="field">
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div>
+                  <label for="set-${sid}-agent-steps">Max Steps</label>
+                  <input id="set-${sid}-agent-steps" type="number" min="1" max="30" data-no-autosave="true" data-task-agent-field="maxSteps" value="${escapeHtml(String(ta.maxSteps || 15))}" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-${sid}-agent-timeout">Task Timeout (s)</label>
+                  <input id="set-${sid}-agent-timeout" type="number" min="10" max="600" data-no-autosave="true" data-task-agent-field="timeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.timeoutMs || 120_000) / 1000)))}" style="width:100%;" />
+                </div>
+                <div>
+                  <label for="set-${sid}-agent-llm-timeout">LLM Timeout (s)</label>
+                  <input id="set-${sid}-agent-llm-timeout" type="number" min="3" max="120" data-no-autosave="true" data-task-agent-field="llmTimeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.llmTimeoutMs || 30_000) / 1000)))}" style="width:100%;" />
+                </div>
+              </div>
+            </div>
+          </div>
+          ${renderFallbackOrderListsHtml({ localListId: `${sid}-local-fallback-order`, cloudListId: `${sid}-cloud-fallback-order` })}
+          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → Local &amp; Cloud LLM Providers</a>.</div>
+        </div>
+      </details>
+    </div>`;
+}
+
+/**
+ * Generates a self-contained client `<script>` that wires per-service Task Agent
+ * auto-saving inputs and drag-and-drop Local/Cloud fallback ordering.
+ *
+ * @param {{
+ *   serviceId: string,
+ *   sectionId?: string,
+ *   taskAgent?: import('./settings-store.js').TaskAgentSettings,
+ *   agentProbe?: import('./llm-providers.js').ProviderProbeSummary | null,
+ * }} opts
+ * @returns {string}
+ */
+export function renderTaskAgentClientScript(opts) {
+  const sid = opts.serviceId;
+  const secId = opts.sectionId || `sec-${sid}-agent`;
+  const sidJson = JSON.stringify(sid).replace(/</g, '\\u003c');
+  const secJson = JSON.stringify(secId).replace(/</g, '\\u003c');
+  const taJson = JSON.stringify(opts.taskAgent || {}).replace(/</g, '\\u003c');
+  const agentJson = JSON.stringify(opts.agentProbe || null).replace(/</g, '\\u003c');
+
+  return `<script>
+    (function () {
+      ${TASK_AGENT_FALLBACK_CLIENT_JS}
+      const TA_SVC = ${sidJson};
+      const TA_SEC_ID = ${secJson};
+      let currentTa = ${taJson};
+      let currentAgent = ${agentJson};
+      let taTimer = null;
+
+      async function saveTaskAgentPatch(patch, toastMsg) {
+        currentTa = Object.assign({}, currentTa, patch);
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ services: { [TA_SVC]: { taskAgent: patch } } }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + res.status)), { type: 'error' });
+          return;
+        }
+        if (data.status && data.status.agent) currentAgent = data.status.agent;
+        if (data.status && data.status.settings && data.status.settings.services && data.status.settings.services[TA_SVC] && data.status.settings.services[TA_SVC].taskAgent) {
+          currentTa = data.status.settings.services[TA_SVC].taskAgent;
+        }
+        renderTaskAgentOrders();
+        if (toastMsg && typeof window.showToast === 'function') window.showToast(toastMsg);
+      }
+
+      function renderTaskAgentOrders() {
+        if (!currentAgent || typeof window.lmcpRenderFallbackOrderList !== 'function') return;
+        window.lmcpRenderFallbackOrderList({
+          containerId: TA_SVC + '-local-fallback-order',
+          items: currentAgent.localRunners || [],
+          configuredOrder: currentTa.localFallbackOrder || [],
+          onOrderChange: (merged) => saveTaskAgentPatch({ localFallbackOrder: merged }, 'Updated local fallback order'),
+        });
+        window.lmcpRenderFallbackOrderList({
+          containerId: TA_SVC + '-cloud-fallback-order',
+          items: currentAgent.cloudProviders || [],
+          configuredOrder: currentTa.cloudFallbackOrder || [],
+          onOrderChange: (merged) => saveTaskAgentPatch({ cloudFallbackOrder: merged }, 'Updated cloud fallback order'),
+        });
+      }
+
+      function readFieldPatch(el) {
+        const key = el.getAttribute('data-task-agent-field');
+        if (!key) return null;
+        if (el.type === 'checkbox') return { [key]: el.checked };
+        const scale = Number(el.getAttribute('data-task-agent-scale') || '1') || 1;
+        const num = Number(el.value || 0);
+        if (!Number.isFinite(num)) return null;
+        return { [key]: Math.round(num * scale) };
+      }
+
+      document.addEventListener('change', (ev) => {
+        const el = ev.target;
+        if (!(el instanceof HTMLInputElement)) return;
+        const sec = document.getElementById(TA_SEC_ID);
+        if (!sec || !sec.contains(el) || !el.hasAttribute('data-task-agent-field')) return;
+        clearTimeout(taTimer);
+        const patch = readFieldPatch(el);
+        if (patch) void saveTaskAgentPatch(patch, 'Task Agent settings saved');
+      });
+
+      document.addEventListener('input', (ev) => {
+        const el = ev.target;
+        if (!(el instanceof HTMLInputElement) || el.type === 'checkbox') return;
+        const sec = document.getElementById(TA_SEC_ID);
+        if (!sec || !sec.contains(el) || !el.hasAttribute('data-task-agent-field')) return;
+        clearTimeout(taTimer);
+        taTimer = setTimeout(() => {
+          const patch = readFieldPatch(el);
+          if (patch) void saveTaskAgentPatch(patch, 'Task Agent settings saved');
+        }, 700);
+      });
+
+      window.addEventListener('lmcp:state', (ev) => {
+        const st = ev.detail;
+        if (!st || typeof st !== 'object') return;
+        if (st.agent) currentAgent = st.agent;
+        if (st.settings && st.settings.services && st.settings.services[TA_SVC] && st.settings.services[TA_SVC].taskAgent) {
+          currentTa = st.settings.services[TA_SVC].taskAgent;
+        }
+        renderTaskAgentOrders();
+      });
+
+      renderTaskAgentOrders();
+    })();
+  </script>`;
+}
+
+/**
  * Reusable browser-side drag-and-drop + arrow-button fallback ordering helper
  * (`window.lmcpRenderFallbackOrderList`) shared by all Task Agent service dashboards.
  */

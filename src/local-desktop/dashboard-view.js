@@ -6,6 +6,8 @@ import {
   renderReopenSetupButton,
   renderServiceClientScript,
   renderSetupSection,
+  renderTaskAgentClientScript,
+  renderTaskAgentSectionHtml,
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
@@ -43,6 +45,8 @@ import {
  *   },
  *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null },
  *   proxy?: { paused?: boolean },
+ *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
+ *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
  * }} state
  * @returns {string}
  */
@@ -216,11 +220,25 @@ export function renderDesktopDashboardView(state) {
             state.registeredTools ?? [],
             state.disabledTools ?? [],
             effectiveRo,
-            state.allowScreenCapture ? [] : ['screen_capture', 'screen_displays']
+            state.allowScreenCapture
+              ? []
+              : ['screen_capture', 'screen_displays', 'desktop_analyze_screen', 'desktop_watch_screen']
           )}
         </div>
       </details>
     </div>
+
+    ${renderTaskAgentSectionHtml({
+      serviceId: 'desktop',
+      sectionId: 'sec-desktop-agent',
+      enabledLabel: 'Enable Desktop Task Agent Tools',
+      enabledDesc:
+        'Exposes desktop_analyze_screen, desktop_watch_screen, and clipboard_transform when an LLM provider is ready.',
+      showVisionToggle: true,
+      taskAgent: state.taskAgent,
+      agentProbe: state.agent,
+      collapsed,
+    })}
 
     ${renderAuditSection({
       serviceId: 'desktop',
@@ -247,6 +265,7 @@ export function renderDesktopDashboardView(state) {
       'sec-overview',
       'sec-desktop-telemetry',
       'sec-desktop-security',
+      'sec-desktop-agent',
       'sec-desktop-audit',
     ],
   });
@@ -258,6 +277,13 @@ export function renderDesktopDashboardView(state) {
     topbarActionsHtml: renderReopenSetupButton(setupDismissed),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
-    scriptHtml,
+    scriptHtml:
+      scriptHtml +
+      renderTaskAgentClientScript({
+        serviceId: 'desktop',
+        sectionId: 'sec-desktop-agent',
+        taskAgent: state.taskAgent,
+        agentProbe: state.agent,
+      }),
   });
 }

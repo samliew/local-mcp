@@ -338,6 +338,8 @@ export class LocalBrowserMcpOrchestrator {
       shellEnabled: initialSettings.services.folder.shellEnabled,
       disabledTools: initialSettings.services.folder.disabledTools,
       auditLog: this.auditLog,
+      llmRouter: this.llmRouter,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'folder'),
       snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
@@ -352,6 +354,8 @@ export class LocalBrowserMcpOrchestrator {
       disabledTools: initialSettings.services.terminal.disabledTools,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
+      llmRouter: this.llmRouter,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'terminal'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
     this.desktopService = new LocalDesktopService({
@@ -364,6 +368,8 @@ export class LocalBrowserMcpOrchestrator {
       imageQuality: initialSettings.services.desktop.imageQuality,
       disabledTools: initialSettings.services.desktop.disabledTools,
       auditLog: this.auditLog,
+      llmRouter: this.llmRouter,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'desktop'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
     this.registry.register(this.browserService);
@@ -530,6 +536,7 @@ export class LocalBrowserMcpOrchestrator {
           const s = this.settingsStore.get();
           const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
           const allUrls = this._buildServiceUrls(activeSecret);
+          await this.folderService._beforeListTools();
           return {
             services: this.registry.list().map((svc) => svc.getStatus()),
             mounts: this.folderService.mounts.listMounts(),
@@ -555,6 +562,8 @@ export class LocalBrowserMcpOrchestrator {
             proxy: this.proxy.getStats(),
             tunnel: this.tunnelManager.getStatus(),
             telemetry: this.folderService.getTelemetry(),
+            taskAgent: resolveTaskAgentSettings(s, 'folder'),
+            agent: await this.llmRouter.probeAll({ force: false, serviceId: 'folder' }).catch(() => null),
             settings: {
               dashboardSetupDismissed: s.dashboardSetupDismissed,
               dashboardCollapsedSections: s.dashboardCollapsedSections,
@@ -566,6 +575,7 @@ export class LocalBrowserMcpOrchestrator {
           const s = this.settingsStore.get();
           const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
           const allUrls = this._buildServiceUrls(activeSecret);
+          await this.terminalService._beforeListTools();
           return {
             services: this.registry.list().map((svc) => svc.getStatus()),
             sessions: this.terminalService.pty.listSessions(),
@@ -586,6 +596,8 @@ export class LocalBrowserMcpOrchestrator {
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
             telemetry: this.terminalService.getTelemetry(),
+            taskAgent: resolveTaskAgentSettings(s, 'terminal'),
+            agent: await this.llmRouter.probeAll({ force: false, serviceId: 'terminal' }).catch(() => null),
             settings: {
               dashboardSetupDismissed: s.dashboardSetupDismissed,
               dashboardSetupSteps: s.dashboardSetupSteps,
@@ -629,6 +641,7 @@ export class LocalBrowserMcpOrchestrator {
           const s = this.settingsStore.get();
           const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
           const allUrls = this._buildServiceUrls(activeSecret);
+          await this.desktopService._beforeListTools();
           return {
             services: this.registry.list().map((svc) => svc.getStatus()),
             readOnly: this.desktopService.readOnly || s.readOnlyMode,
@@ -649,6 +662,8 @@ export class LocalBrowserMcpOrchestrator {
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
             telemetry: this.desktopService.getTelemetry(),
+            taskAgent: resolveTaskAgentSettings(s, 'desktop'),
+            agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
             settings: {
               dashboardSetupDismissed: s.dashboardSetupDismissed,
               dashboardSetupSteps: s.dashboardSetupSteps,
@@ -1205,11 +1220,14 @@ export class LocalBrowserMcpOrchestrator {
     }
 
     const uiOnlyPatch = patchKeys.every((k) => k.startsWith('dashboard'));
-    const agentChanged = patchKeys.some((k) => k.startsWith('agent'));
+    const agentChanged = patchKeys.some((k) => k.startsWith('agent')) || 'services' in patchObj;
     if (agentChanged) {
       this.llmRouter.invalidateCache();
       const hasSecretsPatch = 'agentSecrets' in patchObj;
       await this.llmRouter.probeAll({ force: hasSecretsPatch }).catch(() => {});
+      this.folderService.notifyToolsListChanged();
+      this.terminalService.notifyToolsListChanged();
+      this.desktopService.notifyToolsListChanged();
     }
     if (!uiOnlyPatch) {
       this._syncTray();
@@ -1341,6 +1359,7 @@ export class LocalBrowserMcpOrchestrator {
   async _persistFolderSettings() {
     const cur = this.settingsStore.get().services;
     cur.folder = {
+      ...cur.folder,
       enabled: this.folderService.enabled,
       trayEnabled: this.folderService.trayEnabled,
       readOnly: this.folderService.readOnly,

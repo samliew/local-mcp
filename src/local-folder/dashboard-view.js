@@ -1,5 +1,6 @@
 // @ts-check
 import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { renderTaskAgentClientScript, renderTaskAgentSectionHtml } from '../shared/service-dashboard-helpers.js';
 
 /**
  * Renders the `Local Folder` dashboard view (`/folder`).
@@ -34,6 +35,8 @@ import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from '../shared/dashb
  *   urls?: { localUrl?: string, publicUrl?: string, localMcp?: string, publicMcp?: string | null, publicSse?: string | null, oauthUrl?: string, tokenUrl?: string },
  *   linkMode?: 'oauth' | 'token',
  *   proxy?: { paused?: boolean },
+ *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
+ *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
  * }} state
  * @returns {string}
  */
@@ -573,6 +576,16 @@ export function renderFolderDashboardView(state) {
       </details>
     </div>
 
+    ${renderTaskAgentSectionHtml({
+      serviceId: 'folder',
+      sectionId: 'sec-folder-agent',
+      enabledLabel: 'Enable Folder Task Agent Tools',
+      enabledDesc: 'Exposes folder_run_task and folder_review_diff when an LLM provider is ready.',
+      taskAgent: state.taskAgent,
+      agentProbe: state.agent,
+      collapsed: collapsedSections,
+    })}
+
     <div id="sec-folder-audit" class="card section">
       <details class="sec-details" data-section-id="sec-folder-audit"${secOpen('sec-folder-audit')}>
         <summary class="section-summary">
@@ -728,6 +741,7 @@ export function renderFolderDashboardView(state) {
             'sec-folder-presets',
             'sec-folder-jobs',
             'sec-folder-snapshots',
+            'sec-folder-agent',
           ];
           for (const id of ids) {
             const cur = document.getElementById(id);
@@ -1127,7 +1141,13 @@ export function renderFolderDashboardView(state) {
         window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});
       }
     })();
-  </script>`;
+  </script>
+  ${renderTaskAgentClientScript({
+    serviceId: 'folder',
+    sectionId: 'sec-folder-agent',
+    taskAgent: state.taskAgent,
+    agentProbe: state.agent,
+  })}`;
 
   return renderDashboardShell({
     title: 'Local Folder',

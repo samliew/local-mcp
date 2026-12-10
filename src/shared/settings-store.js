@@ -83,6 +83,7 @@ import path from 'node:path';
  * @property {FolderMountSetting[]} mounts
  * @property {FolderPresetSetting[]} presets
  * @property {string[]} disabledTools
+ * @property {TaskAgentSettings} taskAgent
  */
 
 /**
@@ -95,6 +96,7 @@ import path from 'node:path';
  * @property {number} idleTimeoutMs
  * @property {string[]} allowedShells
  * @property {string[]} disabledTools
+ * @property {TaskAgentSettings} taskAgent
  */
 
 /**
@@ -107,6 +109,7 @@ import path from 'node:path';
  * @property {number} maxImageWidth
  * @property {number} imageQuality
  * @property {string[]} disabledTools
+ * @property {TaskAgentSettings} taskAgent
  */
 
 /**
@@ -284,6 +287,11 @@ export const DEFAULT_USER_SETTINGS = {
       mounts: [],
       presets: [],
       disabledTools: [],
+      taskAgent: {
+        ...DEFAULT_TASK_AGENT_SETTINGS,
+        localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
+        cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
+      },
     },
     terminal: {
       enabled: true,
@@ -294,6 +302,11 @@ export const DEFAULT_USER_SETTINGS = {
       idleTimeoutMs: 15 * 60_000,
       allowedShells: [],
       disabledTools: [],
+      taskAgent: {
+        ...DEFAULT_TASK_AGENT_SETTINGS,
+        localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
+        cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
+      },
     },
     desktop: {
       enabled: true,
@@ -304,6 +317,11 @@ export const DEFAULT_USER_SETTINGS = {
       maxImageWidth: 1280,
       imageQuality: 80,
       disabledTools: [],
+      taskAgent: {
+        ...DEFAULT_TASK_AGENT_SETTINGS,
+        localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
+        cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
+      },
     },
   },
   browserMode: 'extension',
@@ -609,17 +627,20 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         mounts: [...(base.services?.folder?.mounts ?? [])].map((m) => ({ ...m })),
         presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
         disabledTools: [...(base.services?.folder?.disabledTools ?? [])],
+        taskAgent: mergeTaskAgentSettings(base.services?.folder?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
       },
       terminal: {
         ...DEFAULT_USER_SETTINGS.services.terminal,
         ...(base.services?.terminal ?? {}),
         allowedShells: [...(base.services?.terminal?.allowedShells ?? [])],
         disabledTools: [...(base.services?.terminal?.disabledTools ?? [])],
+        taskAgent: mergeTaskAgentSettings(base.services?.terminal?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
       },
       desktop: {
         ...DEFAULT_USER_SETTINGS.services.desktop,
         ...(base.services?.desktop ?? {}),
         disabledTools: [...(base.services?.desktop?.disabledTools ?? [])],
+        taskAgent: mergeTaskAgentSettings(base.services?.desktop?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
       },
     },
     blockedDomains: [...base.blockedDomains],
@@ -733,6 +754,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (fp.disabledTools !== undefined) {
         next.services.folder.disabledTools = normalizeStringList(fp.disabledTools, next.services.folder.disabledTools);
       }
+      if (fp.taskAgent && typeof fp.taskAgent === 'object' && !Array.isArray(fp.taskAgent)) {
+        next.services.folder.taskAgent = mergeTaskAgentSettings(fp.taskAgent, next.services.folder.taskAgent);
+      }
     }
     if (svcPatch.terminal && typeof svcPatch.terminal === 'object' && !Array.isArray(svcPatch.terminal)) {
       const tp = /** @type {Record<string, unknown>} */ (svcPatch.terminal);
@@ -758,6 +782,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           next.services.terminal.disabledTools
         );
       }
+      if (tp.taskAgent && typeof tp.taskAgent === 'object' && !Array.isArray(tp.taskAgent)) {
+        next.services.terminal.taskAgent = mergeTaskAgentSettings(tp.taskAgent, next.services.terminal.taskAgent);
+      }
     }
     if (svcPatch.desktop && typeof svcPatch.desktop === 'object' && !Array.isArray(svcPatch.desktop)) {
       const dp = /** @type {Record<string, unknown>} */ (svcPatch.desktop);
@@ -778,6 +805,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           dp.disabledTools,
           next.services.desktop.disabledTools
         );
+      }
+      if (dp.taskAgent && typeof dp.taskAgent === 'object' && !Array.isArray(dp.taskAgent)) {
+        next.services.desktop.taskAgent = mergeTaskAgentSettings(dp.taskAgent, next.services.desktop.taskAgent);
       }
     }
   }

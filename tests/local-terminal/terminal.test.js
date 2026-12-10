@@ -130,6 +130,75 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.match(html, /Active PTY Sessions/);
   assert.match(html, /Audit Log/);
   assert.match(html, /data-autosave-key="readOnly"/);
+  assert.match(html, /id="sec-terminal-agent"/);
+  assert.match(html, /id="terminal-local-fallback-order"/);
+  assert.match(html, /id="terminal-cloud-fallback-order"/);
   assert.equal(/<style\b/i.test(html), false);
   assert.equal(/>Save</i.test(html), false);
+});
+
+test('LocalTerminalService Task Agent tools handle run_task, watch_until, and diagnose_failure', async () => {
+  const mockRouter = /** @type {any} */ ({
+    hasAvailableProvider: async () => true,
+    completeWithFallback: async (/** @type {any} */ req) => {
+      if (req.tools?.length) {
+        return {
+          text: 'Completed terminal goal',
+          toolCalls: [],
+          providerId: 'ollama',
+          providerName: 'Ollama',
+          kind: 'local',
+          model: 'qwen',
+          latencyMs: 5,
+          fellBack: false,
+          attempts: [],
+        };
+      }
+      if (req.systemPrompt.includes('monitor terminal logs')) {
+        return {
+          text: '{"matched":true,"status":"matched","reason":"Server ready"}',
+          toolCalls: [],
+          providerId: 'ollama',
+          providerName: 'Ollama',
+          kind: 'local',
+          model: 'qwen',
+          latencyMs: 5,
+          fellBack: false,
+          attempts: [],
+        };
+      }
+      return {
+        text: '{"rootCause":"Missing module","category":"dependency","suggestedFix":"npm install","relevantLines":["ERR_MODULE_NOT_FOUND"]}',
+        toolCalls: [],
+        providerId: 'ollama',
+        providerName: 'Ollama',
+        kind: 'local',
+        model: 'qwen',
+        latencyMs: 5,
+        fellBack: false,
+        attempts: [],
+      };
+    },
+  });
+  const svc = new LocalTerminalService({ approvalRequired: false, llmRouter: mockRouter });
+  await svc._beforeListTools();
+  const names = svc.listActiveTools(['terminal:read', 'terminal:write']).map((t) => t.name);
+  assert.ok(names.includes('terminal_run_task'));
+  assert.ok(names.includes('terminal_watch_until'));
+  assert.ok(names.includes('terminal_diagnose_failure'));
+
+  const runRes = /** @type {any} */ (
+    await svc.callTool('terminal_run_task', { goal: 'Check status' }, { scopes: ['terminal:write'] })
+  );
+  assert.equal(runRes.summary, 'Completed terminal goal');
+
+  const diagRes = /** @type {any} */ (
+    await svc.callTool(
+      'terminal_diagnose_failure',
+      { output: 'Error: ERR_MODULE_NOT_FOUND', exitCode: 1 },
+      { scopes: ['terminal:read'] }
+    )
+  );
+  assert.equal(diagRes.rootCause, 'Missing module');
+  await svc.stop();
 });

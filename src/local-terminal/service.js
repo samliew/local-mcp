@@ -1,7 +1,9 @@
 // @ts-check
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { PtyManager } from './pty-manager.js';
+import { createTerminalTaskAgentTools } from './task-agent.js';
 import { createTerminalTools } from './tools.js';
+import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
 /**
  * `Local Terminal` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -23,6 +25,8 @@ export class LocalTerminalService extends McpServiceBase {
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
+   *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   isGlobalReadOnly?: () => boolean,
    * }} [options]
    */
@@ -40,7 +44,9 @@ export class LocalTerminalService extends McpServiceBase {
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
       approvalQueue: options.approvalQueue ?? null,
+      llmRouter: options.llmRouter ?? null,
     });
+    this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.approvalRequired = options.approvalRequired ?? true;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
@@ -60,7 +66,15 @@ export class LocalTerminalService extends McpServiceBase {
       commandsExecuted: 0,
     };
 
-    for (const t of createTerminalTools()) {
+    for (const t of [
+      ...createTerminalTools(),
+      ...createTerminalTaskAgentTools({
+        getLlmRouter: () => this._llmRouter,
+        getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getToolsMap: () => this._tools,
+        buildContext: (signal) => this._buildToolContext({ signal }),
+      }),
+    ]) {
       this.registerTool(t);
     }
   }

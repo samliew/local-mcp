@@ -173,6 +173,7 @@ export function raceAbort(promise, signal) {
  * @property {string} description
  * @property {Record<string, unknown>} inputSchema
  * @property {Record<string, unknown>} [outputSchema]
+ * @property {boolean} [isTaskAgentTool]
  * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
  */
 
@@ -198,6 +199,7 @@ export class McpServiceBase {
    *   isGlobalReadOnly?: () => boolean,
    *   auditLog?: import('./audit-log.js').AuditLog | null,
    *   approvalQueue?: import('./approval-queue.js').ApprovalQueue | null,
+   *   llmRouter?: import('./llm-providers.js').LlmProviderRouter | null,
    *   maxConcurrentTools?: number,
    *   toolsPageSize?: number,
    * }} options
@@ -217,6 +219,8 @@ export class McpServiceBase {
     this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
     this._auditLog = options.auditLog ?? null;
     this._approvalQueue = options.approvalQueue ?? null;
+    this._llmRouter = options.llmRouter ?? null;
+    this._taskAgentAvailable = false;
 
     /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
     this.state = this.enabled ? 'running' : 'stopped';
@@ -351,6 +355,19 @@ export class McpServiceBase {
   }
 
   /**
+   * Refreshes cached Task Agent availability prior to `tools/list`.
+   *
+   * @returns {Promise<void>}
+   */
+  async _beforeListTools() {
+    if (!this._llmRouter) {
+      this._taskAgentAvailable = false;
+      return;
+    }
+    this._taskAgentAvailable = await this._llmRouter.hasAvailableProvider(this.id).catch(() => false);
+  }
+
+  /**
    * Override in subclasses to filter tools in `tools/list`.
    *
    * @param {McpToolEntry} tool
@@ -359,6 +376,7 @@ export class McpServiceBase {
    */
   _isToolVisible(tool, grantedScopes) {
     if (this.disabledTools.has(tool.name)) return false;
+    if (tool.isTaskAgentTool && !this._taskAgentAvailable) return false;
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') return false;
     if (grantedScopes && !grantedScopes.includes(tool.requiredScope)) return false;
@@ -482,6 +500,12 @@ export class McpServiceBase {
     if (this.disabledTools.has(tool.name)) {
       throw new Error(`Tool "${name}" is disabled in ${this.name} settings.`);
     }
+    if (tool.isTaskAgentTool && this._llmRouter) {
+      const ready = await this._llmRouter.hasAvailableProvider(this.id).catch(() => false);
+      if (!ready) {
+        throw new Error(`Task Agent is disabled or no LLM provider is available for ${this.name}.`);
+      }
+    }
     if (!authContext.scopes.includes(tool.requiredScope)) {
       throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
     }
@@ -558,6 +582,7 @@ export class McpServiceBase {
 
     if (method === 'tools/list') {
       try {
+        await this._beforeListTools();
         const toolsPage = paginate(
           this.listActiveTools(authContext.scopes),
           typeof params.cursor === 'string' ? params.cursor : undefined,

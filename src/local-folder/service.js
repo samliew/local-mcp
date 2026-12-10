@@ -6,6 +6,8 @@ import { MountManager } from './mount-manager.js';
 import { getPrompt, listPrompts } from './prompts.js';
 import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
 import { SnapshotStore } from './snapshot-store.js';
+import { createFolderTaskAgentTools } from './task-agent.js';
+import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { createBatchTools } from './tools/batch-tools.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createGitTools } from './tools/git-tools.js';
@@ -31,6 +33,8 @@ export class LocalFolderService extends McpServiceBase {
    *   presets?: import('./tools/preset-shell-tools.js').CommandPreset[],
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog,
+   *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
+   *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   snapshotDbPath?: string | null,
    *   isGlobalReadOnly?: () => boolean,
    * }} [options]
@@ -48,7 +52,9 @@ export class LocalFolderService extends McpServiceBase {
       readOnly: options.readOnly ?? false,
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
+      llmRouter: options.llmRouter ?? null,
     });
+    this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.secretGuardEnabled = options.secretGuardEnabled ?? true;
     this.shellEnabled = options.shellEnabled ?? false;
@@ -101,6 +107,13 @@ export class LocalFolderService extends McpServiceBase {
       ...presetShellTools,
       ...createWebTools(),
       ...createBatchTools(),
+      ...createFolderTaskAgentTools({
+        getLlmRouter: () => this._llmRouter,
+        getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getToolsMap: () => this._tools,
+        buildContext: (signal) => this._buildToolContext({ signal }),
+      }),
     ]) {
       this.registerTool(t);
     }
@@ -179,6 +192,7 @@ export class LocalFolderService extends McpServiceBase {
    */
   _isToolVisible(t, grantedScopes) {
     if (this.disabledTools.has(t.name)) return false;
+    if (t.isTaskAgentTool && !this._taskAgentAvailable) return false;
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     if (effectiveReadOnly && (t.category === 'write' || t.category === 'preset' || t.category === 'shell'))
       return false;
@@ -235,6 +249,12 @@ export class LocalFolderService extends McpServiceBase {
     }
     if (this.disabledTools.has(tool.name)) {
       throw new Error(`Tool "${name}" is disabled in Local Folder settings.`);
+    }
+    if (tool.isTaskAgentTool && this._llmRouter) {
+      const ready = await this._llmRouter.hasAvailableProvider(this.id).catch(() => false);
+      if (!ready) {
+        throw new Error(`Task Agent is disabled or no LLM provider is available for ${this.name}.`);
+      }
     }
     if (!authContext.scopes.includes(tool.requiredScope)) {
       if (!(tool.name === 'run_preset' && authContext.scopes.includes('folder:shell'))) {

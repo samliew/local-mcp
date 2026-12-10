@@ -1,0 +1,298 @@
+// @ts-check
+import {
+  parseJsonFromLlmText,
+  runLlmToolLoop,
+  runSingleLlmTurn,
+  sanitizeToolOutputForLlm,
+} from '../shared/task-agent-runner.js';
+
+const TERMINAL_LOOP_TOOLS = ['terminal_list', 'terminal_read', 'terminal_create', 'terminal_write', 'terminal_exec'];
+
+/**
+ * Sleeps for `ms` milliseconds, rejecting early if `signal` aborts.
+ *
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(new Error('Task aborted by caller.'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Task aborted by caller.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Creates `terminal_run_task`, `terminal_watch_until`, and `terminal_diagnose_failure` tools.
+ *
+ * @param {{
+ *   getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null,
+ *   getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings,
+ *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
+ *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ * }} deps
+ * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
+ */
+export function createTerminalTaskAgentTools(deps) {
+  return [
+    {
+      name: 'terminal_run_task',
+      category: 'write',
+      requiredScope: 'terminal:write',
+      isTaskAgentTool: true,
+      description:
+        'Runs an autonomous local/cloud LLM sub-agent over interactive PTY sessions (terminal_create, terminal_write, terminal_read, terminal_exec) to complete a shell/CLI goal.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: 'Goal to accomplish in the terminal.' },
+          sessionId: { type: 'string', description: 'Optional existing PTY sessionId to reuse.' },
+          cwd: { type: 'string', description: 'Optional working directory for a new session.' },
+          shell: { type: 'string', description: 'Optional shell binary name.' },
+          maxSteps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
+        },
+        required: ['goal'],
+      },
+      handler: async (args, ctx) => {
+        const llmRouter = deps.getLlmRouter();
+        if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
+        const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
+        if (!goal) throw new Error('goal is required.');
+
+        await ctx.requireApproval('terminal_run_task', args);
+        const ta = deps.getTaskAgentSettings();
+        const toolsMap = deps.getToolsMap();
+
+        /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
+        const llmTools = [];
+        for (const name of TERMINAL_LOOP_TOOLS) {
+          const entry = toolsMap.get(name);
+          if (!entry) continue;
+          llmTools.push({
+            name: entry.name,
+            description: entry.description,
+            parameters: entry.inputSchema,
+          });
+        }
+
+        let lastSessionId = typeof args.sessionId === 'string' ? args.sessionId : null;
+        const innerCtx = {
+          ...deps.buildContext(ctx?.signal),
+          // Approval already granted for terminal_run_task
+          requireApproval: async () => {},
+        };
+
+        const contextHints = [
+          lastSessionId ? `Existing sessionId: ${lastSessionId}` : '',
+          typeof args.cwd === 'string' && args.cwd.trim() ? `Preferred cwd: ${args.cwd.trim()}` : '',
+          typeof args.shell === 'string' && args.shell.trim() ? `Preferred shell: ${args.shell.trim()}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const result = await runLlmToolLoop({
+          llmRouter,
+          serviceId: 'terminal',
+          systemPrompt: `You are Local Terminal Task Agent. Drive the PTY tools to achieve the user's goal cleanly and concisely. Always verify command output via terminal_read or terminal_exec before concluding.${contextHints ? `\n${contextHints}` : ''}`,
+          userPrompt: goal,
+          tools: llmTools,
+          maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : ta.maxSteps,
+          timeoutMs: ta.timeoutMs,
+          signal: ctx?.signal,
+          executeTool: async (name, toolArgs) => {
+            if (!TERMINAL_LOOP_TOOLS.includes(name)) {
+              throw new Error(`Tool "${name}" is not permitted in terminal_run_task.`);
+            }
+            const entry = toolsMap.get(name);
+            if (!entry) throw new Error(`Unknown tool "${name}".`);
+            const out = await entry.handler(toolArgs, innerCtx);
+            if (
+              out &&
+              typeof out === 'object' &&
+              typeof (/** @type {Record<string, unknown>} */ (out).id) === 'string'
+            ) {
+              lastSessionId = /** @type {string} */ (/** @type {Record<string, unknown>} */ (out).id);
+            } else if (typeof toolArgs.sessionId === 'string' && toolArgs.sessionId) {
+              lastSessionId = toolArgs.sessionId;
+            }
+            return out;
+          },
+        });
+
+        let outputTail = '';
+        if (lastSessionId) {
+          try {
+            const readRes = ctx.pty.read(lastSessionId);
+            outputTail = String(readRes?.output ?? '').slice(-2000);
+          } catch {
+            outputTail = '';
+          }
+        }
+
+        return {
+          summary: result.summary,
+          sessionId: lastSessionId,
+          steps: result.steps,
+          outputTail,
+          toolCalls: result.toolCalls,
+          providerId: result.providerId,
+          model: result.model,
+        };
+      },
+    },
+    {
+      name: 'terminal_watch_until',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      isTaskAgentTool: true,
+      description:
+        'Polls a PTY session buffer and uses the Task Agent LLM to detect when a target condition or error occurs, returning only the relevant summary.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: 'Active PTY sessionId to watch.' },
+          condition: {
+            type: 'string',
+            description: 'Condition to watch for (e.g. "server listening" or "build failed").',
+          },
+          timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Watch timeout in milliseconds.' },
+          pollIntervalMs: {
+            type: 'integer',
+            minimum: 500,
+            maximum: 30000,
+            description: 'Poll interval in milliseconds.',
+          },
+        },
+        required: ['sessionId', 'condition'],
+      },
+      handler: async (args, ctx) => {
+        const llmRouter = deps.getLlmRouter();
+        if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
+        const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+        const condition = typeof args.condition === 'string' ? args.condition.trim() : '';
+        if (!sessionId || !condition) throw new Error('sessionId and condition are required.');
+
+        const ta = deps.getTaskAgentSettings();
+        const maxWait = Math.min(ta.timeoutMs, Math.max(1000, Number(args.timeoutMs ?? ta.timeoutMs)));
+        const pollMs = Math.max(500, Math.min(30_000, Number(args.pollIntervalMs ?? 1500)));
+        const startedAt = Date.now();
+        let offset = 0;
+        let accumulated = '';
+        let lastCheckedLen = -1;
+
+        while (Date.now() - startedAt < maxWait) {
+          const snap = ctx.pty.read(sessionId, offset, true);
+          const chunk = String(snap?.output ?? '');
+          if (typeof snap?.nextOffset === 'number') offset = snap.nextOffset;
+          if (chunk) {
+            accumulated = (accumulated + chunk).slice(-8000);
+          }
+
+          if (accumulated.length > 0 && accumulated.length !== lastCheckedLen) {
+            lastCheckedLen = accumulated.length;
+            const resp = await runSingleLlmTurn({
+              llmRouter,
+              serviceId: 'terminal',
+              systemPrompt:
+                'You monitor terminal logs. Respond with JSON only: {"matched": boolean, "status": "matched"|"error"|"waiting", "reason": string}.',
+              userPrompt: `Condition: ${condition}\n\nRecent terminal output:\n${sanitizeToolOutputForLlm(accumulated, 6000)}`,
+              timeoutMs: Math.min(ta.llmTimeoutMs, Math.max(1000, maxWait - (Date.now() - startedAt))),
+              signal: ctx?.signal,
+            });
+            const parsed = parseJsonFromLlmText(resp.text);
+            if (parsed && (parsed.matched === true || parsed.status === 'matched' || parsed.status === 'error')) {
+              return {
+                matched: Boolean(parsed.matched || parsed.status === 'matched'),
+                status: String(parsed.status || 'matched'),
+                elapsedMs: Date.now() - startedAt,
+                reason: String(parsed.reason || ''),
+                matchedOutput: accumulated.slice(-2000),
+                providerId: resp.providerId,
+                model: resp.model,
+              };
+            }
+          }
+
+          if (Date.now() - startedAt + pollMs >= maxWait) break;
+          await sleepAbortable(pollMs, ctx?.signal);
+        }
+
+        return {
+          matched: false,
+          status: 'timeout',
+          elapsedMs: Date.now() - startedAt,
+          reason: `Condition "${condition}" not observed within ${Math.round(maxWait / 1000)}s.`,
+          matchedOutput: accumulated.slice(-2000),
+          providerId: null,
+          model: null,
+        };
+      },
+    },
+    {
+      name: 'terminal_diagnose_failure',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      isTaskAgentTool: true,
+      description:
+        'Analyzes recent PTY session output or a failed command log via the Task Agent LLM to identify root cause and suggested fix.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: 'Optional PTY sessionId to read output from.' },
+          output: { type: 'string', description: 'Optional raw terminal output/stderr to diagnose.' },
+          command: { type: 'string', description: 'Optional command that failed.' },
+          exitCode: { type: 'integer', description: 'Optional process exit code.' },
+        },
+      },
+      handler: async (args, ctx) => {
+        const llmRouter = deps.getLlmRouter();
+        if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
+        const ta = deps.getTaskAgentSettings();
+
+        let text = typeof args.output === 'string' ? args.output : '';
+        if (!text && typeof args.sessionId === 'string' && args.sessionId.trim()) {
+          const snap = ctx.pty.read(args.sessionId.trim(), 0, true);
+          text = String(snap?.output ?? '');
+        }
+        if (!text.trim()) throw new Error('Provide either sessionId with output or non-empty output.');
+
+        const meta = [
+          typeof args.command === 'string' && args.command.trim() ? `Command: ${args.command.trim()}` : '',
+          typeof args.exitCode === 'number' ? `Exit code: ${args.exitCode}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const resp = await runSingleLlmTurn({
+          llmRouter,
+          serviceId: 'terminal',
+          systemPrompt:
+            'You diagnose failed terminal commands. Respond with JSON only: {"rootCause": string, "category": string, "suggestedFix": string, "relevantLines": string[]}.',
+          userPrompt: `${meta ? `${meta}\n\n` : ''}Terminal output:\n${sanitizeToolOutputForLlm(text.slice(-10000), 10000)}`,
+          timeoutMs: ta.timeoutMs,
+          signal: ctx?.signal,
+        });
+
+        const parsed = parseJsonFromLlmText(resp.text);
+        return {
+          ...(parsed ?? {
+            rootCause: resp.text.trim(),
+            category: 'unknown',
+            suggestedFix: '',
+            relevantLines: [],
+          }),
+          providerId: resp.providerId,
+          model: resp.model,
+        };
+      },
+    },
+  ];
+}

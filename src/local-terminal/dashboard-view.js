@@ -6,6 +6,8 @@ import {
   renderReopenSetupButton,
   renderServiceClientScript,
   renderSetupSection,
+  renderTaskAgentClientScript,
+  renderTaskAgentSectionHtml,
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
@@ -42,6 +44,8 @@ import {
  *   },
  *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null },
  *   proxy?: { paused?: boolean },
+ *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
+ *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
  * }} state
  * @returns {string}
  */
@@ -234,6 +238,17 @@ export function renderTerminalDashboardView(state) {
       </details>
     </div>
 
+    ${renderTaskAgentSectionHtml({
+      serviceId: 'terminal',
+      sectionId: 'sec-terminal-agent',
+      enabledLabel: 'Enable Terminal Task Agent Tools',
+      enabledDesc:
+        'Exposes terminal_run_task, terminal_watch_until, and terminal_diagnose_failure when an LLM provider is ready.',
+      taskAgent: state.taskAgent,
+      agentProbe: state.agent,
+      collapsed,
+    })}
+
     ${renderAuditSection({
       serviceId: 'terminal',
       sectionId: 'sec-terminal-audit',
@@ -260,6 +275,7 @@ export function renderTerminalDashboardView(state) {
       'sec-terminal-telemetry',
       'sec-terminal-security',
       'sec-terminal-sessions',
+      'sec-terminal-agent',
       'sec-terminal-audit',
     ],
     extraActionsJs: `
@@ -284,6 +300,13 @@ export function renderTerminalDashboardView(state) {
     topbarActionsHtml: renderReopenSetupButton(setupDismissed),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
-    scriptHtml,
+    scriptHtml:
+      scriptHtml +
+      renderTaskAgentClientScript({
+        serviceId: 'terminal',
+        sectionId: 'sec-terminal-agent',
+        taskAgent: state.taskAgent,
+        agentProbe: state.agent,
+      }),
   });
 }
