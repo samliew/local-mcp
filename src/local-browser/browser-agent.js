@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
 import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanConfig, sleepHuman } from './humanize.js';
-import { isVisionCapableModel } from './llm-providers.js';
+import { isVisionCapableModel } from '../shared/llm-providers.js';
+import { resolveTaskAgentSettings } from '../shared/settings-store.js';
 import { ALLOWED_IMAGE_MIME_TYPES, inlineSavedSnapshotsInText, optimizeScreenshotBuffer } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 import { redactToken } from '../shared/keyring-store.js';
@@ -701,9 +702,9 @@ function extractMcpToolResult(rpcResp) {
  * Selects a compact, high-signal tool subset for local LLM prefill speed while including
  * any extra upstream tools explicitly relevant to the user's task (e.g. pdf, console, network, drag).
  *
- * @param {import('./llm-providers.js').LlmToolSpec[]} allTools
+ * @param {import('../shared/llm-providers.js').LlmToolSpec[]} allTools
  * @param {string} taskText
- * @returns {import('./llm-providers.js').LlmToolSpec[]}
+ * @returns {import('../shared/llm-providers.js').LlmToolSpec[]}
  */
 export function selectCompactToolSpecs(allTools, taskText) {
   const lowerTask = taskText.toLowerCase();
@@ -739,7 +740,7 @@ export function selectCompactToolSpecs(allTools, taskText) {
 export class BrowserTaskAgent {
   /**
    * @param {{
-   *   llmRouter: import('./llm-providers.js').LlmProviderRouter,
+   *   llmRouter: import('../shared/llm-providers.js').LlmProviderRouter,
    *   getSettings: () => import('../shared/settings-store.js').UserSettings,
    *   getPolicy: () => import('./policy-engine.js').ToolPolicyConfig,
    *   getApprovalTimeoutMs: () => number,
@@ -770,7 +771,7 @@ export class BrowserTaskAgent {
     this._dnsLookupFn = options.dnsLookupFn;
     this._isPaused = options.isPaused;
     this._nextRpcId = 9000;
-    /** @type {{ expiresAt: number, tools: import('./llm-providers.js').LlmToolSpec[] } | null} */
+    /** @type {{ expiresAt: number, tools: import('../shared/llm-providers.js').LlmToolSpec[] } | null} */
     this._toolsCache = null;
   }
 
@@ -1304,7 +1305,7 @@ export class BrowserTaskAgent {
    * filtering out synthetic wrapper tools.
    *
    * @param {(rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>} upstreamCall
-   * @returns {Promise<import('./llm-providers.js').LlmToolSpec[]>}
+   * @returns {Promise<import('../shared/llm-providers.js').LlmToolSpec[]>}
    */
   async _fetchPlaywrightTools(upstreamCall) {
     if (this._toolsCache && this._toolsCache.expiresAt > Date.now()) {
@@ -1321,7 +1322,7 @@ export class BrowserTaskAgent {
       const result =
         resp.result && typeof resp.result === 'object' ? /** @type {Record<string, unknown>} */ (resp.result) : {};
       const rawTools = Array.isArray(result.tools) ? result.tools : [];
-      /** @type {import('./llm-providers.js').LlmToolSpec[]} */
+      /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
       const out = [];
       for (const item of rawTools) {
         if (!item || typeof item !== 'object') continue;
@@ -2473,14 +2474,15 @@ export class BrowserTaskAgent {
     }
 
     // Never pass raw secret values into the LLM prompt even if caller duplicated them
+    const taSettings = resolveTaskAgentSettings(settings, 'browser');
     const safeTask = redactSecretsInText(rawTask, secrets, ctx.activeToken);
     const startUrl = typeof args.startUrl === 'string' && args.startUrl.trim() ? args.startUrl.trim() : null;
     const requestedSteps =
-      typeof args.maxSteps === 'number' && Number.isInteger(args.maxSteps) ? args.maxSteps : settings.agentMaxSteps;
+      typeof args.maxSteps === 'number' && Number.isInteger(args.maxSteps) ? args.maxSteps : taSettings.maxSteps;
     const maxSteps = Math.max(1, Math.min(30, requestedSteps));
     const explicitVision = typeof args.useVision === 'boolean' ? args.useVision : false;
     const returnSnapshot = Boolean(args.returnSnapshot);
-    const deadlineMs = Date.now() + settings.agentTimeoutMs;
+    const deadlineMs = Date.now() + taSettings.timeoutMs;
 
     const taskAbortController = new AbortController();
     let timedOut = false;
@@ -2489,7 +2491,7 @@ export class BrowserTaskAgent {
         timedOut = true;
         taskAbortController.abort(new Error('Task timeout reached'));
       },
-      Math.max(50, settings.agentTimeoutMs)
+      Math.max(50, taSettings.timeoutMs)
     );
     const onCallerAbort = () => taskAbortController.abort(ctx.signal?.reason ?? new Error('Aborted'));
     if (ctx.signal) {
@@ -2656,10 +2658,7 @@ export class BrowserTaskAgent {
             );
           }
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome(
-              'timeout',
-              `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`
-            );
+            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
           }
           if (taskSignal.aborted || this._isPaused()) {
             return formatOutcome(
@@ -2738,10 +2737,7 @@ export class BrowserTaskAgent {
             );
           }
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome(
-              'timeout',
-              `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`
-            );
+            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
           }
           if (taskSignal.aborted || this._isPaused()) {
             return formatOutcome(
@@ -2783,7 +2779,7 @@ export class BrowserTaskAgent {
             })
           : Promise.resolve(null),
         this._fetchPlaywrightTools(ctx.upstreamCall),
-        this._llmRouter.resolveCandidates(),
+        this._llmRouter.resolveCandidates({ serviceId: 'browser' }),
       ]);
 
       if (startUrl && !navigatedStartUrlAlready) {
@@ -2817,7 +2813,7 @@ export class BrowserTaskAgent {
         ? rawUpstreamTools.filter((t) => READ_ONLY_ALLOWED_TOOLS.has(t.name))
         : rawUpstreamTools;
       const compactUpstreamTools = selectCompactToolSpecs(allowedUpstreamTools, safeTask);
-      /** @type {import('./llm-providers.js').LlmToolSpec[]} */
+      /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
       const llmTools = [
         ...compactUpstreamTools,
         {
@@ -2875,7 +2871,7 @@ export class BrowserTaskAgent {
       };
 
       // Append-only conversation messages preserve a stable prefix for local/cloud KV-cache reuse!
-      /** @type {import('./llm-providers.js').LlmMessage[]} */
+      /** @type {import('../shared/llm-providers.js').LlmMessage[]} */
       const conversation = [];
 
       /**
@@ -2914,10 +2910,7 @@ export class BrowserTaskAgent {
 
       for (let step = 1; step <= maxSteps; step++) {
         if (timedOut || Date.now() >= deadlineMs) {
-          return formatOutcome(
-            'timeout',
-            `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`
-          );
+          return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
         }
         if (taskSignal.aborted || this._isPaused()) {
           return formatOutcome(
@@ -2936,7 +2929,7 @@ export class BrowserTaskAgent {
           reusableSnapshot = null;
           if (
             canUseVision &&
-            (explicitVision || (settings.agentVisionFallback && isSnapshotSparseForVision(lastSnapshot)))
+            (explicitVision || (taSettings.visionFallback && isSnapshotSparseForVision(lastSnapshot)))
           ) {
             const img = await captureVisionImage();
             if (img) {
@@ -2982,7 +2975,7 @@ export class BrowserTaskAgent {
               return formatOutcome('error', `Failed to inspect page snapshot: ${snapRes.text}`);
             }
             lastSnapshot = compactAriaSnapshot(snapRes.text, MAX_SNAPSHOT_CHARS);
-            if (canUseVision && settings.agentVisionFallback && isSnapshotSparseForVision(lastSnapshot)) {
+            if (canUseVision && taSettings.visionFallback && isSnapshotSparseForVision(lastSnapshot)) {
               const img = await captureVisionImage();
               if (img) {
                 imageBase64 = img.data;
@@ -3027,14 +3020,12 @@ export class BrowserTaskAgent {
               maxTokens: 1024,
               preferVision: Boolean(imageBase64),
             },
-            taskSignal
+            taskSignal,
+            { serviceId: 'browser' }
           );
         } catch (err) {
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome(
-              'timeout',
-              `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`
-            );
+            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
           }
           if (taskSignal.aborted || this._isPaused()) {
             return formatOutcome(
@@ -3064,10 +3055,7 @@ export class BrowserTaskAgent {
 
         for (const call of llmResp.toolCalls) {
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome(
-              'timeout',
-              `Task exceeded time budget (${Math.round(settings.agentTimeoutMs / 1000)}s).`
-            );
+            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
           }
           if (taskSignal.aborted || this._isPaused()) {
             return formatOutcome('aborted', 'Task aborted mid-step.');

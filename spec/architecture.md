@@ -38,16 +38,18 @@
 |   |   |-- gateway-server.js       # Root OAuth 2.1 + multi-service HTTP/SSE gateway (`127.0.0.1:8932`)
 |   |   |-- idle-monitor.js         # Tunnel inactivity shutoff monitor
 |   |   |-- keyring-store.js        # Master Keyring (`lmcp_…` keys, masking, scopes, services)
+|   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers, per-service fallback chains
+|   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
 |   |   |-- mcp-service-base.js     # Shared MCP protocol base (`McpServiceBase`, compression, negotiation)
 |   |   |-- notifier.js             # Throttled desktop toast wrapper
 |   |   |-- oauth-server.js         # OAuth 2.1 + PKCE + DCR provider
 |   |   |-- orchestrator.js         # Full runtime composition, service registry, state.json, shutdown
 |   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
-|   |   |-- service-dashboard-helpers.js # Shared Telemetry, Connection/QR, Setup Guide, Tool Toggles, Audit UI
+|   |   |-- service-dashboard-helpers.js # Shared Telemetry, Connection/QR, Setup Guide, Tool Toggles, Task Agent Fallback UI, Audit UI
 |   |   |-- service-plugin.js       # Service registry & health status contract
-|   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store
-|   |   |-- shared-dashboard-view.js# Shared Settings & Multi-Service Overview (`/`)
+|   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
+|   |   |-- shared-dashboard-view.js# Shared Settings, Local/Cloud LLM Providers & Multi-Service Overview (`/`)
 |   |   |-- ssrf-guard.js           # Shared IPv4/IPv6/DNS SSRF guard & `pinnedFetch`
 |   |   |-- startup-installer.js    # Windows Startup autostart installer
 |   |   |-- tailscale-manager.js    # Tailscale Funnel inspection, conflict guard & surgical `off`
@@ -59,8 +61,6 @@
 |   |   |-- browser-agent.js        # `browser_run_task` & `browser_batch_steps`
 |   |   |-- browser-proxy.js        # Playwright MCP authenticating proxy & SSE rewriter
 |   |   |-- humanize.js             # Behavioral timing, Bezier mouse & notch scroll
-|   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers
-|   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
 |   |   |-- mcp-app/                # SEP-1865 Inspector MCP App (`app.js`, `template.html`, `inspector.html`)
 |   |   |-- mcp-transform.js        # Capability injection, Read-Only filter, `sharp` optimization
 |   |   |-- playwright-manager.js   # Local `@playwright/mcp` launcher & auto-restart

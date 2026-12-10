@@ -150,6 +150,27 @@ describe('SettingsStore and config.json precedence', () => {
       await store.update({ agentVertexLocation: 'global' });
       assert.equal(store.get().agentVertexLocation, 'global');
 
+      await store.update({
+        services: {
+          ...store.get().services,
+          browser: {
+            ...store.get().services.browser,
+            taskAgent: {
+              ...store.get().services.browser.taskAgent,
+              enabled: false,
+              maxSteps: 22,
+              localFallbackOrder: ['lmstudio', 'ollama'],
+            },
+          },
+        },
+      });
+      const reloadedTaskAgent = await new SettingsStore(configFile).load();
+      assert.equal(reloadedTaskAgent.services.browser.taskAgent.enabled, false);
+      assert.equal(reloadedTaskAgent.services.browser.taskAgent.maxSteps, 22);
+      assert.deepEqual(reloadedTaskAgent.services.browser.taskAgent.localFallbackOrder, ['lmstudio', 'ollama']);
+      assert.equal(reloadedTaskAgent.agentEnabled, false);
+      assert.equal(reloadedTaskAgent.agentMaxSteps, 22);
+
       // config.js rejects invalid LBM_VERTEX_LOCATION and out-of-range --approval-timeout
       assert.equal(
         parseConfig(['--data-dir', tmpDir], { LBM_VERTEX_LOCATION: '  US-East4 ' }).agentVertexLocation,

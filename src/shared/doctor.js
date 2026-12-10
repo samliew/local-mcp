@@ -3,8 +3,8 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import sharp from 'sharp';
-import { LlmProviderRouter } from '../local-browser/llm-providers.js';
-import { LlmSecretsStore } from '../local-browser/llm-secrets-store.js';
+import { LlmProviderRouter } from './llm-providers.js';
+import { LlmSecretsStore } from './llm-secrets-store.js';
 import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
@@ -191,15 +191,15 @@ export async function runDoctor(config, deps = {}) {
         secretsStore,
       });
     }
-    const probe = await router.probeAll({ force: true });
+    const probe = await router.probeAll({ force: true, serviceId: 'browser' });
     const onlineLocal = probe.localRunners
       .filter((r) => r.online && r.enabled)
       .map((r) => `${r.name}(${r.selectedModel || 'ready'})`);
     const readyCloud = probe.cloudProviders.filter((c) => c.configured && c.enabled).map((c) => c.name);
     checks.push({
       name: 'Task Agent LLM Runners',
-      status: !config.agentEnabled ? 'pass' : probe.available ? 'pass' : 'warn',
-      detail: !config.agentEnabled
+      status: !probe.agentEnabled ? 'pass' : probe.available ? 'pass' : 'warn',
+      detail: !probe.agentEnabled
         ? 'Disabled by configuration (--no-agent)'
         : probe.available
           ? `Active: ${probe.activeProvider} (${probe.activeModel || 'default'}); local online=[${onlineLocal.join(', ') || 'none'}]; cloud ready=[${readyCloud.join(', ') || 'none'}]`

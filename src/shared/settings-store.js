@@ -54,10 +54,23 @@ import path from 'node:path';
  */
 
 /**
+ * @typedef {Object} TaskAgentSettings
+ * @property {boolean} enabled
+ * @property {boolean} fallbackEnabled
+ * @property {number} maxSteps
+ * @property {number} timeoutMs
+ * @property {number} llmTimeoutMs
+ * @property {boolean} visionFallback
+ * @property {LocalRunnerId[]} localFallbackOrder
+ * @property {CloudProviderId[]} cloudFallbackOrder
+ */
+
+/**
  * @typedef {Object} BrowserServiceSettings
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {string[]} disabledTools
+ * @property {TaskAgentSettings} taskAgent
  */
 
 /**
@@ -217,6 +230,33 @@ export const SECRET_PROVIDER_IDS = [
   'custom_cloud',
 ];
 
+/** @type {TaskAgentSettings} */
+export const DEFAULT_TASK_AGENT_SETTINGS = {
+  enabled: true,
+  fallbackEnabled: true,
+  maxSteps: 15,
+  timeoutMs: 120_000,
+  llmTimeoutMs: 30_000,
+  visionFallback: true,
+  localFallbackOrder: [
+    'custom_local',
+    'lmstudio',
+    'ollama',
+    'llamacpp',
+    'vllm',
+    'jan',
+    'localai',
+    'koboldcpp',
+    'tabbyapi',
+    'oobabooga',
+    'mlx',
+    'docker',
+    'foundry',
+    'gpt4all',
+  ],
+  cloudFallbackOrder: ['google_ai_studio', 'openrouter', 'openai', 'google_vertex', 'anthropic', 'custom_cloud'],
+};
+
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
@@ -229,6 +269,11 @@ export const DEFAULT_USER_SETTINGS = {
       enabled: true,
       trayEnabled: true,
       disabledTools: [],
+      taskAgent: {
+        ...DEFAULT_TASK_AGENT_SETTINGS,
+        localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
+        cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
+      },
     },
     folder: {
       enabled: true,
@@ -430,6 +475,110 @@ function normalizeStringList(raw, fallback) {
 }
 
 /**
+ * Merges and validates a per-service `TaskAgentSettings` object.
+ *
+ * @param {unknown} patch
+ * @param {TaskAgentSettings} [base]
+ * @returns {TaskAgentSettings}
+ */
+export function mergeTaskAgentSettings(patch, base = DEFAULT_TASK_AGENT_SETTINGS) {
+  const next = {
+    enabled: typeof base.enabled === 'boolean' ? base.enabled : DEFAULT_TASK_AGENT_SETTINGS.enabled,
+    fallbackEnabled:
+      typeof base.fallbackEnabled === 'boolean' ? base.fallbackEnabled : DEFAULT_TASK_AGENT_SETTINGS.fallbackEnabled,
+    maxSteps: typeof base.maxSteps === 'number' ? base.maxSteps : DEFAULT_TASK_AGENT_SETTINGS.maxSteps,
+    timeoutMs: typeof base.timeoutMs === 'number' ? base.timeoutMs : DEFAULT_TASK_AGENT_SETTINGS.timeoutMs,
+    llmTimeoutMs: typeof base.llmTimeoutMs === 'number' ? base.llmTimeoutMs : DEFAULT_TASK_AGENT_SETTINGS.llmTimeoutMs,
+    visionFallback:
+      typeof base.visionFallback === 'boolean' ? base.visionFallback : DEFAULT_TASK_AGENT_SETTINGS.visionFallback,
+    localFallbackOrder: [
+      ...(Array.isArray(base.localFallbackOrder)
+        ? base.localFallbackOrder
+        : DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder),
+    ],
+    cloudFallbackOrder: [
+      ...(Array.isArray(base.cloudFallbackOrder)
+        ? base.cloudFallbackOrder
+        : DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder),
+    ],
+  };
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return next;
+  }
+  const p = /** @type {Record<string, unknown>} */ (patch);
+  if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
+  if (typeof p.fallbackEnabled === 'boolean') next.fallbackEnabled = p.fallbackEnabled;
+  if (typeof p.maxSteps === 'number' && Number.isInteger(p.maxSteps) && p.maxSteps >= 1 && p.maxSteps <= 30) {
+    next.maxSteps = p.maxSteps;
+  }
+  if (
+    typeof p.timeoutMs === 'number' &&
+    Number.isFinite(p.timeoutMs) &&
+    p.timeoutMs >= 10_000 &&
+    p.timeoutMs <= 600_000
+  ) {
+    next.timeoutMs = Math.round(p.timeoutMs);
+  }
+  if (
+    typeof p.llmTimeoutMs === 'number' &&
+    Number.isFinite(p.llmTimeoutMs) &&
+    p.llmTimeoutMs >= 3_000 &&
+    p.llmTimeoutMs <= 120_000
+  ) {
+    next.llmTimeoutMs = Math.round(p.llmTimeoutMs);
+  }
+  if (typeof p.visionFallback === 'boolean') next.visionFallback = p.visionFallback;
+  if (p.localFallbackOrder !== undefined) {
+    next.localFallbackOrder = normalizeProviderIdList(
+      p.localFallbackOrder,
+      VALID_LOCAL_SET,
+      next.localFallbackOrder,
+      false
+    );
+  }
+  if (p.cloudFallbackOrder !== undefined) {
+    next.cloudFallbackOrder = normalizeProviderIdList(
+      p.cloudFallbackOrder,
+      VALID_CLOUD_SET,
+      next.cloudFallbackOrder,
+      false
+    );
+  }
+  return next;
+}
+
+/**
+ * Resolves the effective `TaskAgentSettings` for a sub-service, falling back
+ * to `services.browser.taskAgent` or top-level defaults if needed.
+ *
+ * @param {UserSettings} settings
+ * @param {string} [serviceId='browser']
+ * @returns {TaskAgentSettings}
+ */
+export function resolveTaskAgentSettings(settings, serviceId = 'browser') {
+  const svcMap = /** @type {Record<string, { taskAgent?: TaskAgentSettings } | undefined>} */ (
+    settings?.services ?? {}
+  );
+  const ta = svcMap[serviceId]?.taskAgent;
+  if (ta && typeof ta === 'object') {
+    return ta;
+  }
+  if (serviceId === 'browser') {
+    return {
+      enabled: settings.agentEnabled,
+      fallbackEnabled: settings.agentFallbackEnabled,
+      maxSteps: settings.agentMaxSteps,
+      timeoutMs: settings.agentTimeoutMs,
+      llmTimeoutMs: settings.agentLlmTimeoutMs,
+      visionFallback: settings.agentVisionFallback,
+      localFallbackOrder: settings.agentLocalFallbackOrder,
+      cloudFallbackOrder: settings.agentCloudFallbackOrder,
+    };
+  }
+  return DEFAULT_TASK_AGENT_SETTINGS;
+}
+
+/**
  * Validates and merges a partial settings object onto a base {@link UserSettings}.
  *
  * @param {Partial<Record<string, unknown>>} patch
@@ -444,6 +593,16 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       browser: {
         ...(base.services?.browser ?? DEFAULT_USER_SETTINGS.services.browser),
         disabledTools: [...(base.services?.browser?.disabledTools ?? [])],
+        taskAgent: mergeTaskAgentSettings(base.services?.browser?.taskAgent, {
+          enabled: base.agentEnabled,
+          fallbackEnabled: base.agentFallbackEnabled,
+          maxSteps: base.agentMaxSteps,
+          timeoutMs: base.agentTimeoutMs,
+          llmTimeoutMs: base.agentLlmTimeoutMs,
+          visionFallback: base.agentVisionFallback,
+          localFallbackOrder: base.agentLocalFallbackOrder,
+          cloudFallbackOrder: base.agentCloudFallbackOrder,
+        }),
       },
       folder: {
         ...(base.services?.folder ?? DEFAULT_USER_SETTINGS.services.folder),
@@ -522,6 +681,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           bp.disabledTools,
           next.services.browser.disabledTools
         );
+      }
+      if (bp.taskAgent && typeof bp.taskAgent === 'object' && !Array.isArray(bp.taskAgent)) {
+        next.services.browser.taskAgent = mergeTaskAgentSettings(bp.taskAgent, next.services.browser.taskAgent);
       }
     }
     if (svcPatch.folder && typeof svcPatch.folder === 'object' && !Array.isArray(svcPatch.folder)) {
@@ -905,6 +1067,60 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
     }
     next.agentSecrets = mergedSecrets;
+  }
+
+  // Sync legacy top-level agent* fields <-> services.browser.taskAgent
+  // (services.browser.taskAgent wins if both are specified in the same patch)
+  const bpTa =
+    patch.services &&
+    typeof patch.services === 'object' &&
+    !Array.isArray(patch.services) &&
+    /** @type {Record<string, unknown>} */ (patch.services).browser &&
+    typeof (/** @type {Record<string, unknown>} */ (patch.services).browser) === 'object'
+      ? /** @type {Record<string, unknown> | undefined} */ (
+          /** @type {Record<string, Record<string, unknown>>} */ (patch.services).browser.taskAgent
+        )
+      : undefined;
+  const browserTa = next.services.browser.taskAgent;
+  if (bpTa && typeof bpTa.enabled === 'boolean') {
+    next.agentEnabled = browserTa.enabled;
+  } else {
+    browserTa.enabled = next.agentEnabled;
+  }
+  if (bpTa && typeof bpTa.fallbackEnabled === 'boolean') {
+    next.agentFallbackEnabled = browserTa.fallbackEnabled;
+  } else {
+    browserTa.fallbackEnabled = next.agentFallbackEnabled;
+  }
+  if (bpTa && typeof bpTa.maxSteps === 'number') {
+    next.agentMaxSteps = browserTa.maxSteps;
+  } else {
+    browserTa.maxSteps = next.agentMaxSteps;
+  }
+  if (bpTa && typeof bpTa.timeoutMs === 'number') {
+    next.agentTimeoutMs = browserTa.timeoutMs;
+  } else {
+    browserTa.timeoutMs = next.agentTimeoutMs;
+  }
+  if (bpTa && typeof bpTa.llmTimeoutMs === 'number') {
+    next.agentLlmTimeoutMs = browserTa.llmTimeoutMs;
+  } else {
+    browserTa.llmTimeoutMs = next.agentLlmTimeoutMs;
+  }
+  if (bpTa && typeof bpTa.visionFallback === 'boolean') {
+    next.agentVisionFallback = browserTa.visionFallback;
+  } else {
+    browserTa.visionFallback = next.agentVisionFallback;
+  }
+  if (bpTa && bpTa.localFallbackOrder !== undefined) {
+    next.agentLocalFallbackOrder = [...browserTa.localFallbackOrder];
+  } else {
+    browserTa.localFallbackOrder = [...next.agentLocalFallbackOrder];
+  }
+  if (bpTa && bpTa.cloudFallbackOrder !== undefined) {
+    next.agentCloudFallbackOrder = [...browserTa.cloudFallbackOrder];
+  } else {
+    browserTa.cloudFallbackOrder = [...next.agentCloudFallbackOrder];
   }
 
   return next;

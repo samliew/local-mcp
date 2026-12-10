@@ -10,8 +10,8 @@ import {
   LlmProviderRouter,
   parseFallbackToolCallsFromText,
   rankLocalModels,
-} from '../../src/local-browser/llm-providers.js';
-import { LlmSecretsStore } from '../../src/local-browser/llm-secrets-store.js';
+} from '../../src/shared/llm-providers.js';
+import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
 
 /**

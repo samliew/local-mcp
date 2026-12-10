@@ -1,15 +1,15 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { VALID_VERTEX_LOCATION_RE } from '../shared/settings-store.js';
+import { resolveTaskAgentSettings, VALID_VERTEX_LOCATION_RE } from './settings-store.js';
 
 const execFileAsync = promisify(execFile);
 
 /**
- * @typedef {import('../shared/settings-store.js').LocalRunnerId} LocalRunnerId
- * @typedef {import('../shared/settings-store.js').CloudProviderId} CloudProviderId
- * @typedef {import('../shared/settings-store.js').ToggleableProviderId} ToggleableProviderId
- * @typedef {import('../shared/settings-store.js').UserSettings} UserSettings
+ * @typedef {import('./settings-store.js').LocalRunnerId} LocalRunnerId
+ * @typedef {import('./settings-store.js').CloudProviderId} CloudProviderId
+ * @typedef {import('./settings-store.js').ToggleableProviderId} ToggleableProviderId
+ * @typedef {import('./settings-store.js').UserSettings} UserSettings
  * @typedef {import('./llm-secrets-store.js').SecretSource} SecretSource
  */
 
@@ -673,12 +673,31 @@ export class LlmProviderRouter {
    * Probes all 14 local runners concurrently (deduplicated by endpoint URL) and checks all 6 cloud
    * fallback providers, returning a cached or fresh {@link ProviderProbeSummary}.
    *
-   * @param {{ force?: boolean }} [options]
+   * @param {{ force?: boolean, serviceId?: string }} [options]
    * @returns {Promise<ProviderProbeSummary>}
    */
   async probeAll(options = {}) {
+    const serviceId = options.serviceId || 'browser';
     if (!options.force && this._probeCache && this._probeCache.expiresAt > Date.now()) {
-      return this._probeCache.data;
+      const cached = this._probeCache.data;
+      if (serviceId === 'browser') return cached;
+      const settings = this._getSettings();
+      const ta = resolveTaskAgentSettings(settings, serviceId);
+      const candidates = this._buildCandidatesFromProbe(
+        settings,
+        cached.localRunners,
+        cached.cloudProviders,
+        serviceId
+      );
+      const primary = candidates[0] ?? null;
+      return {
+        ...cached,
+        agentEnabled: ta.enabled,
+        available: ta.enabled && candidates.length > 0,
+        activeProvider: primary ? primary.id : null,
+        activeModel: primary ? primary.model : null,
+        activeKind: primary ? primary.kind : null,
+      };
     }
     if (!options.force && this._probeInFlight) {
       return this._probeInFlight;
@@ -792,14 +811,15 @@ export class LlmProviderRouter {
         });
       }
 
-      const candidates = this._buildCandidatesFromProbe(settings, localRunners, cloudProviders);
+      const ta = resolveTaskAgentSettings(settings, serviceId);
+      const candidates = this._buildCandidatesFromProbe(settings, localRunners, cloudProviders, serviceId);
       const primary = candidates[0] ?? null;
 
       /** @type {ProviderProbeSummary} */
       const summary = {
         checkedAt: new Date().toISOString(),
-        agentEnabled: settings.agentEnabled,
-        available: settings.agentEnabled && candidates.length > 0,
+        agentEnabled: ta.enabled,
+        available: ta.enabled && candidates.length > 0,
         activeProvider: primary ? primary.id : null,
         activeModel: primary ? primary.model : null,
         activeKind: primary ? primary.kind : null,
@@ -830,12 +850,14 @@ export class LlmProviderRouter {
   /**
    * Fast availability check used by `tools/list` dynamic injection.
    *
+   * @param {string} [serviceId='browser']
    * @returns {Promise<boolean>}
    */
-  async hasAvailableProvider() {
+  async hasAvailableProvider(serviceId = 'browser') {
     const settings = this._getSettings();
-    if (!settings.agentEnabled) return false;
-    const summary = await this.probeAll();
+    const ta = resolveTaskAgentSettings(settings, serviceId);
+    if (!ta.enabled) return false;
+    const summary = await this.probeAll({ force: false, serviceId });
     return summary.available;
   }
 
@@ -866,15 +888,17 @@ export class LlmProviderRouter {
 
   /**
    * Builds the ordered execution chain from probe results, honoring `agentDisabledProviders`,
-   * `agentProvider`, and `agentFallbackEnabled`.
+   * `agentProvider`, and per-service `taskAgent` fallback settings.
    *
    * @param {UserSettings} settings
    * @param {LocalRunnerStatus[]} localRunners
    * @param {CloudProviderStatus[]} cloudProviders
+   * @param {string} [serviceId='browser']
    * @returns {ResolvedCandidate[]}
    */
-  _buildCandidatesFromProbe(settings, localRunners, cloudProviders) {
-    if (!settings.agentEnabled) return [];
+  _buildCandidatesFromProbe(settings, localRunners, cloudProviders, serviceId = 'browser') {
+    const ta = resolveTaskAgentSettings(settings, serviceId);
+    if (!ta.enabled) return [];
     const disabled = new Set(settings.agentDisabledProviders);
     /** @type {ResolvedCandidate[]} */
     const out = [];
@@ -940,7 +964,7 @@ export class LlmProviderRouter {
     }
 
     // 2. Enabled local runners in configured fallback order (then any remaining runners)
-    for (const localId of settings.agentLocalFallbackOrder || []) {
+    for (const localId of ta.localFallbackOrder || []) {
       const lr = localRunners.find((r) => r.id === localId);
       if (lr) addLocal(lr);
     }
@@ -949,8 +973,8 @@ export class LlmProviderRouter {
     }
 
     // 3. Automatic cloud fallback chain
-    if (settings.agentFallbackEnabled) {
-      for (const cloudId of settings.agentCloudFallbackOrder) {
+    if (ta.fallbackEnabled) {
+      for (const cloudId of ta.cloudFallbackOrder) {
         const cp = cloudProviders.find((c) => c.id === cloudId);
         if (cp) addCloud(cp);
       }
@@ -965,13 +989,14 @@ export class LlmProviderRouter {
   /**
    * Resolves the ordered execution chain of enabled, ready LLM candidates.
    *
-   * @param {{ forceProbe?: boolean }} [options]
+   * @param {{ forceProbe?: boolean, serviceId?: string }} [options]
    * @returns {Promise<ResolvedCandidate[]>}
    */
   async resolveCandidates(options = {}) {
+    const serviceId = options.serviceId || 'browser';
     const settings = this._getSettings();
-    const summary = await this.probeAll({ force: Boolean(options.forceProbe) });
-    return this._buildCandidatesFromProbe(settings, summary.localRunners, summary.cloudProviders);
+    const summary = await this.probeAll({ force: Boolean(options.forceProbe), serviceId });
+    return this._buildCandidatesFromProbe(settings, summary.localRunners, summary.cloudProviders, serviceId);
   }
 
   /**
@@ -1384,11 +1409,13 @@ export class LlmProviderRouter {
    * @param {ResolvedCandidate} candidate
    * @param {LlmCompletionRequest} request
    * @param {AbortSignal} [callerSignal]
+   * @param {string} [serviceId='browser']
    * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
    */
-  async _executeCandidate(candidate, request, callerSignal) {
+  async _executeCandidate(candidate, request, callerSignal, serviceId = 'browser') {
     const settings = this._getSettings();
-    const { signal, cleanup } = createTimeoutAbortSignal(settings.agentLlmTimeoutMs, callerSignal);
+    const ta = resolveTaskAgentSettings(settings, serviceId);
+    const { signal, cleanup } = createTimeoutAbortSignal(ta.llmTimeoutMs, callerSignal);
     const effectiveRequest =
       !isVisionCapableModel(candidate.id, candidate.model) && request.messages.some((m) => Boolean(m.imageBase64))
         ? {
@@ -1418,10 +1445,12 @@ export class LlmProviderRouter {
    *
    * @param {LlmCompletionRequest} request
    * @param {AbortSignal} [callerSignal]
+   * @param {{ serviceId?: string }} [options]
    * @returns {Promise<LlmCompletionResponse>}
    */
-  async completeWithFallback(request, callerSignal) {
-    let candidates = await this.resolveCandidates();
+  async completeWithFallback(request, callerSignal, options = {}) {
+    const serviceId = options?.serviceId || 'browser';
+    let candidates = await this.resolveCandidates({ serviceId });
     if (candidates.length === 0) {
       throw new Error(
         'No enabled local LLM runner or configured cloud fallback provider is available. Start LM Studio/Ollama or configure a cloud API key in the Dashboard.'
@@ -1446,7 +1475,7 @@ export class LlmProviderRouter {
       const candidate = candidates[i];
       const t0 = Date.now();
       try {
-        const result = await this._executeCandidate(candidate, request, callerSignal);
+        const result = await this._executeCandidate(candidate, request, callerSignal, serviceId);
         const latencyMs = Date.now() - t0;
         attempts.push({ providerId: candidate.id, model: candidate.model, ok: true, latencyMs, error: null });
         return {

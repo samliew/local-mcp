@@ -158,7 +158,7 @@ describe('DashboardServer', () => {
           return makeSnapshot();
         },
         getAgentStatus: async () =>
-          /** @type {import('../../src/local-browser/llm-providers.js').ProviderProbeSummary} */ (
+          /** @type {import('../../src/shared/llm-providers.js').ProviderProbeSummary} */ (
             /** @type {unknown} */ (makeSnapshot().agent)
           ),
         probeAgent: async () => makeSnapshot(),
@@ -253,7 +253,7 @@ describe('DashboardServer', () => {
     const htmlRes = await rawReq(port, 'GET', '/', { host: `127.0.0.1:${port}` });
     assert.equal(htmlRes.statusCode, 200);
     assert.match(htmlRes.body, /Local Browser/);
-    assert.match(htmlRes.body, /data-select-model/);
+    assert.match(htmlRes.body, /local-fallback-order/);
 
     // Settings export endpoint respects includeSecrets query flag
     const expWithSecrets = await rawReq(port, 'GET', '/api/settings/export?includeSecrets=1', {

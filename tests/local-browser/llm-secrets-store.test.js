@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { LlmSecretsStore, maskSecret } from '../../src/local-browser/llm-secrets-store.js';
+import { LlmSecretsStore, maskSecret } from '../../src/shared/llm-secrets-store.js';
 
 describe('LlmSecretsStore', () => {
   it('masks secrets safely without leaking full strings', () => {

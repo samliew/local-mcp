@@ -12,8 +12,8 @@ import { DashboardServer } from './dashboard-server.js';
 import { GatewayServer } from './gateway-server.js';
 import { IdleMonitor } from './idle-monitor.js';
 import { KeyringStore } from './keyring-store.js';
-import { LlmProviderRouter } from '../local-browser/llm-providers.js';
-import { LlmSecretsStore } from '../local-browser/llm-secrets-store.js';
+import { LlmProviderRouter } from './llm-providers.js';
+import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
@@ -28,7 +28,7 @@ import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
 import { ServiceRegistry } from './service-plugin.js';
-import { SettingsStore } from './settings-store.js';
+import { resolveTaskAgentSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
 import { TailscaleManager } from './tailscale-manager.js';
 import { TelemetryTracker } from './telemetry.js';
@@ -296,7 +296,7 @@ export class LocalBrowserMcpOrchestrator {
       telemetry: this.telemetry,
       llmRouter: this.llmRouter,
       browserAgent: this.browserAgent,
-      isAgentEnabled: () => this.settingsStore.get().agentEnabled,
+      isAgentEnabled: () => resolveTaskAgentSettings(this.settingsStore.get(), 'browser').enabled,
       getPolicy,
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
       getScreenshotOptions,
@@ -454,6 +454,7 @@ export class LocalBrowserMcpOrchestrator {
         probeAgent: async () => {
           await this.llmRouter.probeAll({ force: true });
           this._log('[agent] Re-scanned local & cloud LLM providers.');
+          this._scheduleStateBroadcast();
           return this.getStatusSnapshot(false);
         },
         updateLlmSecrets: async (patch) => {
@@ -461,6 +462,7 @@ export class LocalBrowserMcpOrchestrator {
           this.llmRouter.invalidateCache();
           await this.llmRouter.probeAll({ force: true }).catch(() => {});
           this._log('[agent] Updated LLM provider API keys in config.json.');
+          this._scheduleStateBroadcast();
           return this.getStatusSnapshot(false);
         },
         testAgent: async (providerId) => {
@@ -520,6 +522,7 @@ export class LocalBrowserMcpOrchestrator {
             })(),
             startup: getWindowsStartupStatus(),
             proxy: this.proxy.getStats(),
+            agent: await this.llmRouter.probeAll({ force: false }).catch(() => null),
             audit: this.auditLog.getRecent(50),
           };
         },

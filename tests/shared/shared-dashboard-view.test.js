@@ -221,6 +221,17 @@ describe('Shared Dashboard View', () => {
     }
     assert.equal(/>Save Tunnel</i.test(html), false);
     assert.match(html, /id="sec-shared-settings"/);
+    assert.match(html, /id="sec-shared-providers"/);
+    assert.match(html, /id="local-runners-grid"/);
+    assert.match(html, /id="cloud-providers-grid"/);
+    assert.match(html, /id="btn-probe-agent"/);
+    assert.match(html, /id="btn-test-agent"/);
+    assert.match(html, /data-select-model/);
+    assert.match(html, /data-cloud-model/);
+    assert.match(html, /data-toggle-provider/);
+    assert.match(html, /data-secret-provider=/);
+    assert.match(html, /activeEl\.type !== 'checkbox'/);
+    assert.match(html, /item\.enabled = enabled;\s*\}\s*renderSharedProviderGrids\(\);/);
     assert.match(html, /id="set-startup"/);
     assert.match(html, /id="set-shared-notify"/);
     assert.match(html, /id="set-shared-tray"/);

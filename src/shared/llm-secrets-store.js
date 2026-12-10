@@ -1,10 +1,10 @@
 // @ts-check
-import { SECRET_PROVIDER_IDS, SettingsStore } from '../shared/settings-store.js';
+import { SECRET_PROVIDER_IDS, SettingsStore } from './settings-store.js';
 
 export { SECRET_PROVIDER_IDS };
 
 /**
- * @typedef {import('../shared/settings-store.js').SecretProviderId} SecretProviderId
+ * @typedef {import('./settings-store.js').SecretProviderId} SecretProviderId
  */
 
 /**

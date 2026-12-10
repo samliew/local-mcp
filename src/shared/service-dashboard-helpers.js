@@ -350,6 +350,151 @@ export function renderAuditSection(opts) {
 }
 
 /**
+ * Renders the dual Local / Cloud drag-and-drop fallback priority lists HTML
+ * for a sub-service's Task Agent section.
+ *
+ * @param {{ localListId?: string, cloudListId?: string }} [opts]
+ * @returns {string}
+ */
+export function renderFallbackOrderListsHtml(opts = {}) {
+  const localId = escapeHtml(opts.localListId || 'local-fallback-order');
+  const cloudId = escapeHtml(opts.cloudListId || 'cloud-fallback-order');
+  return `<div class="fallback-lists" style="margin-top:14px;margin-bottom:14px;">
+            <div class="fallback-box">
+              <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
+              <div id="${localId}" class="fallback-list"></div>
+            </div>
+            <div class="fallback-box">
+              <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
+              <div id="${cloudId}" class="fallback-list"></div>
+            </div>
+          </div>`;
+}
+
+/**
+ * Reusable browser-side drag-and-drop + arrow-button fallback ordering helper
+ * (`window.lmcpRenderFallbackOrderList`) shared by all Task Agent service dashboards.
+ */
+export const TASK_AGENT_FALLBACK_CLIENT_JS = `
+      window.lmcpRenderFallbackOrderList = (function () {
+        const lastKeys = new Map();
+        const esc = (v) => String(v == null ? '' : v)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+        return function renderFallbackOrderList(opts) {
+          const el = document.getElementById(opts.containerId);
+          if (!el) return;
+          const items = opts.items || [];
+          const configuredOrder = opts.configuredOrder || [];
+          const itemMap = new Map(items.map((p) => [p.id, p]));
+          const enabledOrdered = [];
+          const seen = new Set();
+          for (const id of configuredOrder) {
+            const item = itemMap.get(id);
+            if (item && item.enabled && !seen.has(id)) {
+              seen.add(id);
+              enabledOrdered.push(item);
+            }
+          }
+          for (const item of items) {
+            if (item.enabled && !seen.has(item.id)) {
+              seen.add(item.id);
+              enabledOrdered.push(item);
+            }
+          }
+          const disabledIds = items.filter((p) => !p.enabled).map((p) => p.id);
+          const sig = JSON.stringify(enabledOrdered.map((p) => [p.id, p.online, p.configured]));
+          if (sig === lastKeys.get(opts.containerId)) return;
+          lastKeys.set(opts.containerId, sig);
+
+          if (!enabledOrdered.length) {
+            el.innerHTML = '<div class="meta">No enabled providers. Enable a provider on the <a href="/">Shared</a> dashboard to include it here.</div>';
+            return;
+          }
+
+          el.innerHTML = enabledOrdered.map((p, idx) => {
+            const ready = p.kind === 'local' ? p.online : p.configured;
+            const dotClass = ready ? 'dot ok' : (p.kind === 'local' ? 'dot' : 'dot warn');
+            return '<div class="fallback-item" draggable="true" data-fallback-id="' + esc(p.id) + '">'
+              + '<div class="fallback-item-left">'
+              + '<span class="drag-handle" aria-hidden="true">⠿</span>'
+              + '<span class="rank-pill">#' + (idx + 1) + '</span>'
+              + '<span class="' + dotClass + '"></span>'
+              + '<span>' + esc(p.name) + '</span>'
+              + '</div>'
+              + '<div class="fallback-arrows">'
+              + '<button type="button" class="btn" data-move="up" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>↑</button>'
+              + '<button type="button" class="btn" data-move="down" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' down"' + (idx === enabledOrdered.length - 1 ? ' disabled' : '') + '>↓</button>'
+              + '</div>'
+              + '</div>';
+          }).join('');
+
+          const persistOrder = async (nextEnabledIds) => {
+            const merged = [...nextEnabledIds, ...disabledIds.filter((id) => !nextEnabledIds.includes(id))];
+            await opts.onOrderChange(merged);
+          };
+
+          let dragSrcId = null;
+          el.querySelectorAll('.fallback-item').forEach((row) => {
+            row.addEventListener('dragstart', (ev) => {
+              dragSrcId = row.getAttribute('data-fallback-id');
+              row.classList.add('dragging');
+              if (ev.dataTransfer) {
+                ev.dataTransfer.effectAllowed = 'move';
+                ev.dataTransfer.setData('text/plain', dragSrcId || '');
+              }
+            });
+            row.addEventListener('dragend', () => {
+              row.classList.remove('dragging');
+              el.querySelectorAll('.fallback-item').forEach((r) => r.classList.remove('drag-over'));
+            });
+            row.addEventListener('dragover', (ev) => {
+              ev.preventDefault();
+              if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+              row.classList.add('drag-over');
+            });
+            row.addEventListener('dragleave', () => {
+              row.classList.remove('drag-over');
+            });
+            row.addEventListener('drop', (ev) => {
+              ev.preventDefault();
+              row.classList.remove('drag-over');
+              const targetId = row.getAttribute('data-fallback-id');
+              const srcId = dragSrcId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+              if (!srcId || !targetId || srcId === targetId) return;
+              const ids = enabledOrdered.map((p) => p.id);
+              const fromIdx = ids.indexOf(srcId);
+              const toIdx = ids.indexOf(targetId);
+              if (fromIdx === -1 || toIdx === -1) return;
+              ids.splice(fromIdx, 1);
+              ids.splice(toIdx, 0, srcId);
+              void persistOrder(ids);
+            });
+          });
+
+          el.querySelectorAll('button[data-move]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const id = btn.getAttribute('data-id');
+              const dir = btn.getAttribute('data-move');
+              const ids = enabledOrdered.map((p) => p.id);
+              const idx = ids.indexOf(id);
+              if (idx === -1) return;
+              const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
+              if (swapIdx < 0 || swapIdx >= ids.length) return;
+              [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
+              void persistOrder(ids);
+            });
+          });
+        };
+      })();
+`;
+
+/**
  * Generates the client `<script>` shared by Local Terminal and Local Desktop dashboards:
  * connector URL masking/copy/QR/snippets, auto-save on change/input, per-tool toggles,
  * service enable/restart actions, audit search/filter, collapsible section persistence, and live SSE refresh.

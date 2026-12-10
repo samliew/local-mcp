@@ -16,6 +16,19 @@ import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } fro
  *     linkMode?: 'oauth' | 'token',
  *     dashboardSetupDismissed?: boolean,
  *     dashboardCollapsedSections?: Record<string, boolean>,
+ *     agentDisabledProviders?: string[],
+ *     agentLocalModels?: Record<string, string>,
+ *     agentCustomLocalUrl?: string,
+ *     agentCustomLocalModel?: string,
+ *     agentCustomCloudUrl?: string,
+ *     agentCustomCloudModel?: string,
+ *     agentOpenRouterModel?: string,
+ *     agentOpenAiModel?: string,
+ *     agentGoogleAiModel?: string,
+ *     agentVertexProject?: string,
+ *     agentVertexLocation?: string,
+ *     agentVertexModel?: string,
+ *     agentAnthropicModel?: string,
  *   },
  *   services: import('./service-plugin.js').ServiceHealthStatus[],
  *   tunnel: import('./tunnel-manager.js').TunnelStatusSnapshot,
@@ -26,6 +39,7 @@ import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } fro
  *   urls?: Record<string, { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>,
  *   startup?: { supported?: boolean, enabled?: boolean },
  *   proxy?: { paused?: boolean, totalRequests?: number },
+ *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
  *   audit?: Array<Record<string, unknown>>,
  * }} state
  * @returns {string}
@@ -459,6 +473,27 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
+    <div class="card section" id="sec-shared-providers">
+      <details class="sec-details" data-section-id="sec-shared-providers"${secOpen('sec-shared-providers')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Local &amp; Cloud LLM Providers</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div id="shared-agent-summary" class="muted">Configure local runners and cloud providers used by all sub-service Task Agents.</div>
+            <div class="row" style="gap:8px;">
+              <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Re-scan 127.0.0.1 local LLM runner ports.">Re-scan Local Runners</button>
+              <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready provider.">Test Active Provider</button>
+            </div>
+          </div>
+          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
+          <div id="local-runners-grid" class="provider-grid"></div>
+          <div style="margin-top:14px;margin-bottom:6px;font-weight:600;font-size:14px;">Cloud Fallback Providers (Configure Model &amp; API Key per Card)</div>
+          <div id="cloud-providers-grid" class="provider-grid"></div>
+        </div>
+      </details>
+    </div>
+
     <div class="card section" id="sec-keyring">
       <details class="sec-details" data-section-id="sec-keyring"${secOpen('sec-keyring')}>
         <summary class="section-summary">
@@ -599,6 +634,7 @@ export function renderSharedDashboardView(state) {
             'sec-tunnel-link',
             'sec-gateway-controls',
             'sec-shared-settings',
+            'sec-shared-providers',
             'sec-keyring',
             'sec-oauth-clients',
           ];
@@ -624,6 +660,9 @@ export function renderSharedDashboardView(state) {
           if (typeof window.lmcpInitCollapsibleSections === 'function') {
             window.lmcpInitCollapsibleSections();
           }
+          lastLocalGridKey = '';
+          lastCloudGridKey = '';
+          renderSharedProviderGrids();
         } catch {
           // Ignore transient refresh errors.
         }
@@ -631,6 +670,13 @@ export function renderSharedDashboardView(state) {
 
       function applySharedState(st) {
         if (!st || typeof st !== 'object') return;
+        if (st.agent && typeof st.agent === 'object') {
+          sharedAgentState = st.agent;
+        }
+        if (st.settings && typeof st.settings === 'object') {
+          sharedSettingsState = st.settings;
+        }
+        renderSharedProviderGrids();
         const paused = Boolean(st.proxy && st.proxy.paused);
         const statusWrap = document.getElementById('overview-proxy-status');
         if (statusWrap) {
@@ -844,6 +890,27 @@ export function renderSharedDashboardView(state) {
             await window.lmcpPostJson('/api/oauth/clients/' + encodeURIComponent(clientId) + '/revoke', {});
             window.showToast('OAuth client revoked');
             await refreshSharedView();
+          } else if (action === 'probe-agent') {
+            el.disabled = true;
+            try {
+              const res = await window.lmcpPostJson('/api/agent/probe', {});
+              if (res && res.status) applySharedState(res.status);
+              window.showToast('Local LLM runners re-scanned');
+            } finally {
+              el.disabled = false;
+            }
+          } else if (action === 'test-agent') {
+            el.disabled = true;
+            try {
+              const res = await window.lmcpPostJson('/api/agent/test', {});
+              if (res && res.ok) {
+                window.showToast('Provider test OK (' + (res.providerId || 'agent') + ' • ' + (res.latencyMs || 0) + 'ms)');
+              } else {
+                window.showToast('Provider test failed: ' + ((res && res.error) || 'No ready provider'), { type: 'error' });
+              }
+            } finally {
+              el.disabled = false;
+            }
           } else if (action === 'clear-audit') {
             await window.lmcpPostJson('/api/audit/clear', {});
             sharedAuditEntries = [];
@@ -1020,6 +1087,272 @@ export function renderSharedDashboardView(state) {
         sharedAuditEntries = [];
         renderSharedAudit();
       });
+
+      const CLOUD_MODEL_SETTING_KEY = {
+        google_ai_studio: 'agentGoogleAiModel',
+        openrouter: 'agentOpenRouterModel',
+        openai: 'agentOpenAiModel',
+        google_vertex: 'agentVertexModel',
+        anthropic: 'agentAnthropicModel',
+        custom_cloud: 'agentCustomCloudModel',
+      };
+      const CLOUD_MODEL_PLACEHOLDER = {
+        google_ai_studio: 'gemini-2.5-flash',
+        openrouter: 'google/gemini-2.5-flash',
+        openai: 'gpt-4.1-mini',
+        google_vertex: 'gemini-2.5-flash',
+        anthropic: 'claude-3-5-haiku-latest',
+        custom_cloud: 'fast-model',
+      };
+      const CLOUD_SECRET_PLACEHOLDER = {
+        google_ai_studio: 'GEMINI_API_KEY / AIza...',
+        openrouter: 'OPENROUTER_API_KEY / sk-or-...',
+        openai: 'OPENAI_API_KEY / sk-...',
+        google_vertex: 'VERTEX_API_KEY or ya29. token',
+        anthropic: 'ANTHROPIC_API_KEY / sk-ant-...',
+        custom_cloud: 'Optional Bearer key',
+      };
+      const escAttr = (v) => String(v == null ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+      let sharedAgentState = ${JSON.stringify(state.agent || null).replace(/</g, '\\u003c')};
+      let sharedSettingsState = ${JSON.stringify(state.settings || {}).replace(/</g, '\\u003c')};
+      let lastLocalGridKey = '';
+      let lastCloudGridKey = '';
+
+      async function toggleProviderEnabled(providerId, enabled) {
+        const current = Array.isArray(sharedSettingsState?.agentDisabledProviders)
+          ? [...sharedSettingsState.agentDisabledProviders]
+          : [];
+        const nextDisabled = enabled
+          ? current.filter((id) => id !== providerId)
+          : (current.includes(providerId) ? current : [...current, providerId]);
+        sharedSettingsState = { ...(sharedSettingsState || {}), agentDisabledProviders: nextDisabled };
+        for (const list of [sharedAgentState?.localRunners, sharedAgentState?.cloudProviders]) {
+          const item = Array.isArray(list) ? list.find((p) => p.id === providerId) : null;
+          if (item) item.enabled = enabled;
+        }
+        renderSharedProviderGrids();
+        const res = await window.lmcpPostJson('/api/settings', { agentDisabledProviders: nextDisabled });
+        if (res && res.status) applySharedState(res.status);
+        window.showToast(providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
+      }
+
+      async function selectLocalRunnerModel(runnerId, model) {
+        const currentMap =
+          sharedSettingsState?.agentLocalModels && typeof sharedSettingsState.agentLocalModels === 'object'
+            ? { ...sharedSettingsState.agentLocalModels }
+            : {};
+        currentMap[runnerId] = model;
+        const res = await window.lmcpPostJson('/api/settings', { agentLocalModels: currentMap });
+        if (res && res.status) applySharedState(res.status);
+        window.showToast(model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto');
+      }
+
+      function renderSharedProviderGrids() {
+        const agent = sharedAgentState;
+        const settings = sharedSettingsState || {};
+        const summaryEl = document.getElementById('shared-agent-summary');
+        if (summaryEl && agent) {
+          const onlineCount = (agent.localRunners || []).filter((r) => r.online && r.enabled).length;
+          const readyCloudCount = (agent.cloudProviders || []).filter((c) => c.configured && c.enabled).length;
+          summaryEl.textContent =
+            'Local online: ' + onlineCount + ' • Cloud ready: ' + readyCloudCount +
+            (agent.activeProvider ? ' • Default primary: ' + agent.activeProvider + ' (' + (agent.activeModel || 'default') + ')' : '');
+        }
+        if (!agent) return;
+        const savedLocalModels = settings.agentLocalModels || {};
+        const secretMap = agent.secrets || {};
+
+        const renderGrid = (items, containerId, isLocal) => {
+          const el = document.getElementById(containerId);
+          if (!el) return;
+          const activeEl = document.activeElement;
+          const activeToggleId =
+            activeEl && el.contains(activeEl) && activeEl.tagName === 'INPUT' && activeEl.type === 'checkbox'
+              ? activeEl.getAttribute('data-toggle-provider')
+              : null;
+          if (
+            activeEl &&
+            el.contains(activeEl) &&
+            (activeEl.tagName === 'SELECT' || (activeEl.tagName === 'INPUT' && activeEl.type !== 'checkbox'))
+          ) {
+            return;
+          }
+          const sig = JSON.stringify({
+            items: (items || []).map((p) => {
+              const sec = secretMap[p.id];
+              return {
+                id: p.id,
+                enabled: p.enabled,
+                online: p.online,
+                configured: p.configured,
+                authSource: p.authSource,
+                models: p.models,
+                selectedModel: p.selectedModel,
+                error: p.error,
+                maskedSecret: p.maskedSecret,
+                secretConfigured: Boolean(sec && sec.configured),
+                secretMasked: (sec && sec.masked) || '',
+              };
+            }),
+            saved: isLocal
+              ? {
+                  localModels: savedLocalModels,
+                  customLocalUrl: settings.agentCustomLocalUrl || '',
+                  customLocalModel: settings.agentCustomLocalModel || '',
+                }
+              : {
+                  google: settings.agentGoogleAiModel || '',
+                  openrouter: settings.agentOpenRouterModel || '',
+                  openai: settings.agentOpenAiModel || '',
+                  anthropic: settings.agentAnthropicModel || '',
+                  vertexProject: settings.agentVertexProject || '',
+                  vertexLoc: settings.agentVertexLocation || '',
+                  vertexModel: settings.agentVertexModel || '',
+                  customCloudUrl: settings.agentCustomCloudUrl || '',
+                  customCloudModel: settings.agentCustomCloudModel || '',
+                },
+          });
+          if (isLocal) {
+            if (sig === lastLocalGridKey) return;
+            lastLocalGridKey = sig;
+          } else {
+            if (sig === lastCloudGridKey) return;
+            lastCloudGridKey = sig;
+          }
+
+          el.innerHTML = (items || []).map((p) => {
+            const ready = isLocal ? p.online : p.configured;
+            const dotClass = !p.enabled ? 'dot' : (ready ? 'dot ok' : (isLocal ? 'dot' : 'dot warn'));
+            const stateText = !p.enabled ? 'Disabled' : (ready ? (isLocal ? 'Online (' + (p.models?.length || 0) + ' models)' : 'Ready (' + p.authSource + ')') : (p.error || 'Offline'));
+            let cardControlsHtml = '';
+
+            if (isLocal) {
+              if (p.online && Array.isArray(p.models) && p.models.length > 0) {
+                const savedChoice = savedLocalModels[p.id] || '';
+                const modelOptions = savedChoice && !p.models.includes(savedChoice) ? [savedChoice, ...p.models] : p.models;
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Model</label>'
+                  + '<select data-select-model="' + escAttr(p.id) + '" aria-label="Select model for ' + escAttr(p.name) + '">'
+                  + '<option value=""' + (!savedChoice ? ' selected' : '') + '>Auto (' + escAttr(p.models[0]) + ')</option>'
+                  + modelOptions.map((m) =>
+                      '<option value="' + escAttr(m) + '"' + (savedChoice === m ? ' selected' : '') + '>' + escAttr(m) + '</option>'
+                    ).join('')
+                  + '</select></div>';
+              } else if (p.id !== 'custom_local' && p.baseUrl) {
+                cardControlsHtml += '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escAttr(p.baseUrl) + '</div>';
+              }
+              if (p.id === 'custom_local') {
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Base URL</label>'
+                  + '<input type="text" aria-label="Custom local base URL" data-setting-input="agentCustomLocalUrl" value="' + escAttr(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
+                  + '<div class="card-field"><label>Model</label>'
+                  + '<input type="text" aria-label="Custom local model" data-setting-input="agentCustomLocalModel" value="' + escAttr(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
+              }
+            } else {
+              const settingKey = CLOUD_MODEL_SETTING_KEY[p.id];
+              const currentModel = (settingKey && settings[settingKey]) || p.selectedModel || '';
+              if (p.id === 'custom_cloud') {
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Base URL</label>'
+                  + '<input type="text" aria-label="Custom cloud base URL" data-setting-input="agentCustomCloudUrl" value="' + escAttr(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
+              }
+              if (p.id === 'google_vertex') {
+                cardControlsHtml +=
+                  '<div class="grid-2col">'
+                  + '<div class="card-field"><label>Project ID</label>'
+                  + '<input type="text" aria-label="Vertex Project ID" data-setting-input="agentVertexProject" value="' + escAttr(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
+                  + '<div class="card-field"><label>Region</label>'
+                  + '<input type="text" aria-label="Vertex Region" data-setting-input="agentVertexLocation" value="' + escAttr(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
+                  + '</div>';
+              }
+              if (settingKey) {
+                cardControlsHtml +=
+                  '<div class="card-field"><label>Model</label>'
+                  + '<input type="text" aria-label="' + escAttr(p.name) + ' model" data-cloud-model="' + escAttr(p.id) + '" data-setting-input="' + escAttr(settingKey) + '" value="' + escAttr(currentModel) + '" placeholder="' + escAttr(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
+              }
+              const sec = secretMap[p.id];
+              const secretConfigured = Boolean((sec && sec.configured) || p.configured);
+              const maskedHint = (sec && sec.masked) || p.maskedSecret || '';
+              const secretStatus = secretConfigured ? ('SET' + (maskedHint ? ' ' + maskedHint : '')) : 'NOT SET';
+              const secretPlaceholder = CLOUD_SECRET_PLACEHOLDER[p.id] || 'API key';
+              cardControlsHtml +=
+                '<div class="card-field">'
+                + '<label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
+                + '<span>API Key</span>'
+                + '<span class="mono" style="font-size:12px;color:' + (secretConfigured ? '#86efac' : 'var(--muted)') + ';">' + escAttr(secretStatus) + '</span>'
+                + '</label>'
+                + '<input type="password" autocomplete="off" aria-label="' + escAttr(p.name) + ' API key" data-secret-provider="' + escAttr(p.id) + '" placeholder="' + escAttr(secretPlaceholder) + '" />'
+                + '</div>';
+            }
+
+            return '<div class="provider-card' + (p.enabled ? '' : ' disabled') + '">'
+              + '<div class="provider-head">'
+              + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escAttr(p.name) + '</span></div>'
+              + '<label class="switch" title="Enable/Disable ' + escAttr(p.name) + '">'
+              + '<input type="checkbox" aria-label="Enable ' + escAttr(p.name) + '" data-toggle-provider="' + escAttr(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
+              + '<span class="slider"></span></label>'
+              + '</div>'
+              + '<div class="meta">' + escAttr(stateText) + '</div>'
+              + cardControlsHtml
+              + '</div>';
+          }).join('');
+
+          el.querySelectorAll('input[data-toggle-provider]').forEach((chk) => {
+            chk.addEventListener('change', () => {
+              const id = chk.getAttribute('data-toggle-provider');
+              if (id) void toggleProviderEnabled(id, chk.checked);
+            });
+          });
+          el.querySelectorAll('select[data-select-model]').forEach((sel) => {
+            sel.addEventListener('change', () => {
+              const id = sel.getAttribute('data-select-model');
+              if (id) void selectLocalRunnerModel(id, sel.value);
+            });
+          });
+          el.querySelectorAll('input[data-setting-input]').forEach((inp) => {
+            inp.addEventListener('change', async () => {
+              const key = inp.getAttribute('data-setting-input');
+              if (!key) return;
+              const res = await window.lmcpPostJson('/api/settings', { [key]: inp.value.trim() });
+              if (res && res.status) applySharedState(res.status);
+              window.showToast('Provider setting saved');
+            });
+          });
+          el.querySelectorAll('input[data-secret-provider]').forEach((inp) => {
+            inp.addEventListener('change', async () => {
+              const id = inp.getAttribute('data-secret-provider');
+              if (!id) return;
+              const val = inp.value.trim();
+              if (document.activeElement === inp) inp.blur();
+              try {
+                const res = await window.lmcpPostJson('/api/agent/secrets', { [id]: val });
+                inp.value = '';
+                if (res && res.status) applySharedState(res.status);
+                window.showToast(val ? 'Saved API key for ' + id : 'Cleared API key for ' + id);
+              } catch (err) {
+                window.showToast('Error: ' + err.message, { type: 'error' });
+              }
+            });
+          });
+          if (activeToggleId) {
+            const restored = el.querySelector('input[data-toggle-provider="' + CSS.escape(activeToggleId) + '"]');
+            if (restored && typeof restored.focus === 'function') {
+              restored.focus({ preventScroll: true });
+            }
+          }
+        };
+
+        renderGrid(agent.localRunners, 'local-runners-grid', true);
+        renderGrid(agent.cloudProviders, 'cloud-providers-grid', false);
+      }
+
+      renderSharedProviderGrids();
 
       if (typeof window.lmcpInitCollapsibleSections === 'function') {
         window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});

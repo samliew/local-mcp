@@ -98,7 +98,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {import('../shared/approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {import('./mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
  * @property {import('../shared/telemetry.js').TelemetryTracker | null} [telemetry]
- * @property {import('./llm-providers.js').LlmProviderRouter | null} [llmRouter]
+ * @property {import('../shared/llm-providers.js').LlmProviderRouter | null} [llmRouter]
  * @property {import('./browser-agent.js').BrowserTaskAgent | null} [browserAgent]
  * @property {() => boolean} [isAgentEnabled]
  * @property {() => void} [onActivity] - Callback invoked on authenticated activity (resets idle timer).

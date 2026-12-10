@@ -35,8 +35,6 @@ describe('Dashboard UI markup and inline script contract', () => {
       'btn-install-bridge',
       'btn-agent-probe',
       'btn-agent-test',
-      'local-runners-grid',
-      'cloud-providers-grid',
       'local-fallback-order',
       'cloud-fallback-order',
       'agent-test-result',
@@ -77,13 +75,12 @@ describe('Dashboard UI markup and inline script contract', () => {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);
     }
 
-    // Task Agent settings & fallback order appear before Local and Cloud providers
+    // Task Agent settings & fallback order remain in Browser; Local/Cloud provider grids moved to Shared
     const settingsGridIdx = html.indexOf('id="set-agent-enabled"');
     const fallbackOrderIdx = html.indexOf('id="local-fallback-order"');
-    const localRunnersIdx = html.indexOf('id="local-runners-grid"');
-    const cloudProvidersIdx = html.indexOf('id="cloud-providers-grid"');
     assert.ok(settingsGridIdx > 0 && fallbackOrderIdx > settingsGridIdx);
-    assert.ok(localRunnersIdx > fallbackOrderIdx && cloudProvidersIdx > localRunnersIdx);
+    assert.doesNotMatch(html, /id="local-runners-grid"/);
+    assert.doesNotMatch(html, /id="cloud-providers-grid"/);
 
     // Clickable masked QR placeholder with 30s reveal (calls renderState immediately)
     assert.match(html, /id="qr-placeholder"[^>]*role="button"/);
@@ -140,10 +137,9 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(customHtml, /Custom Browser/);
     assert.match(customHtml, /href="\/b"/);
 
-    assert.match(html, /data-select-model/);
-    assert.match(html, /data-cloud-model/);
-    assert.match(html, /data-toggle-provider/);
-    assert.match(html, /data-secret-provider/);
+    assert.match(html, /lmcpRenderFallbackOrderList/);
+    assert.match(html, /local-fallback-order/);
+    assert.match(html, /cloud-fallback-order/);
     assert.match(html, /class="field-desc"/);
     assert.ok(!html.includes('llm-secrets.json'), 'llm-secrets.json should no longer appear in dashboard HTML');
     assert.match(html, /class="btn btn-icon"[^>]*data-copy="publicMcp"/);
@@ -180,9 +176,6 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /id="shots-empty" class="meta"/);
     assert.match(html, /grid-template-columns:repeat\(auto-fit, minmax\(160px, 1fr\)\)/);
 
-    // Verify provider toggle does not get blocked by activeElement checkbox guard and updates optimistically
-    assert.match(html, /activeEl\.type !== 'checkbox'/);
-    assert.match(html, /item\.enabled = enabled;\s*\}\s*renderAgentSection\(\);/);
     assert.match(html, /<h2>Synthetic MCP Tools<\/h2>/);
     assert.match(html, /id="set-humanize-mode"/);
     assert.match(html, /value="careful"/);
@@ -591,10 +584,6 @@ describe('Dashboard UI markup and inline script contract', () => {
     vmRun.flushTimers(700);
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(postedPatches.length, 2);
-
-    // Inline cloud provider API key inputs exist in #cloud-providers-grid without Save/Clear buttons
-    assert.match(html, /data-secret-provider="/);
-    assert.ok(!html.includes('Save Key') && !html.includes('Clear Key'));
 
     // connectEvents listens to shell window events; malformed payloads don't throw; reconnect triggers loadInitial()
     for (const evtName of ['lmcp:entry', 'lmcp:state', 'lmcp:screenshot', 'lmcp:cleared']) {

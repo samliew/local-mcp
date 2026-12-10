@@ -1,5 +1,6 @@
 // @ts-check
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
+import { renderFallbackOrderListsHtml, TASK_AGENT_FALLBACK_CLIENT_JS } from './service-dashboard-helpers.js';
 
 /**
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
@@ -428,23 +429,8 @@ export function renderDashboardHtml(navItems) {
             </div>
           </div>
 
-          <div class="fallback-lists" style="margin-top:14px;margin-bottom:14px;">
-            <div class="fallback-box">
-              <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
-              <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
-              <div id="local-fallback-order" class="fallback-list"></div>
-            </div>
-            <div class="fallback-box">
-              <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
-              <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
-              <div id="cloud-fallback-order" class="fallback-list"></div>
-            </div>
-          </div>
-
-          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
-          <div id="local-runners-grid" class="provider-grid"></div>
-          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Cloud Fallback Providers (Configure Model per Card — Used When Local Runners Are Offline/Disabled)</div>
-          <div id="cloud-providers-grid" class="provider-grid"></div>
+          ${renderFallbackOrderListsHtml()}
+          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → Local &amp; Cloud LLM Providers</a>.</div>
         </div>
       </details>
     </div>
@@ -511,10 +497,6 @@ export function renderDashboardHtml(navItems) {
       let lastQrUrl = '';
       let lastShotsKey = '';
       let lastApprovalsKey = '';
-      let lastLocalGridKey = '';
-      let lastCloudGridKey = '';
-      let lastLocalOrderKey = '';
-      let lastCloudOrderKey = '';
       let lastSetupKey = '';
       let lastSyntheticToolsKey = '';
       let lastBrowserToolsKey = '';
@@ -606,24 +588,6 @@ export function renderDashboardHtml(navItems) {
           },
         ];
       }
-
-      const CLOUD_MODEL_SETTING_KEY = {
-        google_ai_studio: 'agentGoogleAiModel',
-        openrouter: 'agentOpenRouterModel',
-        openai: 'agentOpenAiModel',
-        google_vertex: 'agentVertexModel',
-        anthropic: 'agentAnthropicModel',
-        custom_cloud: 'agentCustomCloudModel',
-      };
-
-      const CLOUD_MODEL_PLACEHOLDER = {
-        google_ai_studio: 'gemini-2.5-flash',
-        openrouter: 'google/gemini-2.5-flash',
-        openai: 'gpt-4.1-mini',
-        google_vertex: 'gemini-2.5-flash',
-        anthropic: 'claude-3-5-haiku-latest',
-        custom_cloud: 'fast-model',
-      };
 
       const showToast = (msg, opts) => {
         if (typeof window.showToast === 'function') {
@@ -900,13 +864,14 @@ export function renderDashboardHtml(navItems) {
         setVal('set-pw-caps', s.playwrightCaps ?? 'vision,pdf');
         setVal('set-pw-redact', s.playwrightRedactUrlParams ?? '');
 
-        $('set-agent-enabled').checked = s.agentEnabled !== false;
-        $('set-agent-fallback').checked = s.agentFallbackEnabled !== false;
-        $('set-agent-vision').checked = s.agentVisionFallback !== false;
+        const ta = (s.services && s.services.browser && s.services.browser.taskAgent) || {};
+        $('set-agent-enabled').checked = (ta.enabled !== undefined ? ta.enabled : s.agentEnabled) !== false;
+        $('set-agent-fallback').checked = (ta.fallbackEnabled !== undefined ? ta.fallbackEnabled : s.agentFallbackEnabled) !== false;
+        $('set-agent-vision').checked = (ta.visionFallback !== undefined ? ta.visionFallback : s.agentVisionFallback) !== false;
         setVal('set-humanize-mode', s.humanizeMode || 'careful');
-        setVal('set-agent-steps', String(s.agentMaxSteps || 15));
-        setVal('set-agent-timeout', String(Math.round((s.agentTimeoutMs || 120000) / 1000)));
-        setVal('set-agent-llm-timeout', String(Math.round((s.agentLlmTimeoutMs || 30000) / 1000)));
+        setVal('set-agent-steps', String(ta.maxSteps || s.agentMaxSteps || 15));
+        setVal('set-agent-timeout', String(Math.round(((ta.timeoutMs || s.agentTimeoutMs || 120000)) / 1000)));
+        setVal('set-agent-llm-timeout', String(Math.round(((ta.llmTimeoutMs || s.agentLlmTimeoutMs || 30000)) / 1000)));
       }
 
       function collectSecuritySettingsPatch() {
@@ -940,25 +905,22 @@ export function renderDashboardHtml(navItems) {
 
       function collectAgentSettingsPatch() {
         return {
-          agentEnabled: $('set-agent-enabled').checked,
-          agentFallbackEnabled: $('set-agent-fallback').checked,
-          agentVisionFallback: $('set-agent-vision').checked,
           agentProvider: 'auto',
           humanizeMode: $('set-humanize-mode').value,
-          agentMaxSteps: Number($('set-agent-steps').value || 15),
-          agentTimeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
-          agentLlmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
+          services: {
+            browser: {
+              taskAgent: {
+                enabled: $('set-agent-enabled').checked,
+                fallbackEnabled: $('set-agent-fallback').checked,
+                visionFallback: $('set-agent-vision').checked,
+                maxSteps: Number($('set-agent-steps').value || 15),
+                timeoutMs: Number($('set-agent-timeout').value || 120) * 1000,
+                llmTimeoutMs: Number($('set-agent-llm-timeout').value || 30) * 1000,
+              },
+            },
+          },
         };
       }
-
-      const CLOUD_SECRET_PLACEHOLDER = {
-        google_ai_studio: 'GEMINI_API_KEY / AIza...',
-        openrouter: 'OPENROUTER_API_KEY / sk-or-...',
-        openai: 'OPENAI_API_KEY / sk-...',
-        google_vertex: 'VERTEX_API_KEY or ya29. token',
-        anthropic: 'ANTHROPIC_API_KEY / sk-ant-...',
-        custom_cloud: 'Optional Bearer key',
-      };
 
       async function saveSettingPatch(patch, successMsg) {
         try {
@@ -1004,144 +966,7 @@ export function renderDashboardHtml(navItems) {
         });
       }
 
-      async function toggleProviderEnabled(providerId, enabled) {
-        const current = Array.isArray(state?.settings?.agentDisabledProviders)
-          ? [...state.settings.agentDisabledProviders]
-          : [];
-        const nextDisabled = enabled
-          ? current.filter((id) => id !== providerId)
-          : (current.includes(providerId) ? current : [...current, providerId]);
-        if (state?.settings) {
-          state.settings.agentDisabledProviders = nextDisabled;
-        }
-        for (const list of [state?.agent?.localRunners, state?.agent?.cloudProviders]) {
-          const item = Array.isArray(list) ? list.find((p) => p.id === providerId) : null;
-          if (item) item.enabled = enabled;
-        }
-        renderAgentSection();
-        await saveSettingPatch({ agentDisabledProviders: nextDisabled }, providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
-      }
-
-      async function selectLocalRunnerModel(runnerId, model) {
-        const currentMap =
-          state?.settings?.agentLocalModels && typeof state.settings.agentLocalModels === 'object'
-            ? { ...state.settings.agentLocalModels }
-            : {};
-        currentMap[runnerId] = model;
-        await saveSettingPatch(
-          { agentLocalModels: currentMap },
-          model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto'
-        );
-      }
-
-      function renderFallbackOrderList(containerId, settingKey, items, configuredOrder) {
-        const el = $(containerId);
-        if (!el) return;
-        const itemMap = new Map((items || []).map((p) => [p.id, p]));
-        const enabledOrdered = [];
-        const seen = new Set();
-        for (const id of configuredOrder || []) {
-          const item = itemMap.get(id);
-          if (item && item.enabled && !seen.has(id)) {
-            seen.add(id);
-            enabledOrdered.push(item);
-          }
-        }
-        for (const item of items || []) {
-          if (item.enabled && !seen.has(item.id)) {
-            seen.add(item.id);
-            enabledOrdered.push(item);
-          }
-        }
-        const disabledIds = (items || []).filter((p) => !p.enabled).map((p) => p.id);
-        const sig = JSON.stringify(enabledOrdered.map((p) => [p.id, p.online, p.configured]));
-        if (settingKey === 'agentLocalFallbackOrder') {
-          if (sig === lastLocalOrderKey) return;
-          lastLocalOrderKey = sig;
-        } else {
-          if (sig === lastCloudOrderKey) return;
-          lastCloudOrderKey = sig;
-        }
-
-        if (!enabledOrdered.length) {
-          el.innerHTML = '<div class="meta">No enabled providers. Toggle a provider ON above to include it here.</div>';
-          return;
-        }
-
-        el.innerHTML = enabledOrdered.map((p, idx) => {
-          const ready = p.kind === 'local' ? p.online : p.configured;
-          const dotClass = ready ? 'dot ok' : (p.kind === 'local' ? 'dot' : 'dot warn');
-          return '<div class="fallback-item" draggable="true" data-fallback-id="' + escapeHtml(p.id) + '">'
-            + '<div class="fallback-item-left">'
-            + '<span class="drag-handle" aria-hidden="true">⠿</span>'
-            + '<span class="rank-pill">#' + (idx + 1) + '</span>'
-            + '<span class="' + dotClass + '"></span>'
-            + '<span>' + escapeHtml(p.name) + '</span>'
-            + '</div>'
-            + '<div class="fallback-arrows">'
-            + '<button type="button" class="btn" data-move="up" data-id="' + escapeHtml(p.id) + '" aria-label="Move ' + escapeHtml(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>↑</button>'
-            + '<button type="button" class="btn" data-move="down" data-id="' + escapeHtml(p.id) + '" aria-label="Move ' + escapeHtml(p.name) + ' down"' + (idx === enabledOrdered.length - 1 ? ' disabled' : '') + '>↓</button>'
-            + '</div>'
-            + '</div>';
-        }).join('');
-
-        const persistOrder = async (nextEnabledIds) => {
-          const merged = [...nextEnabledIds, ...disabledIds.filter((id) => !nextEnabledIds.includes(id))];
-          await saveSettingPatch({ [settingKey]: merged }, 'Updated fallback order');
-        };
-
-        let dragSrcId = null;
-        el.querySelectorAll('.fallback-item').forEach((row) => {
-          row.addEventListener('dragstart', (ev) => {
-            dragSrcId = row.getAttribute('data-fallback-id');
-            row.classList.add('dragging');
-            if (ev.dataTransfer) {
-              ev.dataTransfer.effectAllowed = 'move';
-              ev.dataTransfer.setData('text/plain', dragSrcId || '');
-            }
-          });
-          row.addEventListener('dragend', () => {
-            row.classList.remove('dragging');
-            el.querySelectorAll('.fallback-item').forEach((r) => r.classList.remove('drag-over'));
-          });
-          row.addEventListener('dragover', (ev) => {
-            ev.preventDefault();
-            if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
-            row.classList.add('drag-over');
-          });
-          row.addEventListener('dragleave', () => {
-            row.classList.remove('drag-over');
-          });
-          row.addEventListener('drop', (ev) => {
-            ev.preventDefault();
-            row.classList.remove('drag-over');
-            const targetId = row.getAttribute('data-fallback-id');
-            const srcId = dragSrcId || ev.dataTransfer?.getData('text/plain');
-            if (!srcId || !targetId || srcId === targetId) return;
-            const ids = enabledOrdered.map((p) => p.id);
-            const fromIdx = ids.indexOf(srcId);
-            const toIdx = ids.indexOf(targetId);
-            if (fromIdx === -1 || toIdx === -1) return;
-            ids.splice(fromIdx, 1);
-            ids.splice(toIdx, 0, srcId);
-            void persistOrder(ids);
-          });
-        });
-
-        el.querySelectorAll('button[data-move]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-id');
-            const dir = btn.getAttribute('data-move');
-            const ids = enabledOrdered.map((p) => p.id);
-            const idx = ids.indexOf(id);
-            if (idx === -1) return;
-            const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
-            if (swapIdx < 0 || swapIdx >= ids.length) return;
-            [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
-            void persistOrder(ids);
-          });
-        });
-      }
+${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       function renderAgentSection() {
         const agent = state?.agent;
@@ -1159,190 +984,24 @@ export function renderDashboardHtml(navItems) {
         }
 
         const settings = state?.settings || {};
-        const savedLocalModels = settings.agentLocalModels || {};
-        const secretMap = agent.secrets || {};
+        const ta = settings.services?.browser?.taskAgent || {};
+        const localOrder = Array.isArray(ta.localFallbackOrder) ? ta.localFallbackOrder : settings.agentLocalFallbackOrder;
+        const cloudOrder = Array.isArray(ta.cloudFallbackOrder) ? ta.cloudFallbackOrder : settings.agentCloudFallbackOrder;
 
-        const renderProviderCards = (items, containerId, isLocal) => {
-          const el = $(containerId);
-          if (!el) return;
-          const activeEl = document.activeElement;
-          const activeToggleId =
-            activeEl && el.contains(activeEl) && activeEl.tagName === 'INPUT' && activeEl.type === 'checkbox'
-              ? activeEl.getAttribute('data-toggle-provider')
-              : null;
-          if (
-            activeEl &&
-            el.contains(activeEl) &&
-            (activeEl.tagName === 'SELECT' || (activeEl.tagName === 'INPUT' && activeEl.type !== 'checkbox'))
-          ) {
-            return;
-          }
-          const sig = JSON.stringify({
-            items: (items || []).map((p) => {
-              const sec = secretMap[p.id];
-              return {
-                id: p.id,
-                enabled: p.enabled,
-                online: p.online,
-                configured: p.configured,
-                authSource: p.authSource,
-                models: p.models,
-                selectedModel: p.selectedModel,
-                error: p.error,
-                maskedSecret: p.maskedSecret,
-                secretConfigured: Boolean(sec && sec.configured),
-                secretMasked: (sec && sec.masked) || '',
-              };
-            }),
-            saved: isLocal
-              ? {
-                  localModels: savedLocalModels,
-                  customLocalUrl: settings.agentCustomLocalUrl || '',
-                  customLocalModel: settings.agentCustomLocalModel || '',
-                }
-              : {
-                  google: settings.agentGoogleAiModel || '',
-                  openrouter: settings.agentOpenRouterModel || '',
-                  openai: settings.agentOpenAiModel || '',
-                  anthropic: settings.agentAnthropicModel || '',
-                  vertexProject: settings.agentVertexProject || '',
-                  vertexLoc: settings.agentVertexLocation || '',
-                  vertexModel: settings.agentVertexModel || '',
-                  customCloudUrl: settings.agentCustomCloudUrl || '',
-                  customCloudModel: settings.agentCustomCloudModel || '',
-                },
+        if (typeof window.lmcpRenderFallbackOrderList === 'function') {
+          window.lmcpRenderFallbackOrderList({
+            containerId: 'local-fallback-order',
+            items: agent.localRunners,
+            configuredOrder: localOrder,
+            onOrderChange: (merged) => saveSettingPatch({ services: { browser: { taskAgent: { localFallbackOrder: merged } } } }, 'Updated local fallback order'),
           });
-          if (isLocal) {
-            if (sig === lastLocalGridKey) return;
-            lastLocalGridKey = sig;
-          } else {
-            if (sig === lastCloudGridKey) return;
-            lastCloudGridKey = sig;
-          }
-
-          el.innerHTML = (items || []).map((p) => {
-            const ready = isLocal ? p.online : p.configured;
-            const dotClass = !p.enabled ? 'dot' : (ready ? 'dot ok' : (isLocal ? 'dot' : 'dot warn'));
-            const stateText = !p.enabled ? 'Disabled' : (ready ? (isLocal ? 'Online (' + (p.models?.length || 0) + ' models)' : 'Ready (' + p.authSource + ')') : (p.error || 'Offline'));
-            let cardControlsHtml = '';
-
-            if (isLocal) {
-              if (p.online && Array.isArray(p.models) && p.models.length > 0) {
-                const savedChoice = savedLocalModels[p.id] || '';
-                const modelOptions = savedChoice && !p.models.includes(savedChoice) ? [savedChoice, ...p.models] : p.models;
-                cardControlsHtml +=
-                  '<div class="card-field"><label>Model</label>'
-                  + '<select data-select-model="' + escapeHtml(p.id) + '" aria-label="Select model for ' + escapeHtml(p.name) + '">'
-                  + '<option value=""' + (!savedChoice ? ' selected' : '') + '>Auto (' + escapeHtml(p.models[0]) + ')</option>'
-                  + modelOptions.map((m) =>
-                      '<option value="' + escapeHtml(m) + '"' + (savedChoice === m ? ' selected' : '') + '>' + escapeHtml(m) + '</option>'
-                    ).join('')
-                  + '</select></div>';
-              } else if (p.id !== 'custom_local' && p.baseUrl) {
-                cardControlsHtml += '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(p.baseUrl) + '</div>';
-              }
-              if (p.id === 'custom_local') {
-                cardControlsHtml +=
-                  '<div class="card-field"><label>Base URL</label>'
-                  + '<input type="text" aria-label="Custom local base URL" data-setting-input="agentCustomLocalUrl" value="' + escapeHtml(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
-                  + '<div class="card-field"><label>Model</label>'
-                  + '<input type="text" aria-label="Custom local model" data-setting-input="agentCustomLocalModel" value="' + escapeHtml(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
-              }
-            } else {
-              const settingKey = CLOUD_MODEL_SETTING_KEY[p.id];
-              const currentModel = (settingKey && settings[settingKey]) || p.selectedModel || '';
-              if (p.id === 'custom_cloud') {
-                cardControlsHtml +=
-                  '<div class="card-field"><label>Base URL</label>'
-                  + '<input type="text" aria-label="Custom cloud base URL" data-setting-input="agentCustomCloudUrl" value="' + escapeHtml(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
-              }
-              if (p.id === 'google_vertex') {
-                cardControlsHtml +=
-                  '<div class="grid-2col">'
-                  + '<div class="card-field"><label>Project ID</label>'
-                  + '<input type="text" aria-label="Vertex Project ID" data-setting-input="agentVertexProject" value="' + escapeHtml(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
-                  + '<div class="card-field"><label>Region</label>'
-                  + '<input type="text" aria-label="Vertex Region" data-setting-input="agentVertexLocation" value="' + escapeHtml(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
-                  + '</div>';
-              }
-              if (settingKey) {
-                cardControlsHtml +=
-                  '<div class="card-field"><label>Model</label>'
-                  + '<input type="text" aria-label="' + escapeHtml(p.name) + ' model" data-cloud-model="' + escapeHtml(p.id) + '" data-setting-input="' + escapeHtml(settingKey) + '" value="' + escapeHtml(currentModel) + '" placeholder="' + escapeHtml(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
-              }
-              const sec = secretMap[p.id];
-              const secretConfigured = Boolean((sec && sec.configured) || p.configured);
-              const maskedHint = (sec && sec.masked) || p.maskedSecret || '';
-              const secretStatus = secretConfigured ? ('SET' + (maskedHint ? ' ' + maskedHint : '')) : 'NOT SET';
-              const secretPlaceholder = CLOUD_SECRET_PLACEHOLDER[p.id] || 'API key';
-              cardControlsHtml +=
-                '<div class="card-field">'
-                + '<label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
-                + '<span>API Key</span>'
-                + '<span class="mono" style="font-size:12px;color:' + (secretConfigured ? '#86efac' : 'var(--muted)') + ';">' + escapeHtml(secretStatus) + '</span>'
-                + '</label>'
-                + '<input type="password" autocomplete="off" aria-label="' + escapeHtml(p.name) + ' API key" data-secret-provider="' + escapeHtml(p.id) + '" placeholder="' + escapeHtml(secretPlaceholder) + '" />'
-                + '</div>';
-            }
-
-            return '<div class="provider-card' + (p.enabled ? '' : ' disabled') + '">'
-              + '<div class="provider-head">'
-              + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escapeHtml(p.name) + '</span></div>'
-              + '<label class="switch" title="Enable/Disable ' + escapeHtml(p.name) + '">'
-              + '<input type="checkbox" aria-label="Enable ' + escapeHtml(p.name) + '" data-toggle-provider="' + escapeHtml(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
-              + '<span class="slider"></span></label>'
-              + '</div>'
-              + '<div class="meta">' + escapeHtml(stateText) + '</div>'
-              + cardControlsHtml
-              + '</div>';
-          }).join('');
-
-          el.querySelectorAll('input[data-toggle-provider]').forEach((chk) => {
-            chk.addEventListener('change', () => {
-              const id = chk.getAttribute('data-toggle-provider');
-              if (id) void toggleProviderEnabled(id, chk.checked);
-            });
+          window.lmcpRenderFallbackOrderList({
+            containerId: 'cloud-fallback-order',
+            items: agent.cloudProviders,
+            configuredOrder: cloudOrder,
+            onOrderChange: (merged) => saveSettingPatch({ services: { browser: { taskAgent: { cloudFallbackOrder: merged } } } }, 'Updated cloud fallback order'),
           });
-          el.querySelectorAll('select[data-select-model]').forEach((sel) => {
-            sel.addEventListener('change', () => {
-              const id = sel.getAttribute('data-select-model');
-              if (id) void selectLocalRunnerModel(id, sel.value);
-            });
-          });
-          el.querySelectorAll('input[data-setting-input]').forEach((inp) => {
-            inp.addEventListener('change', () => {
-              const key = inp.getAttribute('data-setting-input');
-              if (key) void saveSettingPatch({ [key]: inp.value.trim() }, null);
-            });
-          });
-          el.querySelectorAll('input[data-secret-provider]').forEach((inp) => {
-            inp.addEventListener('change', async () => {
-              const id = inp.getAttribute('data-secret-provider');
-              if (!id) return;
-              const val = inp.value.trim();
-              if (document.activeElement === inp) inp.blur();
-              try {
-                await apiPost('/api/agent/secrets', { [id]: val });
-                inp.value = '';
-                showToast(val ? 'Saved API key for ' + id : 'Cleared API key for ' + id, { type: val ? 'success' : 'info' });
-              } catch (err) {
-                showToast('Error: ' + err.message, { type: 'error' });
-              }
-            });
-          });
-          if (activeToggleId) {
-            const restored = el.querySelector('input[data-toggle-provider="' + CSS.escape(activeToggleId) + '"]');
-            if (restored && typeof restored.focus === 'function') {
-              restored.focus({ preventScroll: true });
-            }
-          }
-        };
-
-        renderProviderCards(agent.localRunners, 'local-runners-grid', true);
-        renderProviderCards(agent.cloudProviders, 'cloud-providers-grid', false);
-
-        renderFallbackOrderList('local-fallback-order', 'agentLocalFallbackOrder', agent.localRunners, settings.agentLocalFallbackOrder);
-        renderFallbackOrderList('cloud-fallback-order', 'agentCloudFallbackOrder', agent.cloudProviders, settings.agentCloudFallbackOrder);
+        }
       }
 
       function renderState() {

@@ -11,8 +11,8 @@ import sharp from 'sharp';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
-import { LlmProviderRouter } from '../../src/local-browser/llm-providers.js';
-import { LlmSecretsStore } from '../../src/local-browser/llm-secrets-store.js';
+import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
+import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
 import {
   AuthProxyServer,
