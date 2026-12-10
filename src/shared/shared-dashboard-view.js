@@ -128,7 +128,7 @@ export function renderSharedDashboardView(state) {
           </button>
         </div>
         <div class="row" style="margin-top:8px;">
-          <button type="button" class="btn" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" data-tooltip="Enable or disable this MCP service.">
+          <button type="button" class="btn${s.enabled ? ' danger' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" data-tooltip="Enable or disable this MCP service.">
             ${s.enabled ? 'Disable' : 'Enable'}
           </button>
           <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
