@@ -208,10 +208,10 @@ export function renderConnectionSection(opts) {
             </div>
             <div class="qr-box">
               <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-size:12px;color:#475569;">
-                Token hidden
+              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-size:12px;color:#475569;text-align:center;">
+                Token hidden<br />Click to show (30s)
               </div>
-              <div class="qr-caption">Scan for ${escapeHtml(opts.serviceLabel)} MCP URL</div>
+              <div id="${idPrefix}-qr-caption" class="qr-caption">Scan for ${escapeHtml(opts.serviceLabel)} MCP URL</div>
             </div>
           </div>
         </div>
@@ -225,10 +225,12 @@ export function renderConnectionSection(opts) {
  * @param {Array<{ name: string, category?: string }>} registeredTools
  * @param {string[]} disabledTools
  * @param {boolean} readOnly
+ * @param {string[]} [blockedTools]
  * @returns {string}
  */
-export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly) {
+export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, blockedTools = []) {
   const disabledSet = new Set(disabledTools);
+  const blockedSet = new Set(blockedTools);
   const groups = [
     { key: 'read', label: 'Read' },
     { key: 'write', label: 'Write' },
@@ -239,7 +241,7 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly) 
       if (items.length === 0) return '';
       const chips = items
         .map((t) => {
-          const blocked = readOnly && g.key !== 'read';
+          const blocked = (readOnly && g.key !== 'read') || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
           return `<label class="pill${blocked ? ' disabled' : ' cursor-pointer'}">
             <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
@@ -402,6 +404,8 @@ export function renderServiceClientScript(opts) {
       const connectorUrls = ${urlsJson};
       const activeConnectUrl = ${activeUrlJson};
       let revealToken = false;
+      let qrRevealUntil = 0;
+      let qrRevealTimer = null;
       let currentSnippetTab = 'web';
       let saveTimer = null;
 
@@ -423,8 +427,9 @@ export function renderServiceClientScript(opts) {
         const qrImg = document.getElementById(SERVICE_ID + '-qr-img');
         const qrPh = document.getElementById(SERVICE_ID + '-qr-placeholder');
         const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);
+        const showQr = !hasToken || revealToken || Date.now() < qrRevealUntil;
         if (qrImg && qrPh) {
-          if (hasToken && !revealToken) {
+          if (!showQr) {
             qrImg.style.display = 'none';
             qrImg.removeAttribute('src');
             qrPh.style.display = 'flex';
@@ -509,7 +514,10 @@ export function renderServiceClientScript(opts) {
           const key = el.getAttribute('data-autosave-key');
           if (!key) return;
           if (el.type === 'checkbox') {
-            if (!el.disabled) patch[key] = Boolean(el.checked);
+            if (!el.disabled) {
+              const invert = el.getAttribute('data-autosave-invert') === 'true';
+              patch[key] = invert ? !Boolean(el.checked) : Boolean(el.checked);
+            }
           } else if (el.type === 'number') {
             const n = Number(el.value);
             if (Number.isFinite(n)) patch[key] = n;
@@ -596,10 +604,32 @@ export function renderServiceClientScript(opts) {
         });
       }, true);
 
+      document.addEventListener('keydown', (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLElement)) return;
+        if (target.getAttribute('data-action') === 'reveal-qr' && (ev.key === 'Enter' || ev.key === ' ')) {
+          ev.preventDefault();
+          target.click();
+        }
+      });
+
       document.addEventListener('click', async (ev) => {
         const btn = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
         if (!btn) return;
         const action = btn.getAttribute('data-action');
+        if (action === 'reveal-qr') {
+          clearTimeout(qrRevealTimer);
+          qrRevealUntil = Date.now() + 30000;
+          renderConnector();
+          const capEl = document.getElementById(SERVICE_ID + '-qr-caption');
+          if (capEl) capEl.textContent = 'Visible for 30s — Scan for ' + SERVICE_LABEL + ' MCP URL';
+          qrRevealTimer = setTimeout(() => {
+            qrRevealUntil = 0;
+            renderConnector();
+            if (capEl) capEl.textContent = 'Scan for ' + SERVICE_LABEL + ' MCP URL';
+          }, 30000);
+          return;
+        }
         if (action === 'toggle-reveal') {
           revealToken = !revealToken;
           renderConnector();

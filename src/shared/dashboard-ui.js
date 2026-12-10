@@ -184,10 +184,10 @@ export function renderDashboardHtml(navItems) {
             </div>
             <div class="qr-box">
               <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-              <div id="qr-placeholder" class="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
-                Token hidden
+              <div id="qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
+                Token hidden<br />Click to show (30s)
               </div>
-              <div class="qr-caption">Scan for Public MCP URL</div>
+              <div id="qr-caption" class="qr-caption">Scan for Public MCP URL</div>
             </div>
           </div>
         </div>
@@ -388,25 +388,7 @@ export function renderDashboardHtml(navItems) {
           <span class="summary-left"><span class="chevron">▾</span>Task Agent</span>
         </summary>
         <div class="sec-body">
-          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
-          <div id="local-runners-grid" class="provider-grid"></div>
-          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Cloud Fallback Providers (Configure Model per Card — Used When Local Runners Are Offline/Disabled)</div>
-          <div id="cloud-providers-grid" class="provider-grid"></div>
-
-          <div class="fallback-lists">
-            <div class="fallback-box">
-              <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
-              <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
-              <div id="local-fallback-order" class="fallback-list"></div>
-            </div>
-            <div class="fallback-box">
-              <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
-              <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
-              <div id="cloud-fallback-order" class="fallback-list"></div>
-            </div>
-          </div>
-
-          <div class="settings-grid" style="margin-top:14px;">
+          <div class="settings-grid">
             <div class="field">
               <div class="toggle-list">
                 <div class="toggle-field">
@@ -458,6 +440,24 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
           </div>
+
+          <div class="fallback-lists" style="margin-top:14px;margin-bottom:14px;">
+            <div class="fallback-box">
+              <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
+              <div id="local-fallback-order" class="fallback-list"></div>
+            </div>
+            <div class="fallback-box">
+              <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
+              <div id="cloud-fallback-order" class="fallback-list"></div>
+            </div>
+          </div>
+
+          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
+          <div id="local-runners-grid" class="provider-grid"></div>
+          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Cloud Fallback Providers (Configure Model per Card — Used When Local Runners Are Offline/Disabled)</div>
+          <div id="cloud-providers-grid" class="provider-grid"></div>
         </div>
       </details>
     </div>
@@ -519,6 +519,8 @@ export function renderDashboardHtml(navItems) {
       let pendingApprovals = [];
       let screenshots = [];
       let revealToken = false;
+      let qrRevealUntil = 0;
+      let qrRevealTimer = null;
       let activeSnippet = 'web';
       let lastQrUrl = '';
       let lastShotsKey = '';
@@ -1479,7 +1481,7 @@ export function renderDashboardHtml(navItems) {
         const qrKey = (urls.publicMcp || urls.localMcp || '');
         const qrImg = $('qr-img');
         const qrPlaceholder = $('qr-placeholder');
-        if (revealToken && qrKey) {
+        if ((revealToken || Date.now() < qrRevealUntil) && qrKey) {
           qrPlaceholder.style.display = 'none';
           qrImg.style.display = 'block';
           if (qrKey !== lastQrUrl) {
@@ -1696,6 +1698,29 @@ export function renderDashboardHtml(navItems) {
 
       wireAutoSave('sec-security', collectSecuritySettingsPatch);
       wireAutoSave('sec-agent', collectAgentSettingsPatch);
+
+      const qrPhEl = $('qr-placeholder');
+      if (qrPhEl) {
+        const triggerQrReveal = () => {
+          clearTimeout(qrRevealTimer);
+          qrRevealUntil = Date.now() + 30000;
+          applyState();
+          const capEl = $('qr-caption');
+          if (capEl) capEl.textContent = 'Visible for 30s — Scan for Public MCP URL';
+          qrRevealTimer = setTimeout(() => {
+            qrRevealUntil = 0;
+            applyState();
+            if (capEl) capEl.textContent = 'Scan for Public MCP URL';
+          }, 30000);
+        };
+        qrPhEl.addEventListener('click', triggerQrReveal);
+        qrPhEl.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            triggerQrReveal();
+          }
+        });
+      }
 
       const startupCheckbox = $('set-startup');
       if (startupCheckbox) {

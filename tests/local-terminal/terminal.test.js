@@ -118,6 +118,12 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.match(html, /Security Posture/);
   assert.match(html, /Telemetry/);
   assert.match(html, /Connection/);
+  assert.match(html, /Disable ApprovalQueue/);
+  assert.match(html, /data-autosave-invert="true"/);
+  assert.match(html, /sec-terminal-security/);
+  assert.equal(/sec-terminal-settings/.test(html), false);
+  const defaultSvc = new LocalTerminalService({});
+  assert.equal(defaultSvc.approvalRequired, true);
   assert.match(html, /Per-Tool Access/);
   assert.match(html, /Active PTY Sessions/);
   assert.match(html, /Audit Log/);

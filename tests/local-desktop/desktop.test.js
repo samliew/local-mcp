@@ -55,17 +55,18 @@ test('LocalDesktopService handles clipboard, sharp screen capture, displays, act
     activeWindow: async () => ({ supported: true, title: 'Editor', processName: 'code' }),
   };
 
-  const { client, svc } = await connectDesktop(t, { providers, allowClipboardWrite: false });
+  const { client, svc } = await connectDesktop(t, { providers });
   const cr = await client.callTool({ name: 'clipboard_read', arguments: {} });
   assert.equal(/** @type {{ text: string }} */ (cr.structuredContent).text, 'initial clipboard');
 
-  const blockedWrite = await client.callTool({ name: 'clipboard_write', arguments: { text: 'new' } });
-  assert.equal(blockedWrite.isError, true);
-
-  svc.allowClipboardWrite = true;
   const cw = await client.callTool({ name: 'clipboard_write', arguments: { text: 'updated' } });
   assert.equal(/** @type {{ ok: boolean }} */ (cw.structuredContent).ok, true);
   assert.equal(clipText, 'updated');
+
+  svc.readOnly = true;
+  const blockedWrite = await client.callTool({ name: 'clipboard_write', arguments: { text: 'new' } });
+  assert.equal(blockedWrite.isError, true);
+  svc.readOnly = false;
 
   const disp = await client.callTool({ name: 'screen_displays', arguments: {} });
   assert.equal(/** @type {{ displays: unknown[] }} */ (disp.structuredContent).displays.length, 1);
@@ -100,11 +101,15 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
       },
     ],
     readOnly: false,
-    allowScreenCapture: true,
+    allowScreenCapture: false,
     allowClipboardWrite: false,
     maxImageWidth: 1280,
     imageQuality: 80,
-    registeredTools: [{ name: 'clipboard_read', category: 'read' }],
+    registeredTools: [
+      { name: 'clipboard_read', category: 'read' },
+      { name: 'screen_capture', category: 'read' },
+      { name: 'screen_displays', category: 'read' },
+    ],
     audit: [],
   });
   assert.match(html, /Security Posture/);
@@ -113,6 +118,11 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
   assert.match(html, /Per-Tool Access/);
   assert.match(html, /Audit Log/);
   assert.match(html, /data-autosave-key="allowScreenCapture"/);
+  assert.match(html, /sec-desktop-security/);
+  assert.equal(/sec-desktop-settings/.test(html), false);
+  assert.equal(/Allow Clipboard Write/.test(html), false);
+  assert.match(html, /data-tool="screen_capture"\s+disabled/);
+  assert.match(html, /data-tool="screen_displays"\s+disabled/);
   assert.equal(/<style\b/i.test(html), false);
   assert.equal(/>Save</i.test(html), false);
 });

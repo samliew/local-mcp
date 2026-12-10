@@ -78,6 +78,18 @@ describe('Dashboard UI markup and inline script contract', () => {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);
     }
 
+    // Task Agent settings & fallback order appear before Local and Cloud providers
+    const settingsGridIdx = html.indexOf('id="set-agent-enabled"');
+    const fallbackOrderIdx = html.indexOf('id="local-fallback-order"');
+    const localRunnersIdx = html.indexOf('id="local-runners-grid"');
+    const cloudProvidersIdx = html.indexOf('id="cloud-providers-grid"');
+    assert.ok(settingsGridIdx > 0 && fallbackOrderIdx > settingsGridIdx);
+    assert.ok(localRunnersIdx > fallbackOrderIdx && cloudProvidersIdx > localRunnersIdx);
+
+    // Clickable masked QR placeholder with 30s reveal
+    assert.match(html, /id="qr-placeholder"[^>]*role="button"/);
+    assert.ok(viewScript.includes('qrRevealUntil') && viewScript.includes('30000'));
+
     // Verify removed legacy IDs and classes are absent
     for (const removed of [
       'id="sec-logs"',

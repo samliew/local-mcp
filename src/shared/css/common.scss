@@ -1266,6 +1266,22 @@ pre.snippet {
   color: #1e293b;
   font-size: 13px;
   padding: 12px 6px;
+
+  &[role='button'] {
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      transform 0.1s ease;
+
+    &:hover {
+      background: #cbd5e1 !important;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+  }
 }
 
 .qr-caption {

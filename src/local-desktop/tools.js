@@ -121,7 +121,7 @@ export function createDesktopTools(providers = {}) {
       name: 'clipboard_write',
       category: 'write',
       requiredScope: 'desktop:write',
-      description: 'Write plain text to the local system clipboard (requires desktop:write and allowClipboardWrite).',
+      description: 'Write plain text to the local system clipboard (requires desktop:write and Read-Only OFF).',
       inputSchema: {
         type: 'object',
         properties: { text: { type: 'string' } },
@@ -132,11 +132,7 @@ export function createDesktopTools(providers = {}) {
         properties: { ok: { type: 'boolean' }, length: { type: 'integer' } },
         required: ['ok', 'length'],
       },
-      handler: async (args, ctx) => {
-        const sec = ctx.getDesktopSecurity();
-        if (!sec.allowClipboardWrite) {
-          throw new Error('Clipboard write is disabled in Local Desktop settings.');
-        }
+      handler: async (args, _ctx) => {
         const text = String(args.text ?? '');
         if (text.length > 256_000) {
           throw new Error('Clipboard text exceeds 256,000 character limit.');

@@ -81,19 +81,18 @@ export function renderDesktopDashboardView(state) {
         {
           id: 'desktop-security',
           title: '1. Configure Capture & Clipboard Guardrails',
-          descriptionHtml:
-            'Verify <strong>Screen Capture</strong>, <strong>Clipboard Write</strong>, and <strong>Read-Only Mode</strong> settings.',
-          href: '#sec-desktop-settings',
+          descriptionHtml: 'Verify <strong>Screen Capture</strong> and <strong>Read-Only Mode</strong> settings.',
+          href: '#sec-desktop-security',
           linkLabel: 'Guardrails',
           linkTooltip: 'Jump to Security & Guardrails.',
-          autoDone: Boolean(state.readOnly || !state.allowClipboardWrite),
+          autoDone: Boolean(state.readOnly),
         },
         {
           id: 'desktop-profile',
           title: '2. Tune Screenshot Profile',
           descriptionHtml:
             'Adjust <strong>Max Screenshot Width</strong> and <strong>JPEG Quality</strong> to balance clarity and token usage.',
-          href: '#sec-desktop-settings',
+          href: '#sec-desktop-security',
           linkLabel: 'Capture Settings',
           linkTooltip: 'Jump to Screenshot Profile settings.',
         },
@@ -118,8 +117,8 @@ export function renderDesktopDashboardView(state) {
           <div class="grid" style="margin-bottom:0;">
             <div class="card overview-card">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : state.allowClipboardWrite ? 'READ/WRITE' : 'PROTECTED'}</div>
-              <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Clipboard Write: ${state.allowClipboardWrite ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
+              <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes)."'}>Read-Only: ${state.readOnly ? 'ON' : 'OFF'}</button>
               </div>
@@ -200,17 +199,6 @@ export function renderDesktopDashboardView(state) {
                 </div>
               </div>
             </div>
-            <div class="field">
-              <div class="toggle-list">
-                <div class="toggle-field${state.allowClipboardWrite ? ' danger-state' : ''}">
-                  <label class="toggle-row" for="set-desk-clip-write">
-                    <span class="toggle-title">Allow Clipboard Write${state.allowClipboardWrite ? ' (ON)' : ''}</span>
-                    <span class="switch"><input id="set-desk-clip-write" type="checkbox" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''} /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">Permits clipboard_write to replace system clipboard contents (off by default).</div>
-                </div>
-              </div>
-            </div>
           </div>
           <div class="row" style="margin-top:10px;">
             <div class="field">
@@ -224,7 +212,12 @@ export function renderDesktopDashboardView(state) {
               <div class="field-desc">Compression quality for JPEG captures (20–100). Auto-saves on change.</div>
             </div>
           </div>
-          ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo)}
+          ${renderToolTogglesHtml(
+            state.registeredTools ?? [],
+            state.disabledTools ?? [],
+            effectiveRo,
+            state.allowScreenCapture ? [] : ['screen_capture', 'screen_displays']
+          )}
         </div>
       </details>
     </div>
@@ -253,7 +246,7 @@ export function renderDesktopDashboardView(state) {
       'sec-setup',
       'sec-overview',
       'sec-desktop-telemetry',
-      'sec-desktop-settings',
+      'sec-desktop-security',
       'sec-desktop-audit',
     ],
   });

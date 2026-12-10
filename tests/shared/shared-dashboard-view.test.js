@@ -86,6 +86,26 @@ describe('Shared Dashboard View', () => {
     assert.ok(!html.includes('Copy JSON'), 'Expected Copy JSON button to be removed from services');
     assert.ok(html.includes('Clear Log'), 'Expected Clear Log button in audit section');
 
+    // Token masking on Connector URL in token linkMode while preserving full URL on copy button
+    const tokenState = makeState(false);
+    tokenState.linkMode = 'token';
+    tokenState.urls = {
+      browser: {
+        oauthUrl: 'https://demo.ts.net/browser/mcp',
+        tokenUrl: 'https://demo.ts.net/browser/mcp/tok_secret_123',
+        localUrl: 'http://127.0.0.1:8932/browser/mcp',
+      },
+    };
+    const tokenHtml = renderSharedDashboardView(tokenState);
+    assert.ok(
+      tokenHtml.includes('value="https://demo.ts.net/browser/mcp/••••••••••••••••"'),
+      'Expected token to be masked in Connector URL input'
+    );
+    assert.ok(
+      tokenHtml.includes('data-copy="https://demo.ts.net/browser/mcp/tok_secret_123"'),
+      'Expected full unmasked URL on copy button'
+    );
+
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptMatches.length >= 2, 'Expected shell and shared-view <script> blocks');
     for (let i = 0; i < scriptMatches.length; i++) {

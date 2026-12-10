@@ -42,7 +42,7 @@ export class LocalTerminalService extends McpServiceBase {
       approvalQueue: options.approvalQueue ?? null,
     });
 
-    this.approvalRequired = options.approvalRequired ?? false;
+    this.approvalRequired = options.approvalRequired ?? true;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this.allowedShells = options.allowedShells ? [...options.allowedShells] : [];
     this.disabledTools = new Set(options.disabledTools ?? []);

@@ -1,5 +1,5 @@
 // @ts-check
-import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } from './dashboard-shell.js';
 
 /**
  * Renders the Shared Settings & Multi-Service Overview view (`/`).
@@ -91,7 +91,7 @@ export function renderSharedDashboardView(state) {
             ? `<div class="mt-8">
                 <div class="muted">${escapeHtml(urlKindLabel)}:</div>
                 <div class="row mt-6">
-                  <input type="text" readonly aria-label="${escapeHtml(s.name)} connector URL" value="${escapeHtml(activeUrl)}" class="w-auto" style="flex:1;min-width:180px;" />
+                  <input type="text" readonly aria-label="${escapeHtml(s.name)} connector URL" value="${escapeHtml(maskConnectorUrl(activeUrl))}" class="w-auto" style="flex:1;min-width:180px;" />
                   <button type="button" class="btn btn-icon" aria-label="Copy connector URL" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}" data-tooltip="Copy the active connector URL for this service.">${COPY_ICON_SVG}</button>
                 </div>
               </div>`

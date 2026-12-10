@@ -97,7 +97,7 @@ export function renderTerminalDashboardView(state) {
           title: '1. Review Security & Guardrails',
           descriptionHtml:
             'Keep <strong>Approval Queue</strong> or <strong>Read-Only Mode</strong> configured before exposing shell access.',
-          href: '#sec-terminal-settings',
+          href: '#sec-terminal-security',
           linkLabel: 'Guardrails',
           linkTooltip: 'Jump to Security & Guardrails.',
           autoDone: Boolean(state.readOnly || state.approvalRequired),
@@ -207,10 +207,10 @@ export function renderTerminalDashboardView(state) {
               <div class="toggle-list">
                 <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
-                    <span class="toggle-title">Require ApprovalQueue${state.approvalRequired ? '' : ' (OFF — Auto-Execute)'}</span>
-                    <span class="switch"><input id="set-term-approval" type="checkbox" data-autosave-key="approvalRequired" ${state.approvalRequired ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="toggle-title">Disable ApprovalQueue${state.approvalRequired ? '' : ' (ON — Auto-Execute)'}</span>
+                    <span class="switch"><input id="set-term-approval" type="checkbox" data-autosave-key="approvalRequired" data-autosave-invert="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Prompts the operator in the dashboard before creating PTY sessions or executing commands.</div>
+                  <div class="field-desc">When off (default), prompts the operator in the dashboard before creating PTY sessions or executing commands.</div>
                 </div>
               </div>
             </div>
@@ -258,7 +258,7 @@ export function renderTerminalDashboardView(state) {
       'sec-setup',
       'sec-overview',
       'sec-terminal-telemetry',
-      'sec-terminal-settings',
+      'sec-terminal-security',
       'sec-terminal-sessions',
       'sec-terminal-audit',
     ],

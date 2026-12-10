@@ -242,7 +242,7 @@ export const DEFAULT_USER_SETTINGS = {
       enabled: true,
       trayEnabled: false,
       readOnly: false,
-      approvalRequired: false,
+      approvalRequired: true,
       maxSessions: 8,
       idleTimeoutMs: 15 * 60_000,
       allowedShells: [],

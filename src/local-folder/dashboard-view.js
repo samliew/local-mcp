@@ -462,10 +462,10 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="qr-box">
               <img id="folder-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${publicUrl ? 'folderPublicMcp' : 'folderLocalMcp'}"`} alt="Local Folder MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="folder-qr-placeholder" class="qr-placeholder" style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
-                Token hidden
+              <div id="folder-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
+                Token hidden<br />Click to show (30s)
               </div>
-              <div class="qr-caption">Scan for Folder MCP URL</div>
+              <div id="folder-qr-caption" class="qr-caption">Scan for Folder MCP URL</div>
             </div>
           </div>
         </div>
@@ -637,6 +637,8 @@ export function renderFolderDashboardView(state) {
       };
       const activeConnectUrl = ${activeConnectUrlJson};
       let revealToken = false;
+      let qrRevealUntil = 0;
+      let qrRevealTimer = null;
       let currentSnippetTab = 'web';
 
       function maskUrl(u) {
@@ -657,8 +659,9 @@ export function renderFolderDashboardView(state) {
         const qrImg = document.getElementById('folder-qr-img');
         const qrPh = document.getElementById('folder-qr-placeholder');
         const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);
+        const showQr = !hasToken || revealToken || Date.now() < qrRevealUntil;
         if (qrImg && qrPh) {
-          if (hasToken && !revealToken) {
+          if (!showQr) {
             qrImg.style.display = 'none';
             qrImg.removeAttribute('src');
             qrPh.style.display = 'flex';
@@ -784,6 +787,17 @@ export function renderFolderDashboardView(state) {
             if (sec) sec.classList.toggle('hidden', dismissed);
             if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
             window.showToast(dismissed ? 'Setup guide dismissed' : 'Setup guide reopened');
+          } else if (action === 'reveal-qr') {
+            clearTimeout(qrRevealTimer);
+            qrRevealUntil = Date.now() + 30000;
+            renderConnector();
+            const capEl = document.getElementById('folder-qr-caption');
+            if (capEl) capEl.textContent = 'Visible for 30s — Scan for Folder MCP URL';
+            qrRevealTimer = setTimeout(() => {
+              qrRevealUntil = 0;
+              renderConnector();
+              if (capEl) capEl.textContent = 'Scan for Folder MCP URL';
+            }, 30000);
           } else if (action === 'toggle-reveal') {
             revealToken = !revealToken;
             renderConnector();
@@ -1113,6 +1127,15 @@ export function renderFolderDashboardView(state) {
       window.addEventListener('lmcp:cleared', () => {
         auditEntries = [];
         renderFolderAudit();
+      });
+
+      document.addEventListener('keydown', (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLElement)) return;
+        if (target.getAttribute('data-action') === 'reveal-qr' && (ev.key === 'Enter' || ev.key === ' ')) {
+          ev.preventDefault();
+          target.click();
+        }
       });
 
       if (typeof window.lmcpInitCollapsibleSections === 'function') {
