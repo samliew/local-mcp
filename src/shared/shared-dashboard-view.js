@@ -77,7 +77,9 @@ export function renderSharedDashboardView(state) {
     .map((s) => {
       const pillClass = s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn';
       const urls = state.urls?.[s.id] ?? {};
-      const activeUrl = state.linkMode === 'token' ? urls.tokenUrl || urls.oauthUrl || '' : urls.oauthUrl || '';
+      const publicUrl = state.linkMode === 'token' ? urls.tokenUrl || urls.oauthUrl || '' : urls.oauthUrl || '';
+      const activeUrl = publicUrl || urls.localUrl || '';
+      const urlKindLabel = publicUrl ? `Connector URL (${state.linkMode.toUpperCase()})` : 'Local Connector URL';
       const mcpConfigSnippet = activeUrl
         ? JSON.stringify({ mcpServers: { [`local-${s.id}`]: { type: 'http', url: activeUrl } } }, null, 2)
         : '';
@@ -90,7 +92,7 @@ export function renderSharedDashboardView(state) {
         ${
           activeUrl
             ? `<div class="mt-8">
-                <div class="muted">Connector URL (${escapeHtml(state.linkMode.toUpperCase())}):</div>
+                <div class="muted">${escapeHtml(urlKindLabel)}:</div>
                 <div class="row mt-6">
                   <input type="text" readonly aria-label="${escapeHtml(s.name)} connector URL" value="${escapeHtml(activeUrl)}" class="w-auto" style="flex:1;min-width:180px;" />
                   <button type="button" class="btn" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}" data-tooltip="Copy the active connector URL for this service.">Copy URL</button>
@@ -240,7 +242,7 @@ export function renderSharedDashboardView(state) {
               <span>3. Enable/Configure Services</span>
               <span class="pill ${activeServicesCount > 0 ? 'ok' : 'warn'}">${activeServicesCount} / ${state.services.length} Running</span>
             </div>
-            <p class="field-desc">Enable Local Browser &amp; Local Folder services and customize their mounts or tools.</p>
+            <p class="field-desc">Enable Local Browser, Local Folder, Local Terminal, and Local Desktop services and customize their settings or tools.</p>
           </div>
           <div class="setup-step-actions">
             <a class="btn" href="#shared-services-grid" data-tooltip="Jump to registered MCP services.">View Services</a>
@@ -286,7 +288,7 @@ export function renderSharedDashboardView(state) {
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric" id="overview-sec-posture">${readOnlyMode ? 'READ-ONLY' : 'STANDARD'}</div>
-              <div class="meta">Overrides write tools across Browser &amp; Folder</div>
+              <div class="meta">Overrides write tools across all enabled MCP services</div>
               <div class="controls">
                 <button type="button" class="btn ${readOnlyMode ? 'warn' : ''}" id="btn-overview-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
                   Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
@@ -374,7 +376,6 @@ export function renderSharedDashboardView(state) {
               <div class="row mt-8">
                 <input type="text" id="cf-hostname" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
                 <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
-                <button type="button" class="btn primary" data-action="save-cf-named" data-tooltip="Save Cloudflare Named Tunnel hostname and token.">Save Tunnel</button>
               </div>
             </div>
             <p class="muted">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
@@ -627,6 +628,20 @@ export function renderSharedDashboardView(state) {
             const enabledCount = st.services.filter((s) => s.enabled).length;
             svcMeta.textContent = enabledCount + ' enabled';
           }
+          st.services.forEach((s) => {
+            const card = document.querySelector('[data-service-card="' + CSS.escape(s.id) + '"]');
+            if (!card) return;
+            const pill = card.querySelector('h2 .pill');
+            if (pill) {
+              pill.className = 'pill ' + (s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn');
+              pill.textContent = String(s.state || '').toUpperCase();
+            }
+            const toggleBtn = card.querySelector('[data-action="toggle-service"]');
+            if (toggleBtn) {
+              toggleBtn.textContent = s.enabled ? 'Disable' : 'Enable';
+              toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
+            }
+          });
         }
         if (Array.isArray(st.keys) && Array.isArray(st.oauthClients)) {
           const authEl = document.getElementById('overview-auth-count');
@@ -707,16 +722,6 @@ export function renderSharedDashboardView(state) {
             const enabled = el.getAttribute('data-enabled') === 'true';
             await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/tray', { enabled });
             window.showToast('Updated tray for ' + id);
-            await refreshSharedView();
-          } else if (action === 'save-cf-named') {
-            const cloudflareHostname = (document.getElementById('cf-hostname') || {}).value || '';
-            const cloudflareToken = (document.getElementById('cf-token') || {}).value || '';
-            await window.lmcpPostJson('/api/tunnel/provider', {
-              provider: 'cloudflare-named',
-              cloudflareHostname,
-              cloudflareToken: cloudflareToken || undefined,
-            });
-            window.showToast('Saved Cloudflare Named Tunnel');
             await refreshSharedView();
           } else if (action === 'toggle-pause') {
             const paused = el.getAttribute('data-paused') === 'true';
@@ -882,6 +887,33 @@ export function renderSharedDashboardView(state) {
 
       document.getElementById('filter-shared-outcome')?.addEventListener('change', renderSharedAudit);
       document.getElementById('search-shared-audit')?.addEventListener('input', renderSharedAudit);
+
+      let cfSaveTimer = null;
+      async function saveCfNamed() {
+        const cloudflareHostname = (document.getElementById('cf-hostname') || {}).value || '';
+        const cloudflareToken = (document.getElementById('cf-token') || {}).value || '';
+        await window.lmcpPostJson('/api/tunnel/provider', {
+          provider: 'cloudflare-named',
+          cloudflareHostname,
+          cloudflareToken: cloudflareToken || undefined,
+        });
+        window.showToast('Saved Cloudflare Named Tunnel');
+        await refreshSharedView();
+      }
+      document.addEventListener('change', (ev) => {
+        const t = ev.target;
+        if (t instanceof HTMLElement && (t.id === 'cf-hostname' || t.id === 'cf-token')) {
+          clearTimeout(cfSaveTimer);
+          void saveCfNamed();
+        }
+      });
+      document.addEventListener('input', (ev) => {
+        const t = ev.target;
+        if (t instanceof HTMLElement && (t.id === 'cf-hostname' || t.id === 'cf-token')) {
+          clearTimeout(cfSaveTimer);
+          cfSaveTimer = setTimeout(() => { void saveCfNamed(); }, 500);
+        }
+      });
 
       window.addEventListener('lmcp:entry', (ev) => {
         const e = ev.detail;

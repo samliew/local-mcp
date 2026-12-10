@@ -397,3 +397,8 @@
 - Fixed completeness gaps from `00058`: restored `raceAbort` in `LocalFolderService.callTool`; persisted `terminal`/`desktop` in `setServiceEnabled`; added Terminal/Desktop URLs to `_buildServiceUrls` and `/api/qr`; added per-service Read-Only tray parity in `_buildTrayConfig`/`_syncTray`; rendered Keyring service checkboxes dynamically from `state.services` in `shared-dashboard-view.js`; added `disabledTools` + `idleTimeoutMs` persistence in `updateTerminalSettings`/`updateDesktopSettings`.
 - Removed `"Apply Now"` (`#btn-save-settings`) from `src/shared/dashboard-ui.js` (Browser UI already auto-saves).
 - Extracted `src/shared/service-dashboard-helpers.js` and aligned `src/local-terminal/dashboard-view.js` and `src/local-desktop/dashboard-view.js` with Browser/Folder UI (collapsible sections, 4-card Overview with Security Posture first, Telemetry, Connection/QR/Snippet tabs, auto-saving `.switch` & numeric controls with zero Save buttons, per-tool toggles, filtered/exportable Audit Log, and live `lmcp:state` SSE refresh).
+
+## 00060 — Shared Dashboard support for Desktop & Terminal
+- Updated `getSharedDashboardState` (`src/shared/orchestrator.js`) to build `urls` dynamically across all registered services (`browser`, `folder`, `terminal`, `desktop`).
+- Updated `src/shared/shared-dashboard-view.js` to fall back to `localUrl` on service cards when public tunnel URLs are absent, refresh service card status/buttons live on `lmcp:state`, update Setup/Security copy to include Terminal & Desktop, and auto-save Cloudflare Named Tunnel fields without a Save button.
+- Added coverage in `tests/shared/shared-dashboard-view.test.js`.

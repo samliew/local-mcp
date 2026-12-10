@@ -500,22 +500,23 @@ export class LocalBrowserMcpOrchestrator {
             keys: this.keyringStore.listPublicKeys(),
             pendingOAuth: this.oauthServer.listPendingAuthorizations(),
             oauthClients: this.oauthServer.listClients(),
-            urls: {
-              browser: {
-                oauthUrl: flatUrls.publicBase ? `${flatUrls.publicBase}/browser/mcp` : undefined,
-                tokenUrl:
-                  flatUrls.publicBase && activeSecret
-                    ? `${flatUrls.publicBase}/browser/mcp/${activeSecret}`
-                    : undefined,
-                localUrl: flatUrls.browserLocalMcp ?? undefined,
-              },
-              folder: {
-                oauthUrl: flatUrls.publicBase ? `${flatUrls.publicBase}/folder/mcp` : undefined,
-                tokenUrl:
-                  flatUrls.publicBase && activeSecret ? `${flatUrls.publicBase}/folder/mcp/${activeSecret}` : undefined,
-                localUrl: flatUrls.folderLocalMcp ?? undefined,
-              },
-            },
+            urls: (() => {
+              /** @type {Record<string, { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>} */
+              const out = {};
+              const gatewayPort = this.gateway.port || this.proxy.getPort();
+              const localBase = `http://127.0.0.1:${gatewayPort}`;
+              for (const svc of this.registry.list()) {
+                out[svc.id] = {
+                  oauthUrl: flatUrls.publicBase ? `${flatUrls.publicBase}${svc.routePrefix}/mcp` : undefined,
+                  tokenUrl:
+                    flatUrls.publicBase && activeSecret
+                      ? `${flatUrls.publicBase}${svc.routePrefix}/mcp/${activeSecret}`
+                      : undefined,
+                  localUrl: `${localBase}${svc.routePrefix}/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+                };
+              }
+              return out;
+            })(),
             startup: getWindowsStartupStatus(),
             proxy: this.proxy.getStats(),
             audit: this.auditLog.getRecent(50),

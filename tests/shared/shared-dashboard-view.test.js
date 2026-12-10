@@ -134,4 +134,66 @@ describe('Shared Dashboard View', () => {
     const dismissedHtml = renderSharedDashboardView(makeState(true));
     assert.match(dismissedHtml, /id="sec-setup" class="card setup-card hidden"/);
   });
+
+  it('renders Browser, Folder, Terminal, and Desktop cards with URLs, Keyring checkboxes, and zero Save buttons', () => {
+    const base = makeState(false);
+    const html = renderSharedDashboardView({
+      ...base,
+      services: [
+        {
+          id: 'browser',
+          name: 'Local Browser',
+          enabled: true,
+          state: 'running',
+          port: 4100,
+          routePrefix: '/browser',
+          dashboardPath: '/browser',
+          trayEnabled: true,
+        },
+        {
+          id: 'folder',
+          name: 'Local Folder',
+          enabled: true,
+          state: 'running',
+          port: null,
+          routePrefix: '/folder',
+          dashboardPath: '/folder',
+          trayEnabled: true,
+        },
+        {
+          id: 'terminal',
+          name: 'Local Terminal',
+          enabled: true,
+          state: 'running',
+          port: null,
+          routePrefix: '/terminal',
+          dashboardPath: '/terminal',
+          trayEnabled: false,
+        },
+        {
+          id: 'desktop',
+          name: 'Local Desktop',
+          enabled: true,
+          state: 'running',
+          port: null,
+          routePrefix: '/desktop',
+          dashboardPath: '/desktop',
+          trayEnabled: false,
+        },
+      ],
+      urls: {
+        browser: { localUrl: 'http://127.0.0.1:4000/browser/mcp/tok' },
+        folder: { localUrl: 'http://127.0.0.1:4000/folder/mcp/tok' },
+        terminal: { localUrl: 'http://127.0.0.1:4000/terminal/mcp/tok' },
+        desktop: { localUrl: 'http://127.0.0.1:4000/desktop/mcp/tok' },
+      },
+    });
+    for (const id of ['browser', 'folder', 'terminal', 'desktop']) {
+      assert.match(html, new RegExp(`data-service-card="${id}"`));
+      assert.match(html, new RegExp(`href="/${id}"`));
+      assert.match(html, new RegExp(`http://127\\.0\\.0\\.1:4000/${id}/mcp/tok`));
+      assert.match(html, new RegExp(`class="new-key-svc w-auto" value="${id}"`));
+    }
+    assert.equal(/>Save Tunnel</i.test(html), false);
+  });
 });
