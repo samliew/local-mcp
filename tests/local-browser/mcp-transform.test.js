@@ -283,7 +283,7 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
       assert.equal(shotRes.modified, false);
       assert.equal(gallery.list().length, 0);
 
-      // Simulate ~/.local-browser-mcp structure inside outsideDir and verify sibling sensitive paths are blocked
+      // Simulate ~/.local-mcp structure inside outsideDir and verify sibling sensitive paths are blocked
       const simOutputRoot = path.join(outsideDir, 'output');
       const simLogsDir = path.join(outsideDir, 'logs');
       await mkdir(simOutputRoot, { recursive: true });

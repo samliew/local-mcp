@@ -31,7 +31,15 @@ export class MountManager {
     /** @type {(() => void) | null} Invoked after a mount is added or removed. */
     this.onChange = null;
     for (const m of initialMounts) {
-      this._mounts.push({ ...m });
+      let rootPath = m.rootPath;
+      if (typeof rootPath === 'string' && rootPath.trim()) {
+        try {
+          rootPath = realpathSync.native(path.resolve(rootPath));
+        } catch {
+          rootPath = path.resolve(rootPath);
+        }
+      }
+      this._mounts.push({ ...m, rootPath });
     }
   }
 

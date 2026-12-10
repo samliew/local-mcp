@@ -957,7 +957,7 @@ export class PlaywrightManager extends EventEmitter {
           params: {
             protocolVersion: '2025-03-26',
             capabilities: {},
-            clientInfo: { name: 'local-browser-mcp-warmup', version: '1.0' },
+            clientInfo: { name: 'local-mcp-warmup', version: '1.0' },
           },
         }),
       });

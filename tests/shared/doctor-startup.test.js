@@ -93,7 +93,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
     try {
       const vbs = buildStartupVbsContent({
         nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
-        cliScript: 'C:\\Projects\\local-browser-mcp\\bin\\local-browser-mcp.js',
+        cliScript: 'C:\\Projects\\local-mcp\\bin\\local-mcp.js',
       });
       assert.match(vbs, /start --daemon/);
       assert.match(vbs, /, 0, False/);
@@ -115,7 +115,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       assert.equal(beforeStatus.enabled, false);
 
       const installed = await installWindowsStartup({
-        cliScript: 'C:\\Projects\\local-browser-mcp\\bin\\local-browser-mcp.js',
+        cliScript: 'C:\\Projects\\local-mcp\\bin\\local-mcp.js',
         startupDir: tmpDir,
       });
       assert.equal(existsSync(installed.scriptPath), true);
@@ -138,7 +138,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
         () =>
           buildStartupVbsContent({
             nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
-            cliScript: 'C:\\Projects\\local-browser-mcp\\bin\\local-browser-mcp.js',
+            cliScript: 'C:\\Projects\\local-mcp\\bin\\local-mcp.js',
             extraArgs: ['--no-funnel\r\nMsgBox("pwn")'],
           }),
         /newline or NUL/i

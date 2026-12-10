@@ -8,7 +8,7 @@
 
 ## 2. Repository Map
 
-This repository is **`local-browser-mcp`**, a Node.js 22 ESM orchestrator that exposes a local private Playwright MCP server over Tailscale Funnel with path-token authentication, tool guardrails, a local/cloud LLM task agent (`browser_run_task`), and a loopback-only live audit dashboard:
+This repository is **`local-mcp`**, a Node.js 22 ESM orchestrator that exposes a local private Playwright MCP server over Tailscale Funnel with path-token authentication, tool guardrails, a local/cloud LLM task agent (`browser_run_task`), and a loopback-only live audit dashboard:
 
 | Path | Role |
 |------|------|

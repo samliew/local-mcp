@@ -1176,7 +1176,7 @@ export function readSettingsFileSync(configFile) {
 }
 
 /**
- * Persistent atomic JSON settings store (`~/.local-browser-mcp/config.json`).
+ * Persistent atomic JSON settings store (`~/.local-mcp/config.json`).
  */
 export class SettingsStore {
   /**

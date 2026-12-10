@@ -51,7 +51,7 @@ const CORE_AGENT_TOOLS = new Set([
 /**
  * MCP App resource URI for the interactive Browser & Task Inspector.
  */
-export const MCP_APP_INSPECTOR_URI = 'ui://local-browser-mcp/inspector.html';
+export const MCP_APP_INSPECTOR_URI = 'ui://local-mcp/inspector.html';
 
 /**
  * Synthetic MCP tool definition exposed to remote AI clients when an enabled local or cloud LLM provider is ready.

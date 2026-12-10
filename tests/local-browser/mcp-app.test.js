@@ -232,7 +232,7 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
       jsonrpc: '2.0',
       id: 4,
       method: 'resources/read',
-      params: { uri: 'ui://local-browser-mcp/missing.html' },
+      params: { uri: 'ui://local-mcp/missing.html' },
     });
     assert.equal(missingRead.error.code, -32002);
 

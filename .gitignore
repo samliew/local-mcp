@@ -34,7 +34,7 @@ yarn-error.log*
 .env
 .env.local
 .env.*.local
-.local-browser-mcp/
 .local-mcp/
-local-browser-mcp-settings-*.json
+.local-mcp/
+local-mcp-settings-*.json
 local-mcp-settings-*.json

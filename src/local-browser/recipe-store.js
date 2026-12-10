@@ -91,7 +91,7 @@ function containsRawSecret(value, secretValues) {
 
 /**
  * Persistent, atomic, owner-only (`0o600`) LRU store for self-healing semantic browser recipes
- * (`~/.local-browser-mcp/recipes.json`). Enables zero-LLM replay of repeat workflows while
+ * (`~/.local-mcp/recipes.json`). Enables zero-LLM replay of repeat workflows while
  * guaranteeing raw secrets are never persisted.
  */
 export class RecipeStore {

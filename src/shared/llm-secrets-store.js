@@ -55,7 +55,7 @@ export function maskSecret(value) {
 }
 
 /**
- * LLM provider secrets store backed by `SettingsStore` (`~/.local-browser-mcp/config.json`
+ * LLM provider secrets store backed by `SettingsStore` (`~/.local-mcp/config.json`
  * under `agentSecrets`, written atomically with mode `0o600`), with environment-variable
  * precedence and masked summary helpers.
  */

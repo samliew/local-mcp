@@ -1064,8 +1064,8 @@ export class LlmProviderRouter {
       headers.authorization = `Bearer ${candidate.apiKey}`;
     }
     if (candidate.id === 'openrouter') {
-      headers['http-referer'] = 'https://github.com/samliew/local-browser-mcp';
-      headers['x-title'] = 'local-browser-mcp';
+      headers['http-referer'] = 'https://github.com/samliew/local-mcp';
+      headers['x-title'] = 'local-mcp';
     }
 
     const endpoint = joinUrl(candidate.baseUrl, '/chat/completions');

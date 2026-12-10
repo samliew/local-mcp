@@ -304,10 +304,10 @@ describe('Adversarial Security Suite', () => {
       const insideInlined = await inlineSavedSnapshotsInText(`- [Snapshot](${insideFile})`, [allowedRoot]);
       assert.equal(insideInlined?.includes('INSIDE_OK'), true);
 
-      // Default allowed roots reject arbitrary os.tmpdir() files and ~/.local-browser-mcp/daemon.log paths
+      // Default allowed roots reject arbitrary os.tmpdir() files and ~/.local-mcp/daemon.log paths
       const defaultRejectedTmp = await inlineSavedSnapshotsInText(`- [Snapshot](${outsideFile})`);
       assert.equal(defaultRejectedTmp, null);
-      const daemonLogPath = path.join(os.homedir(), '.local-browser-mcp', 'daemon.log');
+      const daemonLogPath = path.join(os.homedir(), '.local-mcp', 'daemon.log');
       const defaultRejectedDaemon = await inlineSavedSnapshotsInText(`- New console entries: ${daemonLogPath}`);
       assert.equal(defaultRejectedDaemon, null);
 
