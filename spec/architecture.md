@@ -3,138 +3,120 @@
 ## 1. Technology Stack
 - **Runtime**: Node.js 22+ native ES Modules (`"type": "module"`), pure ES6+ JavaScript with `// @ts-check` and strict JSDoc types.
 - **Runtime Dependencies**:
-  - `@playwright/mcp` (`^0.0.86`): Local pinned Playwright MCP CLI for <500ms offline-capable launch.
-  - `uqr` (`^0.1.3`): Pure-ESM SVG QR code generator for dashboard connector URLs.
-  - `open` (`^11.0.4`): Cross-platform browser launcher for `--open` and tray `Open Dashboard`.
-  - `sharp` (`^0.35.6`): Fast libvips image resizer/encoder for base64 Playwright screenshot optimization (PNG → JPEG/WebP, max 1280px).
-  - `systray2` (`^2.1.4`): Cross-platform desktop system tray icon & quick controls.
-  - `node-notifier` (`^12.1.0`): Cross-platform desktop toast notifications.
-- **Native Node.js Core**: HTTP reverse proxy (`node:http` with `keepAlive` `http.Agent`), Brotli/Gzip response compression (`node:zlib`), constant-time SHA-256 token verification (`node:crypto`), daily-rotated JSONL audit logs & atomic JSON settings (`node:fs/promises`), and native `node:test`.
-- **Dev Dependencies**: `typescript` and `@types/node` for strict `tsc --noEmit` verification alongside `scripts/typecheck.mjs`; `eslint`, `@eslint/js`, `globals`, and `prettier` for AST linting and formatting; Node 22 built-in `node:test` + `--experimental-test-coverage`.
+  - `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier` (Browser, gateway UI, media, tray & desktop UX).
+  - `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown` (Local Folder search, editing & web extraction).
+  - `node-pty`, `strip-ansi`, `tree-kill` (Local Terminal PTY management).
+  - `clipboardy`, `screenshot-desktop` (Local Desktop clipboard & screen capture).
+  - `typescript` (pinned for runtime/tooling checks alongside dev tooling).
+- **Native Node.js Core**: `node:http`, `node:zlib` (Brotli/Gzip), `node:crypto` (SHA-256 + `timingSafeEqual`), `node:fs/promises`, `node:sqlite`, `node:test`.
+- **Dev Dependencies**: `@eslint/js`, `eslint`, `prettier`, `@types/node`, `@types/turndown`, `@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `esbuild`, `sass`.
 
 ## 2. Directory Architecture
 
 ```text
 /
-|-- .github/
-|   `-- workflows/
-|       `-- ci.yml               # Ubuntu + Windows Node 22 CI (lint, format:check, ci, npm audit)
-|-- .githooks/
-|   `-- pre-commit               # Opt-in local pre-commit hook (typecheck + lint)
-|-- .gitignore
-|-- .prettierrc                  # Prettier formatting rules
-|-- .prettierignore
-|-- AGENTS.md                    # Agentic protocol and repository map
-|-- README.md                    # Operator quickstart and CLI reference
-|-- eslint.config.mjs            # ESLint flat config (ESM + Node 22 globals)
-|-- jsconfig.json                # Editor // @ts-check configuration
-|-- tsconfig.json                # Strict tsc --noEmit verification config
-|-- package.json                 # ESM package scripts, runtime & dev dependencies
-|-- bin/
-|   `-- local-browser-mcp.js     # Executable CLI (start, --daemon, status, token, rotate-token, stop, help)
+|-- .github/workflows/ci.yml        # Ubuntu + Windows Node 22 CI
+|-- .githooks/pre-commit            # Opt-in pre-commit hook (typecheck + lint)
+|-- bin/local-mcp.js                # Unified CLI entrypoint
 |-- scripts/
-|   |-- build-mcp-app.mjs        # esbuild bundler for self-contained ui://local-browser-mcp/inspector.html (`--check` in CI)
-|   `-- typecheck.mjs            # Zero-dep // @ts-check, import, and JSDoc contract verifier
-|-- spec/
-|   |-- requirements.md          # Product scope and security requirements
-|   |-- architecture.md          # Technical specification and module map
-|   |-- rules.md                 # Permanent guardrails and coding standards
-|   |-- task.md                  # Active task roadmap
-|   `-- context.md               # Chronological session history
+|   |-- build-assets.mjs            # Bundles Browser MCP App HTML + compiles shared SCSS (`--check` in CI)
+|   `-- typecheck.mjs               # Zero-dep // @ts-check, import, and JSDoc verifier
+|-- spec/                           # requirements.md, architecture.md, rules.md, task.md, context.md
 |-- src/
-|   |-- config.js                # CLI > env > config.json > defaults parsing and validation
-|   |-- settings-store.js        # Atomic persistent ~/.local-browser-mcp/config.json store
-|   |-- token-store.js           # Single persistent 256-bit token, rotation, timing-safe check, redaction
-|   |-- rate-limiter.js          # Per-IP failed-auth sliding window (rightmost XFF) and 429 lockout
-|   |-- policy-engine.js         # Read-Only Mode, SSRF/internal URL blocking, domain blocklist/allowlist
-|   |-- approval-queue.js        # Opt-in interactive human-in-the-loop approval queue for high-risk tools
-|   |-- audit-log.js             # Ring buffer, daily-rotated JSONL persistence, CSV/JSONL export, SSE emitter, inline cred redaction
-|   |-- llm-secrets-store.js     # LLM provider secrets view backed by config.json (`agentSecrets`) + env var precedence
-|   |-- llm-providers.js         # Auto-detect across 14 local runners + 6 cloud fallback providers + per-provider toggles
-|   |-- aria-resolver.js         # <1ms ARIA tree parser, semantic ref matcher, and zero-LLM fast-path task compiler
-|   |-- recipe-store.js          # Owner-only 0o600 LRU cache for secret-free self-healing semantic browser recipes
-|   |-- humanize.js              # Behavioral humanization (log-normal timing, Bezier mouse, CHI-2018 typing, notch scroll)
-|   |-- browser-agent.js         # Deterministic-first + local/cloud LLM browser_run_task & browser_batch_steps with {{secret}} substitution, snapshot reuse & vision fallback
-|   |-- mcp-app/
-|   |   |-- app.js               # SEP-1865 MCP App UI (@modelcontextprotocol/ext-apps) for live traces, screenshots & status
-|   |   |-- template.html        # Self-contained HTML/CSS host-themed shell
-|   |   `-- inspector.html       # Compiled single-file MCP App served at ui://local-browser-mcp/inspector.html
-|   |-- mcp-transform.js         # initialize capability injection, Read-Only filtering, extraTools, sharp screenshot optimizer
-|   |-- telemetry.js             # Latency p50/p95, HTTP/screenshot bandwidth savings, top tools, session recovery
-|   |-- doctor.js                # Environment, Playwright, sharp, Tailscale, token, port, and LLM runner diagnostics
-|   |-- startup-installer.js     # Windows Startup folder hidden-window VBS login autostart installer
-|   |-- proxy-server.js          # Loopback auth proxy (Streamable HTTP + SSE + resources/* + recovery + synthetic tools)
-|   |-- playwright-manager.js    # Local @playwright/mcp launcher, port-collision check, crash auto-restart
-|   |-- tailscale-manager.js     # Tailscale Funnel JSON inspection, conflict guard, targeted enable/disable
-|   |-- idle-monitor.js          # Activity tracker & automatic Tailscale Funnel idle shutoff
-|   |-- notifier.js              # Throttled desktop toast wrapper (node-notifier)
-|   |-- desktop-tray.js          # Cross-platform system tray controller (systray2)
-|   |-- dashboard-ui.js          # Self-contained dark-mode SPA (Approvals, Task Agent toggles/keys, Settings, QR, Snippets, Audit)
-|   |-- dashboard-server.js      # Hardened loopback-only HTTP + SSE control/audit/agent server
-|   `-- orchestrator.js          # Full runtime composition, state.json tracking, deduplicated shutdown
+|   |-- shared/
+|   |   |-- css/common.scss         # Single shared dashboard stylesheet (compiled to dist/common.css)
+|   |   |-- approval-queue.js       # Interactive operator approval queue
+|   |   |-- audit-log.js            # Ring buffer, daily JSONL persistence, CSV/JSONL export, SSE, redaction
+|   |   |-- cloudflare-manager.js   # Cloudflare Tunnel quick/named lifecycle
+|   |   |-- config.js               # CLI > env > config.json > defaults resolution
+|   |   |-- cursor.js               # Shared opaque pagination cursor helpers
+|   |   |-- dashboard-server.js     # Hardened loopback HTTP + SSE control/API/QR server (`127.0.0.1:8933`)
+|   |   |-- dashboard-shell.js      # Shared HTML shell, nav switcher, global banners, `maskConnectorUrl()`
+|   |   |-- dashboard-ui.js         # Local Browser dashboard view (`/browser`)
+|   |   |-- desktop-tray.js         # System tray controller (`systray2`)
+|   |   |-- doctor.js               # Environment, tunnel, port, Playwright, LLM diagnostics
+|   |   |-- gateway-server.js       # Root OAuth 2.1 + multi-service HTTP/SSE gateway (`127.0.0.1:8932`)
+|   |   |-- idle-monitor.js         # Tunnel inactivity shutoff monitor
+|   |   |-- keyring-store.js        # Master Keyring (`lmcp_…` keys, masking, scopes, services)
+|   |   |-- mcp-service-base.js     # Shared MCP protocol base (`McpServiceBase`, compression, negotiation)
+|   |   |-- notifier.js             # Throttled desktop toast wrapper
+|   |   |-- oauth-server.js         # OAuth 2.1 + PKCE + DCR provider
+|   |   |-- orchestrator.js         # Full runtime composition, service registry, state.json, shutdown
+|   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
+|   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
+|   |   |-- service-dashboard-helpers.js # Shared Telemetry, Connection/QR, Setup Guide, Tool Toggles, Audit UI
+|   |   |-- service-plugin.js       # Service registry & health status contract
+|   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store
+|   |   |-- shared-dashboard-view.js# Shared Settings & Multi-Service Overview (`/`)
+|   |   |-- ssrf-guard.js           # Shared IPv4/IPv6/DNS SSRF guard & `pinnedFetch`
+|   |   |-- startup-installer.js    # Windows Startup autostart installer
+|   |   |-- tailscale-manager.js    # Tailscale Funnel inspection, conflict guard & surgical `off`
+|   |   |-- telemetry.js            # Latency p50/p95, bandwidth savings, tool counts
+|   |   |-- tray-manager.js         # Per-service tray coordinator
+|   |   `-- tunnel-manager.js       # Unified Tailscale / Cloudflare tunnel abstraction
+|   |-- local-browser/
+|   |   |-- aria-resolver.js        # ARIA tree parser, semantic matcher & zero-LLM fast-path compiler
+|   |   |-- browser-agent.js        # `browser_run_task` & `browser_batch_steps`
+|   |   |-- browser-proxy.js        # Playwright MCP authenticating proxy & SSE rewriter
+|   |   |-- humanize.js             # Behavioral timing, Bezier mouse & notch scroll
+|   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers
+|   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
+|   |   |-- mcp-app/                # SEP-1865 Inspector MCP App (`app.js`, `template.html`, `inspector.html`)
+|   |   |-- mcp-transform.js        # Capability injection, Read-Only filter, `sharp` optimization
+|   |   |-- playwright-manager.js   # Local `@playwright/mcp` launcher & auto-restart
+|   |   |-- policy-engine.js        # Browser Read-Only, SSRF & domain allow/block guardrails
+|   |   |-- recipe-store.js         # Secret-free self-healing semantic recipe LRU cache
+|   |   `-- service.js              # `LocalBrowserService` plugin wrapper
+|   |-- local-folder/
+|   |   |-- cursor.js, perf.js      # Re-exports from `src/shared/`
+|   |   |-- dashboard-view.js       # `/folder` dashboard view
+|   |   |-- folder-picker.js        # Native OS folder picker helper
+|   |   |-- mount-manager.js        # Multi-root path validation & symlink guard
+|   |   |-- prompts.js, resources.js# MCP prompts & filesystem resources
+|   |   |-- secret-guard.js         # Sensitive file/pattern redaction & blocking
+|   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
+|   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
+|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js`, `code-intel.js`, `batch-tools.js`, `preset-shell-tools.js`, `web-tools.js`, `output-schemas.js`
+|   |-- local-terminal/
+|   |   |-- dashboard-view.js       # `/terminal` dashboard view
+|   |   |-- pty-manager.js          # `node-pty` + `spawn` fallback, `strip-ansi`, `tree-kill`
+|   |   |-- service.js              # `LocalTerminalService` (`extends McpServiceBase`)
+|   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
+|   `-- local-desktop/
+|       |-- dashboard-view.js       # `/desktop` dashboard view
+|       |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
+|       `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
 `-- tests/
-    |-- unit/
-    |   |-- approval-queue.test.js
-    |   |-- audit-log.test.js
-    |   |-- browser-agent.test.js
-    |   |-- config.test.js
-    |   |-- dashboard-server.test.js
-    |   |-- dashboard-ui.test.js
-    |   |-- doctor-startup.test.js
-    |   |-- idle-monitor.test.js
-    |   |-- llm-providers.test.js
-    |   |-- llm-secrets-store.test.js
-    |   |-- mcp-transform.test.js
-    |   |-- orchestrator.test.js
-    |   |-- policy-engine.test.js
-    |   |-- proxy-server.test.js
-    |   |-- rate-limiter.test.js
-    |   |-- settings-store.test.js
-    |   |-- tailscale-manager.test.js
-    |   `-- token-store.test.js
-    |-- security/
-    |   `-- adversarial.test.js      # Dedicated SSRF, CSRF, DNS-rebinding, XFF, redaction & injection suite
-    `-- integration/
-        `-- playwright-mcp.test.js   # Opt-in live @playwright/mcp headless integration suite (`npm run test:integration`)
+    |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites
+    |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
+    |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
+    |-- local-terminal/             # `terminal.test.js`
+    |-- local-desktop/              # `desktop.test.js`
+    |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
+    `-- integration/                # `playwright-mcp.test.js` (`npm run test:integration`)
 ```
 
 ## 3. Port & Network Isolation Boundary
 
-| Component | Bind Address | Default Port | Tailscale Funnel Exposed? |
-|-----------|--------------|--------------|---------------------------|
+| Component | Bind Address | Default Port | Tunnel Exposed? |
+|-----------|--------------|--------------|-----------------|
 | Playwright MCP | `127.0.0.1` | `8931` | **NEVER** |
-| Auth Reverse Proxy | `127.0.0.1` | `8932` | **YES** (strictly via `--https=443 --set-path=/browser` or configured port/path) |
-| Local Audit Dashboard | `127.0.0.1` | `8933` | **NEVER** |
+| Unified Gateway / Auth Proxy | `127.0.0.1` | `8932` | **YES** (when Tailscale Funnel or Cloudflare Tunnel is enabled) |
+| Unified Loopback Dashboard | `127.0.0.1` | `8933` | **NEVER** |
 
-## 4. Runtime Data Directory (`~/.local-browser-mcp/`)
-- `token`: Single persistent 43-char base64url 256-bit secret token (file mode `0o600`, dir mode `0o700`).
-- `config.json`: Persistent user settings & guardrail policies editable from the local dashboard.
-- `config.json`: Owner-only (`0o600`) persistent user settings and LLM provider API keys (`agentSecrets`, overridden by standard env vars; stripped from `/api/status` & SSE, optionally included via `GET /api/settings/export`).
-- `recipes.json`: Owner-only (`0o600`) LRU cache of secret-free semantic browser recipes for zero-LLM replay of repeat workflows.
-- `state.json`: Non-secret runtime metadata (`pid`, `startedAt`, ports, Funnel mount) used by `status` and `stop`.
-- `logs/audit-YYYY-MM-DD.jsonl`: Daily-rotated redacted MCP audit logs (default 14-day retention).
-- `logs/daemon.log`: Detached `--daemon` stdout/stderr log file.
-- `chrome-profile/`: Optional isolated Chromium user data directory when launched with `--profile`.
+## 4. Runtime Data Directory (`~/.local-mcp/`)
+- `config.json` (`0o600`): Persistent settings, service configs, presets, and `agentSecrets`.
+- `keyring.json` / `token` (`0o600`): Master Keyring keys (`lmcp_…`) and legacy path-token store.
+- `oauth-clients.json` (`0o600`): Registered OAuth 2.1 clients and active tokens.
+- `recipes.json` (`0o600`): Secret-free semantic browser recipe cache.
+- `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.
+- `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
+- `chrome-profile/`: Managed Chromium user data directory when Browser runs in `profile` mode.
 
-## 5. Request Lifecycle (Auth Proxy)
-1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback; otherwise `socket.remoteAddress`).
-2. Check per-IP rate limiter → if locked out, respond `429 Too Many Requests` with `Retry-After`.
-3. Normalize optional leading `funnelPath` prefix and match strictly `^/(mcp|sse|messages)/([A-Za-z0-9_-]+)$`.
-4. Verify `<TOKEN>` against active token via SHA-256 + `crypto.timingSafeEqual`. Non-match → `403 Forbidden`, record failure strike, emit `denied` audit entry (and desktop toast on lockout).
-5. Check Pause Kill-Switch → if paused, respond `503 Service Unavailable` (JSON-RPC error for POSTs), do not forward upstream.
-6. Evaluate `PolicyEngine` on `tools/call`:
-   - Enforce Read-Only Mode (`-32001`), SSRF/internal-URL blocking (`-32001`), and domain blocklist/allowlist (`-32001`).
-   - If Interactive Approval Queue is enabled for the tool, hold request in `ApprovalQueue` (pushing SSE + desktop toast) until approved, denied (`-32002`), or timed out.
-7. Touch `IdleMonitor`, strip `Cookie`/hop-by-hop headers, rewrite `Host` strictly to `127.0.0.1:<playwrightPort>`, and forward via keep-alive `http.Agent`.
-8. Stream response back: rewrite legacy SSE `event: endpoint` URLs on `/sse`, or compress non-SSE JSON/text responses (`>= 1024B`) with native Brotli (`br`) or `gzip` when accepted by the client.
-9. Emit redacted `AuditEntry` to stdout, daily JSONL log, and dashboard SSE subscribers.
-
-## Local Folder MCP protocol modules
-`src/local-folder/`: `resources.js` (resources + completion helpers), `prompts.js` (prompt templates), `cursor.js` (opaque pagination cursors), `perf.js` (`LruCache`, `Semaphore`, shared caches), `tools/output-schemas.js` (tool `outputSchema`s), `tools/batch-tools.js` (`batch_edit`). Dev dependency: `@modelcontextprotocol/sdk` (conformance tests only).
-
-## Shared MCP Protocol Base, Local Terminal & Local Desktop
-- `src/shared/mcp-service-base.js`: `McpServiceBase` + shared `SUPPORTED_PROTOCOL_VERSIONS`, `negotiateProtocolVersion`, `selectResponseEncoding`, `sendCompressedJson`, `readJsonBody`, `raceAbort`, `LOG_LEVELS`.
-- `src/shared/cursor.js` & `src/shared/perf.js`: Shared pagination cursors, `LruCache`, and `Semaphore`.
-- `src/local-terminal/`: `LocalTerminalService` (`/terminal`, `terminal:read`/`terminal:write`), `PtyManager` (`node-pty` with `spawn` fallback, `strip-ansi`, `tree-kill`), `tools.js`, `dashboard-view.js`.
-- `src/local-desktop/`: `LocalDesktopService` (`/desktop`, `desktop:read`/`desktop:write`), `tools.js` (`clipboardy`, `screenshot-desktop` + `sharp`, active-window query), `dashboard-view.js`.
-- `src/shared/service-dashboard-helpers.js`: Shared telemetry, connector/QR/snippet, per-tool toggle, audit log, and auto-save SSE client helpers for service dashboards.
+## 5. Request Lifecycle (`GatewayServer`)
+1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).
+2. Route root OAuth 2.1 discovery/authorization/token/registration endpoints (`/.well-known/*`, `/authorize`, `/token`, `/register`).
+3. Match service prefix (`/(browser|folder|terminal|desktop)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`403`).
+4. Authenticate via Bearer OAuth access token or path/header Master Keyring secret (`crypto.timingSafeEqual` on SHA-256 digests) and verify service + scope permissions.
+5. Check global Pause Kill-Switch (`503`), touch `IdleMonitor`, and dispatch to the target service (`BrowserProxy` → Playwright `127.0.0.1:8931` with `Host` rewrite, or in-process `McpServiceBase` for Folder/Terminal/Desktop).
+6. Apply per-service `readOnly`, `PolicyEngine` / `MountManager` / `ApprovalQueue` checks, compress responses (`br`/`gzip`), and emit redacted `AuditEntry` records to JSONL + dashboard SSE.

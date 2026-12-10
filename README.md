@@ -1,57 +1,42 @@
-# Local Browser MCP (`local-browser-mcp`)
+# Local MCP (`local-mcp`)
 
-Expose a local private **Playwright MCP** server to cloud-hosted web AI clients (Claude Web, ChatGPT, Gemini Web) over a persistent **Tailscale Funnel** HTTPS URL — paired with an authenticating reverse proxy, tool-level security guardrails, Brotli/Gzip compression, desktop tray/notifications, and a loopback-only live audit dashboard.
+Expose local private MCP services — **Local Browser** (`@playwright/mcp`), **Local Folder**, **Local Terminal**, and **Local Desktop** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) over a unified authenticating gateway (`127.0.0.1:8932`), **Tailscale Funnel** or **Cloudflare Tunnel** HTTPS URLs, and a loopback-only live dashboard (`127.0.0.1:8933`).
 
-## Features
+## Services
 
-- **Tailscale Funnel Coexistence**: Mounts cleanly at `/browser` on dedicated port `8443` by default (`https://<node>.ts.net:8443/browser/mcp/<TOKEN>`) with conflict detection and surgical `off` teardown — avoiding root `/` OAuth discovery conflicts and never disturbing existing services on `:443/`.
-- **Bridge Extension Auto-Detect & Managed Fallback**: Checks Chrome/Edge profiles for the official **[Playwright MCP Bridge](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)** extension (`mmlmfjhmonkocbjadbfplnigmagldckm`) in default `extension` mode and automatically falls back to launching a managed Chrome window (`profile` mode at `~/.local-browser-mcp/chrome-profile`) when absent, preventing 60s `browser_navigate` timeouts.
-- **Fail-Closed Path-Token Auth**: Single persistent 256-bit secret token in `~/.local-browser-mcp/token`, SHA-256 constant-time verification, `Host` header rewrite to `127.0.0.1:8931`, legacy SSE `endpoint` rewriting, and rightmost-XFF per-IP `429` rate limiting.
-- **Proxy-Level Tool Guardrails**:
-  - One-click **Read-Only Mode** (blocks mutating tools while permitting snapshots, screenshots, and navigation).
-  - **SSRF & Domain Protection** (ON by default: blocks `localhost`, `127.0.0.1`, RFC1918/link-local IPs, `*.ts.net`, `file://`, `chrome://`, plus user-defined `blockedDomains` / `allowedDomains`).
-  - Opt-in **Interactive Tool Approval Queue** in the local dashboard for high-risk tools (`browser_evaluate`, `browser_file_upload`, `browser_fill_form`).
-- **Performance & Reliability**: Pinned local `@playwright/mcp` binary for <500ms offline-capable launch, exponential-backoff auto-restart on crash, HTTP `keepAlive` loopback pooling, and native Brotli/Gzip response compression for large accessibility snapshots.
-- **Loopback-Only Live Dashboard (`127.0.0.1:8933`)**: QR codes (`uqr`), copyable setup snippets (Claude Web/ChatGPT, Claude Desktop `mcp-remote`, Cursor, cURL), live Settings editor (`~/.local-browser-mcp/config.json`), Pending Approvals banner, Pause Kill-Switch, and searchable daily-rotated JSONL audit logs with JSONL/CSV export.
-- **Desktop & Background UX**: System tray icon (`systray2`), desktop toast notifications (`node-notifier`), `--open` auto-launch browser (`open`), and detached `--daemon` background mode.
+- **Local Browser (`/browser/mcp`)**: Wraps pinned `@playwright/mcp` with Bridge extension auto-detection (`mmlmfjhmonkocbjadbfplnigmagldckm`) + managed Chrome fallback, Read-Only Mode, SSRF/domain guardrails, interactive ApprovalQueue, `sharp` screenshot optimization, behavioral humanization, zero-LLM fast-path + self-healing semantic recipes, and local/cloud LLM `browser_run_task`.
+- **Local Folder (`/folder/mcp`)**: Scoped multi-mount filesystem, `@vscode/ripgrep` search, `git` read/inspect tools, code-intel/outline tools, safe `batch_edit`, web fetch/markdown extraction (`linkedom` + `@mozilla/readability` + `turndown`), preset shell commands, resources/prompts, and snapshot rollback.
+- **Local Terminal (`/terminal/mcp`)**: Interactive PTY sessions (`node-pty` with `spawn` fallback, `strip-ansi`, `tree-kill`), Read-Only Mode, and **ApprovalQueue** gating (enabled by default; toggle **Disable ApprovalQueue** in `/terminal`).
+- **Local Desktop (`/desktop/mcp`)**: System clipboard (`clipboard_read`, `clipboard_write` gated by Read-Only Mode), display listing (`screen_displays`), `sharp`-compressed screenshots (`screen_capture` gated by **Allow Screen Capture**), and active window metadata (`active_window`).
 
-## Setup Guide (Recommended)
+## Key Features
 
-1. **Install the Playwright MCP Bridge Extension (Optional, Recommended for Existing Logins)**:
-   - Install **[Playwright MCP Bridge](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)** in Chrome or Edge so `local-browser-mcp` can attach to your active browser session with all existing cookies and logins.
-   - If not installed, `local-browser-mcp` automatically launches a persistent managed Chrome window at `~/.local-browser-mcp/chrome-profile`.
-2. **Start `local-browser-mcp` & Verify Tailscale Funnel (`:8443/browser`)**:
-   - Run `npm start` (or `npm run start:daemon`) and open the dashboard at `http://127.0.0.1:8933`.
-   - Port `8443` is used by default so OAuth discovery never collides with other services on `:443/`.
-3. **Connect Your AI Client**:
-   - Click **Reveal Token** in the dashboard's **Connector URLs** section, copy the **Public MCP URL** (or client snippet), and paste it into Claude Web, ChatGPT, Antigravity, or Cursor.
-4. **Configure Guardrails & Combo Tools**:
-   - Toggle **Read-Only Mode** when only inspecting pages, keep **SSRF Blocking** enabled, and use `browser_inspect_page`, `browser_extract`, `browser_scroll_capture`, or `browser_batch_steps` to minimize round-trips.
-5. **Optional — Enable Local/Cloud Task Agent (`browser_run_task`)**:
-   - Start LM Studio / Ollama locally or add a cloud API key in the dashboard's **API Keys** section.
+- **Unified Gateway & Tunnels**: Multi-service router (`127.0.0.1:8932`) with **Tailscale Funnel** (conflict-checked, surgical `off` teardown) or **Cloudflare Tunnel** (`cloudflared` quick/named tunnels), Brotli/Gzip compression, and idle Funnel auto-off.
+- **Dual Auth Modes**:
+  - **URL Only (OAuth 2.1)**: Root OAuth 2.1 + PKCE + Dynamic Client Registration (`/.well-known/oauth-authorization-server`).
+  - **URL + Token (Master Keyring)**: Scoped 256-bit keys (`lmcp_…`) verified via SHA-256 `crypto.timingSafeEqual`, with masked Connector URLs and click-to-reveal (30s) QR codes.
+- **Unified Loopback Dashboard (`http://127.0.0.1:8933`)**: Shared Overview (`/`) plus dedicated `/browser`, `/folder`, `/terminal`, and `/desktop` views with auto-saving settings, Per-Tool Access toggles, Telemetry, Pending Approvals, Kill-Switch Pause, searchable daily-rotated JSONL Audit Log, system tray (`systray2`), and desktop notifications (`node-notifier`).
 
 ## Quick Start
 
 ```powershell
-# Foreground launch (auto-detects Bridge extension or falls back to managed Chrome, Proxy :8932, Dashboard :8933, Funnel :8443/browser)
+# Foreground launch (Gateway :8932, Dashboard :8933, Playwright :8931)
 npm start
 
-# Start detached in the background (logs to ~/.local-browser-mcp/logs/daemon.log)
+# Start detached in the background (logs to ~/.local-mcp/logs/daemon.log)
 npm run start:daemon
 
 # Local-only mode (no Tailscale Funnel exposure)
 npm run start:local
 
-# Start in Read-Only mode and auto-open the dashboard
-node bin/local-browser-mcp.js start --read-only --open
-
-# Check status, run diagnostics, rotate token live, or stop cleanly
+# Check status, run diagnostics, inspect/rotate token, or stop cleanly
 npm run status
 npm run doctor
+npm run token
 npm run rotate-token
 npm run stop
 
-# Register/remove Windows login autostart (runs --daemon with Funnel ON by default)
+# Register/remove Windows login autostart
 npm run install-startup
 npm run uninstall-startup
 ```
@@ -59,7 +44,9 @@ npm run uninstall-startup
 ## Development & Verification
 
 ```powershell
+npm run build       # Bundle MCP App HTML and compile shared CSS (common.scss -> dist/common.css)
+npm run format      # Format with Prettier
 npm run typecheck   # // @ts-check + JSDoc verifier + strict tsc --noEmit
-npm test            # Native Node.js unit & HTTP integration tests
-npm run ci          # Full verification pipeline
+npm test            # Native Node.js unit & security tests
+npm run ci          # Full verification pipeline (build:check, lint, format:check, typecheck, test)
 ```
