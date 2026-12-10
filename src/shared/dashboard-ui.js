@@ -378,6 +378,8 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
           </div>
+
+          <div id="browser-tool-toggles" style="margin-top:12px;"></div>
         </div>
       </details>
     </div>
@@ -531,6 +533,7 @@ export function renderDashboardHtml(navItems) {
       let lastCloudOrderKey = '';
       let lastSetupKey = '';
       let lastSyntheticToolsKey = '';
+      let lastBrowserToolsKey = '';
       const autoSaveTimers = {};
 
       const $ = (id) => document.getElementById(id);
@@ -1501,7 +1504,76 @@ export function renderDashboardHtml(navItems) {
 
         renderAgentSection();
         renderSyntheticTools();
+        renderBrowserToolToggles();
       }
+
+      function renderBrowserToolToggles() {
+        const host = $('browser-tool-toggles');
+        if (!host) return;
+        const tools = Array.isArray(state?.browserTools) ? state.browserTools : [];
+        const disabledList = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+          ? state.settings.services.browser.disabledTools
+          : [];
+        const readOnly = Boolean(state?.settings?.readOnlyMode);
+        const sig = JSON.stringify({ tools, disabledList, readOnly });
+        if (sig === lastBrowserToolsKey) return;
+        lastBrowserToolsKey = sig;
+        if (!tools.length) {
+          host.innerHTML = '';
+          return;
+        }
+        const disabledSet = new Set(disabledList);
+        const groups = [
+          { key: 'read', label: 'Read' },
+          { key: 'write', label: 'Write' },
+        ];
+        const groupsHtml = groups
+          .map((g) => {
+            const items = tools.filter((t) => (t.category || 'read') === g.key);
+            if (!items.length) return '';
+            const chips = items
+              .map((t) => {
+                const blocked = readOnly && g.key !== 'read';
+                const enabled = !disabledSet.has(t.name) && !blocked;
+                return '<label class="pill' + (blocked ? ' disabled' : ' cursor-pointer') + '">'
+                  + '<input type="checkbox" class="w-auto" data-action="toggle-browser-tool" data-tool="' + escapeHtml(t.name) + '" '
+                  + (enabled ? 'checked ' : '') + (blocked ? 'disabled ' : '') + '/>'
+                  + '<span class="mono">' + escapeHtml(t.name) + '</span>'
+                  + '</label>';
+              })
+              .join('');
+            return '<div class="subpanel" style="margin-top:10px;">'
+              + '<div class="subpanel-title">' + escapeHtml(g.label) + ' (' + items.length + ')</div>'
+              + '<div class="row">' + chips + '</div>'
+              + '</div>';
+          })
+          .filter(Boolean)
+          .join('');
+        host.innerHTML = '<div class="subpanel-title">Per-Tool Access</div>'
+          + '<div class="field-desc">Disable individual MCP tools immediately without stopping the service.</div>'
+          + groupsHtml;
+      }
+
+      $('browser-tool-toggles')?.addEventListener('change', (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLInputElement) || target.getAttribute('data-action') !== 'toggle-browser-tool') return;
+        const tool = target.getAttribute('data-tool');
+        if (!tool) return;
+        const current = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+          ? [...state.settings.services.browser.disabledTools]
+          : [];
+        const nextSet = new Set(current);
+        if (target.checked) nextSet.delete(tool);
+        else nextSet.add(tool);
+        const nextDisabled = Array.from(nextSet);
+        if (state?.settings?.services?.browser) {
+          state.settings.services.browser.disabledTools = nextDisabled;
+        }
+        void saveSettingPatch(
+          { services: { browser: { disabledTools: nextDisabled } } },
+          (target.checked ? 'Enabled ' : 'Disabled ') + tool
+        );
+      });
 
       function renderSyntheticTools() {
         const listEl = $('synthetic-tools-list');

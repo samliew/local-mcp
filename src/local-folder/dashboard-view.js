@@ -227,32 +227,31 @@ export function renderFolderDashboardView(state) {
   const toolTogglesHtml =
     toolGroups.length === 0
       ? ''
-      : `<div class="mt-14">
-          <h3>Per-Tool Access Controls</h3>
-          <div style="display:flex;flex-direction:column;gap:10px;">
-            ${toolGroups
-              .map(
-                (g) => `<div>
-                  <div class="meta" style="margin-bottom:6px;font-weight:600;">${escapeHtml(g.label)}</div>
-                  <div class="row">
-                    ${g.tools
-                      .map((t) => {
-                        const enabled = !disabledSet.has(t.name);
-                        const effectiveReadOnly = Boolean(state.readOnly || state.globalReadOnly);
-                        const blocked =
-                          Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
-                          Boolean(!state.shellEnabled && t.category === 'shell');
-                        return `<label class="pill${blocked ? ' disabled' : ' cursor-pointer'}">
-                          <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
-                          <span class="mono">${escapeHtml(t.name)}</span>
-                        </label>`;
-                      })
-                      .join('\n')}
-                  </div>
-                </div>`
-              )
-              .join('\n')}
-          </div>
+      : `<div style="margin-top:12px;">
+          <div class="subpanel-title">Per-Tool Access</div>
+          <div class="field-desc">Disable individual MCP tools immediately without stopping the service.</div>
+          ${toolGroups
+            .map(
+              (g) => `<div class="subpanel" style="margin-top:10px;">
+                <div class="subpanel-title">${escapeHtml(g.label)} (${g.tools.length})</div>
+                <div class="row">
+                  ${g.tools
+                    .map((t) => {
+                      const enabled = !disabledSet.has(t.name);
+                      const effectiveReadOnly = Boolean(state.readOnly || state.globalReadOnly);
+                      const blocked =
+                        Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
+                        Boolean(!state.shellEnabled && t.category === 'shell');
+                      return `<label class="pill${blocked ? ' disabled' : ' cursor-pointer'}">
+                        <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
+                        <span class="mono">${escapeHtml(t.name)}</span>
+                      </label>`;
+                    })
+                    .join('\n')}
+                </div>
+              </div>`
+            )
+            .join('\n')}
         </div>`;
 
   const allowedOutcomes = new Set([

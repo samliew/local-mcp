@@ -116,6 +116,8 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
     audit: [],
   });
   assert.match(html, /Security Posture/);
+  assert.match(html, /Security Settings/);
+  assert.equal(/Security &amp; Terminal Controls/.test(html), false);
   assert.match(html, /Telemetry/);
   assert.match(html, /Connection/);
   assert.match(html, /Disable ApprovalQueue/);

@@ -267,6 +267,19 @@ describe('PolicyEngine', () => {
     ]);
     assert.equal(evaluateToolCallPolicy(batchMutate, policy).action, 'block');
 
+    // Per-Tool Access disabledTools blocks specific tools even when readOnlyMode is false
+    const disabledDecision = evaluateToolCallPolicy(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      }),
+      { ...policy, readOnlyMode: false, disabledTools: ['browser_snapshot'] }
+    );
+    assert.equal(disabledDecision.action, 'block');
+    assert.match(String(disabledDecision.reason), /Per-Tool Access/);
+
     // DNS-based SSRF (e.g. localtest.me resolving to 127.0.0.1)
     const dnsBlock = await checkUrlPolicyAsync('https://localtest.me/admin', policy, async () => [
       { address: '127.0.0.1', family: 4 },

@@ -43,6 +43,7 @@ describe('Dashboard UI markup and inline script contract', () => {
       'sec-setup',
       'setup-steps-list',
       'sec-security',
+      'browser-tool-toggles',
       'sec-agent',
       'btn-reopen-setup',
       'set-startup',
@@ -89,6 +90,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     // Clickable masked QR placeholder with 30s reveal
     assert.match(html, /id="qr-placeholder"[^>]*role="button"/);
     assert.ok(viewScript.includes('qrRevealUntil') && viewScript.includes('30000'));
+    assert.ok(viewScript.includes('Disable individual MCP tools immediately without stopping the service.'));
 
     // Verify removed legacy IDs and classes are absent
     for (const removed of [

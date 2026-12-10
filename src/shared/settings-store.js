@@ -57,6 +57,7 @@ import path from 'node:path';
  * @typedef {Object} BrowserServiceSettings
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
+ * @property {string[]} disabledTools
  */
 
 /**
@@ -227,6 +228,7 @@ export const DEFAULT_USER_SETTINGS = {
     browser: {
       enabled: true,
       trayEnabled: true,
+      disabledTools: [],
     },
     folder: {
       enabled: true,
@@ -439,7 +441,10 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     ...base,
     tunnelSecrets: { ...(base.tunnelSecrets ?? {}) },
     services: {
-      browser: { ...(base.services?.browser ?? DEFAULT_USER_SETTINGS.services.browser) },
+      browser: {
+        ...(base.services?.browser ?? DEFAULT_USER_SETTINGS.services.browser),
+        disabledTools: [...(base.services?.browser?.disabledTools ?? [])],
+      },
       folder: {
         ...(base.services?.folder ?? DEFAULT_USER_SETTINGS.services.folder),
         mounts: [...(base.services?.folder?.mounts ?? [])].map((m) => ({ ...m })),
@@ -512,6 +517,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       const bp = /** @type {Record<string, unknown>} */ (svcPatch.browser);
       if (typeof bp.enabled === 'boolean') next.services.browser.enabled = bp.enabled;
       if (typeof bp.trayEnabled === 'boolean') next.services.browser.trayEnabled = bp.trayEnabled;
+      if (bp.disabledTools !== undefined) {
+        next.services.browser.disabledTools = normalizeStringList(
+          bp.disabledTools,
+          next.services.browser.disabledTools
+        );
+      }
     }
     if (svcPatch.folder && typeof svcPatch.folder === 'object' && !Array.isArray(svcPatch.folder)) {
       const fp = /** @type {Record<string, unknown>} */ (svcPatch.folder);

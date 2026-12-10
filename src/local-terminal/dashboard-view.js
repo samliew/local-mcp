@@ -188,7 +188,7 @@ export function renderTerminalDashboardView(state) {
     <div id="sec-terminal-security" class="card section">
       <details class="sec-details" data-section-id="sec-terminal-security"${sectionOpenAttr(collapsed, 'sec-terminal-security')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Terminal Controls</span>
+          <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
           <div class="row">

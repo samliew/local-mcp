@@ -113,6 +113,8 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
     audit: [],
   });
   assert.match(html, /Security Posture/);
+  assert.match(html, /Security Settings/);
+  assert.equal(/Security &amp; Desktop Controls/.test(html), false);
   assert.match(html, /Telemetry/);
   assert.match(html, /Connection/);
   assert.match(html, /Per-Tool Access/);

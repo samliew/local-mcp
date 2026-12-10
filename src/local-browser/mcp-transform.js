@@ -395,6 +395,7 @@ export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
  * @property {ScreenshotOptimizeOptions} screenshotOptions
  * @property {ScreenshotGallery | null} gallery
  * @property {Array<Record<string, unknown>>} [extraTools]
+ * @property {string[]} [disabledTools]
  * @property {string} [serverName]
  * @property {string[]} [allowedRoots]
  * @property {boolean} [isBatch]
@@ -448,13 +449,18 @@ async function transformRpcObject(obj, ctx) {
     }
   }
 
-  // 1. Read-Only tools/list filtering
-  if (ctx.readOnlyMode && Array.isArray(resObj.tools)) {
+  const disabledSet = new Set(Array.isArray(ctx.disabledTools) ? ctx.disabledTools : []);
+
+  // 1. Read-Only & Per-Tool Access tools/list filtering
+  if (Array.isArray(resObj.tools) && (ctx.readOnlyMode || disabledSet.size > 0)) {
     const before = resObj.tools.length;
     resObj.tools = resObj.tools.filter((t) => {
       if (!t || typeof t !== 'object') return false;
       const name = /** @type {Record<string, unknown>} */ (t).name;
-      return typeof name === 'string' && READ_ONLY_ALLOWED_TOOLS.has(name);
+      if (typeof name !== 'string') return false;
+      if (disabledSet.has(name)) return false;
+      if (ctx.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(name)) return false;
+      return true;
     });
     toolsFiltered = before - /** @type {unknown[]} */ (resObj.tools).length;
     if (toolsFiltered > 0) {
@@ -472,6 +478,7 @@ async function transformRpcObject(obj, ctx) {
     for (const extraTool of ctx.extraTools) {
       const extraName = typeof extraTool?.name === 'string' ? extraTool.name : '';
       if (!extraName || existingNames.has(extraName)) continue;
+      if (disabledSet.has(extraName)) continue;
       if (ctx.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(extraName)) continue;
       resObj.tools.push(extraTool);
       existingNames.add(extraName);

@@ -490,6 +490,27 @@ export class AuthProxyServer {
 
     /** @type {http.Server | null} */
     this._server = null;
+    /** @type {Set<string>} */
+    this._observedToolNames = new Set([
+      ...READ_ONLY_ALLOWED_TOOLS,
+      'browser_click',
+      'browser_type',
+      'browser_fill_form',
+      'browser_press_key',
+      'browser_hover',
+      'browser_select_option',
+      'browser_drag',
+      'browser_file_upload',
+      'browser_handle_dialog',
+      'browser_evaluate',
+      'browser_run_code',
+      'browser_close',
+      'browser_resize',
+      'browser_mouse_click_xy',
+      'browser_mouse_move_xy',
+      'browser_mouse_drag_xy',
+      'browser_install',
+    ]);
     /** @type {http.Agent} */
     this._upstreamAgent = new http.Agent({
       keepAlive: true,
@@ -1887,6 +1908,7 @@ export class AuthProxyServer {
                       try {
                         const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
                           readOnlyMode: policy.readOnlyMode,
+                          disabledTools: policy.disabledTools,
                           rpcMethod: rpcInfo.rpcMethod,
                           toolName: rpcInfo.toolName,
                           screenshotOptions: this._getScreenshotOptions(),
@@ -2146,6 +2168,7 @@ export class AuthProxyServer {
       const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, {
         readOnlyMode: policy.readOnlyMode,
+        disabledTools: policy.disabledTools,
         rpcMethod: rpcInfo.rpcMethod,
         toolName: rpcInfo.toolName,
         screenshotOptions: this._getScreenshotOptions(),
@@ -2549,10 +2572,18 @@ export class AuthProxyServer {
       { tool: BROWSER_APP_GET_SCREENSHOT_TOOL, category: 'app', ready: true, offReason: '' },
     ];
 
+    const disabledSet = new Set(Array.isArray(policy.disabledTools) ? policy.disabledTools : []);
     return defs.map(({ tool, category, ready, offReason }) => {
       const blockedByReadOnly = readOnly && !READ_ONLY_ALLOWED_TOOLS.has(tool.name);
-      const injected = ready && !blockedByReadOnly;
-      const reason = blockedByReadOnly ? 'Excluded in Read-Only Mode' : injected ? 'Injected' : offReason;
+      const disabledByToggle = disabledSet.has(tool.name);
+      const injected = ready && !blockedByReadOnly && !disabledByToggle;
+      const reason = disabledByToggle
+        ? 'Disabled in Per-Tool Access'
+        : blockedByReadOnly
+          ? 'Excluded in Read-Only Mode'
+          : injected
+            ? 'Injected'
+            : offReason;
       return {
         name: tool.name,
         title: tool.title || tool.name,
@@ -2561,6 +2592,20 @@ export class AuthProxyServer {
         reason,
       };
     });
+  }
+
+  /**
+   * Returns known Browser MCP tools grouped by read/write category for dashboard Per-Tool Access toggles.
+   *
+   * @returns {Array<{ name: string, category: 'read' | 'write' }>}
+   */
+  getRegisteredTools() {
+    return Array.from(this._observedToolNames)
+      .sort()
+      .map((name) => ({
+        name,
+        category: READ_ONLY_ALLOWED_TOOLS.has(name) ? 'read' : 'write',
+      }));
   }
 
   /**

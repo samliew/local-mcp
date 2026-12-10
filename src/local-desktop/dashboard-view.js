@@ -173,7 +173,7 @@ export function renderDesktopDashboardView(state) {
     <div id="sec-desktop-security" class="card section">
       <details class="sec-details" data-section-id="sec-desktop-security"${sectionOpenAttr(collapsed, 'sec-desktop-security')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Desktop Controls</span>
+          <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
           <div class="row">

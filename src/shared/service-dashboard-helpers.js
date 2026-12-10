@@ -408,6 +408,13 @@ export function renderServiceClientScript(opts) {
       let qrRevealTimer = null;
       let currentSnippetTab = 'web';
       let saveTimer = null;
+      let refreshInFlight = false;
+      let refreshPending = false;
+      const lastDetailsOpen = Object.create(null);
+      document.querySelectorAll('details.sec-details[data-section-id]').forEach((det) => {
+        const sid = det.getAttribute('data-section-id');
+        if (sid && det instanceof HTMLDetailsElement) lastDetailsOpen[sid] = det.open;
+      });
 
       function maskUrl(u) {
         if (!u) return '';
@@ -529,6 +536,11 @@ export function renderServiceClientScript(opts) {
       }
 
       async function refreshView() {
+        if (refreshInFlight) {
+          refreshPending = true;
+          return;
+        }
+        refreshInFlight = true;
         try {
           const res = await fetch(window.location.pathname, { cache: 'no-store' });
           if (!res.ok) return;
@@ -546,14 +558,26 @@ export function renderServiceClientScript(opts) {
               ) {
                 continue;
               }
-              const wasOpen = curEl.querySelector('details')?.open;
-              curEl.innerHTML = nextEl.innerHTML;
-              const det = curEl.querySelector('details');
-              if (det && typeof wasOpen === 'boolean') det.open = wasOpen;
+              const curDet = curEl.querySelector('details');
+              const wasOpen = curDet instanceof HTMLDetailsElement ? curDet.open : undefined;
+              const nextDet = nextEl.querySelector('details');
+              if (nextDet && typeof wasOpen === 'boolean') {
+                if (wasOpen) nextDet.setAttribute('open', '');
+                else nextDet.removeAttribute('open');
+              }
+              if (curEl.innerHTML !== nextEl.innerHTML) {
+                curEl.innerHTML = nextEl.innerHTML;
+              }
             }
           }
         } catch {
           // Ignore transient polling errors.
+        } finally {
+          refreshInFlight = false;
+          if (refreshPending) {
+            refreshPending = false;
+            void refreshView();
+          }
         }
       }
 
@@ -594,9 +618,11 @@ export function renderServiceClientScript(opts) {
 
       document.addEventListener('toggle', (ev) => {
         const det = ev.target;
-        if (!(det instanceof HTMLDetailsElement) || !det.classList.contains('sec-details')) return;
+        if (!(det instanceof HTMLDetailsElement) || !det.classList.contains('sec-details') || !det.isConnected) return;
         const sid = det.getAttribute('data-section-id');
         if (!sid) return;
+        if (lastDetailsOpen[sid] === det.open) return;
+        lastDetailsOpen[sid] = det.open;
         void fetch('/api/shared/settings', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

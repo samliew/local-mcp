@@ -13,6 +13,7 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * @property {string[]} allowedDomains
  * @property {boolean} approvalEnabled
  * @property {string[]} approvalTools
+ * @property {string[]} [disabledTools]
  */
 
 /**
@@ -352,6 +353,13 @@ export function evaluateToolCallPolicy(bodyText, policy) {
   const needsApproval = [];
 
   for (const item of items) {
+    if (Array.isArray(policy.disabledTools) && policy.disabledTools.includes(item.toolName)) {
+      return {
+        action: 'block',
+        rpcErrorCode: -32001,
+        reason: `Tool "${item.toolName}" is disabled in Per-Tool Access settings.`,
+      };
+    }
     if (policy.readOnlyMode) {
       if (!READ_ONLY_ALLOWED_TOOLS.has(item.toolName)) {
         return {

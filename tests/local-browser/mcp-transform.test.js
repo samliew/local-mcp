@@ -58,6 +58,19 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.equal(sseRes.modified, true);
     assert.equal(sseRes.toolsFiltered, 2);
     assert.equal(sseRes.text.includes('browser_click'), false);
+
+    // Per-Tool Access disabledTools filters tools even when readOnlyMode is false
+    const disabledRes = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: false,
+      disabledTools: ['browser_snapshot'],
+      rpcMethod: 'tools/list',
+      toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+    });
+    assert.equal(disabledRes.modified, true);
+    assert.equal(disabledRes.toolsFiltered, 1);
+    assert.equal(disabledRes.text.includes('browser_snapshot'), false);
     assert.equal(sseRes.text.includes('browser_snapshot'), true);
 
     const injectedRes = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {

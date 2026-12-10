@@ -184,6 +184,7 @@ export class LocalBrowserMcpOrchestrator {
         allowedDomains: s.allowedDomains,
         approvalEnabled: s.approvalEnabled,
         approvalTools: s.approvalTools,
+        disabledTools: s.services?.browser?.disabledTools ?? [],
       };
     };
 
@@ -1473,6 +1474,7 @@ export class LocalBrowserMcpOrchestrator {
       telemetry: this.telemetry.getSnapshot(),
       screenshots: this.screenshotGallery.list(),
       agent: agentSummary,
+      browserTools: this.proxy.getRegisteredTools(),
       syntheticTools: this.proxy.getSyntheticToolsStatus(Boolean(agentSummary?.available)),
       urls: this._buildServiceUrls(activeSecret),
       audit: this.auditLog.getRecent(150),
