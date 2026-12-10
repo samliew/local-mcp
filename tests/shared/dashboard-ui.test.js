@@ -63,6 +63,17 @@ describe('Dashboard UI markup and inline script contract', () => {
       'synthetic-tools-count',
       'synthetic-tools-meta',
       'synthetic-tools-list',
+      'tel-total-requests',
+      'tel-outcomes',
+      'tel-latency',
+      'tel-stability',
+      'tel-mcp-sessions',
+      'tel-mcp-sessions-detail',
+      'tel-saved',
+      'tel-saved-detail',
+      'tel-agent',
+      'tel-agent-detail',
+      'tel-tools',
     ];
     for (const id of requiredIds) {
       assert.ok(html.includes(`id="${id}"`), `Expected element id="${id}" in dashboard HTML`);

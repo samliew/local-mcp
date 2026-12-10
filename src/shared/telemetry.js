@@ -1,16 +1,35 @@
 // @ts-check
 
 /**
+ * @typedef {'allowed' | 'error' | 'blocked' | 'rate_limited'} TelemetryOutcome
+ *
  * @typedef {Object} TelemetrySnapshot
  * @property {number} sampleCount
+ * @property {number} totalRequests
  * @property {number} p50Ms
  * @property {number} p95Ms
+ * @property {number} allowedCount
+ * @property {number} errorCount
+ * @property {number} blockedCount
+ * @property {number} rateLimitedCount
+ * @property {number} cancelledRequests
  * @property {number} httpBytesBefore
  * @property {number} httpBytesAfter
  * @property {number} httpBytesSaved
+ * @property {number} httpCompressionPct
+ * @property {number} screenshotCount
+ * @property {number} screenshotBytesBefore
  * @property {number} screenshotBytesSaved
+ * @property {number} screenshotCompressionPct
  * @property {number} totalBytesSaved
  * @property {number} sessionsRecovered
+ * @property {number} agentRuns
+ * @property {number} agentFastPathHits
+ * @property {number} agentRecipeHits
+ * @property {number} agentLlmCalls
+ * @property {number} agentVisionFallbacks
+ * @property {number} agentHandoffs
+ * @property {number} agentTimeouts
  * @property {Array<{ tool: string, count: number }>} topTools
  */
 
@@ -42,27 +61,74 @@ export class TelemetryTracker {
     this._latencies = [];
     /** @type {Map<string, number>} */
     this._toolCounts = new Map();
+    this._totalRequests = 0;
+    this._allowedCount = 0;
+    this._errorCount = 0;
+    this._blockedCount = 0;
+    this._rateLimitedCount = 0;
+    this._cancelledRequests = 0;
     this._httpBytesBefore = 0;
     this._httpBytesAfter = 0;
+    this._screenshotCount = 0;
+    this._screenshotBytesBefore = 0;
     this._screenshotBytesSaved = 0;
     this._sessionsRecovered = 0;
+    this._agentRuns = 0;
+    this._agentFastPathHits = 0;
+    this._agentRecipeHits = 0;
+    this._agentLlmCalls = 0;
+    this._agentVisionFallbacks = 0;
+    this._agentHandoffs = 0;
+    this._agentTimeouts = 0;
   }
 
   /**
-   * Records a completed request's latency and optional tool name.
+   * Records a completed request's latency, optional tool name, and optional outcome.
    *
    * @param {number} durationMs
    * @param {string | null} [toolName]
+   * @param {TelemetryOutcome | null} [outcome]
    */
-  recordRequest(durationMs, toolName = null) {
+  recordRequest(durationMs, toolName = null, outcome = null) {
     const clean = Math.max(0, Math.round(durationMs));
     this._latencies.push(clean);
     if (this._latencies.length > this.maxLatencySamples) {
       this._latencies.shift();
     }
+    this._totalRequests++;
+    if (outcome) {
+      this._incrementOutcome(outcome);
+    }
     if (toolName && (this._toolCounts.has(toolName) || this._toolCounts.size < 200)) {
       this._toolCounts.set(toolName, (this._toolCounts.get(toolName) ?? 0) + 1);
     }
+  }
+
+  /**
+   * Records a request outcome (for blocked/rate-limited/early-exit requests without latency sampling).
+   *
+   * @param {TelemetryOutcome} outcome
+   */
+  recordOutcome(outcome) {
+    this._totalRequests++;
+    this._incrementOutcome(outcome);
+  }
+
+  /**
+   * @param {TelemetryOutcome} outcome
+   */
+  _incrementOutcome(outcome) {
+    if (outcome === 'allowed') this._allowedCount++;
+    else if (outcome === 'error') this._errorCount++;
+    else if (outcome === 'blocked') this._blockedCount++;
+    else if (outcome === 'rate_limited') this._rateLimitedCount++;
+  }
+
+  /**
+   * Increments the client-initiated `notifications/cancelled` counter.
+   */
+  recordCancelled() {
+    this._cancelledRequests++;
   }
 
   /**
@@ -80,9 +146,16 @@ export class TelemetryTracker {
    * Records bytes saved by `sharp` screenshot optimization.
    *
    * @param {number} savedBytes
+   * @param {number} [originalBytes]
    */
-  recordScreenshotSavings(savedBytes) {
-    this._screenshotBytesSaved += Math.max(0, savedBytes);
+  recordScreenshotSavings(savedBytes, originalBytes = 0) {
+    const cleanSaved = Math.max(0, savedBytes);
+    const cleanOrig = Math.max(0, originalBytes);
+    if (cleanSaved > 0 || cleanOrig > 0) {
+      this._screenshotCount++;
+    }
+    this._screenshotBytesSaved += cleanSaved;
+    this._screenshotBytesBefore += cleanOrig > 0 ? cleanOrig : cleanSaved;
   }
 
   /**
@@ -93,12 +166,52 @@ export class TelemetryTracker {
   }
 
   /**
+   * Records a single LLM completion call made by the browser task agent.
+   *
+   * @param {boolean} [usedVision]
+   */
+  recordAgentLlmCall(usedVision = false) {
+    this._agentLlmCalls++;
+    if (usedVision) {
+      this._agentVisionFallbacks++;
+    }
+  }
+
+  /**
+   * Records a completed `browser_run_task` run and its execution path/outcome.
+   *
+   * @param {{
+   *   status: string,
+   *   executionMode?: 'deterministic_fast_path' | 'recipe_cache' | 'llm' | string,
+   * }} info
+   */
+  recordAgentRun(info) {
+    this._agentRuns++;
+    if (info.executionMode === 'deterministic_fast_path') {
+      this._agentFastPathHits++;
+    } else if (info.executionMode === 'recipe_cache') {
+      this._agentRecipeHits++;
+    }
+    if (info.status === 'handoff') {
+      this._agentHandoffs++;
+    } else if (info.status === 'timeout') {
+      this._agentTimeouts++;
+    }
+  }
+
+  /**
    * Returns a snapshot of performance metrics for the local dashboard.
    *
    * @returns {TelemetrySnapshot}
    */
   getSnapshot() {
     const httpBytesSaved = Math.max(0, this._httpBytesBefore - this._httpBytesAfter);
+    const httpCompressionPct =
+      this._httpBytesBefore > 0 ? Math.round((httpBytesSaved / this._httpBytesBefore) * 100) : 0;
+    const screenshotCompressionPct =
+      this._screenshotBytesBefore > 0
+        ? Math.min(100, Math.round((this._screenshotBytesSaved / this._screenshotBytesBefore) * 100))
+        : 0;
     const topTools = [...this._toolCounts.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 8)
@@ -106,14 +219,31 @@ export class TelemetryTracker {
 
     return {
       sampleCount: this._latencies.length,
+      totalRequests: this._totalRequests,
       p50Ms: percentile(this._latencies, 0.5),
       p95Ms: percentile(this._latencies, 0.95),
+      allowedCount: this._allowedCount,
+      errorCount: this._errorCount,
+      blockedCount: this._blockedCount,
+      rateLimitedCount: this._rateLimitedCount,
+      cancelledRequests: this._cancelledRequests,
       httpBytesBefore: this._httpBytesBefore,
       httpBytesAfter: this._httpBytesAfter,
       httpBytesSaved,
+      httpCompressionPct,
+      screenshotCount: this._screenshotCount,
+      screenshotBytesBefore: this._screenshotBytesBefore,
       screenshotBytesSaved: this._screenshotBytesSaved,
+      screenshotCompressionPct,
       totalBytesSaved: httpBytesSaved + this._screenshotBytesSaved,
       sessionsRecovered: this._sessionsRecovered,
+      agentRuns: this._agentRuns,
+      agentFastPathHits: this._agentFastPathHits,
+      agentRecipeHits: this._agentRecipeHits,
+      agentLlmCalls: this._agentLlmCalls,
+      agentVisionFallbacks: this._agentVisionFallbacks,
+      agentHandoffs: this._agentHandoffs,
+      agentTimeouts: this._agentTimeouts,
       topTools,
     };
   }

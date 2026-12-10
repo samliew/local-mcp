@@ -656,7 +656,7 @@ export class AuthProxyServer {
   /**
    * Returns current proxy runtime metrics.
    *
-   * @returns {{ running: boolean, host: string, port: number, upstreamPort: number, paused: boolean, activeConnections: number, totalForwarded: number }}
+   * @returns {{ running: boolean, host: string, port: number, upstreamPort: number, paused: boolean, activeConnections: number, activeSessions: number, totalForwarded: number }}
    */
   getStats() {
     return {
@@ -666,6 +666,7 @@ export class AuthProxyServer {
       upstreamPort: this.upstreamPort,
       paused: this._paused,
       activeConnections: this._activeConnections,
+      activeSessions: this._sessionMap.size,
       totalForwarded: this._totalForwarded,
     };
   }
@@ -918,6 +919,7 @@ export class AuthProxyServer {
     // 1. Check per-IP rate-limit lockout first
     const limitDecision = this._rateLimiter.check(clientIp);
     if (!limitDecision.allowed) {
+      this._telemetry?.recordOutcome('rate_limited');
       sendJson(
         res,
         429,
@@ -946,6 +948,7 @@ export class AuthProxyServer {
     // 2. Strict path-token route parse + constant-time verification
     const parsed = parseProxyPath(rawUrl);
     if (!parsed || !verifyToken(parsed.token, activeToken)) {
+      this._telemetry?.recordOutcome('blocked');
       const strike = this._rateLimiter.recordFailure(clientIp);
       if (strike.locked) {
         this._onRateLimitLockout(clientIp, strike.retryAfterSec);
@@ -1054,6 +1057,7 @@ export class AuthProxyServer {
     if (shouldReadBody && bodyText) {
       const decision = await evaluateToolCallPolicyAsync(bodyText, policy, this._dnsLookupFn);
       if (decision.action === 'block') {
+        this._telemetry?.recordOutcome('blocked');
         sendJson(res, 403, {
           jsonrpc: '2.0',
           id: rpcInfo.rpcId,
@@ -1107,6 +1111,7 @@ export class AuthProxyServer {
               signal: abortController.signal,
             });
             if (!approval.approved) {
+              this._telemetry?.recordOutcome('blocked');
               if (!res.writableEnded && !res.destroyed) {
                 sendJson(res, 403, {
                   jsonrpc: '2.0',
@@ -1145,6 +1150,7 @@ export class AuthProxyServer {
         }
 
         if (this._paused) {
+          this._telemetry?.recordOutcome('blocked');
           sendJson(res, 503, {
             jsonrpc: '2.0',
             id: rpcInfo.rpcId,
@@ -1173,6 +1179,7 @@ export class AuthProxyServer {
         }
 
         if (!verifyToken(parsed.token, this._getActiveToken())) {
+          this._telemetry?.recordOutcome('blocked');
           sendJson(res, 403, { error: 'Forbidden' });
           this._auditLog.record(
             {
@@ -1369,6 +1376,7 @@ export class AuthProxyServer {
           !batchInfo.isBatch &&
           rpcInfo.rpcMethod === 'notifications/cancelled'
         ) {
+          this._telemetry?.recordCancelled();
           try {
             const parsedReq = JSON.parse(bodyText);
             const reqId = parsedReq?.params?.requestId;
@@ -1533,7 +1541,7 @@ export class AuthProxyServer {
           if (logged) return;
           logged = true;
           const durationMs = Date.now() - startedAt;
-          this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
+          this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, statusCode >= 500 ? 'error' : 'allowed');
           this._auditLog.record(
             {
               clientIp,
@@ -2062,7 +2070,7 @@ export class AuthProxyServer {
         this._sessionInitCache.set(sidStr, { body: initBuf, accept: acceptStr });
       }
       const durationMs = Date.now() - startedAt;
-      this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
+      this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, upstream.statusCode >= 500 ? 'error' : 'allowed');
       this._auditLog.record(
         {
           clientIp,
@@ -2198,7 +2206,7 @@ export class AuthProxyServer {
     res.end(hasBody ? finalBuf : undefined);
 
     const durationMs = Date.now() - startedAt;
-    this._telemetry?.recordRequest(durationMs, rpcInfo.toolName);
+    this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, upstream.statusCode >= 500 ? 'error' : 'allowed');
     this._auditLog.record(
       {
         clientIp,
@@ -2357,7 +2365,7 @@ export class AuthProxyServer {
         res.end();
       }
       const durationMs = Date.now() - startedAt;
-      this._telemetry?.recordRequest(durationMs, null);
+      this._telemetry?.recordRequest(durationMs, null, 'error' in rpcResponse ? 'error' : 'allowed');
       this._auditLog.record(
         {
           clientIp,
@@ -2404,7 +2412,7 @@ export class AuthProxyServer {
     }
 
     const durationMs = Date.now() - startedAt;
-    this._telemetry?.recordRequest(durationMs, null);
+    this._telemetry?.recordRequest(durationMs, null, 'error' in rpcResponse ? 'error' : 'allowed');
     this._auditLog.record(
       {
         clientIp,
@@ -2665,7 +2673,7 @@ export class AuthProxyServer {
         sendJson(res, 200, rpcResponse);
       }
       const durationMs = Date.now() - startedAt;
-      this._telemetry?.recordRequest(durationMs, syntheticToolName);
+      this._telemetry?.recordRequest(durationMs, syntheticToolName, result.isError ? 'error' : 'allowed');
       this._auditLog.record(
         {
           clientIp,
@@ -2888,7 +2896,7 @@ export class AuthProxyServer {
       }
 
       const durationMs = Date.now() - startedAt;
-      this._telemetry?.recordRequest(durationMs, syntheticToolName);
+      this._telemetry?.recordRequest(durationMs, syntheticToolName, result.isError ? 'error' : 'allowed');
       this._auditLog.record(
         {
           clientIp,

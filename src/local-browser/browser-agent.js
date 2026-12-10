@@ -1928,7 +1928,7 @@ export class BrowserTaskAgent {
       rawMime,
       this._getScreenshotOptions()
     );
-    this._telemetry?.recordScreenshotSavings(Math.max(0, opt.originalBytes - opt.optimizedBytes));
+    this._telemetry?.recordScreenshotSavings(Math.max(0, opt.originalBytes - opt.optimizedBytes), opt.originalBytes);
     this._screenshotGallery?.add({
       toolName: galleryLabel,
       mimeType: opt.mimeType,
@@ -2562,6 +2562,10 @@ export class BrowserTaskAgent {
 
       cleanupTaskSignal();
       const payloadRec = /** @type {Record<string, unknown>} */ (payload);
+      this._telemetry?.recordAgentRun({
+        status,
+        executionMode: typeof payloadRec.executionMode === 'string' ? payloadRec.executionMode : 'llm',
+      });
       return {
         isError: status === 'error',
         content: [{ type: /** @type {'text'} */ ('text'), text: JSON.stringify(payload, null, 2) }],
@@ -2894,7 +2898,10 @@ export class BrowserTaskAgent {
         const rawMime = rawImg.mimeType.toLowerCase();
         if (!ALLOWED_IMAGE_MIME_TYPES.has(rawMime)) return null;
         const opt = await optimizeScreenshotBuffer(Buffer.from(rawImg.data, 'base64'), rawMime, visionShotOpts);
-        this._telemetry?.recordScreenshotSavings(Math.max(0, opt.originalBytes - opt.optimizedBytes));
+        this._telemetry?.recordScreenshotSavings(
+          Math.max(0, opt.originalBytes - opt.optimizedBytes),
+          opt.originalBytes
+        );
         this._screenshotGallery?.add({
           toolName: 'browser_run_task:vision',
           mimeType: opt.mimeType,
@@ -3041,6 +3048,7 @@ export class BrowserTaskAgent {
         lastProvider = llmResp.providerId;
         lastModel = llmResp.model;
         if (llmResp.fellBack) usedFallback = true;
+        this._telemetry?.recordAgentLlmCall(Boolean(imageBase64));
 
         if (llmResp.toolCalls.length === 0) {
           const textMsg = llmResp.text.trim() || 'Model returned no tool call.';

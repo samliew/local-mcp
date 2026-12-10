@@ -406,3 +406,9 @@
 ## 00061 — AGENTS.md Daemon Lifecycle Rule & Path Hygiene
 - Updated `AGENTS.md` to fix stale `~/.local-browser-mcp/` and `bin/local-browser-mcp.js` references to `~/.local-mcp/` and `bin/local-mcp.js`.
 - Added Section 8 (`Daemon & Service Lifecycle`) documenting that `node bin/local-mcp.js start --daemon` must not be used inside non-daemon `run_command` calls on Windows (job-object termination kills the detached child) and specifying `node bin/local-mcp.js start` with `IsDaemon: true` + `node bin/local-mcp.js status` verification.
+
+## 00062 — Expanded Browser Dashboard Telemetry
+- Extended `TelemetryTracker` (`src/shared/telemetry.js`) with `totalRequests`, request outcomes (`allowedCount`, `errorCount`, `blockedCount`, `rateLimitedCount`), `cancelledRequests`, `httpCompressionPct`, `screenshotCount` / `screenshotBytesBefore` / `screenshotCompressionPct`, and Task Agent counters (`agentRuns`, `agentFastPathHits`, `agentRecipeHits`, `agentLlmCalls`, `agentVisionFallbacks`, `agentHandoffs`, `agentTimeouts`).
+- Wired `browser-proxy.js` (`activeSessions` in `getStats()`, `recordOutcome` on 429/403/503/upstream responses, `recordCancelled` on `notifications/cancelled`) and `browser-agent.js` (`recordAgentLlmCall`, `recordAgentRun`, `originalBytes` in `recordScreenshotSavings`).
+- Updated `#sec-telemetry` and live `state` rendering in `src/shared/dashboard-ui.js` to display Total Requests & Outcomes, Latency & Cancelled/Restarts, Active/Auto-Recovered MCP Sessions, Total Bandwidth Saved (HTTP % & Screenshot count/%), Task Agent Runs breakdown, and Top MCP Tools.
+- Added `tests/shared/telemetry.test.js` and updated `tests/shared/dashboard-ui.test.js`.

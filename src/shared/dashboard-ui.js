@@ -101,13 +101,29 @@ export function renderDashboardHtml(navItems) {
         <div class="sec-body">
           <div class="grid" style="margin-bottom:0;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
             <div>
+              <div class="meta">Total Requests</div>
+              <div class="metric" id="tel-total-requests">0</div>
+              <div class="meta" id="tel-outcomes">Allowed: 0 • Err: 0 • Blk: 0 • 429: 0</div>
+            </div>
+            <div>
               <div class="meta">Latency (p50 / p95)</div>
               <div class="metric" id="tel-latency">—</div>
+              <div class="meta" id="tel-stability">Cancelled: 0 • Restarts: 0</div>
+            </div>
+            <div>
+              <div class="meta">MCP Sessions</div>
+              <div class="metric" id="tel-mcp-sessions">0 active</div>
+              <div class="meta" id="tel-mcp-sessions-detail">Auto-recovered: 0</div>
             </div>
             <div>
               <div class="meta">Total Bandwidth Saved</div>
               <div class="metric" id="tel-saved">0 KB</div>
-              <div class="meta" id="tel-saved-detail">HTTP: 0 KB • Screenshots: 0 KB</div>
+              <div class="meta" id="tel-saved-detail">HTTP: 0 KB (0%) • Shots: 0 (0 KB)</div>
+            </div>
+            <div>
+              <div class="meta">Task Agent Runs</div>
+              <div class="metric" id="tel-agent">0 runs</div>
+              <div class="meta" id="tel-agent-detail">Fast: 0 • Recipe: 0 • LLM: 0 • Vis: 0 • H/O: 0</div>
             </div>
             <div>
               <div class="meta">Top MCP Tools</div>
@@ -1415,9 +1431,31 @@ export function renderDashboardHtml(navItems) {
         }
 
         const tel = state.telemetry || {};
+        const totalReqs = tel.totalRequests != null ? tel.totalRequests : (tel.sampleCount || 0);
+        $('tel-total-requests').textContent = String(totalReqs);
+        $('tel-outcomes').textContent =
+          'Allowed: ' + (tel.allowedCount || 0) +
+          ' • Err: ' + (tel.errorCount || 0) +
+          ' • Blk: ' + (tel.blockedCount || 0) +
+          ' • 429: ' + (tel.rateLimitedCount || 0);
         $('tel-latency').textContent = tel.sampleCount ? (tel.p50Ms + 'ms / ' + tel.p95Ms + 'ms') : '—';
+        $('tel-stability').textContent =
+          'Cancelled: ' + (tel.cancelledRequests || 0) +
+          ' • Restarts: ' + ((state.playwright && state.playwright.restartCount) || 0);
+        $('tel-mcp-sessions').textContent = ((state.proxy && state.proxy.activeSessions) || 0) + ' active';
+        $('tel-mcp-sessions-detail').textContent = 'Auto-recovered: ' + (tel.sessionsRecovered || 0);
         $('tel-saved').textContent = fmtBytes(tel.totalBytesSaved);
-        $('tel-saved-detail').textContent = 'HTTP: ' + fmtBytes(tel.httpBytesSaved) + ' • Screenshots: ' + fmtBytes(tel.screenshotBytesSaved);
+        $('tel-saved-detail').textContent =
+          'HTTP: ' + fmtBytes(tel.httpBytesSaved) + ' (' + (tel.httpCompressionPct || 0) + '%)' +
+          ' • Shots: ' + (tel.screenshotCount || 0) + ' (' + fmtBytes(tel.screenshotBytesSaved) +
+          (tel.screenshotCompressionPct ? ', ' + tel.screenshotCompressionPct + '%' : '') + ')';
+        $('tel-agent').textContent = (tel.agentRuns || 0) + ' runs';
+        $('tel-agent-detail').textContent =
+          'Fast: ' + (tel.agentFastPathHits || 0) +
+          ' • Recipe: ' + (tel.agentRecipeHits || 0) +
+          ' • LLM: ' + (tel.agentLlmCalls || 0) +
+          ' • Vis: ' + (tel.agentVisionFallbacks || 0) +
+          ' • H/O: ' + ((tel.agentHandoffs || 0) + (tel.agentTimeouts || 0));
         const tools = tel.topTools || [];
         $('tel-tools').innerHTML = tools.length
           ? tools.map((t) => '<span class="chip">' + escapeHtml(t.tool) + ' ×' + escapeHtml(t.count) + '</span>').join('')
