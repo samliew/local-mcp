@@ -15,6 +15,7 @@ Expose private local capabilities — **browser**, **files**, **terminal**, and 
 - [Security Model](#security-model)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [License](#license)
 
 ## Features
 
@@ -57,7 +58,7 @@ Every request is authenticated, rate-limited, checked against per-service policy
 ## Installation
 
 ```powershell
-git clone <repo-url> local-mcp
+git clone https://github.com/samliew/local-mcp.git
 cd local-mcp
 npm install
 npm run build
@@ -169,3 +170,8 @@ npm run ci          # build:check, lint, format:check, typecheck, test
 ```
 
 Specs live in [`spec/`](spec/) (`requirements.md`, `architecture.md`, `rules.md`, `task.md`). Contributor and agent conventions are in [`AGENTS.md`](AGENTS.md).
+
+## License
+
+Released under the [MIT License](LICENSE).
+
