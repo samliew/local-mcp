@@ -5,6 +5,8 @@ Expose private local capabilities — **browser**, **files**, **terminal**, and 
 ## Contents
 
 - [Features](#features)
+- [Tools](#tools)
+- [Configuring LLMs for Task Agents](#configuring-llms-for-task-agents)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
@@ -31,6 +33,78 @@ Cross-cutting:
 - **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip; idle Funnel auto-off.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
 - **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
+
+## Tools
+
+Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** = passed through from the pinned `@playwright/mcp` (subject to `local-mcp` guardrails). 🤖 **Task agent** = requires a [configured LLM](#configuring-llms-for-task-agents). Every tool can be toggled under **Per-Tool Access** in its dashboard view.
+
+### Local Browser (`/browser/mcp`)
+
+| Tool | Origin | Purpose |
+| --- | --- | --- |
+| `browser_run_task` | ⭐ 🤖 | Natural-language browser task run by an LLM agent (up to 30 steps, default 15). |
+| `browser_batch_steps` | ⭐ | Run several browser steps in one call. |
+| `browser_inspect_page` | ⭐ | Compact page inspection. |
+| `browser_extract` | ⭐ | Structured data extraction from the page. |
+| `browser_scroll_capture` | ⭐ | Scroll and capture long pages. |
+| `browser_open_monitor` | ⭐ | Open the live monitor MCP App. |
+| `browser_app_get_state`, `browser_app_get_screenshot` | ⭐ | Backing tools for the monitor MCP App. |
+| `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_wait_for`, `browser_evaluate`, … | 🎭 | Standard Playwright MCP browser tools. |
+
+### Local Folder (`/folder/mcp`) — all ⭐ native
+
+| Group | Tools |
+| --- | --- |
+| Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `get_file_info` |
+| Read & search | `read_file`, `read_files`, `find_files`, `search_files` |
+| Code intelligence | `file_outline`, `read_symbol` |
+| Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `create_directory`, `move_file`, `delete_file` |
+| Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches` |
+| Shell & jobs | `run_preset`, `execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs` |
+| Web | `fetch_url` |
+| 🤖 Task agent | `folder_run_task`, `folder_review_diff` |
+
+### Local Terminal (`/terminal/mcp`) — all ⭐ native
+
+| Group | Tools |
+| --- | --- |
+| Sessions | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_write`, `terminal_resize`, `terminal_kill`, `terminal_exec` |
+| 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
+
+### Local Desktop (`/desktop/mcp`) — all ⭐ native
+
+| Group | Tools |
+| --- | --- |
+| System | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `active_window` |
+| 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform` |
+
+## Configuring LLMs for Task Agents
+
+Task-agent tools (🤖 above) use an LLM to plan and act. Each service owns its own **Task Agent** settings (enable, fallback behaviour, provider order), while **providers, models, and API keys are shared** and configured once on the dashboard Overview (`/`, **Shared → LLM Providers**).
+
+**Supported providers**
+
+| Type | Providers |
+| --- | --- |
+| Local (OpenAI-compatible, auto-detected on default ports) | LM Studio `:1234`, Ollama `:11434`, llama.cpp `:8080`, vLLM `:8000`, Jan `:1337`, LocalAI `:8081`, KoboldCpp `:5001`, TabbyAPI / Text Generation WebUI `:5000`, MLX LM `:8080`, Docker Model Runner, Foundry Local `:5272`, GPT4All `:4891`, Custom Local (any base URL) |
+| Cloud | Google AI Studio (Gemini), Google Cloud Vertex AI (API key, OAuth token, or `gcloud auth application-default login`), OpenRouter, OpenAI, Anthropic, Custom Cloud (OpenAI-compatible) |
+
+**Setup**
+
+1. **Local**: start your runner and load a model. It is detected automatically; use **Custom Local** for other URLs (or `--agent-local-url <url>`).
+2. **Cloud**: open the dashboard, enter the provider's API key, and pick a model. Keys are stored in `~/.local-mcp/config.json`.
+3. Optionally pin a provider/model with `--agent-provider <id>` and `--agent-model <name>` (default provider is `auto`).
+4. In each service's **Task Agent** section, enable the agent and adjust fallback order.
+
+**Provider selection order**
+
+1. The explicitly selected provider (if not `auto`).
+2. Local runners in the configured local fallback order, then any other ready local runner.
+3. Cloud providers in the configured cloud fallback order — only if **cloud fallback** is enabled for that service.
+
+Disable the browser task agent with `--no-agent`, or any service's agent in the dashboard. Limit browser steps with `--agent-max-steps <n>`.
+
+> Cloud fallback sends task context (page content, screenshots, terminal output) to a third party. Turn it off for sensitive work, or prefer local runners.
 
 ## Architecture
 
