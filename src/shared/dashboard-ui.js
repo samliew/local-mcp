@@ -361,6 +361,15 @@ export function renderDashboardHtml(navItems) {
                 <input id="set-pw-caps" type="text" data-save-on-change-only="true" placeholder="vision,pdf" />
                 <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
                 <input id="set-pw-redact" type="text" data-save-on-change-only="true" placeholder="access_token,code,token,key,secret" />
+                <label for="set-pw-ext-token" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+                  <span>Extension Token (PLAYWRIGHT_MCP_EXTENSION_TOKEN)</span>
+                  <span id="pw-ext-token-status" class="mono" style="font-size:12px;color:var(--muted);">NOT SET</span>
+                </label>
+                <div class="row" style="gap:6px;align-items:center;">
+                  <input id="set-pw-ext-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Paste PLAYWRIGHT_MCP_EXTENSION_TOKEN" style="flex:1;min-width:0;" />
+                  <button type="button" class="btn" id="btn-clear-pw-ext-token" hidden data-tooltip="Clear saved Playwright extension token">Clear</button>
+                </div>
+                <div class="field-desc">In extension mode, bypasses the browser extension "Allow" approval prompt.</div>
               </div>
             </div>
           </div>
@@ -868,6 +877,16 @@ export function renderDashboardHtml(navItems) {
         setVal('set-pw-console', s.playwrightConsoleLevel || 'warning');
         setVal('set-pw-caps', s.playwrightCaps ?? 'vision,pdf');
         setVal('set-pw-redact', s.playwrightRedactUrlParams ?? '');
+        const extTokConfigured = Boolean(s.playwrightExtensionTokenConfigured);
+        const extTokStatus = $('pw-ext-token-status');
+        if (extTokStatus) {
+          extTokStatus.textContent = extTokConfigured ? 'SET' : 'NOT SET';
+          extTokStatus.style.color = extTokConfigured ? '#86efac' : 'var(--muted)';
+        }
+        const extTokClearBtn = $('btn-clear-pw-ext-token');
+        if (extTokClearBtn) {
+          extTokClearBtn.hidden = !extTokConfigured;
+        }
 
         const ta = (s.services && s.services.browser && s.services.browser.taskAgent) || {};
         $('set-agent-enabled').checked = (ta.enabled !== undefined ? ta.enabled : s.agentEnabled) !== false;
@@ -1413,6 +1432,20 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       wireAutoSave('sec-security', collectSecuritySettingsPatch);
       wireAutoSave('sec-agent', collectAgentSettingsPatch);
+
+      $('set-pw-ext-token')?.addEventListener('change', async (ev) => {
+        const input = ev.target;
+        if (!(input instanceof HTMLInputElement)) return;
+        const val = input.value.trim();
+        if (!val) return;
+        const ok = await saveSettingPatch({ playwrightExtensionToken: val }, 'Playwright extension token saved');
+        if (ok) input.value = '';
+      });
+      $('btn-clear-pw-ext-token')?.addEventListener('click', async () => {
+        const input = $('set-pw-ext-token');
+        if (input instanceof HTMLInputElement) input.value = '';
+        await saveSettingPatch({ playwrightExtensionToken: '' }, 'Playwright extension token cleared');
+      });
 
       const qrPhEl = $('qr-placeholder');
       if (qrPhEl) {

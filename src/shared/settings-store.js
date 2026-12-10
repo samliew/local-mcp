@@ -186,6 +186,7 @@ import path from 'node:path';
  * @property {boolean} playwrightBlockServiceWorkers
  * @property {boolean} playwrightBackground
  * @property {boolean} playwrightNoTabGroup
+ * @property {string} playwrightExtensionToken
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
  * @property {boolean} dashboardSetupDismissed
@@ -398,6 +399,7 @@ export const DEFAULT_USER_SETTINGS = {
   playwrightBlockServiceWorkers: false,
   playwrightBackground: true,
   playwrightNoTabGroup: true,
+  playwrightExtensionToken: '',
   playwrightOutputDir: '',
   dashboardCollapsedSections: { 'sec-logs': true },
   dashboardSetupDismissed: false,
@@ -1046,6 +1048,14 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   if (typeof patch.playwrightNoTabGroup === 'boolean') {
     next.playwrightNoTabGroup = patch.playwrightNoTabGroup;
   }
+  if (patch.playwrightExtensionToken === null) {
+    next.playwrightExtensionToken = '';
+  } else if (typeof patch.playwrightExtensionToken === 'string') {
+    const tok = patch.playwrightExtensionToken.trim();
+    if (!/[\r\n\0]/.test(tok)) {
+      next.playwrightExtensionToken = tok;
+    }
+  }
   if (typeof patch.playwrightOutputDir === 'string') {
     const outDir = patch.playwrightOutputDir.trim();
     if (!/[\r\n\0]/.test(outDir)) {
@@ -1220,24 +1230,32 @@ export class SettingsStore {
   }
 
   /**
-   * Returns a cloned snapshot of current settings with `agentSecrets` and `tunnelSecrets` omitted,
-   * safe for `/api/status` and SSE broadcasts.
+   * Returns a cloned snapshot of current settings with `agentSecrets`, `tunnelSecrets`, and
+   * `playwrightExtensionToken` omitted, safe for `/api/status` and SSE broadcasts.
    *
-   * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets'>}
+   * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken'> & { playwrightExtensionTokenConfigured: boolean }}
    */
   getPublic() {
     const full = this.get();
-    const { agentSecrets: _omittedAgent, tunnelSecrets: _omittedTunnel, ...rest } = full;
+    const {
+      agentSecrets: _omittedAgent,
+      tunnelSecrets: _omittedTunnel,
+      playwrightExtensionToken: _omittedPwExtToken,
+      ...rest
+    } = full;
     void _omittedAgent;
     void _omittedTunnel;
-    return rest;
+    return {
+      ...rest,
+      playwrightExtensionTokenConfigured: Boolean(_omittedPwExtToken),
+    };
   }
 
   /**
    * Returns a portable settings snapshot for export, optionally including plaintext secrets.
    *
    * @param {boolean} [includeSecrets]
-   * @returns {UserSettings | Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets'>}
+   * @returns {UserSettings | (Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken'> & { playwrightExtensionTokenConfigured: boolean })}
    */
   exportSettings(includeSecrets = true) {
     return includeSecrets ? this.get() : this.getPublic();

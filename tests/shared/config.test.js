@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { formatHelpText, parseConfig, parseDurationMs, parsePort } from '../../src/shared/config.js';
-import { buildPlaywrightArgs } from '../../src/local-browser/playwright-manager.js';
+import { buildPlaywrightArgs, buildPlaywrightEnv } from '../../src/local-browser/playwright-manager.js';
 
 describe('config parsing', () => {
   it('uses safe defaults matching unified Local MCP gateway and extension mode', () => {
@@ -169,5 +169,15 @@ describe('config parsing', () => {
     assert.throws(() => parseConfig([], { LBM_BROWSER_MODE: 'invalid' }), /LBM_BROWSER_MODE/);
     assert.throws(() => parseConfig(['--rate-limit-window', '0'], {}), /at least 1000ms/);
     assert.throws(() => parseConfig(['--rate-limit-lockout', '500ms'], {}), /at least 1000ms/);
+
+    // Validate buildPlaywrightEnv injects or clears PLAYWRIGHT_MCP_EXTENSION_TOKEN
+    assert.equal(buildPlaywrightEnv('', { FOO: 'bar' }), undefined);
+    assert.deepEqual(buildPlaywrightEnv('  tok-123  ', { FOO: 'bar' }), {
+      FOO: 'bar',
+      PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'tok-123',
+    });
+    assert.deepEqual(buildPlaywrightEnv('', { FOO: 'bar', PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'old' }), {
+      FOO: 'bar',
+    });
   });
 });

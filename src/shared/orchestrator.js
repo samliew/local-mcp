@@ -124,6 +124,7 @@ export class LocalBrowserMcpOrchestrator {
       playwrightBlockServiceWorkers: this.config.playwrightBlockServiceWorkers,
       playwrightBackground: this.config.playwrightBackground,
       playwrightNoTabGroup: this.config.playwrightNoTabGroup,
+      playwrightExtensionToken: this.config.playwrightExtensionToken,
       playwrightOutputDir: this.config.playwrightOutputDir,
       dashboardCollapsedSections: this.config.dashboardCollapsedSections,
       dashboardSetupDismissed: this.config.dashboardSetupDismissed,
@@ -241,6 +242,7 @@ export class LocalBrowserMcpOrchestrator {
         playwrightBlockServiceWorkers: this.config.playwrightBlockServiceWorkers,
         playwrightBackground: this.config.playwrightBackground,
         playwrightNoTabGroup: this.config.playwrightNoTabGroup,
+        playwrightExtensionToken: this.config.playwrightExtensionToken,
         playwrightOutputDir: this.config.playwrightOutputDir,
         autoRestart: this.config.autoRestartPlaywright,
         getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
@@ -1107,6 +1109,7 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.playwrightBlockServiceWorkers !== updated.playwrightBlockServiceWorkers ||
       this.playwright.options.playwrightBackground !== updated.playwrightBackground ||
       this.playwright.options.playwrightNoTabGroup !== updated.playwrightNoTabGroup ||
+      (this.playwright.options.playwrightExtensionToken || '') !== updated.playwrightExtensionToken ||
       (updated.playwrightOutputDir || this.config.playwrightOutputDir) !== this.playwright.options.playwrightOutputDir;
     if (pwOptsChanged) {
       this.playwright.options.browserMode = updated.browserMode;
@@ -1123,6 +1126,7 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.playwrightBlockServiceWorkers = updated.playwrightBlockServiceWorkers;
       this.playwright.options.playwrightBackground = updated.playwrightBackground;
       this.playwright.options.playwrightNoTabGroup = updated.playwrightNoTabGroup;
+      this.playwright.options.playwrightExtensionToken = updated.playwrightExtensionToken;
       this.playwright.options.playwrightOutputDir = updated.playwrightOutputDir || this.config.playwrightOutputDir;
       this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
       await this.playwright.restart();

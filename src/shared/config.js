@@ -89,6 +89,7 @@ import {
  * @property {boolean} playwrightBlockServiceWorkers
  * @property {boolean} playwrightBackground
  * @property {boolean} playwrightNoTabGroup
+ * @property {string} playwrightExtensionToken
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
  * @property {boolean} dashboardSetupDismissed
@@ -378,6 +379,11 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const playwrightBlockServiceWorkers = persisted.playwrightBlockServiceWorkers;
   const playwrightBackground = persisted.playwrightBackground;
   const playwrightNoTabGroup = persisted.playwrightNoTabGroup;
+  const playwrightExtensionToken =
+    persisted.playwrightExtensionToken ||
+    env.PLAYWRIGHT_MCP_EXTENSION_TOKEN ||
+    env.LBM_PLAYWRIGHT_EXTENSION_TOKEN ||
+    '';
   const playwrightOutputDir = persisted.playwrightOutputDir || path.join(resolvedDataDir, 'output');
   const dashboardCollapsedSections = { ...persisted.dashboardCollapsedSections };
   const dashboardSetupDismissed = persisted.dashboardSetupDismissed;
@@ -728,6 +734,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightBlockServiceWorkers,
     playwrightBackground,
     playwrightNoTabGroup,
+    playwrightExtensionToken,
     playwrightOutputDir,
     dashboardCollapsedSections,
     dashboardSetupDismissed,

@@ -185,6 +185,21 @@ describe('SettingsStore and config.json precedence', () => {
       assert.equal(parseConfig(['--data-dir', tmpDir, '--approval-timeout', '10m'], {}).approvalTimeoutMs, 600_000);
       assert.throws(() => parseConfig(['--data-dir', tmpDir, '--approval-timeout', '4s'], {}), /--approval-timeout/);
       assert.throws(() => parseConfig(['--data-dir', tmpDir, '--approval-timeout', '11m'], {}), /--approval-timeout/);
+
+      // playwrightExtensionToken persists, rejects control chars, and is redacted from getPublic()
+      assert.equal(store.getPublic().playwrightExtensionTokenConfigured, false);
+      assert.equal('playwrightExtensionToken' in store.getPublic(), false);
+      await store.update({ playwrightExtensionToken: '  ext-tok-abc123  ' });
+      assert.equal(store.get().playwrightExtensionToken, 'ext-tok-abc123');
+      assert.equal(store.getPublic().playwrightExtensionTokenConfigured, true);
+      assert.equal('playwrightExtensionToken' in store.getPublic(), false);
+      assert.equal(/** @type {any} */ (store.exportSettings(true)).playwrightExtensionToken, 'ext-tok-abc123');
+      assert.equal('playwrightExtensionToken' in store.exportSettings(false), false);
+      await store.update({ playwrightExtensionToken: 'bad\ntoken' });
+      assert.equal(store.get().playwrightExtensionToken, 'ext-tok-abc123');
+      await store.update({ playwrightExtensionToken: '' });
+      assert.equal(store.get().playwrightExtensionToken, '');
+      assert.equal(store.getPublic().playwrightExtensionTokenConfigured, false);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

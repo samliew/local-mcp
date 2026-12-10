@@ -48,6 +48,7 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {boolean} [playwrightBlockServiceWorkers]
  * @property {boolean} [playwrightBackground]
  * @property {boolean} [playwrightNoTabGroup]
+ * @property {string} [playwrightExtensionToken]
  * @property {string} [playwrightOutputDir]
  * @property {boolean} [autoRestart]
  * @property {() => string} [getActiveToken]
@@ -187,6 +188,27 @@ export async function isPlaywrightExtensionInstalled(userDataDirs = getDefaultBr
     }
   }
   return false;
+}
+
+/**
+ * Builds the child process environment for `@playwright/mcp` when `PLAYWRIGHT_MCP_EXTENSION_TOKEN`
+ * needs to be injected or explicitly cleared from an inherited shell environment.
+ *
+ * @param {string | undefined} extensionToken
+ * @param {NodeJS.ProcessEnv} [baseEnv]
+ * @returns {NodeJS.ProcessEnv | undefined}
+ */
+export function buildPlaywrightEnv(extensionToken, baseEnv = process.env) {
+  const trimmed = typeof extensionToken === 'string' ? extensionToken.trim() : '';
+  if (trimmed) {
+    return { ...baseEnv, PLAYWRIGHT_MCP_EXTENSION_TOKEN: trimmed };
+  }
+  if (Object.prototype.hasOwnProperty.call(baseEnv, 'PLAYWRIGHT_MCP_EXTENSION_TOKEN')) {
+    const nextEnv = { ...baseEnv };
+    delete nextEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+    return nextEnv;
+  }
+  return undefined;
 }
 
 /**
@@ -658,26 +680,31 @@ export class PlaywrightManager extends EventEmitter {
     /** @type {import('node:child_process').ChildProcess} */
     let child;
     const customCmd = this.options.playwrightCmd;
+    const spawnEnv = buildPlaywrightEnv(this.options.playwrightExtensionToken);
+    const baseSpawnOpts = {
+      stdio: /** @type {import('node:child_process').StdioOptions} */ (['ignore', 'pipe', 'pipe']),
+      ...(spawnEnv ? { env: spawnEnv } : {}),
+    };
 
     if (customCmd) {
       if (customCmd.endsWith('.js') || customCmd.endsWith('.mjs')) {
         this._appendLog('system', `Starting custom Playwright script: node ${customCmd} ${pwArgs.join(' ')}`);
         child = spawn(process.execPath, [customCmd, ...pwArgs], {
-          stdio: ['ignore', 'pipe', 'pipe'],
+          ...baseSpawnOpts,
           windowsHide: true,
         });
       } else if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(customCmd)) {
         const innerCmd = [customCmd, ...pwArgs].map(quoteWindowsCmdArg).join(' ');
         this._appendLog('system', `Starting custom Playwright command: ${innerCmd}`);
         child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${innerCmd}"`], {
-          stdio: ['ignore', 'pipe', 'pipe'],
+          ...baseSpawnOpts,
           windowsHide: true,
           windowsVerbatimArguments: true,
         });
       } else {
         this._appendLog('system', `Starting custom Playwright command: ${customCmd} ${pwArgs.join(' ')}`);
         child = spawn(customCmd, pwArgs, {
-          stdio: ['ignore', 'pipe', 'pipe'],
+          ...baseSpawnOpts,
           windowsHide: true,
         });
       }
@@ -689,7 +716,7 @@ export class PlaywrightManager extends EventEmitter {
           `Starting local @playwright/mcp: node ${path.basename(localBin)} ${pwArgs.join(' ')}`
         );
         child = spawn(process.execPath, [localBin, ...pwArgs], {
-          stdio: ['ignore', 'pipe', 'pipe'],
+          ...baseSpawnOpts,
           windowsHide: true,
         });
       } else if (process.platform === 'win32') {
@@ -701,14 +728,14 @@ export class PlaywrightManager extends EventEmitter {
             `Starting Playwright MCP: node npx-cli.js --yes @playwright/mcp@latest ${pwArgs.join(' ')}`
           );
           child = spawn(process.execPath, fullArgs, {
-            stdio: ['ignore', 'pipe', 'pipe'],
+            ...baseSpawnOpts,
             windowsHide: true,
           });
         } else {
           const innerCmd = ['npx', '--yes', '@playwright/mcp@latest', ...pwArgs].map(quoteWindowsCmdArg).join(' ');
           this._appendLog('system', `Starting Playwright MCP: ${innerCmd}`);
           child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${innerCmd}"`], {
-            stdio: ['ignore', 'pipe', 'pipe'],
+            ...baseSpawnOpts,
             windowsHide: true,
             windowsVerbatimArguments: true,
           });
@@ -716,9 +743,7 @@ export class PlaywrightManager extends EventEmitter {
       } else {
         const fullArgs = ['--yes', '@playwright/mcp@latest', ...pwArgs];
         this._appendLog('system', `Starting Playwright MCP: npx ${fullArgs.join(' ')}`);
-        child = spawn('npx', fullArgs, {
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
+        child = spawn('npx', fullArgs, baseSpawnOpts);
       }
     }
 
