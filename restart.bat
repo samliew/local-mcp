@@ -1,3 +1,3 @@
 @echo off
-npm run stop
-npm run start:daemon
+call "%~dp0stop.bat"
+call npm run start:daemon

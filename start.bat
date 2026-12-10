@@ -1,2 +1,2 @@
 @echo off
-npm run start:daemon
+call npm run start:daemon

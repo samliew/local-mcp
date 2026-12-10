@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
 import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
+import { forceKillPort } from '../src/shared/force-stop.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
@@ -326,7 +327,16 @@ async function main() {
         }
       }
       if (stillAlive) {
-        throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);
+        console.warn(`Graceful shutdown timed out on port ${dashPort}; force-killing listener process tree...`);
+        const killed = await forceKillPort(dashPort);
+        for (const p of [state?.proxyPort ?? config.proxyPort, config.playwrightPort]) {
+          if (typeof p === 'number' && p !== dashPort) killed.push(...(await forceKillPort(p)));
+        }
+        if (killed.length === 0) {
+          throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);
+        }
+        console.log(`Force-killed PID(s): ${[...new Set(killed)].join(', ')}`);
+        return;
       }
       console.log('Shutdown signal delivered to running Local MCP instance.');
       return;
