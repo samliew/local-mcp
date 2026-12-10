@@ -77,7 +77,7 @@ export class MountManager {
     if (!st.isDirectory()) {
       throw new Error(`Path is not a directory: ${resolved}`);
     }
-    const canonical = realpathSync(resolved);
+    const canonical = realpathSync.native(resolved);
     const name = path.basename(canonical);
     if (!name || name === '.' || name === '..') {
       throw new Error(`Cannot mount root directory without a folder name: ${canonical}`);
