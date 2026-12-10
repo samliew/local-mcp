@@ -258,7 +258,7 @@ export class DashboardServer {
           id: st.id,
           label: st.name,
           href: st.dashboardPath,
-          badge: st.state.toUpperCase(),
+          badge: st.enabled === false ? 'DISABLED' : st.state.toUpperCase(),
         };
       }),
     ];
@@ -623,6 +623,8 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/qr') {
         const target = parsedUrl.searchParams.get('target') || 'publicMcp';
         const allowedTargets = new Set([
+          'sharedPublicMcp',
+          'sharedLocalMcp',
           'publicMcp',
           'publicSse',
           'localMcp',

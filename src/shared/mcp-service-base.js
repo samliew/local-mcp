@@ -265,6 +265,7 @@ export class McpServiceBase {
       if (!res.writableEnded) res.end();
     }
     this._sseClients.clear();
+    this.state = 'stopped';
   }
 
   /** @returns {Promise<void>} */

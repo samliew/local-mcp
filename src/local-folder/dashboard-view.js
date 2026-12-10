@@ -48,7 +48,7 @@ export function renderFolderDashboardView(state) {
       id: s.id,
       label: s.name,
       href: s.dashboardPath,
-      badge: s.state.toUpperCase(),
+      badge: state.proxy?.paused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
     })),
   ];
 

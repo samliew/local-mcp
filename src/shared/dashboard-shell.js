@@ -74,7 +74,9 @@ export function renderDashboardShell(options) {
   const menuItemsHtml = navItems
     .map((item) => {
       const isActive = item.id === options.activeId;
-      const badgeHtml = item.badge ? `<span class="pill">${escapeHtml(item.badge)}</span>` : '';
+      const badgeHtml = item.badge
+        ? `<span class="pill" data-nav-badge="${escapeHtml(item.id)}">${escapeHtml(item.badge)}</span>`
+        : '';
       return `<a class="brand-menu-item${isActive ? ' active' : ''}" href="${escapeHtml(item.href)}" role="menuitem">
         <span>${escapeHtml(item.label)}</span>
         ${badgeHtml}
@@ -598,6 +600,17 @@ export function renderDashboardShell(options) {
           if (Array.isArray(detail.approvals)) {
             pendingApprovals = detail.approvals;
             renderGlobalApprovalBanner();
+          }
+          if (Array.isArray(detail.services)) {
+            const paused = Boolean(detail.proxy && detail.proxy.paused);
+            detail.services.forEach((svc) => {
+              if (!svc || !svc.id) return;
+              const badgeEl = document.querySelector('[data-nav-badge="' + CSS.escape(svc.id) + '"]');
+              if (!badgeEl) return;
+              const enabled = svc.enabled !== false;
+              const rawState = String(svc.state || 'running').toUpperCase();
+              badgeEl.textContent = paused ? 'STOPPED' : !enabled ? 'DISABLED' : rawState;
+            });
           }
           window.dispatchEvent(new CustomEvent('lmcp:state', { detail }));
         });

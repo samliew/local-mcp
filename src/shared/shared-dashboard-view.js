@@ -1,5 +1,6 @@
 // @ts-check
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } from './dashboard-shell.js';
+import { renderConnectionSection } from './service-dashboard-helpers.js';
 
 /**
  * Renders the Shared Settings & Multi-Service Overview view (`/`).
@@ -36,7 +37,7 @@ import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } fro
  *   keys: import('./keyring-store.js').PublicKeyringEntry[],
  *   pendingOAuth: import('./oauth-server.js').PendingAuthorization[],
  *   oauthClients: Array<import('./oauth-server.js').OAuthClientRecord & { activeTokens: number }>,
- *   urls?: Record<string, { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>,
+ *   urls?: Record<string, string | null | { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>,
  *   startup?: { supported?: boolean, enabled?: boolean },
  *   proxy?: { paused?: boolean, totalRequests?: number },
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
@@ -45,6 +46,7 @@ import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } fro
  * @returns {string}
  */
 export function renderSharedDashboardView(state) {
+  const isPaused = Boolean(state.proxy?.paused);
   /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
   const navItems = [
     { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
@@ -52,11 +54,10 @@ export function renderSharedDashboardView(state) {
       id: s.id,
       label: s.name,
       href: s.dashboardPath,
-      badge: s.state.toUpperCase(),
+      badge: isPaused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
     })),
   ];
 
-  const isPaused = Boolean(state.proxy?.paused);
   const totalRequests = state.proxy?.totalRequests ?? 0;
   const readOnlyMode = Boolean(state.settings?.readOnlyMode);
   const notifyEnabled = state.settings?.notifyEnabled !== false;
@@ -79,7 +80,7 @@ export function renderSharedDashboardView(state) {
   const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
   /** @param {string} secId */
   const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
-  const activeServicesCount = state.services.filter((s) => s.state === 'running').length;
+  const activeServicesCount = state.services.filter((s) => s.enabled !== false && s.state === 'running').length;
   const enabledServicesCount = state.services.filter((s) => s.enabled).length;
   const tunnelOnline = Boolean(state.tunnel.active || state.tunnel.publicBaseUrl);
   const tunnelStatusLabel = state.tunnel.provider === 'none' ? 'LOCAL-ONLY' : tunnelOnline ? 'ONLINE' : 'OFFLINE';
@@ -95,15 +96,18 @@ export function renderSharedDashboardView(state) {
 
   const serviceCardsHtml = state.services
     .map((s) => {
-      const pillClass = s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn';
-      const urls = state.urls?.[s.id] ?? {};
+      const statusText = isPaused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase();
+      const pillClass =
+        !isPaused && s.enabled !== false && s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn';
+      const rawUrls = state.urls?.[s.id];
+      const urls = rawUrls && typeof rawUrls === 'object' ? rawUrls : {};
       const publicUrl = state.linkMode === 'token' ? urls.tokenUrl || urls.oauthUrl || '' : urls.oauthUrl || '';
       const activeUrl = publicUrl || urls.localUrl || '';
       const urlKindLabel = publicUrl ? `Connector URL (${state.linkMode.toUpperCase()})` : 'Local Connector URL';
       return `<div class="card" data-service-card="${escapeHtml(s.id)}">
         <h2>
           <span>${escapeHtml(s.name)}</span>
-          <span class="pill ${pillClass}">${escapeHtml(s.state.toUpperCase())}</span>
+          <span class="pill ${pillClass}">${escapeHtml(statusText)}</span>
         </h2>
         <p class="muted">Endpoint: <span class="mono">${escapeHtml(s.routePrefix)}/mcp</span></p>
         ${
@@ -372,6 +376,19 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
+    ${renderConnectionSection({
+      serviceId: 'shared',
+      serviceLabel: 'Shared (All Services)',
+      sectionId: 'sec-shared-connector',
+      publicUrl: typeof state.urls?.sharedPublicMcp === 'string' ? state.urls.sharedPublicMcp : null,
+      publicSseUrl: typeof state.urls?.sharedPublicSse === 'string' ? state.urls.sharedPublicSse : null,
+      localUrl:
+        typeof state.urls?.sharedLocalMcp === 'string' ? state.urls.sharedLocalMcp : 'http://127.0.0.1:8932/mcp',
+      qrPublicTarget: 'sharedPublicMcp',
+      qrLocalTarget: 'sharedLocalMcp',
+      collapsedMap: collapsedSections,
+    })}
+
     <div class="card section" id="sec-shared-settings">
       <details class="sec-details" data-section-id="sec-shared-settings"${secOpen('sec-shared-settings')}>
         <summary class="section-summary">
@@ -612,6 +629,7 @@ export function renderSharedDashboardView(state) {
             'sec-setup',
             'sec-overview',
             'sec-services',
+            'sec-connector',
             'sec-shared-settings',
             'sec-shared-providers',
             'sec-keyring',
@@ -642,13 +660,79 @@ export function renderSharedDashboardView(state) {
           lastLocalGridKey = '';
           lastCloudGridKey = '';
           renderSharedProviderGrids();
+          renderSharedConnector();
         } catch {
           // Ignore transient refresh errors.
         }
       }
 
+      const sharedConnectorUrls = ${JSON.stringify({
+        publicMcp: state.urls?.sharedPublicMcp ?? null,
+        publicSse: state.urls?.sharedPublicSse ?? null,
+        localMcp: state.urls?.sharedLocalMcp ?? 'http://127.0.0.1:8932/mcp',
+      }).replace(/</g, '\\u003c')};
+      let sharedQrRevealUntil = 0;
+      let sharedQrRevealTimer = null;
+
+      function maskSharedUrl(u) {
+        if (!u) return '';
+        return u.replace(/(\\/(?:mcp|sse|messages)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+      }
+
+      function getSharedActiveUrl() {
+        return sharedConnectorUrls.publicMcp || sharedConnectorUrls.localMcp;
+      }
+
+      function renderSharedConnector() {
+        const pubEl = document.getElementById('shared-url-public');
+        const sseEl = document.getElementById('shared-url-public-sse');
+        const locEl = document.getElementById('shared-url-local');
+        if (pubEl) {
+          if (sharedConnectorUrls.publicMcp) pubEl.textContent = maskSharedUrl(sharedConnectorUrls.publicMcp);
+          else pubEl.innerHTML = 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>';
+        }
+        if (sseEl) sseEl.textContent = sharedConnectorUrls.publicSse ? maskSharedUrl(sharedConnectorUrls.publicSse) : '—';
+        if (locEl) locEl.textContent = maskSharedUrl(sharedConnectorUrls.localMcp);
+        const qrImg = document.getElementById('shared-qr-img');
+        const qrPh = document.getElementById('shared-qr-placeholder');
+        const activeUrl = getSharedActiveUrl();
+        const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeUrl);
+        const showQr = !hasToken || Date.now() < sharedQrRevealUntil;
+        if (qrImg && qrPh) {
+          if (!showQr) {
+            qrImg.style.display = 'none';
+            qrImg.removeAttribute('src');
+            qrPh.style.display = 'flex';
+          } else {
+            qrImg.src = '/api/qr?target=' + encodeURIComponent(sharedConnectorUrls.publicMcp ? 'sharedPublicMcp' : 'sharedLocalMcp') + '&v=' + Date.now();
+            qrImg.style.display = 'block';
+            qrPh.style.display = 'none';
+          }
+        }
+      }
+
+      function buildSharedSnippet(kind) {
+        const snippetUrl = getSharedActiveUrl();
+        if (kind === 'desktop') {
+          return JSON.stringify({ mcpServers: { 'local-mcp': { command: 'npx', args: ['-y', 'mcp-remote', snippetUrl] } } }, null, 2);
+        }
+        if (kind === 'cursor') {
+          return JSON.stringify({ mcpServers: { 'local-mcp': { url: snippetUrl } } }, null, 2);
+        }
+        if (kind === 'curl') {
+          return 'curl -s -X POST ' + JSON.stringify(snippetUrl) + ' -H "Content-Type: application/json" -d ' + JSON.stringify('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+        }
+        return 'Connector URL (Shared All Services): ' + snippetUrl + '\\nAuth: ' + (/\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(snippetUrl) ? 'None (path-token in URL)' : 'OAuth 2.1 (leave client secret empty)');
+      }
+
       function applySharedState(st) {
         if (!st || typeof st !== 'object') return;
+        if (st.urls && typeof st.urls === 'object') {
+          if ('sharedPublicMcp' in st.urls) sharedConnectorUrls.publicMcp = st.urls.sharedPublicMcp || null;
+          if ('sharedPublicSse' in st.urls) sharedConnectorUrls.publicSse = st.urls.sharedPublicSse || null;
+          if ('sharedLocalMcp' in st.urls && st.urls.sharedLocalMcp) sharedConnectorUrls.localMcp = st.urls.sharedLocalMcp;
+          renderSharedConnector();
+        }
         if (st.agent && typeof st.agent === 'object') {
           sharedAgentState = st.agent;
         }
@@ -689,9 +773,10 @@ export function renderSharedDashboardView(state) {
           }
         }
         if (Array.isArray(st.services)) {
+          const paused = Boolean(st.proxy && st.proxy.paused);
           const svcEl = document.getElementById('overview-services-count');
           if (svcEl) {
-            const activeCount = st.services.filter((s) => s.state === 'running').length;
+            const activeCount = st.services.filter((s) => s.enabled !== false && s.state === 'running').length;
             svcEl.textContent = activeCount + ' / ' + st.services.length;
           }
           const svcMeta = document.getElementById('overview-services-meta');
@@ -704,8 +789,14 @@ export function renderSharedDashboardView(state) {
             if (!card) return;
             const pill = card.querySelector('h2 .pill');
             if (pill) {
-              pill.className = 'pill ' + (s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn');
-              pill.textContent = String(s.state || '').toUpperCase();
+              const statusText = paused
+                ? 'STOPPED'
+                : s.enabled === false
+                  ? 'DISABLED'
+                  : String(s.state || '').toUpperCase();
+              pill.className =
+                'pill ' + (!paused && s.enabled !== false && s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn');
+              pill.textContent = statusText;
             }
             const toggleBtn = card.querySelector('[data-action="toggle-service"]');
             if (toggleBtn) {
@@ -790,6 +881,27 @@ export function renderSharedDashboardView(state) {
             const suffix = includeSecrets ? ' (with secrets & API keys)' : ' (without secrets & API keys)';
             if (statusEl) statusEl.textContent = 'Exported ' + a.download + suffix;
             window.showToast('Exported settings JSON' + suffix);
+          } else if (action === 'copy-url') {
+            const kind = el.getAttribute('data-url-kind') || '';
+            const val = sharedConnectorUrls[kind];
+            if (!val) {
+              window.showToast('URL is currently unavailable', true);
+              return;
+            }
+            await navigator.clipboard.writeText(val);
+            window.showToast('Copied ' + kind + ' URL');
+          } else if (action === 'copy-snippet') {
+            const kind = el.getAttribute('data-snippet') || 'web';
+            await navigator.clipboard.writeText(buildSharedSnippet(kind));
+            window.showToast('Copied ' + kind + ' snippet');
+          } else if (action === 'reveal-qr') {
+            sharedQrRevealUntil = Date.now() + 30000;
+            renderSharedConnector();
+            if (sharedQrRevealTimer) clearTimeout(sharedQrRevealTimer);
+            sharedQrRevealTimer = setTimeout(() => {
+              sharedQrRevealUntil = 0;
+              renderSharedConnector();
+            }, 30000);
           } else if (action === 'toggle-service') {
             const id = el.getAttribute('data-service') || '';
             const enabled = el.getAttribute('data-enabled') === 'true';

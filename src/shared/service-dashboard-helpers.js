@@ -1056,13 +1056,23 @@ export function renderServiceClientScript(opts) {
           return;
         }
         if (action === 'toggle-service') {
-          const sid = btn.getAttribute('data-service');
+          const sid = btn.getAttribute('data-service') || '';
           const enabled = btn.getAttribute('data-enabled') === 'true';
-          await fetch('/api/services/' + encodeURIComponent(sid || '') + '/enable', {
+          const res = await fetch('/api/services/' + encodeURIComponent(sid) + '/enable', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ enabled }),
           });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (errData.error || 'HTTP ' + res.status), { type: 'error' });
+            }
+            return;
+          }
+          if (typeof window.showToast === 'function') {
+            window.showToast((enabled ? 'Enabled ' : 'Disabled ') + sid, { type: 'success' });
+          }
           await refreshView();
           return;
         }

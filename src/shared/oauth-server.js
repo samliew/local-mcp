@@ -520,7 +520,8 @@ export class OAuthServer {
       const asPrefixedMatch =
         /^\/([a-z0-9-]+)\/\.well-known\/(?:oauth-authorization-server|openid-configuration)\/?$/.exec(rawPathname);
       if (asRootMatch) {
-        asServiceId = opts.serviceId ?? asRootMatch[1] ?? null;
+        const matched = asRootMatch[1] ?? null;
+        asServiceId = opts.serviceId ?? (matched === 'mcp' || matched === 'sse' ? null : matched);
       } else if (asPrefixedMatch) {
         asServiceId = opts.serviceId ?? asPrefixedMatch[1];
       }
@@ -555,7 +556,12 @@ export class OAuthServer {
         const suffix = rawPathname.slice('/.well-known/oauth-protected-resource'.length);
         resourcePath = suffix && suffix !== '/' ? suffix : '';
         const serviceMatch = /^\/([a-z0-9-]+)\b/.exec(resourcePath);
-        serviceId = serviceId ?? serviceMatch?.[1] ?? null;
+        const matchedService = serviceMatch?.[1] ?? null;
+        serviceId =
+          serviceId ??
+          (matchedService === 'mcp' || matchedService === 'sse' || matchedService === 'messages'
+            ? null
+            : matchedService);
       } else {
         const prefixedPrMatch = /^\/([a-z0-9-]+)\/\.well-known\/oauth-protected-resource(\/.*)?$/.exec(rawPathname);
         if (prefixedPrMatch) {

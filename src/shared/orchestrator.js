@@ -751,6 +751,9 @@ export class LocalBrowserMcpOrchestrator {
           /** @type {{ enabled?: boolean }} */ (svc).enabled = enabled;
           try {
             if (enabled) {
+              if (serviceId === 'browser' && this.playwright.getSnapshot().status === 'stopped') {
+                await this.playwright.start();
+              }
               await svc.start();
             } else {
               await svc.stop();
@@ -765,6 +768,8 @@ export class LocalBrowserMcpOrchestrator {
           if (serviceId === 'terminal') cur.terminal.enabled = enabled;
           if (serviceId === 'desktop') cur.desktop.enabled = enabled;
           await this.settingsStore.update({ services: cur });
+          this.gateway.getUnifiedMcp().clearBridgeSessions();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { id: serviceId, enabled, status: svc.getStatus() };
         },
         restartService: async (serviceId, mode) => {
@@ -779,6 +784,8 @@ export class LocalBrowserMcpOrchestrator {
           } else {
             await svc.quickRestart();
           }
+          this.gateway.getUnifiedMcp().clearBridgeSessions();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { id: serviceId, mode, status: svc.getStatus() };
         },
         restartAllServices: async (mode) => {
@@ -791,6 +798,8 @@ export class LocalBrowserMcpOrchestrator {
             }
             results.push(svc.getStatus());
           }
+          this.gateway.getUnifiedMcp().clearBridgeSessions();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { mode, services: results };
         },
         setServiceTrayEnabled: async (serviceId, enabled) => {
@@ -1419,6 +1428,9 @@ export class LocalBrowserMcpOrchestrator {
     return {
       dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
       publicBase,
+      sharedPublicMcp: publicBase ? `${publicBase}/mcp${tokenSuffix}` : null,
+      sharedPublicSse: publicBase ? `${publicBase}/sse${tokenSuffix}` : null,
+      sharedLocalMcp: `${localBase}/mcp${activeSecret ? `/${activeSecret}` : ''}`,
       publicMcp: publicBase ? `${publicBase}/browser/mcp${tokenSuffix}` : null,
       publicSse: publicBase ? `${publicBase}/browser/sse${tokenSuffix}` : null,
       folderPublicMcp: publicBase ? `${publicBase}/folder/mcp${tokenSuffix}` : null,

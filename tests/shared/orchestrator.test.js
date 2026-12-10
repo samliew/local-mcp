@@ -111,9 +111,11 @@ server.listen(port, '127.0.0.1', () => {
       assert.equal(funnelOn, true);
       assert.equal(existsSync(config.stateFile), true);
 
-      // Bare /mcp must fail closed with 404 (strict /<service>/mcp routing)
-      const denied = await fetch('http://127.0.0.1:18932/mcp');
-      assert.equal(denied.status, 404);
+      // Unknown routes fail closed with 404; unauthenticated /mcp returns 401 + OAuth WWW-Authenticate
+      const unknown = await fetch('http://127.0.0.1:18932/unknown/mcp');
+      assert.equal(unknown.status, 404);
+      const unauthUnified = await fetch('http://127.0.0.1:18932/mcp');
+      assert.equal(unauthUnified.status, 401);
 
       // Unauthenticated /browser/mcp returns 401 + OAuth WWW-Authenticate
       const unauthBrowser = await fetch('http://127.0.0.1:18932/browser/mcp');

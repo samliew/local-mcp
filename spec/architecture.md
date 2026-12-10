@@ -56,7 +56,8 @@
 |   |   |-- task-agent-runner.js    # Shared bounded LLM tool-calling loop & single-turn vision/text runner
 |   |   |-- telemetry.js            # Latency p50/p95, bandwidth savings, tool counts
 |   |   |-- tray-manager.js         # Per-service tray coordinator
-|   |   `-- tunnel-manager.js       # Unified Tailscale / Cloudflare tunnel abstraction
+|   |   |-- tunnel-manager.js       # Unified Tailscale / Cloudflare tunnel abstraction
+|   |   `-- unified-mcp.js          # Root `/mcp` aggregator across all enabled & authorized services
 |   |-- local-browser/
 |   |   |-- aria-resolver.js        # ARIA tree parser, semantic matcher & zero-LLM fast-path compiler
 |   |   |-- browser-agent.js        # `browser_run_task` & `browser_batch_steps`
@@ -120,7 +121,7 @@
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).
 2. Route root OAuth 2.1 discovery/authorization/token/registration endpoints (`/.well-known/*`, `/authorize`, `/token`, `/register`).
-3. Match service prefix (`/(browser|folder|terminal|desktop)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`403`).
+3. Match unified root `/(mcp|sse|messages)(?:/<TOKEN>)?` (via `UnifiedMcpGateway`) or service prefix (`/(browser|folder|terminal|desktop)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`404`).
 4. Authenticate via Bearer OAuth access token or path/header Master Keyring secret (`crypto.timingSafeEqual` on SHA-256 digests) and verify service + scope permissions.
 5. Check global Pause Kill-Switch (`503`), touch `IdleMonitor`, and dispatch to the target service (`BrowserProxy` → Playwright `127.0.0.1:8931` with `Host` rewrite, or in-process `McpServiceBase` for Folder/Terminal/Desktop).
 6. Apply per-service `readOnly`, `PolicyEngine` / `MountManager` / `ApprovalQueue` checks, compress responses (`br`/`gzip`), and emit redacted `AuditEntry` records to JSONL + dashboard SSE.

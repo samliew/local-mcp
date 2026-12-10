@@ -10,7 +10,7 @@ import { OAuthServer } from '../../src/shared/oauth-server.js';
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
 
-test('GatewayServer routes /<service>/mcp, rejects bare /mcp, and does not strike on unauthenticated 401 probes', async () => {
+test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown routes, and does not strike on unauthenticated 401 probes', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-gw-'));
   /** @type {GatewayServer | null} */
   let gateway = null;
@@ -59,9 +59,11 @@ test('GatewayServer routes /<service>/mcp, rejects bare /mcp, and does not strik
     const port = await gateway.start();
     const base = `http://127.0.0.1:${port}`;
 
-    // Bare /mcp must fail closed (404)
+    // Unknown root routes must fail closed (404), while unauthenticated /mcp returns 401 for OAuth discovery
+    const unknownRes = await fetch(`${base}/unknown/mcp`);
+    assert.equal(unknownRes.status, 404);
     const bareRes = await fetch(`${base}/mcp`);
-    assert.equal(bareRes.status, 404);
+    assert.equal(bareRes.status, 401);
 
     // Unauthenticated probe -> 401 + WWW-Authenticate, NO brute-force strike even after 3 probes
     for (let i = 0; i < 3; i++) {

@@ -1,13 +1,15 @@
 // @ts-check
 import http from 'node:http';
 import { extractClientIp } from './rate-limiter.js';
+import { UnifiedMcpGateway } from './unified-mcp.js';
 
 /**
  * Root loopback HTTP gateway (`127.0.0.1:8932`) for `local-mcp`.
  *
  * - Serves OAuth 2.1 discovery & consent endpoints at origin root (`/.well-known/*`, `/oauth/*`).
- * - Routes `/<service>/(mcp|sse|messages)[/<token>]` strictly via {@link import('./service-plugin.js').ServiceRegistry}.
- * - Fails closed on bare `/mcp` or unknown root paths (`404`).
+ * - Routes `/<service>/(mcp|sse|messages)[/<token>]` via {@link import('./service-plugin.js').ServiceRegistry}.
+ * - Routes unified `/(mcp|sse|messages)[/<token>]` across all enabled & authorized services via {@link UnifiedMcpGateway}.
+ * - Fails closed on unknown root paths (`404`).
  * - Returns `401` + `WWW-Authenticate` without a brute-force strike when credentials are omitted
  *   (allowing standard MCP OAuth discovery probes), while recording strikes on invalid credentials.
  */
@@ -25,6 +27,7 @@ export class GatewayServer {
    *   getPublicBaseUrl?: () => string | null,
    *   onActivity?: () => void,
    *   onRateLimitLockout?: (clientIp: string, retryAfterSec: number) => void,
+   *   unifiedMcp?: UnifiedMcpGateway,
    * }} options
    */
   constructor(options) {
@@ -39,8 +42,23 @@ export class GatewayServer {
     this._getPublicBaseUrl = options.getPublicBaseUrl ?? (() => null);
     this._onActivity = options.onActivity ?? null;
     this._onRateLimitLockout = options.onRateLimitLockout ?? null;
+    this._unifiedMcp =
+      options.unifiedMcp ??
+      new UnifiedMcpGateway({
+        registry: this.registry,
+        auditLog: this._auditLog,
+      });
     /** @type {http.Server | null} */
     this._server = null;
+  }
+
+  /**
+   * Returns the unified `/mcp` aggregator instance.
+   *
+   * @returns {UnifiedMcpGateway}
+   */
+  getUnifiedMcp() {
+    return this._unifiedMcp;
   }
 
   /**
@@ -133,11 +151,45 @@ export class GatewayServer {
       if (handled) return;
     }
 
-    // 2. Service routing: /<service>/(mcp|sse|messages)[/<token>] or /<service>/(oauth|.well-known)/*
+    // 2. Unified root MCP routing: /(mcp|sse|messages)[/<token>]
+    const rootEpMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(pathname);
+    if (rootEpMatch) {
+      if (this._isPaused()) {
+        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32000, message: 'Server is paused by operator.' },
+          })
+        );
+        return;
+      }
+      const enabledPlugins = this.registry.list().filter((p) => {
+        const st = p.getStatus();
+        return st.enabled && st.state !== 'stopped' && st.state !== 'paused';
+      });
+      if (enabledPlugins.length === 0) {
+        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'No enabled MCP services are currently running.' }));
+        return;
+      }
+      const cleanSubPath = `/${rootEpMatch[1]}`;
+      const authResult = this._authenticateGatewayRequest(req, res, pathname, cleanSubPath, rootEpMatch[2] ?? null, {
+        serviceId: null,
+        plugins: enabledPlugins,
+      });
+      if (!authResult) return;
+      if (this._onActivity) this._onActivity();
+      await this._unifiedMcp.handleMcpRequest(req, res, cleanSubPath, authResult);
+      return;
+    }
+
+    // 3. Per-service routing: /<service>/(mcp|sse|messages)[/<token>] or /<service>/(oauth|.well-known)/*
     const resolved = this.registry.resolveByPath(pathname);
     if (!resolved) {
       res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Not found. Use /<service>/mcp (e.g. /browser/mcp or /folder/mcp).' }));
+      res.end(JSON.stringify({ error: 'Not found. Use /mcp or /<service>/mcp (e.g. /browser/mcp or /folder/mcp).' }));
       return;
     }
 
@@ -167,7 +219,42 @@ export class GatewayServer {
       return;
     }
 
-    // 3. Brute-force lockout check
+    // Parse endpoint + optional path token: /(mcp|sse|messages)[/<token>]
+    const epMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(subPath);
+    if (!epMatch) {
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: `Unknown endpoint "${subPath}" on service "${plugin.id}".` }));
+      return;
+    }
+
+    const cleanSubPath = `/${epMatch[1]}`;
+    const authContext = this._authenticateGatewayRequest(req, res, pathname, cleanSubPath, epMatch[2] ?? null, {
+      serviceId: plugin.id,
+      plugins: [plugin],
+    });
+    if (!authContext) return;
+    if (this._onActivity) this._onActivity();
+
+    // 6. Delegate to service plugin
+    await plugin.handleMcpRequest(req, res, cleanSubPath, authContext);
+  }
+
+  /**
+   * Enforces IP rate-limiting and authenticates an incoming gateway request
+   * against OAuth 2.1 or the Master Keyring for either a single service or
+   * the unified `/mcp` endpoint.
+   *
+   * @param {http.IncomingMessage} req
+   * @param {http.ServerResponse} res
+   * @param {string} pathname
+   * @param {string} cleanSubPath
+   * @param {string | null} rawPathToken
+   * @param {{ serviceId: string | null, plugins: import('./service-plugin.js').McpServicePlugin[] }} target
+   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, pathToken?: string } | null}
+   */
+  _authenticateGatewayRequest(req, res, pathname, cleanSubPath, rawPathToken, target) {
+    const { serviceId, plugins } = target;
+    const allTargetScopes = Array.from(new Set(plugins.flatMap((p) => p.scopes)));
     const clientIp = extractClientIp(req);
     const lockCheck = this.rateLimiter.check(clientIp);
     if (!lockCheck.allowed) {
@@ -192,49 +279,41 @@ export class GatewayServer {
         'retry-after': String(lockCheck.retryAfterSec ?? 60),
       });
       res.end(JSON.stringify({ error: 'Too many failed authentication attempts. Try again later.' }));
-      return;
+      return null;
     }
 
-    // Parse endpoint + optional path token: /(mcp|sse|messages)[/<token>]
-    const epMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(subPath);
-    if (!epMatch) {
-      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: `Unknown endpoint "${subPath}" on service "${plugin.id}".` }));
-      return;
-    }
-
-    const cleanSubPath = `/${epMatch[1]}`;
     const resourceEndpoint = cleanSubPath === '/messages' ? '/sse' : cleanSubPath;
+    const origin = this._resolveOrigin(req);
+    const resourceMetadataUrl = serviceId
+      ? `${origin}/.well-known/oauth-protected-resource/${serviceId}${resourceEndpoint}`
+      : `${origin}/.well-known/oauth-protected-resource${resourceEndpoint}`;
+
     /** @type {string | null} */
     let pathToken = null;
-    if (epMatch[2]) {
+    if (rawPathToken) {
       try {
-        pathToken = decodeURIComponent(epMatch[2]);
+        pathToken = decodeURIComponent(rawPathToken);
       } catch {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Malformed URL token encoding' }));
-        return;
+        return null;
       }
     }
     const authHeader = String(req.headers.authorization || '');
     const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     const bearerToken = bearerMatch?.[1]?.trim() ?? null;
 
-    // 4. Missing credentials -> 401 + WWW-Authenticate (NO brute-force strike for OAuth discovery probes!)
     if (!bearerToken && !pathToken) {
-      const origin = this._resolveOrigin(req);
       res.writeHead(401, {
         'content-type': 'application/json; charset=utf-8',
-        'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}${resourceEndpoint}"`,
+        'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}"`,
       });
       res.end(JSON.stringify({ error: 'Authentication required' }));
-      return;
+      return null;
     }
 
-    // 5. Authenticate via OAuth Access Token or Master Keyring
-    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string } | null} */
+    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, pathToken?: string } | null} */
     let authContext = null;
-    const origin = this._resolveOrigin(req);
 
     if (bearerToken && bearerToken.startsWith('lmcp_at_')) {
       const oauthRes = this.oauth.verifyAccessToken(bearerToken);
@@ -265,24 +344,32 @@ export class GatewayServer {
         );
         res.writeHead(401, {
           'content-type': 'application/json; charset=utf-8',
-          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}${resourceEndpoint}", error="invalid_token"`,
+          'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token"`,
         });
         res.end(JSON.stringify({ error: oauthRes.reason }));
-        return;
+        return null;
       }
-      const hasServiceScope = oauthRes.record.scopes.some((s) => plugin.scopes.includes(s));
-      if (!hasServiceScope) {
+      const matchedScopes = oauthRes.record.scopes.filter((s) => allTargetScopes.includes(s));
+      const hasAnyPluginScope = plugins.some((p) => p.scopes.some((s) => matchedScopes.includes(s)));
+      if (!hasAnyPluginScope) {
         res.writeHead(403, {
           'content-type': 'application/json; charset=utf-8',
-          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/${plugin.id}${resourceEndpoint}", error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+          'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
         });
-        res.end(JSON.stringify({ error: `OAuth token lacks required scope for "${plugin.id}".` }));
-        return;
+        res.end(
+          JSON.stringify({
+            error: serviceId
+              ? `OAuth token lacks required scope for "${serviceId}".`
+              : 'OAuth token lacks required scope for any enabled service.',
+          })
+        );
+        return null;
       }
       authContext = {
         method: 'oauth',
-        scopes: oauthRes.record.scopes.filter((s) => plugin.scopes.includes(s)),
+        scopes: matchedScopes,
         clientId: oauthRes.record.clientId,
+        allowedServices: null,
       };
     }
 
@@ -290,29 +377,46 @@ export class GatewayServer {
       const candidate = bearerToken || pathToken || '';
       const keyRes = this.keyring.verify(candidate);
       if (keyRes.valid) {
-        if (keyRes.key.allowedServices && !keyRes.key.allowedServices.includes(plugin.id)) {
+        const permittedPlugins = plugins.filter(
+          (p) => !keyRes.key.allowedServices || keyRes.key.allowedServices.includes(p.id)
+        );
+        if (permittedPlugins.length === 0) {
           res.writeHead(403, {
             'content-type': 'application/json; charset=utf-8',
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+            'www-authenticate': `Bearer error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
           });
-          res.end(JSON.stringify({ error: `Key "${keyRes.key.name}" is not authorized for service "${plugin.id}".` }));
-          return;
+          res.end(
+            JSON.stringify({
+              error: serviceId
+                ? `Key "${keyRes.key.name}" is not authorized for service "${serviceId}".`
+                : `Key "${keyRes.key.name}" is not authorized for any enabled service.`,
+            })
+          );
+          return null;
         }
+        const permittedScopes = Array.from(new Set(permittedPlugins.flatMap((p) => p.scopes)));
         const effectiveScopes = keyRes.key.allowedScopes
-          ? plugin.scopes.filter((s) => keyRes.key.allowedScopes?.includes(s))
-          : [...plugin.scopes];
+          ? permittedScopes.filter((s) => keyRes.key.allowedScopes?.includes(s))
+          : permittedScopes;
         if (effectiveScopes.length === 0) {
           res.writeHead(403, {
             'content-type': 'application/json; charset=utf-8',
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${plugin.scopes.join(' ')}"`,
+            'www-authenticate': `Bearer error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
           });
-          res.end(JSON.stringify({ error: `Key "${keyRes.key.name}" lacks scopes for service "${plugin.id}".` }));
-          return;
+          res.end(
+            JSON.stringify({
+              error: serviceId
+                ? `Key "${keyRes.key.name}" lacks scopes for service "${serviceId}".`
+                : `Key "${keyRes.key.name}" lacks scopes for any enabled service.`,
+            })
+          );
+          return null;
         }
         authContext = {
           method: 'token',
           scopes: effectiveScopes,
           keyId: keyRes.key.id,
+          allowedServices: keyRes.key.allowedServices ?? null,
           pathToken: !bearerToken && pathToken ? pathToken : undefined,
         };
       }
@@ -341,14 +445,11 @@ export class GatewayServer {
       }
       res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'Invalid or unauthorized credentials' }));
-      return;
+      return null;
     }
 
     this.rateLimiter.recordSuccess(clientIp);
-    if (this._onActivity) this._onActivity();
-
-    // 6. Delegate to service plugin
-    await plugin.handleMcpRequest(req, res, cleanSubPath, authContext);
+    return authContext;
   }
 
   /**

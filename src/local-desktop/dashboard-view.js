@@ -58,7 +58,7 @@ export function renderDesktopDashboardView(state) {
       id: s.id,
       label: s.name,
       href: s.dashboardPath,
-      badge: s.state.toUpperCase(),
+      badge: state.proxy?.paused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
     })),
   ];
 
@@ -67,7 +67,14 @@ export function renderDesktopDashboardView(state) {
   const setupSteps = state.settings?.dashboardSetupSteps;
   const deskSvc = state.services.find((s) => s.id === 'desktop');
   const deskEnabled = deskSvc ? deskSvc.enabled !== false : true;
-  const deskStatusText = deskSvc ? deskSvc.state.toUpperCase() : 'RUNNING';
+  const isPaused = Boolean(state.proxy?.paused);
+  const deskStatusText = isPaused
+    ? 'STOPPED'
+    : !deskEnabled
+      ? 'DISABLED'
+      : deskSvc
+        ? deskSvc.state.toUpperCase()
+        : 'RUNNING';
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
   const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
   const tel = state.telemetry ?? {};

@@ -1377,6 +1377,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const enabled = btn.getAttribute('data-enabled') === 'true';
         try {
           await apiPost('/api/services/browser/enable', { enabled });
+          await loadInitial();
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });
         } catch (err) {
           showToast('Error: ' + err.message, { type: 'error' });

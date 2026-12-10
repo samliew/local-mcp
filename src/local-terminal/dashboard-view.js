@@ -57,7 +57,7 @@ export function renderTerminalDashboardView(state) {
       id: s.id,
       label: s.name,
       href: s.dashboardPath,
-      badge: s.state.toUpperCase(),
+      badge: state.proxy?.paused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
     })),
   ];
 
@@ -66,7 +66,14 @@ export function renderTerminalDashboardView(state) {
   const setupSteps = state.settings?.dashboardSetupSteps;
   const termSvc = state.services.find((s) => s.id === 'terminal');
   const termEnabled = termSvc ? termSvc.enabled !== false : true;
-  const termStatusText = termSvc ? termSvc.state.toUpperCase() : 'RUNNING';
+  const isPaused = Boolean(state.proxy?.paused);
+  const termStatusText = isPaused
+    ? 'STOPPED'
+    : !termEnabled
+      ? 'DISABLED'
+      : termSvc
+        ? termSvc.state.toUpperCase()
+        : 'RUNNING';
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
   const aliveCount = state.sessions.filter((s) => s.alive).length;
   const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
