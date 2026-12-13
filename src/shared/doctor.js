@@ -192,17 +192,22 @@ export async function runDoctor(config, deps = {}) {
       });
     }
     const probe = await router.probeAll({ force: true, serviceId: 'browser' });
+    const serviceProbes = await Promise.all(
+      ['browser', 'folder', 'terminal', 'desktop'].map((id) => router.probeAll({ force: false, serviceId: id }))
+    );
+    const anyAvailable = serviceProbes.some((p) => p.available);
+    const anyEnabled = config.agentEnabled === false ? false : serviceProbes.some((p) => p.agentEnabled);
     const onlineLocal = probe.localRunners
       .filter((r) => r.online && r.enabled)
       .map((r) => `${r.name}(${r.selectedModel || 'ready'})`);
     const readyCloud = probe.cloudProviders.filter((c) => c.configured && c.enabled).map((c) => c.name);
     checks.push({
       name: 'Task Agent LLM Runners',
-      status: !probe.agentEnabled ? 'pass' : probe.available ? 'pass' : 'warn',
-      detail: !probe.agentEnabled
+      status: !anyEnabled ? 'pass' : anyAvailable ? 'pass' : 'warn',
+      detail: !anyEnabled
         ? 'Disabled by configuration (--no-agent)'
-        : probe.available
-          ? `Active: ${probe.activeProvider} (${probe.activeModel || 'default'}); local online=[${onlineLocal.join(', ') || 'none'}]; cloud ready=[${readyCloud.join(', ') || 'none'}]`
+        : anyAvailable
+          ? `Active: ${probe.activeProvider ?? serviceProbes.find((p) => p.activeProvider)?.activeProvider} (${probe.activeModel || 'default'}); local online=[${onlineLocal.join(', ') || 'none'}]; cloud ready=[${readyCloud.join(', ') || 'none'}]`
           : 'No local runner online and no cloud fallback key configured (browser_run_task hidden until available)',
     });
   } catch (err) {

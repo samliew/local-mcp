@@ -320,10 +320,13 @@ async function fetchAndShowScreenshot(id, card, btn) {
         }
       }
       screenshotDataUrlCache.set(id, sc.dataUrl);
+      const wasFocused = document.activeElement === btn;
       const img = document.createElement('img');
       img.src = sc.dataUrl;
       img.alt = `Screenshot ${id}`;
+      img.tabIndex = -1;
       btn.replaceWith(img);
+      if (wasFocused) img.focus();
     } else {
       btn.textContent = 'Unavailable';
     }

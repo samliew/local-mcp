@@ -141,7 +141,7 @@ export function renderFolderDashboardView(state) {
     state.mounts.length === 0
       ? '<p class="muted">No folders mounted yet. Click <strong>Pick Folder…</strong> or enter a path below.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Workspace Alias</th><th>Local Path</th><th>Mode</th><th style="text-align:right;">Actions</th></tr></thead>
+          <thead><tr><th>Workspace Alias</th><th>Local Path</th><th>Mode</th><th class="text-right">Actions</th></tr></thead>
           <tbody>
             ${state.mounts
               .map(
@@ -149,7 +149,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono">${escapeHtml(m.name)}</td>
                   <td class="mono">${escapeHtml(m.rootPath)}</td>
                   <td>${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
-                  <td style="text-align:right;"><button type="button" class="btn danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></td>
+                  <td class="text-right"><button type="button" class="btn danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -160,7 +160,7 @@ export function renderFolderDashboardView(state) {
     state.presets.length === 0
       ? '<p class="muted">No command presets configured. Add a safe preset or click <strong>Suggest from Mount</strong>.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Command</th><th>CWD</th><th style="text-align:right;">Actions</th></tr></thead>
+          <thead><tr><th>Name</th><th>Command</th><th>CWD</th><th class="text-right">Actions</th></tr></thead>
           <tbody>
             ${state.presets
               .map(
@@ -168,7 +168,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml([p.command, ...(p.args ?? [])].join(' '))}</button></td>
                   <td class="mono">${escapeHtml(p.mount ?? '(any mount)')}</td>
-                  <td style="text-align:right;"><button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td class="text-right"><button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -273,7 +273,7 @@ export function renderFolderDashboardView(state) {
           const httpMethod = String(e.httpMethod ?? '');
           const reqPath = String(e.path ?? '');
           const methodCell = toolName
-            ? `<strong>${escapeHtml(toolName)}</strong> <span style="color:var(--muted)">(${escapeHtml(rpcMethod)})</span>`
+            ? `<strong>${escapeHtml(toolName)}</strong> <span class="text-muted">(${escapeHtml(rpcMethod)})</span>`
             : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
           const detail = String(e.argsSummary || e.note || '—');
           return `<tr>
@@ -283,12 +283,12 @@ export function renderFolderDashboardView(state) {
         <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
         <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
         <td class="mono">${methodCell}</td>
-        <td class="mono" style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(detail)}</td>
+        <td class="mono audit-detail-cell">${escapeHtml(detail)}</td>
         <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
       </tr>`;
         })
         .join('\n')
-    : '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>';
+    : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
 
   const firstMount = state.mounts[0]?.name ?? '';
   const readOnlyMountCount = state.mounts.filter((m) => m.readOnly).length;
@@ -302,9 +302,9 @@ export function renderFolderDashboardView(state) {
 
   const bodyHtml = `
     <section id="sec-setup" class="card setup-card${setupDismissed ? ' hidden' : ''}">
-      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+      <div class="row setup-header">
         <div>
-          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span class="summary-left">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 3</span>
           <div class="muted" style="margin-top:2px;">Mount a workspace, verify security guardrails, and connect your MCP client to <span class="mono">/folder/mcp</span>.</div>
         </div>
@@ -350,7 +350,7 @@ export function renderFolderDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Overview</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;">
+          <div class="grid mb-0">
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric" id="folder-sec-posture">${state.readOnly || state.globalReadOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'CUSTOM'}</div>
@@ -385,7 +385,7 @@ export function renderFolderDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="grid mb-0" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
             <div>
               <div class="meta">Total Requests</div>
               <div class="metric" id="tel-total-requests">${tel.totalRequests}</div>
@@ -459,7 +459,7 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="qr-box">
               <img id="folder-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${publicUrl ? 'folderPublicMcp' : 'folderLocalMcp'}"`} alt="Local Folder MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="folder-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;font-weight:600;text-align:center;">
+              <div id="folder-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="display:${hasTokenInUrl ? 'flex' : 'none'};">
                 Token hidden<br />Click to show (30s)
               </div>
               <div id="folder-qr-caption" class="qr-caption">Scan for Folder MCP URL</div>
@@ -492,7 +492,7 @@ export function renderFolderDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
-          <div class="settings-grid" style="margin-bottom:0;">
+          <div class="settings-grid mb-0">
             <div class="field">
               <div class="toggle-list">
                 <div class="toggle-field">
@@ -590,9 +590,9 @@ export function renderFolderDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
         </summary>
         <div class="sec-body">
-          <div class="controls" style="margin:0 0 12px;">
-            <input id="search-folder-audit" type="text" aria-label="Search folder audit log" placeholder="Search tool, args, IP..." class="w-auto" style="flex:1;min-width:200px;" />
-            <select id="filter-folder-outcome" aria-label="Filter outcome" style="width:auto;">
+          <div class="controls audit-controls">
+            <input id="search-folder-audit" type="text" aria-label="Search folder audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <select id="filter-folder-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
               <option value="denied">Denied (403)</option>
@@ -733,6 +733,7 @@ export function renderFolderDashboardView(state) {
           const ids = [
             'sec-setup',
             'sec-overview',
+            'sec-telemetry',
             'sec-connector',
             'sec-folder-mounts',
             'sec-folder-security',
@@ -789,6 +790,8 @@ export function renderFolderDashboardView(state) {
         const el = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
         if (!el) return;
         const action = el.getAttribute('data-action');
+        const disableDuringAction = el instanceof HTMLButtonElement && ['add-mount', 'remove-mount', 'add-preset', 'suggest-presets', 'delete-preset', 'stop-job', 'undo-snapshot', 'toggle-service', 'restart-service', 'rotate-token', 'clear-audit'].includes(action || '');
+        if (disableDuringAction) el.disabled = true;
         try {
           if (action === 'setup-step') {
             const stepId = el.getAttribute('data-step-id') || '';
@@ -904,7 +907,8 @@ export function renderFolderDashboardView(state) {
             window.showToast('Preset added');
             await refreshFolderView();
           } else if (action === 'edit-preset') {
-            if (el.querySelector('input')) return;
+            const cell = el.parentElement;
+            if (!cell || cell.querySelector('input')) return;
             const idx = Number(el.getAttribute('data-index'));
             const field = el.getAttribute('data-field') || '';
             const preset = currentPresets[idx];
@@ -916,14 +920,17 @@ export function renderFolderDashboardView(state) {
             input.type = 'text';
             input.value = originalText;
             input.className = 'mono';
-            input.style.width = '100%';
-            el.textContent = '';
-            el.appendChild(input);
+            input.setAttribute('aria-label', 'Edit preset ' + field);
+            el.style.display = 'none';
+            cell.appendChild(input);
             input.focus();
             input.select();
             let finished = false;
             const restore = () => {
+              if (input.parentNode) input.remove();
+              el.style.display = '';
               el.textContent = originalText;
+              el.focus();
             };
             const commit = async () => {
               if (finished) return;
@@ -1030,6 +1037,8 @@ export function renderFolderDashboardView(state) {
           }
         } catch (err) {
           window.showToast('Error: ' + err.message, { type: 'error' });
+        } finally {
+          if (disableDuringAction) el.disabled = false;
         }
       });
 
@@ -1047,12 +1056,12 @@ export function renderFolderDashboardView(state) {
           return hay.includes(q);
         });
         if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching audit entries.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching audit entries.</td></tr>';
           return;
         }
         tbody.innerHTML = rows.slice(0, 150).map((e) => {
           const methodCell = e.toolName
-            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span style="color:var(--muted)">(' + window.escapeHtml(e.rpcMethod || '') + ')</span>'
+            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span class="text-muted">(' + window.escapeHtml(e.rpcMethod || '') + ')</span>'
             : window.escapeHtml(e.rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')));
           const detail = e.argsSummary || e.note || '—';
           const outcomeClass = ALLOWED_OUTCOMES.has(e.outcome) ? e.outcome : 'error';
@@ -1063,7 +1072,7 @@ export function renderFolderDashboardView(state) {
             + '<td class="mono">' + window.escapeHtml(e.clientIp || '') + '</td>'
             + '<td class="mono">' + window.escapeHtml(e.transport || '') + '</td>'
             + '<td class="mono">' + methodCell + '</td>'
-            + '<td class="mono" style="max-width:340px;overflow-wrap:anywhere;">' + window.escapeHtml(detail) + '</td>'
+            + '<td class="mono audit-detail-cell">' + window.escapeHtml(detail) + '</td>'
             + '<td class="mono">' + window.escapeHtml(String(e.durationMs ?? 0)) + 'ms</td>'
             + '</tr>';
         }).join('');

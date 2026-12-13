@@ -88,9 +88,9 @@ export function renderSetupSection(opts) {
     .join('\n');
 
   return `<section id="sec-setup" class="card setup-card${opts.setupDismissed ? ' hidden' : ''}">
-      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+      <div class="row setup-header">
         <div>
-          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span class="summary-left">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="pill" style="margin-left:8px;">${doneCount} / ${resolved.length}</span>
           <div class="muted" style="margin-top:2px;">${opts.subtitle}</div>
         </div>
@@ -131,7 +131,7 @@ export function renderTelemetrySection(opts) {
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="grid mb-0" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
             <div>
               <div class="meta">Total Requests</div>
               <div class="metric">${opts.totalRequests}</div>
@@ -207,11 +207,12 @@ export function renderConnectionSection(opts) {
             </div>
             <div class="qr-box">
               <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;text-align:center;">
+              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="display:${hasTokenInUrl ? 'flex' : 'none'};">
                 Token hidden<br />Click to show (30s)
               </div>
               <div id="${idPrefix}-qr-caption" class="qr-caption">Scan for ${escapeHtml(opts.serviceLabel)} MCP URL</div>
             </div>
+            <script type="application/json" id="${idPrefix}-urls-data">${JSON.stringify({ publicMcp: opts.publicUrl ?? null, publicSse: opts.publicSseUrl ?? null, localMcp: opts.localUrl, activeConnectUrl: activeUrl }).replace(/</g, '\\u003c')}</script>
           </div>
         </div>
       </details>
@@ -288,7 +289,7 @@ export function renderAuditSection(opts) {
             const httpMethod = String(e.httpMethod ?? '');
             const reqPath = String(e.path ?? '');
             const methodCell = toolName
-              ? `<strong>${escapeHtml(toolName)}</strong> <span style="color:var(--muted)">(${escapeHtml(rpcMethod)})</span>`
+              ? `<strong>${escapeHtml(toolName)}</strong> <span class="text-muted">(${escapeHtml(rpcMethod)})</span>`
               : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
             const detail = String(e.argsSummary || e.note || '—');
             return `<tr>
@@ -298,12 +299,12 @@ export function renderAuditSection(opts) {
               <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
               <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
               <td class="mono">${methodCell}</td>
-              <td class="mono" style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(detail)}</td>
+              <td class="mono audit-detail-cell">${escapeHtml(detail)}</td>
               <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
             </tr>`;
           })
           .join('\n')
-      : '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>';
+      : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
 
   return `<div id="${escapeHtml(opts.sectionId)}" class="card section">
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
@@ -311,7 +312,7 @@ export function renderAuditSection(opts) {
           <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
         </summary>
         <div class="sec-body">
-          <div class="controls" style="margin:0 0 12px;">
+          <div class="controls audit-controls">
             <input id="search-${idPrefix}-audit" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
             <select id="filter-${idPrefix}-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
@@ -459,18 +460,18 @@ export function renderTaskAgentSectionHtml(opts) {
               </div>
             </div>
             <div class="field">
-              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+              <div class="grid-3col">
                 <div>
                   <label for="set-${sid}-agent-steps">Max Steps</label>
-                  <input id="set-${sid}-agent-steps" type="number" min="1" max="30" data-no-autosave="true" data-task-agent-field="maxSteps" value="${escapeHtml(String(ta.maxSteps || 15))}" style="width:100%;" />
+                  <input id="set-${sid}-agent-steps" type="number" min="1" max="30" data-no-autosave="true" data-task-agent-field="maxSteps" value="${escapeHtml(String(ta.maxSteps || 15))}" />
                 </div>
                 <div>
                   <label for="set-${sid}-agent-timeout">Task Timeout (s)</label>
-                  <input id="set-${sid}-agent-timeout" type="number" min="10" max="600" data-no-autosave="true" data-task-agent-field="timeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.timeoutMs || 120_000) / 1000)))}" style="width:100%;" />
+                  <input id="set-${sid}-agent-timeout" type="number" min="10" max="600" data-no-autosave="true" data-task-agent-field="timeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.timeoutMs || 120_000) / 1000)))}" />
                 </div>
                 <div>
                   <label for="set-${sid}-agent-llm-timeout">LLM Timeout (s)</label>
-                  <input id="set-${sid}-agent-llm-timeout" type="number" min="3" max="120" data-no-autosave="true" data-task-agent-field="llmTimeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.llmTimeoutMs || 30_000) / 1000)))}" style="width:100%;" />
+                  <input id="set-${sid}-agent-llm-timeout" type="number" min="3" max="120" data-no-autosave="true" data-task-agent-field="llmTimeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.llmTimeoutMs || 30_000) / 1000)))}" />
                 </div>
               </div>
             </div>
@@ -511,6 +512,21 @@ export function renderTaskAgentClientScript(opts) {
       let currentAgent = ${agentJson};
       let taTimer = null;
 
+      function syncTaskAgentInputs(taObj) {
+        const sec = document.getElementById(TA_SEC_ID);
+        if (!sec || !taObj) return;
+        sec.querySelectorAll('[data-task-agent-field]').forEach((inp) => {
+          const field = inp.getAttribute('data-task-agent-field');
+          if (!field || !(field in taObj)) return;
+          if (inp instanceof HTMLInputElement && inp.type === 'checkbox') {
+            inp.checked = Boolean(taObj[field]);
+          } else if (inp instanceof HTMLInputElement) {
+            const scale = Number(inp.getAttribute('data-task-agent-scale') || '1') || 1;
+            inp.value = String(Math.round(Number(taObj[field] || 0) / scale));
+          }
+        });
+      }
+
       async function saveTaskAgentPatch(patch, toastMsg) {
         const prevTa = currentTa;
         currentTa = Object.assign({}, currentTa, patch);
@@ -523,6 +539,7 @@ export function renderTaskAgentClientScript(opts) {
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             currentTa = prevTa;
+            syncTaskAgentInputs(prevTa);
             if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + res.status)), { type: 'error' });
             return;
           }
@@ -534,6 +551,7 @@ export function renderTaskAgentClientScript(opts) {
           if (toastMsg && typeof window.showToast === 'function') window.showToast(toastMsg);
         } catch (err) {
           currentTa = prevTa;
+          syncTaskAgentInputs(prevTa);
           if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         }
       }
@@ -647,15 +665,20 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
             return;
           }
 
+          const activeMoveBtn = document.activeElement instanceof HTMLButtonElement && el.contains(document.activeElement)
+            ? { id: document.activeElement.getAttribute('data-id'), dir: document.activeElement.getAttribute('data-move') }
+            : null;
           el.innerHTML = enabledOrdered.map((p, idx) => {
             const ready = p.kind === 'local' ? p.online : p.configured;
             const dotClass = ready ? 'dot ok' : (p.kind === 'local' ? 'dot' : 'dot warn');
+            const statusText = ready ? 'Ready' : (p.kind === 'local' ? 'Offline' : 'Not configured');
             return '<div class="fallback-item" draggable="true" data-fallback-id="' + esc(p.id) + '">'
               + '<div class="fallback-item-left">'
               + '<span class="drag-handle" aria-hidden="true">⠿</span>'
               + '<span class="rank-pill">#' + (idx + 1) + '</span>'
-              + '<span class="' + dotClass + '"></span>'
+              + '<span class="' + dotClass + '" title="' + esc(statusText) + '" aria-label="' + esc(statusText) + '"></span>'
               + '<span>' + esc(p.name) + '</span>'
+              + '<span class="meta">(' + esc(statusText) + ')</span>'
               + '</div>'
               + '<div class="fallback-arrows">'
               + '<button type="button" class="btn" data-move="up" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>↑</button>'
@@ -663,6 +686,15 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
               + '</div>'
               + '</div>';
           }).join('');
+          if (activeMoveBtn && activeMoveBtn.id && activeMoveBtn.dir) {
+            const restored = el.querySelector('button[data-id="' + CSS.escape(activeMoveBtn.id) + '"][data-move="' + CSS.escape(activeMoveBtn.dir) + '"]');
+            if (restored instanceof HTMLButtonElement && !restored.disabled) {
+              restored.focus();
+            } else {
+              const alt = el.querySelector('button[data-id="' + CSS.escape(activeMoveBtn.id) + '"]:not(:disabled)');
+              if (alt instanceof HTMLButtonElement) alt.focus();
+            }
+          }
 
           const persistOrder = async (nextEnabledIds) => {
             const merged = [...nextEnabledIds, ...disabledIds.filter((id) => !nextEnabledIds.includes(id))];
@@ -775,8 +807,8 @@ export function renderServiceClientScript(opts) {
       let currentDisabledTools = new Set(${disabledJson});
       let auditEntries = ${auditJson};
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
-      const connectorUrls = ${urlsJson};
-      const activeConnectUrl = ${activeUrlJson};
+      let connectorUrls = ${urlsJson};
+      let activeConnectUrl = ${activeUrlJson};
       let revealToken = false;
       let qrRevealUntil = 0;
       let qrRevealTimer = null;
@@ -882,11 +914,13 @@ export function renderServiceClientScript(opts) {
           const data = await r.json().catch(() => ({}));
           if (!r.ok) {
             if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
+            return false;
           }
           await refreshView();
+          return true;
         } catch (err) {
           if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          return false;
         }
       }
 
@@ -949,8 +983,21 @@ export function renderServiceClientScript(opts) {
                   auditEntries = JSON.parse(auditDataEl.textContent);
                 } catch {}
               }
+              const urlsDataEl = nextEl.querySelector('#' + SERVICE_ID + '-urls-data');
+              if (urlsDataEl && urlsDataEl.textContent) {
+                try {
+                  const nextUrls = JSON.parse(urlsDataEl.textContent);
+                  connectorUrls = {
+                    publicMcp: nextUrls.publicMcp || '',
+                    publicSse: nextUrls.publicSse || '',
+                    localMcp: nextUrls.localMcp || '',
+                  };
+                  activeConnectUrl = nextUrls.activeConnectUrl || '';
+                } catch {}
+              }
             }
           }
+          renderConnector();
           renderAuditTable();
           window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
         } catch {
@@ -975,9 +1022,16 @@ export function renderServiceClientScript(opts) {
         if (action === 'toggle-tool') {
           const tool = target.getAttribute('data-tool');
           if (!tool || !(target instanceof HTMLInputElement)) return;
-          if (target.checked) currentDisabledTools.delete(tool);
+          const nextChecked = target.checked;
+          if (nextChecked) currentDisabledTools.delete(tool);
           else currentDisabledTools.add(tool);
-          void saveSettings({ disabledTools: Array.from(currentDisabledTools) });
+          void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
+            if (!ok) {
+              target.checked = !nextChecked;
+              if (nextChecked) currentDisabledTools.add(tool);
+              else currentDisabledTools.delete(tool);
+            }
+          });
           return;
         }
         if (target.hasAttribute('data-autosave-key')) {
@@ -1000,20 +1054,6 @@ export function renderServiceClientScript(opts) {
           }, 400);
         }
       });
-
-      document.addEventListener('toggle', (ev) => {
-        const det = ev.target;
-        if (!(det instanceof HTMLDetailsElement) || !det.classList.contains('sec-details') || !det.isConnected) return;
-        const sid = det.getAttribute('data-section-id');
-        if (!sid) return;
-        if (lastDetailsOpen[sid] === det.open) return;
-        lastDetailsOpen[sid] = det.open;
-        void fetch('/api/shared/settings', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ dashboardCollapsedSections: { [sid]: !det.open } }),
-        });
-      }, true);
 
       document.addEventListener('keydown', (ev) => {
         const target = ev.target;
@@ -1047,8 +1087,20 @@ export function renderServiceClientScript(opts) {
           return;
         }
         if (action === 'rotate-token') {
-          const r = await fetch('/api/token/rotate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-          if (r.ok) location.reload();
+          if (!window.confirm('Rotate connector token? Existing URLs with the old token will stop working.')) return;
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const r = await fetch('/api/token/rotate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+            if (!r.ok) {
+              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+              return;
+            }
+            location.reload();
+          } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
           return;
         }
         if (action === 'copy-url') {
@@ -1083,22 +1135,31 @@ export function renderServiceClientScript(opts) {
         if (action === 'toggle-service') {
           const sid = btn.getAttribute('data-service') || '';
           const enabled = btn.getAttribute('data-enabled') === 'true';
-          const res = await fetch('/api/services/' + encodeURIComponent(sid) + '/enable', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled }),
-          });
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (errData.error || 'HTTP ' + res.status), { type: 'error' });
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const res = await fetch('/api/services/' + encodeURIComponent(sid) + '/enable', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ enabled }),
+            });
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (errData.error || 'HTTP ' + res.status), { type: 'error' });
+              }
+              return;
             }
-            return;
+            if (typeof window.showToast === 'function') {
+              window.showToast((enabled ? 'Enabled ' : 'Disabled ') + sid, { type: 'success' });
+            }
+            await refreshView();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
-          if (typeof window.showToast === 'function') {
-            window.showToast((enabled ? 'Enabled ' : 'Disabled ') + sid, { type: 'success' });
-          }
-          await refreshView();
           return;
         }
         if (action === 'restart-service') {
@@ -1150,23 +1211,42 @@ export function renderServiceClientScript(opts) {
           const reopenBtn = document.getElementById('btn-reopen-setup');
           if (secSetup) secSetup.classList.toggle('hidden', dismissed);
           if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
-          await fetch('/api/shared/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ dashboardSetupDismissed: dismissed }),
-          });
+          try {
+            const r = await fetch('/api/shared/settings', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ dashboardSetupDismissed: dismissed }),
+            });
+            if (!r.ok && typeof window.showToast === 'function') {
+              window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+            }
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          }
           return;
         }
         if (action === 'setup-step') {
           const stepId = btn.getAttribute('data-step-id');
           const stepVal = btn.getAttribute('data-step-val') || 'done';
           if (!stepId) return;
-          await fetch('/api/shared/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ dashboardSetupSteps: { [stepId]: stepVal } }),
-          });
-          await refreshView();
+          try {
+            const r = await fetch('/api/shared/settings', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ dashboardSetupSteps: { [stepId]: stepVal } }),
+            });
+            if (!r.ok) {
+              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+              return;
+            }
+            await refreshView();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          }
           return;
         }
         ${opts.extraActionsJs ?? ''}

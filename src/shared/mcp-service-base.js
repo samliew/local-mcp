@@ -301,11 +301,23 @@ export class McpServiceBase {
   _log(level, data, sessionKey) {
     const threshold = (sessionKey && this._sessionLogLevels.get(sessionKey)) || this._logLevel;
     if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(threshold)) return;
-    this._broadcast({
+    const msg = {
       jsonrpc: '2.0',
       method: 'notifications/message',
       params: { level, logger: this.id, data },
-    });
+    };
+    if (sessionKey && this._sseClients.has(sessionKey)) {
+      const res = this._sseClients.get(sessionKey);
+      if (res && !res.writableEnded && !res.destroyed) {
+        try {
+          res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+        } catch {
+          this._sseClients.delete(sessionKey);
+        }
+      }
+      return;
+    }
+    this._broadcast(msg);
   }
 
   /**
@@ -790,7 +802,14 @@ export class McpServiceBase {
       return;
     }
 
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    let reqUrl;
+    try {
+      reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Malformed request URL' }));
+      return;
+    }
     const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
     const sseRes = sseSessionId ? (this._sseClients.get(sseSessionId) ?? null) : null;
     if (subPath === '/messages' && (!sseRes || sseRes.writableEnded || sseRes.destroyed)) {

@@ -248,10 +248,12 @@ export class PtyManager {
       session.lastActivityMs = Date.now();
       session.buffer += chunk;
       session.nextOffset += chunk.length;
-      if (session.buffer.length > this.bufferLimitBytes) {
-        const overflow = session.buffer.length - this.bufferLimitBytes;
-        session.buffer = session.buffer.slice(overflow);
-        session.baseOffset += overflow;
+      if (Buffer.byteLength(session.buffer, 'utf8') > this.bufferLimitBytes) {
+        const buf = Buffer.from(session.buffer, 'utf8');
+        const sliced = buf.subarray(buf.length - this.bufferLimitBytes).toString('utf8');
+        const removedChars = session.buffer.length - sliced.length;
+        session.buffer = sliced;
+        session.baseOffset += Math.max(0, removedChars);
       }
     };
 
@@ -320,6 +322,7 @@ export class PtyManager {
       });
       session.backend = 'pipe';
       session.pid = child.pid ?? null;
+      child.stdin?.on('error', () => {});
       child.stdout?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? d.toString('utf8') : String(d)));
       child.stderr?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? d.toString('utf8') : String(d)));
       child.on('exit', (code) => {
@@ -374,7 +377,8 @@ export class PtyManager {
     if (!s.alive) throw new Error(`Terminal session "${id}" has already exited (code ${s.exitCode ?? 0}).`);
     const beforeOffset = s.nextOffset;
     s.write(input);
-    const waitMs = Math.min(10_000, Math.max(0, Number(opts.waitMs) || 150));
+    const rawWait = opts.waitMs !== undefined ? Number(opts.waitMs) : 150;
+    const waitMs = Math.min(10_000, Math.max(0, Number.isFinite(rawWait) ? rawWait : 150));
     if (waitMs > 0) {
       await new Promise((r) => setTimeout(r, waitMs));
     }

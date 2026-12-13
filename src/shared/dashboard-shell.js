@@ -338,6 +338,14 @@ export function renderDashboardShell(options) {
           activeBtn = null;
         }
 
+        document.addEventListener('focusin', (ev) => {
+          const row = ev.target instanceof Element ? ev.target.closest('.synthetic-tool-row[data-tooltip]') : null;
+          if (row) showTooltipFor(row);
+        });
+        document.addEventListener('focusout', (ev) => {
+          const row = ev.target instanceof Element ? ev.target.closest('.synthetic-tool-row[data-tooltip]') : null;
+          if (row) hideTooltip();
+        });
         document.addEventListener('pointerdown', (ev) => {
           if (ev.button && ev.button !== 0) return;
           if (ev.pointerType !== 'touch') return;
@@ -578,7 +586,7 @@ export function renderDashboardShell(options) {
             document.getElementById('global-paused-banner')?.classList.remove('show');
             window.showToast('Local MCP started');
           } catch (err) {
-            window.showToast('Error: ' + (err && err.message ? err.message : String(err)));
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           } finally {
             resumeBannerBtn.disabled = false;
           }

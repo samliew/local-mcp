@@ -17,6 +17,8 @@ import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-vie
 import { isPrivateIpv4, isPrivateIpv6 } from '../../src/shared/ssrf-guard.js';
 import { extractClientIp } from '../../src/shared/rate-limiter.js';
 import { runLlmToolLoop } from '../../src/shared/task-agent-runner.js';
+import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
+import { parseResourceUri } from '../../src/local-folder/resources.js';
 
 describe('Code Review Hardening Regressions', () => {
   it('blocks non-canonical IPv6 private/loopback/embedded addresses in isPrivateIpv6', () => {
@@ -410,5 +412,103 @@ describe('Code Review Hardening Regressions', () => {
     assert.equal(toolMsg.role, 'tool');
     assert.equal(toolMsg.toolName, 'ping_tool');
     assert.equal(toolMsg.toolCallId, 'tc_1');
+  });
+
+  it('rejects empty grantedScopes, blocks custom_cloud SSRF, serializes tool_calls, and handles malformed resource URIs', async () => {
+    assert.throws(() => parseResourceUri('lmcp-folder:///mount/%ZZ'), /Invalid resource URI/);
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-r2-'));
+    try {
+      const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+      await keyring.ensure();
+      const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+      oauth.pendingAuths.set('req-1', {
+        requestId: 'req-1',
+        userCode: 'ABCD-1234',
+        clientId: 'c1',
+        clientName: 'Test Client',
+        redirectUri: 'http://127.0.0.1:9999/cb',
+        codeChallenge: 'abc',
+        codeChallengeMethod: 'S256',
+        resource: null,
+        state: 's1',
+        requestedScopes: ['browser:read'],
+        grantedScopes: [],
+        status: 'pending',
+        statusSecret: 'sec',
+        createdAt: new Date().toISOString(),
+        expiresAt: Date.now() + 60_000,
+        authCode: null,
+      });
+      assert.throws(() => oauth.approvePendingAuthorization('req-1', []), /At least one valid scope must be granted/);
+
+      /** @type {Array<Record<string, unknown>>} */
+      const sentBodies = [];
+      const router = new LlmProviderRouter({
+        getSettings: () => /** @type {any} */ ({ agentCustomCloudUrl: 'http://127.0.0.1:8080/v1', services: {} }),
+        secretsStore: /** @type {any} */ ({
+          getSecret: () => ({ value: 'sk-test' }),
+          getMaskedSummary: () => ({}),
+        }),
+        fetchFn: /** @type {any} */ (
+          async (/** @type {any} */ _url, /** @type {any} */ init) => {
+            sentBodies.push(JSON.parse(String(init.body)));
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({ choices: [{ message: { content: 'ok' } }] }),
+            };
+          }
+        ),
+      });
+
+      await assert.rejects(
+        () =>
+          router._callOpenAiCompatible(
+            /** @type {any} */ ({
+              id: 'custom_cloud',
+              name: 'Custom Cloud',
+              kind: 'cloud',
+              protocol: 'openai',
+              baseUrl: 'http://127.0.0.1:8080/v1',
+              model: 'gpt-4o',
+              apiKey: 'sk-test',
+            }),
+            {
+              systemPrompt: 'sys',
+              messages: [{ role: 'user', content: 'hi' }],
+            },
+            new AbortController().signal
+          ),
+        /SSRF guard/i
+      );
+
+      await router._callOpenAiCompatible(
+        /** @type {any} */ ({
+          id: 'ollama',
+          name: 'Ollama',
+          kind: 'local',
+          protocol: 'openai',
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          model: 'qwen',
+          apiKey: '',
+        }),
+        {
+          systemPrompt: 'sys',
+          messages: [
+            { role: 'user', content: 'hi' },
+            { role: 'assistant', content: '', toolCalls: [{ id: 'call_1', name: 'ping', arguments: { a: 1 } }] },
+            { role: 'tool', toolCallId: 'call_1', toolName: 'ping', content: '{"ok":true}' },
+          ],
+        },
+        new AbortController().signal
+      );
+      const sentMsgs = /** @type {Array<Record<string, unknown>>} */ (sentBodies[0].messages);
+      assert.ok(Array.isArray(sentMsgs[2].tool_calls));
+      assert.equal(sentMsgs[3].role, 'tool');
+      assert.equal(sentMsgs[3].tool_call_id, 'call_1');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

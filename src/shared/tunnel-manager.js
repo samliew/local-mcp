@@ -81,10 +81,11 @@ export class TunnelManager {
    */
   async _enableImpl(provider, opts = {}) {
     await this._disableImpl();
-    this.provider = provider;
+    const prevProvider = this.provider;
     this._lastError = null;
 
     if (provider === 'none') {
+      this.provider = 'none';
       this._active = false;
       this._publicBaseUrl = null;
       return this.getStatus();
@@ -93,6 +94,7 @@ export class TunnelManager {
     try {
       if (provider === 'tailscale') {
         const snap = await this.tailscale.enable();
+        this.provider = provider;
         this._active = snap.active;
         const portSuffix = snap.httpsPort && snap.httpsPort !== 443 ? `:${snap.httpsPort}` : '';
         this._publicBaseUrl = snap.dnsName ? `https://${snap.dnsName}${portSuffix}` : null;
@@ -101,6 +103,7 @@ export class TunnelManager {
 
       if (provider === 'cloudflare-quick') {
         const snap = await this.cloudflare.startQuickTunnel();
+        this.provider = provider;
         this._active = snap.active;
         this._publicBaseUrl = snap.publicUrl;
         return this.getStatus();
@@ -111,11 +114,13 @@ export class TunnelManager {
           opts.cloudflareToken ?? '',
           opts.cloudflareHostname ?? null
         );
+        this.provider = provider;
         this._active = snap.active;
         this._publicBaseUrl = snap.publicUrl;
         return this.getStatus();
       }
     } catch (err) {
+      this.provider = prevProvider;
       this._active = false;
       this._publicBaseUrl = null;
       this._lastError = err instanceof Error ? err.message : String(err);
@@ -147,12 +152,13 @@ export class TunnelManager {
     } catch {
       // Best-effort cleanup.
     }
-    if (this.provider === 'tailscale') {
-      try {
+    try {
+      const tsSnap = await this.tailscale.getStatus();
+      if (this.provider === 'tailscale' || tsSnap.active) {
         await this.tailscale.disable();
-      } catch {
-        // Best-effort cleanup.
       }
+    } catch {
+      // Best-effort cleanup.
     }
   }
 }

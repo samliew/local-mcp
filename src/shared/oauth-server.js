@@ -363,8 +363,10 @@ export class OAuthServer {
     }
     const available = this._getAvailableScopes();
     const scopes =
-      Array.isArray(grantedScopes) && grantedScopes.length > 0
-        ? grantedScopes.filter((s) => available.includes(s))
+      grantedScopes !== undefined && grantedScopes !== null
+        ? Array.isArray(grantedScopes)
+          ? grantedScopes.filter((s) => available.includes(s))
+          : []
         : [...pending.requestedScopes];
     if (scopes.length === 0) {
       throw new Error('At least one valid scope must be granted.');

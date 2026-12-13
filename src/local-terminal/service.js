@@ -1,6 +1,6 @@
 // @ts-check
 import { McpServiceBase } from '../shared/mcp-service-base.js';
-import { PtyManager } from './pty-manager.js';
+import { PtyManager, defaultShell } from './pty-manager.js';
 import { createTerminalTaskAgentTools } from './task-agent.js';
 import { createTerminalTools } from './tools.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
@@ -130,9 +130,10 @@ export class LocalTerminalService extends McpServiceBase {
       ...super._buildToolContext(runtime),
       pty: this.pty,
       requireApproval: async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
-        if (toolName === 'terminal_create' && this.allowedShells.length > 0 && typeof args.shell === 'string') {
-          if (!this.allowedShells.includes(args.shell)) {
-            throw new Error(`Shell "${args.shell}" is not in the allowedShells list.`);
+        if (toolName === 'terminal_create' && this.allowedShells.length > 0) {
+          const effectiveShell = typeof args.shell === 'string' && args.shell ? args.shell : defaultShell();
+          if (!this.allowedShells.includes(effectiveShell)) {
+            throw new Error(`Shell "${effectiveShell}" is not in the allowedShells list.`);
           }
         }
         if (!this.approvalRequired || !this._approvalQueue) return;

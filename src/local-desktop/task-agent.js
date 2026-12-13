@@ -137,8 +137,10 @@ export function createDesktopTaskAgentTools(deps) {
         const activeWinTool = toolsMap.get('active_window');
         if (!captureTool) throw new Error('screen_capture tool is not registered.');
 
-        const maxWait = Math.min(ta.timeoutMs, Math.max(1500, Number(args.timeoutMs ?? ta.timeoutMs)));
-        const intervalMs = Math.max(1500, Math.min(30_000, Number(args.intervalMs ?? 3000)));
+        const rawMaxWait = Number(args.timeoutMs ?? ta.timeoutMs);
+        const maxWait = Math.min(ta.timeoutMs, Math.max(1500, Number.isFinite(rawMaxWait) ? rawMaxWait : ta.timeoutMs));
+        const rawInterval = Number(args.intervalMs ?? 3000);
+        const intervalMs = Math.max(1500, Math.min(30_000, Number.isFinite(rawInterval) ? rawInterval : 3000));
         const startedAt = Date.now();
         let lastObservation = '';
         let lastActiveWin = null;

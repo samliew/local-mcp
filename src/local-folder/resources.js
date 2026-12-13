@@ -72,16 +72,19 @@ export function buildResourceUri(mountName, relPath) {
 export function parseResourceUri(uri) {
   /** @type {URL} */
   let url;
+  /** @type {string[]} */
+  let segments;
   try {
     url = new URL(uri);
-  } catch {
+    if (url.protocol !== 'lmcp-folder:') throw new Error(`Unsupported resource URI scheme: ${url.protocol}`);
+    segments = url.pathname
+      .split('/')
+      .filter(Boolean)
+      .map((s) => decodeURIComponent(s));
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Unsupported resource URI scheme:')) throw err;
     throw new Error(`Invalid resource URI: ${uri}`);
   }
-  if (url.protocol !== 'lmcp-folder:') throw new Error(`Unsupported resource URI scheme: ${url.protocol}`);
-  const segments = url.pathname
-    .split('/')
-    .filter(Boolean)
-    .map((s) => decodeURIComponent(s));
   const [mount, ...rest] = segments;
   if (!mount) throw new Error('Resource URI is missing a mount name.');
   return { mount, path: rest.join('/') };

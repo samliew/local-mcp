@@ -87,11 +87,11 @@ export function renderTerminalDashboardView(state) {
     state.sessions.length === 0
       ? '<p class="muted">No active PTY sessions.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>ID</th><th>Shell</th><th>CWD</th><th>Backend (PID)</th><th>Status</th><th style="text-align:right;">Action</th></tr></thead>
+          <thead><tr><th>ID</th><th>Shell</th><th>CWD</th><th>Backend (PID)</th><th>Status</th><th class="text-right">Action</th></tr></thead>
           <tbody>${state.sessions
             .map(
               (s) =>
-                `<tr><td class="mono">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td style="text-align:right;"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
+                `<tr><td class="mono">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
             )
             .join('')}</tbody>
         </table></div>`;
@@ -141,7 +141,7 @@ export function renderTerminalDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Overview</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;">
+          <div class="grid mb-0">
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'GATED' : 'STANDARD'}</div>
@@ -280,6 +280,7 @@ export function renderTerminalDashboardView(state) {
       'sec-setup',
       'sec-overview',
       'sec-terminal-telemetry',
+      'sec-connector',
       'sec-terminal-security',
       'sec-terminal-sessions',
       'sec-terminal-agent',

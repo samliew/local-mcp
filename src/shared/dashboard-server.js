@@ -659,7 +659,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/settings/export') {
-        const includeSecrets = parsedUrl.searchParams.get('includeSecrets') !== '0';
+        const includeSecrets = parsedUrl.searchParams.get('includeSecrets') === '1';
         const data = this._controller.exportSettings
           ? await this._controller.exportSettings(includeSecrets)
           : /** @type {Record<string, unknown>} */ ((await this._controller.getStatusSnapshot()).settings ?? {});

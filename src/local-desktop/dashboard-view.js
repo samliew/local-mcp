@@ -125,7 +125,7 @@ export function renderDesktopDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Overview</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;">
+          <div class="grid mb-0">
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
@@ -271,6 +271,7 @@ export function renderDesktopDashboardView(state) {
       'sec-setup',
       'sec-overview',
       'sec-desktop-telemetry',
+      'sec-connector',
       'sec-desktop-security',
       'sec-desktop-agent',
       'sec-desktop-audit',

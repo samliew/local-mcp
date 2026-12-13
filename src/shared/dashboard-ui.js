@@ -24,9 +24,9 @@ export function renderDashboardHtml(navItems) {
 
   const bodyHtml = `
     <section id="sec-setup" class="card setup-card">
-      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+      <div class="row setup-header">
         <div>
-          <span style="font-weight:700;color:var(--accent);text-transform:uppercase;font-size:14px;letter-spacing:.06em;">Getting Started — Setup Guide</span>
+          <span class="summary-left">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="pill" style="margin-left:8px;">0 / 5</span>
           <div class="muted" style="margin-top:2px;">Complete these steps to get the best experience from Local MCP.</div>
         </div>
@@ -41,7 +41,7 @@ export function renderDashboardHtml(navItems) {
           <span class="summary-left"><span class="chevron">▾</span>Overview</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;">
+          <div class="grid mb-0">
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric" id="browser-sec-posture">—</div>
@@ -75,12 +75,12 @@ export function renderDashboardHtml(navItems) {
               <div class="metric" id="agent-status">—</div>
               <div class="meta" id="agent-meta">Scanning local &amp; cloud runners...</div>
               <div class="controls">
-                <button id="btn-agent-probe" class="btn primary" data-tooltip="Re-scan local LLM runners (Ollama, LM Studio, etc.) and cloud providers.">Re-scan Runners</button>
-                <button id="btn-agent-test" class="btn" data-tooltip="Send a quick test prompt to verify the active LLM provider.">Test LLM</button>
+                <button type="button" id="btn-agent-probe" class="btn primary" data-tooltip="Re-scan local LLM runners (Ollama, LM Studio, etc.) and cloud providers.">Re-scan Runners</button>
+                <button type="button" id="btn-agent-test" class="btn" data-tooltip="Send a quick test prompt to verify the active LLM provider.">Test LLM</button>
               </div>
               <div id="agent-test-result" class="inline-test-result" role="status">
                 <span id="agent-test-result-text"></span>
-                <button id="btn-close-test-result" class="inline-test-close" aria-label="Dismiss test result">×</button>
+                <button type="button" id="btn-close-test-result" class="inline-test-close" aria-label="Dismiss test result">×</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -100,7 +100,7 @@ export function renderDashboardHtml(navItems) {
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="grid mb-0" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
             <div>
               <div class="meta">Total Requests</div>
               <div class="metric" id="tel-total-requests">0</div>
@@ -184,7 +184,7 @@ export function renderDashboardHtml(navItems) {
             </div>
             <div class="qr-box">
               <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-              <div id="qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;font-weight:600;text-align:center;">
+              <div id="qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-tooltip="Click to reveal the QR code for 30 seconds.">
                 Token hidden<br />Click to show (30s)
               </div>
               <div id="qr-caption" class="qr-caption">Scan for Public MCP URL</div>
@@ -272,18 +272,18 @@ export function renderDashboardHtml(navItems) {
                 </div>
               </div>
               <div class="field">
-                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div class="grid-3col">
                   <div>
                     <label for="set-shot-fmt">Img Format</label>
-                    <select id="set-shot-fmt" style="width:100%;"><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="png">PNG</option></select>
+                    <select id="set-shot-fmt"><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="png">PNG</option></select>
                   </div>
                   <div>
                     <label for="set-shot-width">Max Width</label>
-                    <input id="set-shot-width" type="number" min="320" max="4096" style="width:100%;" />
+                    <input id="set-shot-width" type="number" min="320" max="4096" />
                   </div>
                   <div>
                     <label for="set-shot-qual">Quality</label>
-                    <input id="set-shot-qual" type="number" min="20" max="100" style="width:100%;" />
+                    <input id="set-shot-qual" type="number" min="20" max="100" />
                   </div>
                 </div>
               </div>
@@ -326,28 +326,28 @@ export function renderDashboardHtml(navItems) {
                 </div>
               </div>
               <div class="field">
-                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div class="grid-3col">
                   <div>
                     <label for="set-pw-nav-ms">Nav Timeout (ms)</label>
-                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" data-save-on-change-only="true" style="width:100%;" />
+                    <input id="set-pw-nav-ms" type="number" min="3000" max="180000" data-save-on-change-only="true" />
                   </div>
                   <div>
                     <label for="set-pw-act-ms">Action (ms)</label>
-                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" data-save-on-change-only="true" style="width:100%;" />
+                    <input id="set-pw-act-ms" type="number" min="1000" max="60000" data-save-on-change-only="true" />
                   </div>
                   <div>
                     <label for="set-pw-settle-ms">Settle (ms)</label>
-                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" data-save-on-change-only="true" style="width:100%;" />
+                    <input id="set-pw-settle-ms" type="number" min="0" max="10000" data-save-on-change-only="true" />
                   </div>
                 </div>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">
+                <div class="grid-2col-sm">
                   <div>
                     <label for="set-pw-viewport">Viewport Size (WxH)</label>
-                    <input id="set-pw-viewport" type="text" data-save-on-change-only="true" placeholder="1280x800" style="width:100%;" />
+                    <input id="set-pw-viewport" type="text" data-save-on-change-only="true" placeholder="1280x800" />
                   </div>
                   <div>
                     <label for="set-pw-console">Console Level</label>
-                    <select id="set-pw-console" style="width:100%;">
+                    <select id="set-pw-console">
                       <option value="error">error</option>
                       <option value="warning">warning</option>
                       <option value="info">info</option>
@@ -412,18 +412,18 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
             <div class="field">
-              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+              <div class="grid-3col">
                 <div>
                   <label for="set-agent-steps">Max Steps</label>
-                  <input id="set-agent-steps" type="number" min="1" max="30" style="width:100%;" />
+                  <input id="set-agent-steps" type="number" min="1" max="30" />
                 </div>
                 <div>
                   <label for="set-agent-timeout">Task Timeout (s)</label>
-                  <input id="set-agent-timeout" type="number" min="10" max="600" style="width:100%;" />
+                  <input id="set-agent-timeout" type="number" min="10" max="600" />
                 </div>
                 <div>
                   <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
-                  <input id="set-agent-llm-timeout" type="number" min="3" max="120" style="width:100%;" />
+                  <input id="set-agent-llm-timeout" type="number" min="3" max="120" />
                 </div>
               </div>
               <div style="margin-top:8px;">
@@ -450,9 +450,9 @@ export function renderDashboardHtml(navItems) {
           <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
         </summary>
         <div class="sec-body">
-          <div class="controls" style="margin:0 0 12px;">
-            <input id="search-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto" style="flex:1;min-width:200px;" />
-            <select id="filter-outcome" aria-label="Filter outcome" style="width:auto;">
+          <div class="controls audit-controls">
+            <input id="search-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <select id="filter-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
               <option value="denied">Denied (403)</option>
@@ -481,7 +481,7 @@ export function renderDashboardHtml(navItems) {
                 </tr>
               </thead>
               <tbody id="audit-tbody">
-                <tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No requests recorded yet.</td></tr>
+                <tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>
               </tbody>
             </table>
           </div>
@@ -785,7 +785,7 @@ export function renderDashboardHtml(navItems) {
         if (kind === 'cursor') {
           return JSON.stringify({
             mcpServers: {
-              'local-browser': { url },
+              'local-browser': { type: 'http', url },
             },
           }, null, 2);
         }
@@ -881,7 +881,8 @@ export function renderDashboardHtml(navItems) {
         const extTokStatus = $('pw-ext-token-status');
         if (extTokStatus) {
           extTokStatus.textContent = extTokConfigured ? 'SET' : 'NOT SET';
-          extTokStatus.style.color = extTokConfigured ? '#86efac' : 'var(--muted)';
+          extTokStatus.classList.toggle('status-set', extTokConfigured);
+          extTokStatus.classList.toggle('text-muted', !extTokConfigured);
         }
         const extTokClearBtn = $('btn-clear-pw-ext-token');
         if (extTokClearBtn) {
@@ -1221,10 +1222,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (!(target instanceof HTMLInputElement) || target.getAttribute('data-action') !== 'toggle-browser-tool') return;
         const tool = target.getAttribute('data-tool');
         if (!tool) return;
-        const current = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+        const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
           ? [...state.settings.services.browser.disabledTools]
           : [];
-        const nextSet = new Set(current);
+        const nextSet = new Set(prevDisabled);
         if (target.checked) nextSet.delete(tool);
         else nextSet.add(tool);
         const nextDisabled = Array.from(nextSet);
@@ -1234,7 +1235,12 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         void saveSettingPatch(
           { services: { browser: { disabledTools: nextDisabled } } },
           (target.checked ? 'Enabled ' : 'Disabled ') + tool
-        );
+        ).then((ok) => {
+          if (!ok && state?.settings?.services?.browser) {
+            state.settings.services.browser.disabledTools = prevDisabled;
+            renderState();
+          }
+        });
       });
 
       function renderSyntheticTools() {
@@ -1259,12 +1265,13 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const sig = JSON.stringify(items.map((t) => [t.name, t.injected, t.reason]));
         if (sig === lastSyntheticToolsKey) return;
         lastSyntheticToolsKey = sig;
+        listEl.setAttribute('role', 'list');
         listEl.innerHTML = items.map((t) => {
           const dotClass = t.injected ? 'dot ok' : 'dot';
           const pillClass = t.injected ? 'pill allowed' : 'pill paused';
           const label = t.injected ? 'Injected' : 'Excluded';
           const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || label));
-          return '<div class="synthetic-tool-row' + (t.injected ? '' : ' excluded') + '" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
+          return '<div class="synthetic-tool-row' + (t.injected ? '' : ' excluded') + '" role="listitem" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
             + '<span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span>'
             + '<span class="' + pillClass + '">' + label + '</span>'
             + '</div>';
@@ -1282,13 +1289,13 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         });
         const tbody = $('audit-tbody');
         if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching audit entries.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching audit entries.</td></tr>';
           return;
         }
         tbody.innerHTML = rows.slice(0, 150).map((e) => {
           const methodCell = e.toolName
-            ? '<strong>' + escapeHtml(e.toolName) + '</strong> <span style="color:var(--muted)">(' + escapeHtml(e.rpcMethod) + ')</span>'
-            : escapeHtml(e.rpcMethod || (e.httpMethod + ' ' + e.path));
+            ? '<strong>' + escapeHtml(e.toolName) + '</strong> <span class="text-muted">(' + escapeHtml(e.rpcMethod) + ')</span>'
+            : escapeHtml(e.rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')).trim());
           const detail = e.argsSummary || e.note || '—';
           const outcomeClass = ALLOWED_OUTCOMES.has(e.outcome) ? e.outcome : 'error';
           return '<tr>'
@@ -1298,7 +1305,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
             + '<td class="mono">' + escapeHtml(e.clientIp) + '</td>'
             + '<td class="mono">' + escapeHtml(e.transport) + '</td>'
             + '<td class="mono">' + methodCell + '</td>'
-            + '<td class="mono" style="max-width:340px;overflow-wrap:anywhere;">' + escapeHtml(detail) + '</td>'
+            + '<td class="mono audit-detail-cell">' + escapeHtml(detail) + '</td>'
             + '<td class="mono">' + escapeHtml(e.durationMs) + 'ms</td>'
             + '</tr>';
         }).join('');
@@ -1370,43 +1377,63 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
       $('btn-restart-pw').addEventListener('click', async () => {
+        const btn = $('btn-restart-pw');
+        if (btn) btn.disabled = true;
         try { showToast('Restarting Playwright MCP...'); await apiPost('/api/playwright/restart'); showToast('Playwright MCP restarted', { type: 'success' }); }
         catch (err) { showToast('Restart failed: ' + err.message, { type: 'error' }); }
+        finally { if (btn) btn.disabled = false; }
       });
       $('btn-browser-toggle').addEventListener('click', async () => {
         const btn = $('btn-browser-toggle');
         const enabled = btn.getAttribute('data-enabled') === 'true';
+        btn.disabled = true;
         try {
           await apiPost('/api/services/browser/enable', { enabled });
           await loadInitial();
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });
         } catch (err) {
           showToast('Error: ' + err.message, { type: 'error' });
+        } finally {
+          btn.disabled = false;
         }
       });
       $('btn-browser-quick-restart').addEventListener('click', async () => {
+        const btn = $('btn-browser-quick-restart');
+        if (btn) btn.disabled = true;
         try {
           await apiPost('/api/services/browser/restart', { mode: 'quick' });
           showToast('Quick restarted Local Browser', { type: 'success' });
         } catch (err) {
           showToast('Restart failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = false;
         }
       });
       $('btn-browser-full-restart').addEventListener('click', async () => {
+        const btn = $('btn-browser-full-restart');
+        if (btn) btn.disabled = true;
         try {
           await apiPost('/api/services/browser/restart', { mode: 'full' });
           showToast('Full restarted Local Browser', { type: 'success' });
         } catch (err) {
           showToast('Restart failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = false;
         }
       });
       $('btn-clear-audit').addEventListener('click', async () => {
+        const btn = $('btn-clear-audit');
+        if (btn) btn.disabled = true;
         try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }
         catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
+        finally { if (btn) btn.disabled = false; }
       });
       $('btn-agent-probe').addEventListener('click', async () => {
+        const btn = $('btn-agent-probe');
+        if (btn) btn.disabled = true;
         try { showToast('Scanning local & cloud LLM runners...'); await apiPost('/api/agent/probe'); showToast('Runner scan complete', { type: 'success' }); }
         catch (err) { showToast('Probe error: ' + err.message, { type: 'error' }); }
+        finally { if (btn) btn.disabled = false; }
       });
       $('btn-agent-test').addEventListener('click', async () => {
         const btn = $('btn-agent-test');

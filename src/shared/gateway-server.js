@@ -77,6 +77,7 @@ export class GatewayServer {
         }
       });
     });
+    server.requestTimeout = 0;
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(this.port, this.host, () => {

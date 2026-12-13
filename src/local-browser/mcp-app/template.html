@@ -100,10 +100,12 @@
       }
       .tabs {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
         margin-bottom: 10px;
       }
-      .tab-btn.active {
+      .tab-btn.active,
+      .tab-btn.active:hover:not(:disabled) {
         background: var(--color-background-inverse, #111827);
         color: var(--color-text-inverse, #ffffff);
         border-color: var(--color-border-inverse, #111827);
@@ -114,6 +116,10 @@
         border-radius: 8px;
         padding: 10px 12px;
         margin-bottom: 10px;
+      }
+      .card h2 {
+        margin: 0 0 6px;
+        font-size: 14px;
       }
       .muted {
         color: var(--color-text-secondary, #6b7280);
@@ -260,7 +266,7 @@
           <div id="trace-kpis" class="kv-grid"></div>
           <div id="trace-summary" class="card"></div>
           <div id="trace-steps-card" class="card hidden">
-            <h2 style="margin: 0 0 6px; font-size: 14px">Execution Steps</h2>
+            <h2>Execution Steps</h2>
             <div style="overflow-x: auto">
               <table>
                 <thead>
@@ -277,7 +283,7 @@
             </div>
           </div>
           <div id="trace-data-card" class="card hidden">
-            <h2 style="margin: 0 0 6px; font-size: 14px">Extracted Data</h2>
+            <h2>Extracted Data</h2>
             <pre id="trace-data-pre"></pre>
           </div>
         </div>
@@ -291,14 +297,14 @@
       <section id="panel-status" role="tabpanel" aria-labelledby="tab-btn-status" class="hidden">
         <div id="status-kpis" class="kv-grid"></div>
         <div class="card">
-          <h2 style="margin: 0 0 6px; font-size: 14px">Operator Controls</h2>
+          <h2>Operator Controls</h2>
           <p class="muted" style="margin: 6px 0 0">
             Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard:
             <span id="dashboard-url" class="mono">http://127.0.0.1:8933/</span>
           </p>
         </div>
         <div id="approvals-card" class="card hidden">
-          <h2 style="margin: 0 0 6px; font-size: 14px">Pending Approvals</h2>
+          <h2>Pending Approvals</h2>
           <pre id="approvals-pre"></pre>
         </div>
       </section>

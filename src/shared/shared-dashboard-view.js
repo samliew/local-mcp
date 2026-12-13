@@ -200,7 +200,7 @@ export function renderSharedDashboardView(state) {
           const httpMethod = String(e.httpMethod ?? '');
           const reqPath = String(e.path ?? '');
           const methodCell = toolName
-            ? `<strong>${escapeHtml(toolName)}</strong> <span style="color:var(--muted)">(${escapeHtml(rpcMethod)})</span>`
+            ? `<strong>${escapeHtml(toolName)}</strong> <span class="text-muted">(${escapeHtml(rpcMethod)})</span>`
             : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
           const detail = String(e.argsSummary || e.note || '—');
           return `<tr>
@@ -210,18 +210,18 @@ export function renderSharedDashboardView(state) {
         <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
         <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
         <td class="mono">${methodCell}</td>
-        <td class="mono" style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(detail)}</td>
+        <td class="mono audit-detail-cell">${escapeHtml(detail)}</td>
         <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
       </tr>`;
         })
         .join('\n')
-    : '<tr><td colspan="8" class="text-muted" style="text-align:center;padding:18px;">No requests recorded yet.</td></tr>';
+    : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
 
   const topbarActionsHtml = `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup"${setupDismissed ? '' : ' hidden'}>Show Setup Guide</button>`;
 
   const bodyHtml = `
     <section id="sec-setup" class="card setup-card${setupDismissed ? ' hidden' : ''}">
-      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;">
+      <div class="row setup-header">
         <div>
           <span class="summary-left">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 5</span>
@@ -304,7 +304,7 @@ export function renderSharedDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Overview</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" style="margin-bottom:0;">
+          <div class="grid mb-0">
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric" id="overview-sec-posture">${readOnlyMode ? 'READ-ONLY' : 'STANDARD'}</div>
@@ -369,7 +369,7 @@ export function renderSharedDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Services (${state.services.length})</span>
         </summary>
         <div class="sec-body">
-          <div class="grid" id="shared-services-grid" style="margin-bottom:0;">
+          <div class="grid mb-0" id="shared-services-grid">
             ${serviceCardsHtml}
           </div>
         </div>
@@ -464,7 +464,12 @@ export function renderSharedDashboardView(state) {
                 <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
               </div>
             </div>
-            <p class="muted" style="margin-top:10px;margin-bottom:0;">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
+            <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
+            <script type="application/json" id="shared-urls-data">${JSON.stringify({
+              publicMcp: state.urls?.sharedPublicMcp ?? null,
+              publicSse: state.urls?.sharedPublicSse ?? null,
+              localMcp: state.urls?.sharedLocalMcp ?? 'http://127.0.0.1:8932/mcp',
+            }).replace(/</g, '\\u003c')}</script>
             ${state.tunnel.lastError ? `<p class="pill err" style="margin-top:8px;">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
           </div>
         </div>
@@ -484,9 +489,9 @@ export function renderSharedDashboardView(state) {
               <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready provider.">Test Active Provider</button>
             </div>
           </div>
-          <div style="margin-bottom:6px;font-weight:600;font-size:14px;">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</div>
+          <h3 style="margin:0 0 6px;font-size:14px;color:var(--text);">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</h3>
           <div id="local-runners-grid" class="provider-grid"></div>
-          <div style="margin-top:14px;margin-bottom:6px;font-weight:600;font-size:14px;">Cloud Fallback Providers (Configure Model &amp; API Key per Card)</div>
+          <h3 style="margin:14px 0 6px;font-size:14px;color:var(--text);">Cloud Fallback Providers (Configure Model &amp; API Key per Card)</h3>
           <div id="cloud-providers-grid" class="provider-grid"></div>
         </div>
       </details>
@@ -545,9 +550,9 @@ export function renderSharedDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
         </summary>
         <div class="sec-body">
-          <div class="controls" style="margin:0 0 12px;">
-            <input id="search-shared-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto" style="flex:1;min-width:200px;" />
-            <select id="filter-shared-outcome" aria-label="Filter outcome" style="width:auto;">
+          <div class="controls audit-controls">
+            <input id="search-shared-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <select id="filter-shared-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
               <option value="denied">Denied (403)</option>
@@ -635,6 +640,15 @@ export function renderSharedDashboardView(state) {
             'sec-keyring',
             'sec-oauth-clients',
           ];
+          const urlsDataEl = doc.getElementById('shared-urls-data');
+          if (urlsDataEl && urlsDataEl.textContent) {
+            try {
+              const nextUrls = JSON.parse(urlsDataEl.textContent);
+              if (nextUrls && typeof nextUrls === 'object') {
+                Object.assign(sharedConnectorUrls, nextUrls);
+              }
+            } catch {}
+          }
           const activeEl = document.activeElement;
           for (const id of ids) {
             const cur = document.getElementById(id);
@@ -949,68 +963,76 @@ export function renderSharedDashboardView(state) {
           } else if (action === 'restart-daemon') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
             el.textContent = 'Restarting...';
-            await window.lmcpPostJson('/api/restart', {});
-            window.showToast('Restarting global daemon and dashboard...');
-            await new Promise((r) => setTimeout(r, 800));
-            const deadline = Date.now() + 30000;
-            while (Date.now() < deadline) {
-              try {
-                const probe = await fetch('/api/status', { cache: 'no-store' });
-                if (probe.ok) {
-                  if (el instanceof HTMLButtonElement) el.disabled = false;
-                  el.textContent = 'Restart Local MCP';
-                  window.showToast('Daemon and dashboard restarted');
-                  await refreshSharedView();
-                  return;
+            try {
+              await window.lmcpPostJson('/api/restart', {});
+              window.showToast('Restarting global daemon and dashboard...');
+              await new Promise((r) => setTimeout(r, 800));
+              const deadline = Date.now() + 30000;
+              while (Date.now() < deadline) {
+                try {
+                  const probe = await fetch('/api/status', { cache: 'no-store' });
+                  if (probe.ok) {
+                    window.showToast('Daemon and dashboard restarted');
+                    await refreshSharedView();
+                    return;
+                  }
+                } catch {
+                  // Dashboard is still restarting.
                 }
-              } catch {
-                // Dashboard is still restarting.
+                await new Promise((r) => setTimeout(r, 500));
               }
-              await new Promise((r) => setTimeout(r, 500));
+              window.showToast('Daemon restart timed out; check daemon.log', { type: 'error' });
+            } finally {
+              if (el instanceof HTMLButtonElement) el.disabled = false;
+              el.textContent = 'Restart Local MCP';
             }
-            if (el instanceof HTMLButtonElement) el.disabled = false;
-            el.textContent = 'Restart Local MCP';
-            window.showToast('Daemon restart timed out; check daemon.log', { type: 'error' });
-          } else if (action === 'add-key') {
-            const name = ((document.getElementById('new-key-name') || {}).value || '').trim() || 'API Key';
-            const allowedServices = Array.from(document.querySelectorAll('.new-key-svc:checked')).map((c) => c.value);
-            const res = await window.lmcpPostJson('/api/keyring/add', { name, allowedServices });
-            const reveal = document.getElementById('new-key-reveal');
-            const secret = res.result?.secret ?? res.secret;
-            if (reveal && secret) {
-              reveal.classList.add('show');
-              reveal.innerHTML =
-                '<strong>New Key Created (copy now — shown once):</strong> ' +
-                '<span class="mono">' +
-                window.escapeHtml(secret) +
-                '</span> <button type="button" class="btn btn-icon" aria-label="Copy key" data-action="copy-text" data-copy="' +
-                window.escapeHtml(secret) +
-                '" data-tooltip="Copy the new master key to clipboard.">${COPY_ICON_SVG}</button>';
+          } else if (action === 'add-key' || action === 'activate-key' || action === 'rotate-key' || action === 'delete-key' || action === 'revoke-oauth-client') {
+            if (el instanceof HTMLButtonElement) el.disabled = true;
+            try {
+              if (action === 'add-key') {
+                const name = ((document.getElementById('new-key-name') || {}).value || '').trim() || 'API Key';
+                const allowedServices = Array.from(document.querySelectorAll('.new-key-svc:checked')).map((c) => c.value);
+                const res = await window.lmcpPostJson('/api/keyring/add', { name, allowedServices });
+                const reveal = document.getElementById('new-key-reveal');
+                const secret = res.result?.secret ?? res.secret;
+                if (reveal && secret) {
+                  reveal.classList.add('show');
+                  reveal.innerHTML =
+                    '<strong>New Key Created (copy now — shown once):</strong> ' +
+                    '<span class="mono">' +
+                    window.escapeHtml(secret) +
+                    '</span> <button type="button" class="btn btn-icon" aria-label="Copy key" data-action="copy-text" data-copy="' +
+                    window.escapeHtml(secret) +
+                    '" data-tooltip="Copy the new master key to clipboard.">${COPY_ICON_SVG}</button>';
+                }
+                await refreshSharedView();
+                window.showToast('Added key: ' + name);
+              } else if (action === 'activate-key') {
+                const keyId = el.getAttribute('data-key-id') || '';
+                await window.lmcpPostJson('/api/keyring/active', { keyId });
+                window.showToast('Active key updated');
+                await refreshSharedView();
+              } else if (action === 'rotate-key') {
+                const keyId = el.getAttribute('data-key-id') || '';
+                const revokeOAuth = window.confirm('Also revoke existing OAuth 2.1 tokens during key rotation?');
+                await window.lmcpPostJson('/api/keyring/rotate', { keyId, revokeOAuth });
+                window.showToast('Master key rotated');
+                await refreshSharedView();
+              } else if (action === 'delete-key') {
+                const keyId = el.getAttribute('data-key-id') || '';
+                if (!window.confirm('Delete this key from keyring?')) return;
+                await window.lmcpPostJson('/api/keyring/delete', { keyId });
+                window.showToast('Key deleted');
+                await refreshSharedView();
+              } else if (action === 'revoke-oauth-client') {
+                const clientId = el.getAttribute('data-client-id') || '';
+                await window.lmcpPostJson('/api/oauth/clients/' + encodeURIComponent(clientId) + '/revoke', {});
+                window.showToast('OAuth client revoked');
+                await refreshSharedView();
+              }
+            } finally {
+              if (el instanceof HTMLButtonElement) el.disabled = false;
             }
-            await refreshSharedView();
-            window.showToast('Added key: ' + name);
-          } else if (action === 'activate-key') {
-            const keyId = el.getAttribute('data-key-id') || '';
-            await window.lmcpPostJson('/api/keyring/active', { keyId });
-            window.showToast('Active key updated');
-            await refreshSharedView();
-          } else if (action === 'rotate-key') {
-            const keyId = el.getAttribute('data-key-id') || '';
-            const revokeOAuth = window.confirm('Also revoke existing OAuth 2.1 tokens during key rotation?');
-            await window.lmcpPostJson('/api/keyring/rotate', { keyId, revokeOAuth });
-            window.showToast('Master key rotated');
-            await refreshSharedView();
-          } else if (action === 'delete-key') {
-            const keyId = el.getAttribute('data-key-id') || '';
-            if (!window.confirm('Delete this key from keyring?')) return;
-            await window.lmcpPostJson('/api/keyring/delete', { keyId });
-            window.showToast('Key deleted');
-            await refreshSharedView();
-          } else if (action === 'revoke-oauth-client') {
-            const clientId = el.getAttribute('data-client-id') || '';
-            await window.lmcpPostJson('/api/oauth/clients/' + encodeURIComponent(clientId) + '/revoke', {});
-            window.showToast('OAuth client revoked');
-            await refreshSharedView();
           } else if (action === 'probe-agent') {
             el.disabled = true;
             try {
@@ -1138,7 +1160,7 @@ export function renderSharedDashboardView(state) {
           return hay.includes(q);
         });
         if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching audit entries.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching audit entries.</td></tr>';
           return;
         }
         tbody.innerHTML = rows.slice(0, 150).map((e) => {
@@ -1146,7 +1168,7 @@ export function renderSharedDashboardView(state) {
           const outcomeClass = ALLOWED_OUTCOMES.has(outcome) ? outcome : 'error';
           const rpcMethod = String(e.rpcMethod || e.method || '');
           const methodCell = e.toolName
-            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span style="color:var(--muted)">(' + window.escapeHtml(rpcMethod) + ')</span>'
+            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span class="text-muted">(' + window.escapeHtml(rpcMethod) + ')</span>'
             : window.escapeHtml(rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')));
           const detail = e.argsSummary || e.note || '—';
           return '<tr>'
@@ -1156,11 +1178,19 @@ export function renderSharedDashboardView(state) {
             + '<td class="mono">' + window.escapeHtml(e.clientIp || '') + '</td>'
             + '<td class="mono">' + window.escapeHtml(e.transport || '') + '</td>'
             + '<td class="mono">' + methodCell + '</td>'
-            + '<td class="mono" style="max-width:340px;overflow-wrap:anywhere;">' + window.escapeHtml(detail) + '</td>'
+            + '<td class="mono audit-detail-cell">' + window.escapeHtml(detail) + '</td>'
             + '<td class="mono">' + window.escapeHtml(String(e.durationMs ?? 0)) + 'ms</td>'
             + '</tr>';
         }).join('');
       }
+
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        const target = ev.target instanceof Element ? ev.target.closest('[data-action="reveal-qr"]') : null;
+        if (!target) return;
+        ev.preventDefault();
+        target.click();
+      });
 
       document.getElementById('filter-shared-outcome')?.addEventListener('change', renderSharedAudit);
       document.getElementById('search-shared-audit')?.addEventListener('input', renderSharedAudit);
@@ -1471,7 +1501,6 @@ export function renderSharedDashboardView(state) {
               const id = inp.getAttribute('data-secret-provider');
               if (!id) return;
               const val = inp.value.trim();
-              if (document.activeElement === inp) inp.blur();
               try {
                 const res = await window.lmcpPostJson('/api/agent/secrets', { [id]: val });
                 inp.value = '';

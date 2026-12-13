@@ -94,6 +94,12 @@ test('common.css exists and maintains >=12px font sizes for readability', async 
     css,
     /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td,#sec-desktop-audit table td,#sec-terminal-audit table td\{[^}]*vertical-align:top/
   );
+  assert.match(css, /\.pill\.ok,|\.pill\.allowed/);
+  assert.match(css, /\.pill\.err,|\.pill\.denied/);
+  assert.match(css, /\.pill\.warn,|\.pill\.paused/);
+  assert.match(css, /\.pill\.disabled\{/);
+  assert.match(css, /input\.w-auto/);
+  assert.match(css, /\.switch:has\(input:disabled\)/);
 });
 
 test('All three dashboards place Security Posture first, simplify titles, and include long-press tooltip', () => {

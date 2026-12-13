@@ -12,6 +12,25 @@ const inflateAsync = promisify(zlib.inflate);
 const MAX_DECOMPRESSED_BYTES = 10 * 1024 * 1024;
 const MAX_RESOURCE_OWNERS = 2000;
 const ROUTE_CACHE_TTL_MS = 30_000;
+const MAX_ROUTE_CACHE_ENTRIES = 100;
+
+/**
+ * @template T
+ * @param {Map<string, { expiresAt: number, value: T }>} cache
+ * @param {string} key
+ * @param {T} value
+ */
+function setBoundedRouteCache(cache, key, value) {
+  const now = Date.now();
+  for (const [k, entry] of cache.entries()) {
+    if (entry.expiresAt <= now) cache.delete(k);
+  }
+  if (!cache.has(key) && cache.size >= MAX_ROUTE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, { expiresAt: now + ROUTE_CACHE_TTL_MS, value });
+}
 
 /**
  * @typedef {import('./service-plugin.js').McpServicePlugin} McpServicePlugin
@@ -598,13 +617,13 @@ export class UnifiedMcpGateway extends McpServiceBase {
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {
         collected = await this._collectTools(authContext, clientIp, rpcCtx);
-        this._toolsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+        setBoundedRouteCache(this._toolsCache, cacheKey, collected);
       }
       let target = collected.routeMap.get(toolName);
       if (!target && cached) {
         // Cache miss on tool name: refresh once in case a plugin just registered a new tool
         collected = await this._collectTools(authContext, clientIp, rpcCtx);
-        this._toolsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+        setBoundedRouteCache(this._toolsCache, cacheKey, collected);
         target = collected.routeMap.get(toolName);
       }
       if (!target) {
@@ -698,12 +717,12 @@ export class UnifiedMcpGateway extends McpServiceBase {
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {
         collected = await this._collectPrompts(authContext, clientIp, rpcCtx);
-        this._promptsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+        setBoundedRouteCache(this._promptsCache, cacheKey, collected);
       }
       let target = collected.routeMap.get(promptName);
       if (!target && cached) {
         collected = await this._collectPrompts(authContext, clientIp, rpcCtx);
-        this._promptsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+        setBoundedRouteCache(this._promptsCache, cacheKey, collected);
         target = collected.routeMap.get(promptName);
       }
       if (!target) {

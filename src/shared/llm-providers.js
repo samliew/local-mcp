@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveTaskAgentSettings, VALID_VERTEX_LOCATION_RE } from './settings-store.js';
+import { validateOutboundUrl } from './ssrf-guard.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -679,29 +680,37 @@ export class LlmProviderRouter {
    */
   async probeAll(options = {}) {
     const serviceId = options.serviceId || 'browser';
-    if (!options.force && this._probeCache && this._probeCache.expiresAt > Date.now()) {
-      const cached = this._probeCache.data;
-      if (serviceId === 'browser') return cached;
+    /**
+     * @param {ProviderProbeSummary} base
+     * @param {string} targetServiceId
+     * @returns {ProviderProbeSummary}
+     */
+    const resolveForService = (base, targetServiceId) => {
+      if (targetServiceId === 'browser') return base;
       const settings = this._getSettings();
-      const ta = resolveTaskAgentSettings(settings, serviceId);
+      const ta = resolveTaskAgentSettings(settings, targetServiceId);
       const candidates = this._buildCandidatesFromProbe(
         settings,
-        cached.localRunners,
-        cached.cloudProviders,
-        serviceId
+        base.localRunners,
+        base.cloudProviders,
+        targetServiceId
       );
       const primary = candidates[0] ?? null;
       return {
-        ...cached,
+        ...base,
         agentEnabled: ta.enabled,
         available: ta.enabled && candidates.length > 0,
         activeProvider: primary ? primary.id : null,
         activeModel: primary ? primary.model : null,
         activeKind: primary ? primary.kind : null,
       };
+    };
+
+    if (!options.force && this._probeCache && this._probeCache.expiresAt > Date.now()) {
+      return resolveForService(this._probeCache.data, serviceId);
     }
     if (!options.force && this._probeInFlight) {
-      return this._probeInFlight;
+      return this._probeInFlight.then((summary) => resolveForService(summary, serviceId));
     }
     if (options.force) {
       this._probeGen += 1;
@@ -1023,6 +1032,21 @@ export class LlmProviderRouter {
         });
         continue;
       }
+      if (msg.role === 'assistant' && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+        messages.push({
+          role: 'assistant',
+          content: msg.content || null,
+          tool_calls: msg.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.name,
+              arguments: JSON.stringify(tc.arguments ?? {}),
+            },
+          })),
+        });
+        continue;
+      }
       if (msg.imageBase64 && msg.role === 'user') {
         messages.push({
           role: 'user',
@@ -1070,6 +1094,12 @@ export class LlmProviderRouter {
     }
 
     const endpoint = joinUrl(candidate.baseUrl, '/chat/completions');
+    if (candidate.id === 'custom_cloud') {
+      const ssrfCheck = await validateOutboundUrl(endpoint);
+      if (!ssrfCheck.ok) {
+        throw new Error(`Custom cloud URL blocked by SSRF guard: ${ssrfCheck.reason}`);
+      }
+    }
     const res = await this._fetch(endpoint, {
       method: 'POST',
       headers,
@@ -1160,9 +1190,38 @@ export class LlmProviderRouter {
     for (const msg of request.messages) {
       const role = msg.role === 'assistant' ? 'model' : 'user';
       /** @type {Array<Record<string, unknown>>} */
-      const parts = [
-        { text: msg.role === 'tool' ? `Tool result (${msg.toolName || 'tool'}): ${msg.content}` : msg.content },
-      ];
+      let parts;
+      if (msg.role === 'assistant' && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+        parts = [
+          ...(msg.content ? [{ text: msg.content }] : []),
+          ...msg.toolCalls.map((tc) => ({
+            functionCall: {
+              name: tc.name,
+              args: tc.arguments ?? {},
+            },
+          })),
+        ];
+      } else if (msg.role === 'tool') {
+        let parsedResp;
+        try {
+          parsedResp = JSON.parse(msg.content);
+        } catch {
+          parsedResp = { result: msg.content };
+        }
+        parts = [
+          {
+            functionResponse: {
+              name: msg.toolName || 'tool',
+              response:
+                parsedResp && typeof parsedResp === 'object' && !Array.isArray(parsedResp)
+                  ? parsedResp
+                  : { result: parsedResp },
+            },
+          },
+        ];
+      } else {
+        parts = [{ text: msg.content }];
+      }
       if (msg.imageBase64 && msg.role === 'user') {
         parts.push({
           inlineData: {
@@ -1310,7 +1369,19 @@ export class LlmProviderRouter {
       if (msg.role === 'system') continue;
       /** @type {{ role: string, content: string | Array<Record<string, unknown>> }} */
       let nextMsg;
-      if (msg.role === 'tool') {
+      if (msg.role === 'assistant' && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+        /** @type {Array<Record<string, unknown>>} */
+        const blocks = [
+          ...(msg.content ? [{ type: 'text', text: msg.content }] : []),
+          ...msg.toolCalls.map((tc) => ({
+            type: 'tool_use',
+            id: tc.id,
+            name: tc.name,
+            input: tc.arguments ?? {},
+          })),
+        ];
+        nextMsg = { role: 'assistant', content: blocks };
+      } else if (msg.role === 'tool') {
         nextMsg = {
           role: 'user',
           content: [{ type: 'tool_result', tool_use_id: msg.toolCallId || 'tool_1', content: msg.content }],

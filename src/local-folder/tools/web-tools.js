@@ -5,8 +5,6 @@ import TurndownService from 'turndown';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
 import { LruCache } from '../perf.js';
 
-/** Cache for `fetch_url` storing both the response payload and optional ETag for conditional revalidation. */
-const etagFetchCache = new LruCache(50);
 const FETCH_FRESH_MS = 60_000;
 
 const turndown = new TurndownService({
@@ -108,6 +106,7 @@ export function extractReadableContent(html, options = {}) {
 export function createWebTools(options = {}) {
   const doFetch = options.fetchFn ?? pinnedFetch;
   const freshMs = options.ttlMs ?? FETCH_FRESH_MS;
+  const etagFetchCache = new LruCache(50);
   return [
     {
       name: 'fetch_url',

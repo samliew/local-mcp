@@ -1285,13 +1285,12 @@ export class AuthProxyServer {
       legacySseTarget !== null &&
       !legacySseTarget.writableEnded &&
       !legacySseTarget.destroyed &&
-      !batchInfo.isBatch &&
-      (batchInfo.hasResourceMethod ||
+      (batchInfo.isBatch ||
+        batchInfo.hasResourceMethod ||
         (rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
-            ((rpcInfo.toolName === 'browser_run_task'
-              ? this._isAgentEnabled()
-              : Boolean(rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
+            ((rpcInfo.toolName === 'browser_run_task' ||
+              Boolean(rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
               Boolean(this._browserAgent)))));
 
     const shouldInterceptPostResponse =
@@ -1315,7 +1314,7 @@ export class AuthProxyServer {
 
     if (shouldInterceptPostResponse && bodyBuf !== null) {
       try {
-        if (parsed.endpoint === 'mcp' && batchInfo.isBatch) {
+        if ((parsed.endpoint === 'mcp' || parsed.endpoint === 'messages') && batchInfo.isBatch) {
           let batchItems = null;
           try {
             const parsedBatch = JSON.parse(bodyText);
