@@ -19,6 +19,8 @@ import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
+import { closePinnedFetchAgent } from './ssrf-guard.js';
+import { destroyWorkerPool } from './worker-pool.js';
 import { pickFolderNative } from '../local-folder/folder-picker.js';
 import { LocalFolderService } from '../local-folder/service.js';
 import { suggestPresetsForMount } from '../local-folder/tools/preset-shell-tools.js';
@@ -175,6 +177,7 @@ export class LocalBrowserMcpOrchestrator {
       maxEntries: 500,
       logDir: this.config.logsDir,
       retentionDays: this.config.auditRetentionDays,
+      sqlite: true,
     });
     this.approvalQueue = new ApprovalQueue();
     this.screenshotGallery = new ScreenshotGallery(10);
@@ -1791,7 +1794,12 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('dashboard', () => this.dashboard.stop());
     await safeStop('proxy', () => this.proxy.stop());
     await safeStop('playwright', () => this.playwright.stop());
-    await safeStop('auditLog', () => this.auditLog.flush());
+    await safeStop('auditLog', async () => {
+      await this.auditLog.flush();
+      this.auditLog.close();
+    });
+    await safeStop('pinnedFetchPool', () => closePinnedFetchAgent());
+    await safeStop('workerPool', () => destroyWorkerPool());
 
     try {
       await unlink(this.config.stateFile);

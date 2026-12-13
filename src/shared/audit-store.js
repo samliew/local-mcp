@@ -1,0 +1,291 @@
+// @ts-check
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+/**
+ * @typedef {Object} AuditQueryFilter
+ * @property {string} [service]
+ * @property {string} [tool]
+ * @property {string} [outcome]
+ * @property {string} [status]
+ * @property {string} [q]
+ * @property {string} [from]
+ * @property {string} [to]
+ * @property {number} [limit]
+ * @property {number} [offset]
+ */
+
+/**
+ * @typedef {Object} TelemetryRollupRow
+ * @property {string} bucket
+ * @property {string} service
+ * @property {number} calls
+ * @property {number} errors
+ * @property {number} avgMs
+ * @property {number} maxMs
+ */
+
+/**
+ * Infers the service name from an `AuditEntry`'s toolName or path.
+ *
+ * @param {string | null | undefined} toolName
+ * @param {string | null | undefined} reqPath
+ * @returns {string}
+ */
+function inferService(toolName, reqPath) {
+  const t = String(toolName || '');
+  if (t.startsWith('folder_')) return 'folder';
+  if (t.startsWith('terminal_')) return 'terminal';
+  if (t.startsWith('desktop_') || t.startsWith('clipboard_') || t.startsWith('screen_') || t.startsWith('window_')) {
+    return 'desktop';
+  }
+  if (t.startsWith('browser_')) return 'browser';
+  const p = String(reqPath || '');
+  if (p.includes('/folder')) return 'folder';
+  if (p.includes('/terminal')) return 'terminal';
+  if (p.includes('/desktop')) return 'desktop';
+  return 'gateway';
+}
+
+/**
+ * SQLite-backed index for redacted MCP audit entries and historical telemetry rollups.
+ * Uses Node.js 22 built-in `node:sqlite` (`DatabaseSync`) in WAL mode.
+ */
+export class AuditStore {
+  /**
+   * @param {string} dbPath Absolute path to the SQLite database file (or `:memory:`).
+   */
+  constructor(dbPath) {
+    this.dbPath = dbPath;
+    if (dbPath !== ':memory:') {
+      mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+    }
+    this._db = new DatabaseSync(dbPath);
+    this._initSchema();
+  }
+
+  _initSchema() {
+    this._db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS audit_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        service TEXT NOT NULL DEFAULT 'gateway',
+        client_ip TEXT NOT NULL DEFAULT '',
+        http_method TEXT NOT NULL DEFAULT 'POST',
+        transport TEXT NOT NULL DEFAULT 'mcp',
+        path TEXT NOT NULL DEFAULT '',
+        rpc_method TEXT,
+        tool_name TEXT,
+        args_summary TEXT,
+        status_code INTEGER NOT NULL DEFAULT 200,
+        duration_ms REAL NOT NULL DEFAULT 0,
+        outcome TEXT NOT NULL DEFAULT 'allowed',
+        note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_entries (timestamp DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_svc_tool ON audit_entries (service, tool_name);
+      CREATE INDEX IF NOT EXISTS idx_audit_outcome ON audit_entries (outcome, status_code);
+
+      CREATE TABLE IF NOT EXISTS telemetry_rollups (
+        bucket TEXT NOT NULL,
+        service TEXT NOT NULL,
+        calls INTEGER NOT NULL DEFAULT 0,
+        errors INTEGER NOT NULL DEFAULT 0,
+        total_ms REAL NOT NULL DEFAULT 0,
+        max_ms REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (bucket, service)
+      );
+    `);
+
+    this._insertAuditStmt = this._db.prepare(`
+      INSERT INTO audit_entries (
+        timestamp, service, client_ip, http_method, transport, path,
+        rpc_method, tool_name, args_summary, status_code, duration_ms, outcome, note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    this._upsertTelemetryStmt = this._db.prepare(`
+      INSERT INTO telemetry_rollups (bucket, service, calls, errors, total_ms, max_ms)
+      VALUES (?, ?, 1, ?, ?, ?)
+      ON CONFLICT(bucket, service) DO UPDATE SET
+        calls = telemetry_rollups.calls + 1,
+        errors = telemetry_rollups.errors + excluded.errors,
+        total_ms = telemetry_rollups.total_ms + excluded.total_ms,
+        max_ms = MAX(telemetry_rollups.max_ms, excluded.max_ms)
+    `);
+  }
+
+  /**
+   * Inserts a redacted `AuditEntry` and updates hourly telemetry rollups.
+   *
+   * @param {import('./audit-log.js').AuditEntry & { service?: string }} entry
+   */
+  insert(entry) {
+    const timestamp = String(entry.timestamp || new Date().toISOString());
+    const service = String(entry.service || inferService(entry.toolName, entry.path));
+    const statusCode = Number(entry.statusCode ?? 200);
+    const durationMs = Number(entry.durationMs ?? 0);
+    const outcome = String(entry.outcome || 'allowed');
+
+    this._insertAuditStmt?.run(
+      timestamp,
+      service,
+      String(entry.clientIp || ''),
+      String(entry.httpMethod || 'POST'),
+      String(entry.transport || 'mcp'),
+      String(entry.path || ''),
+      entry.rpcMethod ?? null,
+      entry.toolName ?? null,
+      entry.argsSummary ?? null,
+      statusCode,
+      durationMs,
+      outcome,
+      entry.note ?? null
+    );
+
+    const bucket = timestamp.slice(0, 13) + ':00:00Z';
+    const isErr = statusCode >= 400 || outcome === 'blocked' || outcome === 'error' ? 1 : 0;
+    this._upsertTelemetryStmt?.run(bucket, service, isErr, durationMs, durationMs);
+  }
+
+  /**
+   * Queries audit entries with optional faceted filters.
+   *
+   * @param {AuditQueryFilter} [filter]
+   * @returns {{ entries: Array<import('./audit-log.js').AuditEntry & { service: string }>, total: number }}
+   */
+  query(filter = {}) {
+    /** @type {string[]} */
+    const clauses = [];
+    /** @type {Array<string | number>} */
+    const params = [];
+
+    if (filter.service && filter.service !== 'all') {
+      clauses.push('service = ?');
+      params.push(filter.service);
+    }
+    if (filter.tool) {
+      clauses.push('tool_name LIKE ?');
+      params.push(`%${filter.tool}%`);
+    }
+    if (filter.outcome && filter.outcome !== 'all') {
+      clauses.push('outcome = ?');
+      params.push(filter.outcome);
+    }
+    if (filter.status) {
+      const code = Number(filter.status);
+      if (Number.isInteger(code)) {
+        clauses.push('status_code = ?');
+        params.push(code);
+      } else if (filter.status === 'error') {
+        clauses.push("(status_code >= 400 OR outcome IN ('blocked', 'error', 'auth_failed', 'rate_limited'))");
+      } else if (filter.status === 'ok') {
+        clauses.push("status_code < 400 AND outcome = 'allowed'");
+      }
+    }
+    if (filter.from) {
+      clauses.push('timestamp >= ?');
+      params.push(filter.from);
+    }
+    if (filter.to) {
+      clauses.push('timestamp <= ?');
+      params.push(filter.to);
+    }
+    if (filter.q) {
+      clauses.push('(tool_name LIKE ? OR args_summary LIKE ? OR note LIKE ? OR path LIKE ?)');
+      const like = `%${filter.q}%`;
+      params.push(like, like, like, like);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(500, Math.max(1, Number(filter.limit ?? 100)));
+    const offset = Math.max(0, Number(filter.offset ?? 0));
+
+    const countRow = /** @type {{ cnt: number }} */ (
+      this._db.prepare(`SELECT COUNT(*) AS cnt FROM audit_entries ${where}`).get(...params)
+    );
+    const rows = /** @type {Array<Record<string, unknown>>} */ (
+      this._db
+        .prepare(
+          `SELECT id, timestamp, service, client_ip AS clientIp, http_method AS httpMethod,
+                  transport, path, rpc_method AS rpcMethod, tool_name AS toolName,
+                  args_summary AS argsSummary, status_code AS statusCode,
+                  duration_ms AS durationMs, outcome, note
+           FROM audit_entries ${where}
+           ORDER BY id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...params, limit, offset)
+    );
+    return {
+      entries: /** @type {Array<import('./audit-log.js').AuditEntry & { service: string }>} */ (rows),
+      total: Number(countRow?.cnt ?? 0),
+    };
+  }
+
+  /**
+   * Returns hourly telemetry rollups for the last `hours` hours.
+   *
+   * @param {number} [hours]
+   * @param {string} [service]
+   * @returns {TelemetryRollupRow[]}
+   */
+  queryTelemetryHistory(hours = 24, service) {
+    const cutoff = new Date(Date.now() - Math.max(1, hours) * 3_600_000).toISOString().slice(0, 13) + ':00:00Z';
+    const clauses = ['bucket >= ?'];
+    /** @type {Array<string | number>} */
+    const params = [cutoff];
+    if (service && service !== 'all') {
+      clauses.push('service = ?');
+      params.push(service);
+    }
+    const rows = /** @type {Array<Record<string, unknown>>} */ (
+      this._db
+        .prepare(
+          `SELECT bucket, service, calls, errors,
+                  CASE WHEN calls > 0 THEN ROUND(total_ms / calls, 2) ELSE 0 END AS avgMs,
+                  ROUND(max_ms, 2) AS maxMs
+           FROM telemetry_rollups
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY bucket ASC`
+        )
+        .all(...params)
+    );
+    return rows.map((r) => ({
+      bucket: String(r.bucket),
+      service: String(r.service),
+      calls: Number(r.calls),
+      errors: Number(r.errors),
+      avgMs: Number(r.avgMs),
+      maxMs: Number(r.maxMs),
+    }));
+  }
+
+  /**
+   * Prunes audit entries older than `retentionDays`.
+   *
+   * @param {number} retentionDays
+   */
+  prune(retentionDays) {
+    const cutoff = new Date(Date.now() - Math.max(1, retentionDays) * 86_400_000).toISOString();
+    this._db.prepare('DELETE FROM audit_entries WHERE timestamp < ?').run(cutoff);
+    this._db.prepare('DELETE FROM telemetry_rollups WHERE bucket < ?').run(cutoff.slice(0, 13) + ':00:00Z');
+  }
+
+  /** Clears all rows from the SQLite audit store. */
+  clear() {
+    this._db.exec('DELETE FROM audit_entries; DELETE FROM telemetry_rollups;');
+  }
+
+  /** Closes the SQLite database connection cleanly. */
+  close() {
+    try {
+      this._db.close();
+    } catch {
+      // Ignore double-close.
+    }
+  }
+}

@@ -1,5 +1,8 @@
 // @ts-check
+import { FrameDeduplicator } from '../shared/perf.js';
 import { parseJsonFromLlmText, runSingleLlmTurn, sanitizeToolOutputForLlm } from '../shared/task-agent-runner.js';
+
+const WATCH_FRAME_DEDUP = new FrameDeduplicator(16);
 
 /**
  * Sleeps for `ms` milliseconds, rejecting early if `signal` aborts.
@@ -144,6 +147,7 @@ export function createDesktopTaskAgentTools(deps) {
         const startedAt = Date.now();
         let lastObservation = '';
         let lastActiveWin = null;
+        const watchKey = `desktop:${String(args.screen ?? 'default')}:${startedAt}`;
 
         while (Date.now() - startedAt < maxWait) {
           const toolCtx = deps.buildContext(ctx?.signal);
@@ -159,6 +163,10 @@ export function createDesktopTaskAgentTools(deps) {
             /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
           );
           if (!img?.data) throw new Error('screen_capture did not return image data.');
+          if (!WATCH_FRAME_DEDUP.check(watchKey, img.data).changed) {
+            await sleepAbortable(Math.min(intervalMs, Math.max(0, maxWait - (Date.now() - startedAt))), ctx?.signal);
+            continue;
+          }
 
           const resp = await runSingleLlmTurn({
             llmRouter,

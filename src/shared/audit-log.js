@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { appendFile, mkdir, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { AuditStore } from './audit-store.js';
 import { redactToken } from './keyring-store.js';
 
 /**
@@ -40,6 +41,8 @@ import { redactToken } from './keyring-store.js';
  * @property {number} [maxEntries]
  * @property {string | null} [logDir]
  * @property {number} [retentionDays]
+ * @property {string | null} [dbPath]
+ * @property {boolean} [sqlite]
  */
 
 const SENSITIVE_KEY_PATTERN = /(?:pass|secret|token|auth|cookie|key|credential|bearer|session)/i;
@@ -207,6 +210,10 @@ export class AuditLog extends EventEmitter {
     this.maxEntries = opts.maxEntries ?? 500;
     this.logDir = opts.logDir ?? null;
     this.retentionDays = opts.retentionDays ?? 14;
+    const optAny = /** @type {{ dbPath?: string | null, sqlite?: boolean }} */ (opts);
+    this.dbPath = optAny.dbPath ?? (optAny.sqlite && this.logDir ? path.join(this.logDir, 'audit.db') : null);
+    /** @type {AuditStore | null} */
+    this._store = null;
     /** @type {AuditEntry[]} */
     this._entries = [];
     this._nextId = 1;
@@ -222,6 +229,10 @@ export class AuditLog extends EventEmitter {
    * @returns {Promise<void>}
    */
   async init() {
+    if (this.dbPath && !this._store) {
+      this._store = new AuditStore(this.dbPath);
+      this._store.prune(this.retentionDays);
+    }
     if (!this.logDir) return;
     await mkdir(this.logDir, { recursive: true, mode: 0o700 });
     this._dirEnsured = true;
@@ -315,6 +326,7 @@ export class AuditLog extends EventEmitter {
     if (this._entries.length > this.maxEntries) {
       this._entries.splice(0, this._entries.length - this.maxEntries);
     }
+    this._store?.insert(entry);
 
     if (this.logDir) {
       const logDir = this.logDir;
@@ -416,10 +428,70 @@ export class AuditLog extends EventEmitter {
   }
 
   /**
-   * Clears all in-memory audit entries and emits `'cleared'`.
+   * Queries audit entries with optional faceted filters (uses SQLite store when initialized,
+   * otherwise filters the in-memory ring buffer).
+   *
+   * @param {import('./audit-store.js').AuditQueryFilter} [filter]
+   * @returns {{ entries: AuditEntry[], total: number }}
+   */
+  query(filter = {}) {
+    if (this._store) {
+      return this._store.query(filter);
+    }
+    let rows = [...this._entries].reverse();
+    if (filter.tool) {
+      const needle = filter.tool.toLowerCase();
+      rows = rows.filter((e) => (e.toolName || '').toLowerCase().includes(needle));
+    }
+    if (filter.outcome && filter.outcome !== 'all') {
+      rows = rows.filter((e) => e.outcome === filter.outcome);
+    }
+    if (filter.status) {
+      const code = Number(filter.status);
+      if (Number.isInteger(code)) {
+        rows = rows.filter((e) => e.statusCode === code);
+      } else if (filter.status === 'error') {
+        rows = rows.filter((e) => e.statusCode >= 400 || e.outcome !== 'allowed');
+      } else if (filter.status === 'ok') {
+        rows = rows.filter((e) => e.statusCode < 400 && e.outcome === 'allowed');
+      }
+    }
+    if (filter.q) {
+      const needle = filter.q.toLowerCase();
+      rows = rows.filter((e) =>
+        `${e.toolName || ''} ${e.argsSummary || ''} ${e.note || ''} ${e.path || ''}`.toLowerCase().includes(needle)
+      );
+    }
+    const offset = Math.max(0, Number(filter.offset ?? 0));
+    const limit = Math.min(500, Math.max(1, Number(filter.limit ?? 100)));
+    return { entries: rows.slice(offset, offset + limit), total: rows.length };
+  }
+
+  /**
+   * Returns hourly telemetry rollups from the SQLite store (empty if persistence is disabled).
+   *
+   * @param {number} [hours]
+   * @param {string} [service]
+   * @returns {import('./audit-store.js').TelemetryRollupRow[]}
+   */
+  queryTelemetryHistory(hours = 24, service) {
+    return this._store ? this._store.queryTelemetryHistory(hours, service) : [];
+  }
+
+  /**
+   * Clears all in-memory and SQLite audit entries and emits `'cleared'`.
    */
   clear() {
     this._entries = [];
+    this._store?.clear();
     this.emit('cleared');
+  }
+
+  /**
+   * Closes the SQLite store cleanly on shutdown.
+   */
+  close() {
+    this._store?.close();
+    this._store = null;
   }
 }

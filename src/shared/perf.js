@@ -122,3 +122,44 @@ export class Semaphore {
     }
   }
 }
+
+import crypto from 'node:crypto';
+
+/**
+ * Tracks recent frame hashes (keyed by stream/session id) to skip redundant
+ * image payloads when consecutive captures are byte-identical.
+ */
+export class FrameDeduplicator {
+  /**
+   * @param {number} [maxKeys]
+   */
+  constructor(maxKeys = 32) {
+    this._hashes = new LruCache(maxKeys);
+  }
+
+  /**
+   * Computes SHA-256 of `buf` and returns `{ changed, sha256 }`.
+   *
+   * @param {string} key
+   * @param {Buffer | Uint8Array | string} buf
+   * @returns {{ changed: boolean, sha256: string }}
+   */
+  check(key, buf) {
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    const prev = this._hashes.get(key);
+    if (prev === sha256) {
+      return { changed: false, sha256 };
+    }
+    this._hashes.set(key, sha256);
+    return { changed: true, sha256 };
+  }
+
+  /** @param {string} [key] */
+  reset(key) {
+    if (key === undefined) {
+      this._hashes.clear();
+    } else {
+      this._hashes.set(key, '');
+    }
+  }
+}

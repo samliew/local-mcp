@@ -1,11 +1,20 @@
 // @ts-check
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { rgPath } from '@vscode/ripgrep';
 import ts from 'typescript';
+import { LruCache } from '../../shared/perf.js';
 import { checkSecretGuard } from '../secret-guard.js';
+
+const OUTLINE_CACHE = new LruCache(256, 5 * 60_000);
+
+/** Clears the cached AST/outline entries (called after workspace edits). */
+export function invalidateCodeIntelCache() {
+  OUTLINE_CACHE.clear();
+}
 
 const TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
 const MD_EXTS = new Set(['.md', '.mdx', '.markdown']);
@@ -153,7 +162,7 @@ export async function searchWithRipgrep(opts) {
               events.push({ rel: rawRel, type: msg.type, line: lineNum, text });
               if (msg.type === 'match') {
                 matchCount += 1;
-                if (matchCount >= opts.maxResults * 3) {
+                if (matchCount >= opts.maxResults) {
                   try {
                     child.kill();
                   } catch {
@@ -368,38 +377,45 @@ function extractMarkdownOutline(content) {
  */
 export function extractAstOutline(content, filePath = '') {
   const ext = path.extname(filePath).toLowerCase();
-  if (TS_EXTS.has(ext)) {
-    return extractTsJsOutline(content, filePath);
-  }
-  if (MD_EXTS.has(ext)) {
-    return extractMarkdownOutline(content);
-  }
+  const cacheKey = `${ext}:${crypto.createHash('sha1').update(content).digest('hex')}`;
+  const cached = OUTLINE_CACHE.get(cacheKey);
+  if (cached) return cached;
 
-  const lines = content.split(/\r?\n/);
   /** @type {SymbolOutlineEntry[]} */
-  const out = [];
-  const isJson = ext === '.json';
-  const symbolRe =
-    /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:def\s+(\w+)|func\s+(?:\([^)]*\)\s*)?(\w+)|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+(\w+))/;
-  const jsonKeyRe = /^\s{0,2}"([^"]{1,80})"\s*:/;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (isJson) {
-      const m = line.match(jsonKeyRe);
-      if (m) out.push({ line: i + 1, endLine: i + 1, kind: 'key', name: m[1], text: line.trim().slice(0, 120) });
-    } else {
-      const m = line.match(symbolRe);
-      if (m) {
-        const name = m[1] || m[2] || m[3] || line.trim().slice(0, 40);
-        out.push({ line: i + 1, endLine: i + 1, kind: 'symbol', name, text: line.trim().slice(0, 120) });
+  let result;
+  if (TS_EXTS.has(ext)) {
+    result = extractTsJsOutline(content, filePath);
+  } else if (MD_EXTS.has(ext)) {
+    result = extractMarkdownOutline(content);
+  } else {
+    const lines = content.split(/\r?\n/);
+    /** @type {SymbolOutlineEntry[]} */
+    const out = [];
+    const isJson = ext === '.json';
+    const symbolRe =
+      /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:def\s+(\w+)|func\s+(?:\([^)]*\)\s*)?(\w+)|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+(\w+))/;
+    const jsonKeyRe = /^\s{0,2}"([^"]{1,80})"\s*:/;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (isJson) {
+        const m = line.match(jsonKeyRe);
+        if (m) out.push({ line: i + 1, endLine: i + 1, kind: 'key', name: m[1], text: line.trim().slice(0, 120) });
+      } else {
+        const m = line.match(symbolRe);
+        if (m) {
+          const name = m[1] || m[2] || m[3] || line.trim().slice(0, 40);
+          out.push({ line: i + 1, endLine: i + 1, kind: 'symbol', name, text: line.trim().slice(0, 120) });
+        }
       }
     }
+    for (let idx = 0; idx < out.length; idx++) {
+      const nextStart = idx + 1 < out.length ? out[idx + 1].line - 1 : lines.length;
+      out[idx].endLine = Math.max(out[idx].line, nextStart);
+    }
+    result = out;
   }
-  for (let idx = 0; idx < out.length; idx++) {
-    const nextStart = idx + 1 < out.length ? out[idx + 1].line - 1 : lines.length;
-    out[idx].endLine = Math.max(out[idx].line, nextStart);
-  }
-  return out;
+  OUTLINE_CACHE.set(cacheKey, result);
+  return result;
 }
 
 /**

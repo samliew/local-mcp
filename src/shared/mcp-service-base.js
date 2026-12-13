@@ -4,6 +4,7 @@ import zlib from 'node:zlib';
 import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
 import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
+import { validateWithZod, zodToToolInputSchema } from './schemas.js';
 import { TelemetryTracker } from './telemetry.js';
 
 /** MCP protocol revisions supported across services, newest first. */
@@ -172,6 +173,7 @@ export function raceAbort(promise, signal) {
  * @property {string} requiredScope
  * @property {string} description
  * @property {Record<string, unknown>} inputSchema
+ * @property {import('zod').ZodTypeAny} [zodSchema]
  * @property {Record<string, unknown>} [outputSchema]
  * @property {boolean} [isTaskAgentTool]
  * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
@@ -246,6 +248,9 @@ export class McpServiceBase {
 
   /** @param {McpToolEntry} tool */
   registerTool(tool) {
+    if (tool.zodSchema && !tool.inputSchema) {
+      tool.inputSchema = zodToToolInputSchema(tool.zodSchema);
+    }
     this._tools.set(tool.name, tool);
   }
 
@@ -529,8 +534,18 @@ export class McpServiceBase {
     if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') {
       throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
     }
+    let validatedArgs = args;
+    if (tool.zodSchema) {
+      const check = validateWithZod(tool.zodSchema, args);
+      if (!check.ok) {
+        const err = new Error(`Invalid arguments for "${name}": ${check.error}`);
+        /** @type {Error & { code?: number }} */ (err).code = -32602;
+        throw err;
+      }
+      validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
+    }
     const running = this._toolLimiter.run(
-      () => tool.handler(args, this._buildToolContext({ ...runtime, scopes: authContext.scopes })),
+      () => tool.handler(validatedArgs, this._buildToolContext({ ...runtime, scopes: authContext.scopes })),
       runtime.signal
     );
     const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;

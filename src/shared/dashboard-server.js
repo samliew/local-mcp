@@ -678,6 +678,32 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/audit') {
+        const sp = parsedUrl.searchParams;
+        const result = this._auditLog.query({
+          service: sp.get('service') || undefined,
+          tool: sp.get('tool') || undefined,
+          outcome: sp.get('outcome') || undefined,
+          status: sp.get('status') || undefined,
+          q: sp.get('q') || undefined,
+          from: sp.get('from') || undefined,
+          to: sp.get('to') || undefined,
+          limit: sp.has('limit') ? Number(sp.get('limit')) : undefined,
+          offset: sp.has('offset') ? Number(sp.get('offset')) : undefined,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/telemetry/history') {
+        const sp = parsedUrl.searchParams;
+        const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
+        const service = sp.get('service') || undefined;
+        const rows = this._auditLog.queryTelemetryHistory(Number.isFinite(hours) ? hours : 24, service);
+        sendJson(res, 200, { hours: Number.isFinite(hours) ? hours : 24, rows });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/audit/export') {
         const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
         const body = this._auditLog.exportEntries(format);

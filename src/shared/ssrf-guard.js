@@ -1,13 +1,65 @@
 // @ts-check
 import { lookup } from 'node:dns/promises';
-import http from 'node:http';
-import https from 'node:https';
 import net from 'node:net';
+import { Pool } from 'undici';
+import { LruCache } from './perf.js';
 
 const DNS_TIMEOUT_MS = 3_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_REDIRECTS = 3;
+
+/** @type {LruCache<Pool>} */
+const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000);
+
+/**
+ * Returns a keep-alive `undici` `Pool` pinned to a specific validated `(origin, IP)` pair.
+ *
+ * @param {URL} targetUrl
+ * @param {{ address: string, family: number }} pinned
+ * @returns {Pool}
+ */
+function getPinnedPool(targetUrl, pinned) {
+  const key = `${targetUrl.origin}|${pinned.address}`;
+  const existing = PINNED_POOL_CACHE.get(key);
+  if (existing && !existing.closed && !existing.destroyed) {
+    return existing;
+  }
+  const pool = new Pool(targetUrl.origin, {
+    connections: 8,
+    keepAliveTimeout: 30_000,
+    keepAliveMaxTimeout: 60_000,
+    connect: {
+      lookup: (_hostname, opts, cb) => {
+        if (typeof opts === 'function') {
+          /** @type {(err: null, addr: string, fam: number) => void} */ (opts)(null, pinned.address, pinned.family);
+          return;
+        }
+        if (opts && typeof opts === 'object' && opts.all) {
+          cb(null, [{ address: pinned.address, family: pinned.family }]);
+          return;
+        }
+        cb(null, pinned.address, pinned.family);
+      },
+    },
+  });
+  PINNED_POOL_CACHE.set(key, pool);
+  return pool;
+}
+
+/**
+ * Closes all cached `undici` keep-alive pools cleanly during shutdown.
+ *
+ * @returns {Promise<void>}
+ */
+export async function closePinnedFetchAgent() {
+  const pools = [];
+  for (const entry of PINNED_POOL_CACHE._map.values()) {
+    pools.push(entry.value.close().catch(() => {}));
+  }
+  PINNED_POOL_CACHE.clear();
+  await Promise.all(pools);
+}
 
 /**
  * Checks whether an IPv4 address belongs to a private, loopback, link-local, multicast,
@@ -288,134 +340,76 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
  * @param {AbortSignal} [signal]
  * @returns {Promise<{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, etag?: string, body: Buffer }>}
  */
-function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('Request cancelled.'));
-      return;
-    }
-    const mod = targetUrl.protocol === 'https:' ? https : http;
-    let settled = false;
-    /** @type {ReturnType<typeof setTimeout> | null} */
-    let deadlineTimer = null;
-    /** @type {import('node:http').ClientRequest | null} */
-    let activeReq = null;
-    const onAbort = () => {
-      activeReq?.destroy(new Error('Request cancelled.'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const done = (
-      /** @type {Error | null} */ err,
-      /** @type {{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, etag?: string, body: Buffer } | null} */ val = null
-    ) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener('abort', onAbort);
-      if (deadlineTimer) {
-        clearTimeout(deadlineTimer);
-        deadlineTimer = null;
-      }
-      if (err) reject(err);
-      else if (val) resolve(val);
-    };
+async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal) {
+  if (signal?.aborted) {
+    throw new Error('Request cancelled.');
+  }
+  const pool = getPinnedPool(targetUrl, pinned);
+  const ac = new AbortController();
+  const onAbort = () => ac.abort(new Error('Request cancelled.'));
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const deadlineTimer = setTimeout(() => {
+    ac.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  deadlineTimer.unref?.();
 
-    /** @type {import('node:http').ClientRequest} */
-    const req = mod.request(
-      targetUrl,
-      {
-        method: 'GET',
-        headers,
-        timeout: timeoutMs,
-        lookup: (_hostname, opts, cb) => {
-          if (typeof opts === 'function') {
-            /** @type {(err: null, addr: string, fam: number) => void} */ (opts)(null, pinned.address, pinned.family);
-            return;
-          }
-          if (opts && typeof opts === 'object' && opts.all) {
-            cb(null, [{ address: pinned.address, family: pinned.family }]);
-            return;
-          }
-          cb(null, pinned.address, pinned.family);
-        },
-      },
-      (incoming) => {
-        const status = incoming.statusCode ?? 0;
-        const location = incoming.headers.location;
-        if (status >= 300 && status < 400 && location) {
-          let redirectBytes = 0;
-          let redirectSettled = false;
-          const finishRedirect = () => {
-            if (redirectSettled) return;
-            redirectSettled = true;
-            try {
-              const nextUrl = new URL(location, targetUrl);
-              done(null, { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin });
-            } catch (err) {
-              done(err instanceof Error ? err : new Error(String(err)));
-            }
-          };
-          incoming.on('data', (chunk) => {
-            const len = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
-            redirectBytes += len;
-            if (redirectBytes > 64 * 1024 && !redirectSettled) {
-              incoming.destroy();
-              finishRedirect();
-            }
-          });
-          incoming.once('end', finishRedirect);
-          incoming.once('close', finishRedirect);
-          incoming.once('error', finishRedirect);
-          return;
-        }
-
-        /** @type {Buffer[]} */
-        const chunks = [];
-        let total = 0;
-        let aborted = false;
-        incoming.on('data', (chunk) => {
-          if (aborted || settled) return;
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          total += buf.length;
-          if (total > maxBytes) {
-            aborted = true;
-            incoming.destroy();
-            done(new Error(`Response exceeded ${maxBytes} byte limit`));
-            return;
-          }
-          chunks.push(buf);
-        });
-        incoming.on('end', () => {
-          if (aborted || settled) return;
-          const rawEtag = incoming.headers.etag;
-          const etag = typeof rawEtag === 'string' && rawEtag.trim() ? rawEtag.trim() : undefined;
-          done(null, {
-            status,
-            contentType: String(incoming.headers['content-type'] || ''),
-            ...(etag ? { etag } : {}),
-            body: Buffer.concat(chunks),
-          });
-        });
-        incoming.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
-        incoming.on('close', () => {
-          if (!aborted && !settled && !incoming.complete) {
-            done(new Error('Response stream closed prematurely'));
-          }
-        });
-      }
-    );
-
-    activeReq = req;
-    deadlineTimer = setTimeout(() => {
-      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    deadlineTimer.unref?.();
-
-    req.on('timeout', () => {
-      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+  try {
+    const res = await pool.request({
+      path: `${targetUrl.pathname}${targetUrl.search}`,
+      method: 'GET',
+      headers,
+      headersTimeout: timeoutMs,
+      bodyTimeout: timeoutMs,
+      signal: ac.signal,
     });
-    req.on('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
-    req.end();
-  });
+
+    const status = res.statusCode ?? 0;
+    const rawLocation = res.headers.location;
+    const location = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
+    if (status >= 300 && status < 400 && location) {
+      try {
+        await res.body.dump();
+      } catch {
+        // Ignore drain errors on redirects.
+      }
+      const nextUrl = new URL(location, targetUrl);
+      return { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin };
+    }
+
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of res.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        ac.abort(new Error(`Response exceeded ${maxBytes} byte limit`));
+        throw new Error(`Response exceeded ${maxBytes} byte limit`);
+      }
+      chunks.push(buf);
+    }
+
+    const rawCt = res.headers['content-type'];
+    const contentType = String(Array.isArray(rawCt) ? rawCt[0] : rawCt || '');
+    const rawEtag = res.headers.etag;
+    const etagVal = Array.isArray(rawEtag) ? rawEtag[0] : rawEtag;
+    const etag = typeof etagVal === 'string' && etagVal.trim() ? etagVal.trim() : undefined;
+
+    return {
+      status,
+      contentType,
+      ...(etag ? { etag } : {}),
+      body: Buffer.concat(chunks),
+    };
+  } catch (err) {
+    if (ac.signal.aborted && ac.signal.reason instanceof Error) {
+      throw ac.signal.reason;
+    }
+    throw err instanceof Error ? err : new Error(String(err));
+  } finally {
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /**

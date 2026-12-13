@@ -84,7 +84,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       assert.match(formatted, /Disabled by configuration/);
       assert.match(formatted, /Overall: READY/);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   });
 
@@ -146,7 +146,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
 
       assert.equal(typeof (await detectWindowsDarkTheme()), 'boolean');
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   });
 });
@@ -172,7 +172,7 @@ describe('CLI stop and daemon launcher hardening', () => {
       );
       assert.match(stdout, /Tailscale CLI unavailable, skipping Funnel check/);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   });
 
@@ -256,7 +256,7 @@ server.listen(port, '127.0.0.1');
         ],
         { cwd: REPO_ROOT, windowsHide: true }
       ).catch(() => {});
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   });
 });
