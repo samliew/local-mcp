@@ -1,5 +1,5 @@
 // @ts-check
-import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import { renderTaskAgentClientScript, renderTaskAgentSectionHtml } from '../shared/service-dashboard-helpers.js';
 
 /**
@@ -122,20 +122,6 @@ export function renderFolderDashboardView(state) {
   const topToolsHtml = topTools.length
     ? escapeHtml(topTools.map((t) => t.tool).join(', '))
     : '<span class="meta">No tool calls yet</span>';
-  const localUrl = state.urls?.localMcp || state.urls?.localUrl || 'http://127.0.0.1:8932/folder/mcp';
-  const publicUrl =
-    state.urls?.publicMcp ||
-    state.urls?.publicUrl ||
-    (state.linkMode === 'token' ? state.urls?.tokenUrl || state.urls?.oauthUrl : state.urls?.oauthUrl) ||
-    '';
-  const publicSseUrl = state.urls?.publicSse || '';
-  const qrTargetUrl = publicUrl || localUrl;
-  const maskUrl = (/** @type {string} */ u) =>
-    u ? u.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••') : '';
-  const maskedPublicUrl = publicUrl ? maskUrl(publicUrl) : '';
-  const maskedPublicSseUrl = publicSseUrl ? maskUrl(publicSseUrl) : '';
-  const maskedLocalUrl = maskUrl(localUrl);
-  const hasTokenInUrl = /\/(?:mcp|sse)\/[A-Za-z0-9_-]+$/.test(qrTargetUrl);
 
   const mountsHtml =
     state.mounts.length === 0
@@ -306,7 +292,7 @@ export function renderFolderDashboardView(state) {
         <div>
           <span class="summary-left">Getting Started — Setup Guide</span>
           <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 3</span>
-          <div class="muted" style="margin-top:2px;">Mount a workspace, verify security guardrails, and connect your MCP client to <span class="mono">/folder/mcp</span>.</div>
+          <div class="muted" style="margin-top:2px;">Mount a workspace, verify security guardrails, and configure command presets for <span class="mono">/mcp</span>.</div>
         </div>
         <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
       </div>
@@ -362,7 +348,6 @@ export function renderFolderDashboardView(state) {
             <div class="card overview-card">
               <h2>Service Status</h2>
               <div class="metric" id="folder-svc-status">${escapeHtml(folderStatusText)}</div>
-              <div class="meta">Endpoint: <span class="mono">/folder/mcp</span></div>
               <div class="controls">
                 <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
@@ -421,48 +406,6 @@ export function renderFolderDashboardView(state) {
             <div>
               <div class="meta">Top MCP Tools</div>
               <div id="tel-folder-tools" class="tool-chips">${topToolsHtml}</div>
-            </div>
-          </div>
-        </div>
-      </details>
-    </div>
-
-    <div id="sec-connector" class="card section">
-      <details class="sec-details" data-section-id="sec-folder-connector"${secOpen('sec-folder-connector')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Connection</span>
-        </summary>
-        <div class="sec-body">
-          <div class="split">
-            <div>
-              <div class="url-row">
-                <div class="url-label">Public MCP (HTTP)</div>
-                <div class="url-val" id="folder-url-public">${publicUrl ? escapeHtml(maskedPublicUrl) : 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>'}</div>
-                <button type="button" class="btn btn-icon" aria-label="Copy Public MCP URL" id="btn-copy-folder-public" data-action="copy-url" data-url-kind="publicMcp" ${publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">${COPY_ICON_SVG}</button>
-              </div>
-              <div class="url-row">
-                <div class="url-label">Public SSE (Legacy)</div>
-                <div class="url-val" id="folder-url-public-sse">${escapeHtml(maskedPublicSseUrl || '—')}</div>
-                <button type="button" class="btn btn-icon" aria-label="Copy Public SSE URL" id="btn-copy-folder-sse" data-action="copy-url" data-url-kind="publicSse" ${publicSseUrl ? '' : 'disabled'} data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">${COPY_ICON_SVG}</button>
-              </div>
-              <div class="url-row">
-                <div class="url-label">Local MCP (Loopback)</div>
-                <div class="url-val" id="folder-url-local">${escapeHtml(maskedLocalUrl)}</div>
-                <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" id="btn-copy-folder-local" data-action="copy-url" data-url-kind="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
-              </div>
-              <div class="tabs" aria-label="Copy client configuration snippets">
-                <button type="button" class="btn" data-action="copy-snippet" data-snippet="web" data-tooltip="Copy setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
-                <button type="button" class="btn" data-action="copy-snippet" data-snippet="desktop" data-tooltip="Copy mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
-                <button type="button" class="btn" data-action="copy-snippet" data-snippet="cursor" data-tooltip="Copy MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" class="btn" data-action="copy-snippet" data-snippet="curl" data-tooltip="Copy a cURL command to test this MCP endpoint.">cURL</button>
-              </div>
-            </div>
-            <div class="qr-box">
-              <img id="folder-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${publicUrl ? 'folderPublicMcp' : 'folderLocalMcp'}"`} alt="Local Folder MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="folder-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="display:${hasTokenInUrl ? 'flex' : 'none'};">
-                Token hidden<br />Click to show (30s)
-              </div>
-              <div id="folder-qr-caption" class="qr-caption">Scan for Folder MCP URL</div>
             </div>
           </div>
         </div>
@@ -547,7 +490,6 @@ export function renderFolderDashboardView(state) {
             <button type="button" class="btn" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest from Mount</button>
           </div>
           <script type="application/json" id="folder-presets-data">${JSON.stringify(state.presets).replace(/</g, '\\u003c')}</script>
-          <script type="application/json" id="folder-urls-data">${JSON.stringify({ publicMcp: publicUrl, publicSse: publicSseUrl, localMcp: localUrl, activeConnectUrl: qrTargetUrl }).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
     </div>
@@ -630,7 +572,6 @@ export function renderFolderDashboardView(state) {
 
   const presetsJson = JSON.stringify(state.presets).replace(/</g, '\\u003c');
   const disabledJson = JSON.stringify(state.disabledTools ?? []).replace(/</g, '\\u003c');
-  const activeConnectUrlJson = JSON.stringify(qrTargetUrl).replace(/</g, '\\u003c');
   const auditJson = JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c');
 
   const scriptHtml = `<script>
@@ -639,90 +580,6 @@ export function renderFolderDashboardView(state) {
       let currentDisabledTools = new Set(${disabledJson});
       let auditEntries = ${auditJson};
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
-      let connectorUrls = {
-        publicMcp: ${JSON.stringify(publicUrl).replace(/</g, '\\u003c')},
-        publicSse: ${JSON.stringify(publicSseUrl).replace(/</g, '\\u003c')},
-        localMcp: ${JSON.stringify(localUrl).replace(/</g, '\\u003c')},
-      };
-      let activeConnectUrl = ${activeConnectUrlJson};
-      let revealToken = false;
-      let qrRevealUntil = 0;
-      let qrRevealTimer = null;
-
-      function maskUrl(u) {
-        if (!u) return '';
-        return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
-      }
-
-      function renderConnector() {
-        const pubEl = document.getElementById('folder-url-public');
-        const sseEl = document.getElementById('folder-url-public-sse');
-        const locEl = document.getElementById('folder-url-local');
-        if (pubEl) {
-          if (connectorUrls.publicMcp) pubEl.textContent = maskUrl(connectorUrls.publicMcp);
-          else pubEl.innerHTML = 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>';
-        }
-        if (sseEl) sseEl.textContent = connectorUrls.publicSse ? maskUrl(connectorUrls.publicSse) : '—';
-        if (locEl) locEl.textContent = maskUrl(connectorUrls.localMcp);
-        const qrImg = document.getElementById('folder-qr-img');
-        const qrPh = document.getElementById('folder-qr-placeholder');
-        const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);
-        const showQr = !hasToken || revealToken || Date.now() < qrRevealUntil;
-        if (qrImg && qrPh) {
-          if (!showQr) {
-            qrImg.style.display = 'none';
-            qrImg.removeAttribute('src');
-            qrPh.style.display = 'flex';
-          } else {
-            const qrTarget = connectorUrls.publicMcp ? 'folderPublicMcp' : 'folderLocalMcp';
-            qrImg.src = '/api/qr?target=' + encodeURIComponent(qrTarget) + '&v=' + Date.now();
-            qrImg.style.display = 'block';
-            qrPh.style.display = 'none';
-          }
-        }
-      }
-
-      function buildSnippet(kind, unmasked) {
-        const snippetUrl = unmasked ? activeConnectUrl : maskUrl(activeConnectUrl);
-        if (kind === 'desktop') {
-          return JSON.stringify(
-            {
-              mcpServers: {
-                'local-folder': {
-                  command: 'npx',
-                  args: ['-y', 'mcp-remote', snippetUrl],
-                },
-              },
-            },
-            null,
-            2
-          );
-        }
-        if (kind === 'cursor') {
-          return JSON.stringify(
-            {
-              mcpServers: {
-                'local-folder': {
-                  type: 'http',
-                  url: snippetUrl,
-                },
-              },
-            },
-            null,
-            2
-          );
-        }
-        if (kind === 'curl') {
-          return (
-            'curl -s -X POST ' +
-            JSON.stringify(snippetUrl) +
-            ' -H "Content-Type: application/json" -d ' +
-            JSON.stringify('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
-          );
-        }
-        return JSON.stringify({ name: 'Local Folder', url: snippetUrl }, null, 2);
-      }
-      renderConnector();
 
       async function refreshFolderView() {
         try {
@@ -734,7 +591,6 @@ export function renderFolderDashboardView(state) {
             'sec-setup',
             'sec-overview',
             'sec-telemetry',
-            'sec-connector',
             'sec-folder-mounts',
             'sec-folder-security',
             'sec-folder-presets',
@@ -746,18 +602,6 @@ export function renderFolderDashboardView(state) {
           if (presetsDataEl && presetsDataEl.textContent) {
             try {
               currentPresets = JSON.parse(presetsDataEl.textContent);
-            } catch {}
-          }
-          const urlsDataEl = doc.getElementById('folder-urls-data');
-          if (urlsDataEl && urlsDataEl.textContent) {
-            try {
-              const parsedUrls = JSON.parse(urlsDataEl.textContent);
-              connectorUrls = {
-                publicMcp: parsedUrls.publicMcp || '',
-                publicSse: parsedUrls.publicSse || '',
-                localMcp: parsedUrls.localMcp || '',
-              };
-              activeConnectUrl = parsedUrls.activeConnectUrl || '';
             } catch {}
           }
           const activeEl = document.activeElement;
@@ -776,7 +620,6 @@ export function renderFolderDashboardView(state) {
               if (nextDetails) nextDetails.open = wasOpen;
             }
           }
-          renderConnector();
           if (typeof window.lmcpInitCollapsibleSections === 'function') {
             window.lmcpInitCollapsibleSections();
           }
@@ -816,41 +659,11 @@ export function renderFolderDashboardView(state) {
             if (sec) sec.classList.toggle('hidden', dismissed);
             if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
             window.showToast(dismissed ? 'Setup guide dismissed' : 'Setup guide reopened');
-          } else if (action === 'reveal-qr') {
-            clearTimeout(qrRevealTimer);
-            qrRevealUntil = Date.now() + 30000;
-            renderConnector();
-            const capEl = document.getElementById('folder-qr-caption');
-            if (capEl) capEl.textContent = 'Visible for 30s — Scan for Folder MCP URL';
-            qrRevealTimer = setTimeout(() => {
-              qrRevealUntil = 0;
-              renderConnector();
-              if (capEl) capEl.textContent = 'Scan for Folder MCP URL';
-            }, 30000);
-          } else if (action === 'toggle-reveal') {
-            revealToken = !revealToken;
-            renderConnector();
-          } else if (action === 'rotate-token') {
-            if (!window.confirm('Rotate connector token? Existing URLs with the old token will stop working.')) return;
-            await window.lmcpPostJson('/api/token/rotate', {});
-            window.showToast('Connector token rotated');
-            await refreshFolderView();
-          } else if (action === 'copy-url') {
-            const kind = el.getAttribute('data-url-kind') || '';
-            const raw = connectorUrls[kind] || '';
-            if (!raw) return;
-            await navigator.clipboard.writeText(raw);
-            window.showToast('Copied URL to clipboard');
           } else if (action === 'copy-text') {
             const text = el.getAttribute('data-copy') || '';
             if (!text) return;
             await navigator.clipboard.writeText(text);
             window.showToast('Copied to clipboard');
-          } else if (action === 'copy-snippet') {
-            const kind = el.getAttribute('data-snippet') || 'web';
-            const label = (el.textContent || 'Client').trim();
-            await navigator.clipboard.writeText(buildSnippet(kind, true));
-            window.showToast('Copied ' + label + ' snippet to clipboard', { type: 'success' });
           } else if (action === 'pick-folder') {
             const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
             const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));
@@ -1160,15 +973,6 @@ export function renderFolderDashboardView(state) {
       window.addEventListener('lmcp:cleared', () => {
         auditEntries = [];
         renderFolderAudit();
-      });
-
-      document.addEventListener('keydown', (ev) => {
-        const target = ev.target;
-        if (!(target instanceof HTMLElement)) return;
-        if (target.getAttribute('data-action') === 'reveal-qr' && (ev.key === 'Enter' || ev.key === ' ')) {
-          ev.preventDefault();
-          target.click();
-        }
       });
 
       if (typeof window.lmcpInitCollapsibleSections === 'function') {

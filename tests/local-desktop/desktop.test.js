@@ -116,7 +116,7 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
   assert.match(html, /Security Settings/);
   assert.equal(/Security &amp; Desktop Controls/.test(html), false);
   assert.match(html, /Telemetry/);
-  assert.match(html, /Connection/);
+  assert.doesNotMatch(html, /id="sec-desktop-connector"/);
   assert.match(html, /Per-Tool Access/);
   assert.match(html, /Audit Log/);
   assert.match(html, /data-autosave-key="allowScreenCapture"/);

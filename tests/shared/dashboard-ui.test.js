@@ -83,15 +83,10 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.doesNotMatch(html, /id="local-runners-grid"/);
     assert.doesNotMatch(html, /id="cloud-providers-grid"/);
 
-    // Clickable masked QR placeholder with 30s reveal (calls renderState immediately)
-    assert.match(html, /id="qr-placeholder"[^>]*role="button"/);
-    assert.ok(viewScript.includes('qrRevealUntil') && viewScript.includes('30000'));
-    assert.ok(
-      !viewScript.includes('applyState()'),
-      'triggerQrReveal must call renderState(), not undefined applyState()'
-    );
+    // Per-service Connection section is removed from Browser (lives on Shared /)
+    assert.doesNotMatch(html, /id="sec-connector"/);
+    assert.doesNotMatch(html, /id="qr-placeholder"/);
     assert.doesNotMatch(html, /id="snippet-box"/);
-    assert.ok(viewScript.includes('buildSnippetText(kind, false)'));
     assert.ok(viewScript.includes('Disable individual MCP tools immediately without stopping the service.'));
 
     // Verify removed legacy IDs and shared settings moved out of Browser are absent
@@ -143,9 +138,9 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /cloud-fallback-order/);
     assert.match(html, /class="field-desc"/);
     assert.ok(!html.includes('llm-secrets.json'), 'llm-secrets.json should no longer appear in dashboard HTML');
-    assert.match(html, /class="btn btn-icon"[^>]*data-copy="publicMcp"/);
-    assert.match(html, /class="btn btn-icon"[^>]*data-copy="publicSse"/);
-    assert.match(html, /class="btn btn-icon"[^>]*data-copy="localMcp"/);
+    assert.doesNotMatch(html, /class="btn btn-icon"[^>]*data-copy="publicMcp"/);
+    assert.doesNotMatch(html, /class="btn btn-icon"[^>]*data-copy="publicSse"/);
+    assert.doesNotMatch(html, /class="btn btn-icon"[^>]*data-copy="localMcp"/);
     assert.match(html, /data-section-id="sec-overview"/);
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);

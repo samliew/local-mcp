@@ -766,11 +766,11 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
  *   serviceLabel: string,
  *   snippetServerName: string,
  *   settingsEndpoint: string,
- *   publicUrl: string | null,
- *   publicSseUrl: string | null,
- *   localUrl: string,
- *   qrPublicTarget: string,
- *   qrLocalTarget: string,
+ *   publicUrl?: string | null,
+ *   publicSseUrl?: string | null,
+ *   localUrl?: string,
+ *   qrPublicTarget?: string,
+ *   qrLocalTarget?: string,
  *   disabledTools: string[],
  *   auditEntries: Array<Record<string, unknown>>,
  *   refreshSectionIds: string[],
@@ -779,19 +779,19 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
  * @returns {string}
  */
 export function renderServiceClientScript(opts) {
-  const activeUrl = opts.publicUrl || opts.localUrl;
+  const activeUrl = opts.publicUrl || opts.localUrl || '';
   const idJson = JSON.stringify(opts.serviceId).replace(/</g, '\\u003c');
   const labelJson = JSON.stringify(opts.serviceLabel).replace(/</g, '\\u003c');
   const srvJson = JSON.stringify(opts.snippetServerName).replace(/</g, '\\u003c');
   const endpointJson = JSON.stringify(opts.settingsEndpoint).replace(/</g, '\\u003c');
   const urlsJson = JSON.stringify({
-    publicMcp: opts.publicUrl,
-    publicSse: opts.publicSseUrl,
-    localMcp: opts.localUrl,
+    publicMcp: opts.publicUrl ?? null,
+    publicSse: opts.publicSseUrl ?? null,
+    localMcp: opts.localUrl ?? '',
   }).replace(/</g, '\\u003c');
   const activeUrlJson = JSON.stringify(activeUrl).replace(/</g, '\\u003c');
-  const qrPubJson = JSON.stringify(opts.qrPublicTarget).replace(/</g, '\\u003c');
-  const qrLocJson = JSON.stringify(opts.qrLocalTarget).replace(/</g, '\\u003c');
+  const qrPubJson = JSON.stringify(opts.qrPublicTarget ?? '').replace(/</g, '\\u003c');
+  const qrLocJson = JSON.stringify(opts.qrLocalTarget ?? '').replace(/</g, '\\u003c');
   const disabledJson = JSON.stringify(opts.disabledTools).replace(/</g, '\\u003c');
   const auditJson = JSON.stringify(opts.auditEntries.slice(0, 150)).replace(/</g, '\\u003c');
   const sectionsJson = JSON.stringify(opts.refreshSectionIds).replace(/</g, '\\u003c');

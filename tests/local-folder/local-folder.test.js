@@ -344,10 +344,10 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /id="tel-commands-run">1</);
   assert.match(html, /id="tel-snapshots-created">2</);
   assert.match(html, /id="tel-snapshots-reverted">1</);
-  assert.match(html, /id="sec-connector"/);
-  assert.match(html, /id="folder-url-local">http:\/\/127\.0\.0\.1:8932\/folder\/mcp</);
-  assert.match(html, /id="folder-url-public">https:\/\/demo\.ts\.net\/folder\/mcp</);
-  assert.match(html, /\/api\/qr\?target=folderPublicMcp/);
+  assert.doesNotMatch(html, /id="sec-connector"/);
+  assert.doesNotMatch(html, /id="folder-url-local"/);
+  assert.doesNotMatch(html, /id="folder-url-public"/);
+  assert.doesNotMatch(html, /\/api\/qr\?target=folderPublicMcp/);
   assert.doesNotMatch(html, /id="folder-snippet-box"/);
   assert.doesNotMatch(html, /id="btn-copy-folder-snippet"/);
   assert.match(html, /id="btn-reopen-setup"/);
@@ -355,10 +355,9 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.doesNotMatch(html, /id="btn-folder-rotate"/);
   assert.match(html, /Clear Log/);
   assert.match(html, /data-section-id="sec-folder-overview"/);
-  assert.match(html, /data-section-id="sec-folder-connector"/);
+  assert.doesNotMatch(html, /data-section-id="sec-folder-connector"/);
   assert.match(html, /lmcpInitCollapsibleSections/);
   assert.match(html, /Folder selection cancelled/);
-  assert.match(html, /buildSnippet\(kind, true\)/);
 
   // Read-Only Mode hides write tools (even unchecked ones in disabledTools) and Secret Guard OFF uses danger button
   const roHtml = renderFolderDashboardView({

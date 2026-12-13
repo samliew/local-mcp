@@ -86,24 +86,22 @@ describe('Shared Dashboard View', () => {
     assert.ok(!html.includes('Copy JSON'), 'Expected Copy JSON button to be removed from services');
     assert.ok(html.includes('Clear Log'), 'Expected Clear Log button in audit section');
 
-    // Token masking on Connector URL in token linkMode while preserving full URL on copy button
+    // Token masking on Shared Connector URL in token linkMode while preserving full URL on copy button
     const tokenState = makeState(false);
     tokenState.linkMode = 'token';
     tokenState.urls = {
-      browser: {
-        oauthUrl: 'https://demo.ts.net/browser/mcp',
-        tokenUrl: 'https://demo.ts.net/browser/mcp/tok_secret_123',
-        localUrl: 'http://127.0.0.1:8932/browser/mcp',
-      },
+      sharedPublicMcp: 'https://demo.ts.net/mcp/tok_secret_123',
+      sharedPublicSse: 'https://demo.ts.net/sse/tok_secret_123',
+      sharedLocalMcp: 'http://127.0.0.1:8932/mcp/tok_secret_123',
     };
     const tokenHtml = renderSharedDashboardView(tokenState);
     assert.ok(
-      tokenHtml.includes('value="https://demo.ts.net/browser/mcp/••••••••••••••••"'),
-      'Expected token to be masked in Connector URL input'
+      tokenHtml.includes('https://demo.ts.net/mcp/••••••••••••••••'),
+      'Expected token to be masked in Shared Connector URL'
     );
     assert.ok(
-      tokenHtml.includes('data-copy="https://demo.ts.net/browser/mcp/tok_secret_123"'),
-      'Expected full unmasked URL on copy button'
+      tokenHtml.includes('id="sec-shared-connector"'),
+      'Expected Shared Connector section to remain on Shared Dashboard'
     );
 
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
@@ -220,7 +218,7 @@ describe('Shared Dashboard View', () => {
     for (const id of ['browser', 'folder', 'terminal', 'desktop']) {
       assert.match(html, new RegExp(`data-service-card="${id}"`));
       assert.match(html, new RegExp(`href="/${id}"`));
-      assert.match(html, new RegExp(`http://127\\.0\\.0\\.1:4000/${id}/mcp/tok`));
+      assert.doesNotMatch(html, new RegExp(`/${id}/mcp`));
       assert.match(html, new RegExp(`class="new-key-svc w-auto" value="${id}"`));
     }
     assert.equal(/>Save Tunnel</i.test(html), false);

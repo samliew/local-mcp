@@ -2,7 +2,6 @@
 import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
-  renderConnectionSection,
   renderReopenSetupButton,
   renderServiceClientScript,
   renderSetupSection,
@@ -78,14 +77,11 @@ export function renderDesktopDashboardView(state) {
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
   const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
   const tel = state.telemetry ?? {};
-  const publicUrl = state.urls?.publicMcp ?? null;
-  const publicSseUrl = state.urls?.publicSse ?? null;
-  const localUrl = state.urls?.localMcp ?? '/desktop/mcp';
 
   const bodyHtml = `
     ${renderSetupSection({
       subtitle:
-        'Configure screen capture and clipboard guardrails, tune image quality, and connect your MCP client to <span class="mono">/desktop/mcp</span>.',
+        'Configure screen capture and clipboard guardrails, tune image quality, and connect your AI client via <span class="mono">/mcp</span>.',
       setupDismissed,
       setupSteps,
       steps: [
@@ -111,10 +107,10 @@ export function renderDesktopDashboardView(state) {
           id: 'desktop-connect',
           title: '3. Connect MCP Client',
           descriptionHtml:
-            'Copy the <span class="mono">/desktop/mcp</span> connector URL into Claude, Cursor, or Antigravity.',
-          href: '#sec-connector',
-          linkLabel: 'Connection',
-          linkTooltip: 'Jump to Connection URLs and snippets.',
+            'Copy the shared <span class="mono">/mcp</span> connector URL from the Shared Dashboard into Claude, Cursor, or Antigravity.',
+          href: '/#sec-shared-connector',
+          linkLabel: 'Shared Connector',
+          linkTooltip: 'Open the Shared Connector URLs and snippets.',
         },
       ],
     })}
@@ -137,7 +133,6 @@ export function renderDesktopDashboardView(state) {
             <div class="card overview-card">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(deskStatusText)}</div>
-              <div class="meta">Endpoint: <span class="mono">/desktop/mcp</span></div>
               <div class="controls">
                 <button type="button" class="btn${deskEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick">Quick Restart</button>
@@ -167,18 +162,6 @@ export function renderDesktopDashboardView(state) {
         { label: 'Screenshots', value: tel.screenshotsCaptured ?? 0 },
       ],
       topTools: tel.topTools,
-    })}
-
-    ${renderConnectionSection({
-      serviceId: 'desktop',
-      serviceLabel: 'Local Desktop',
-      sectionId: 'sec-desktop-connector',
-      collapsedMap: collapsed,
-      publicUrl,
-      publicSseUrl,
-      localUrl,
-      qrPublicTarget: 'desktopPublicMcp',
-      qrLocalTarget: 'desktopLocalMcp',
     })}
 
     <div id="sec-desktop-security" class="card section">
@@ -260,18 +243,12 @@ export function renderDesktopDashboardView(state) {
     serviceLabel: 'Local Desktop',
     snippetServerName: 'local-desktop',
     settingsEndpoint: '/api/desktop/settings',
-    publicUrl,
-    publicSseUrl,
-    localUrl,
-    qrPublicTarget: 'desktopPublicMcp',
-    qrLocalTarget: 'desktopLocalMcp',
     disabledTools: state.disabledTools ?? [],
     auditEntries: state.audit ?? [],
     refreshSectionIds: [
       'sec-setup',
       'sec-overview',
       'sec-desktop-telemetry',
-      'sec-connector',
       'sec-desktop-security',
       'sec-desktop-agent',
       'sec-desktop-audit',

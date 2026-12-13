@@ -1,5 +1,5 @@
 // @ts-check
-import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl, renderDashboardShell } from './dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 import { renderConnectionSection } from './service-dashboard-helpers.js';
 
 /**
@@ -99,28 +99,11 @@ export function renderSharedDashboardView(state) {
       const statusText = isPaused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase();
       const pillClass =
         !isPaused && s.enabled !== false && s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn';
-      const rawUrls = state.urls?.[s.id];
-      const urls = rawUrls && typeof rawUrls === 'object' ? rawUrls : {};
-      const publicUrl = state.linkMode === 'token' ? urls.tokenUrl || urls.oauthUrl || '' : urls.oauthUrl || '';
-      const activeUrl = publicUrl || urls.localUrl || '';
-      const urlKindLabel = publicUrl ? `Connector URL (${state.linkMode.toUpperCase()})` : 'Local Connector URL';
       return `<div class="card" data-service-card="${escapeHtml(s.id)}">
         <h2>
           <span>${escapeHtml(s.name)}</span>
           <span class="pill ${pillClass}">${escapeHtml(statusText)}</span>
         </h2>
-        <p class="muted">Endpoint: <span class="mono">${escapeHtml(s.routePrefix)}/mcp</span></p>
-        ${
-          activeUrl
-            ? `<div class="mt-8">
-                <div class="muted">${escapeHtml(urlKindLabel)}:</div>
-                <div class="row mt-6">
-                  <input type="text" readonly aria-label="${escapeHtml(s.name)} connector URL" value="${escapeHtml(maskConnectorUrl(activeUrl))}" class="w-auto" style="flex:1;min-width:180px;" />
-                  <button type="button" class="btn btn-icon" aria-label="Copy connector URL" data-action="copy-text" data-copy="${escapeHtml(activeUrl)}" data-tooltip="Copy the active connector URL for this service.">${COPY_ICON_SVG}</button>
-                </div>
-              </div>`
-            : '<p class="muted">Connector URL unavailable until tunnel or token is active.</p>'
-        }
         <div class="row mt-10">
           <a class="btn primary" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open this service's dedicated dashboard page.">Open Dashboard</a>
           <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
@@ -278,7 +261,7 @@ export function renderSharedDashboardView(state) {
             <p class="field-desc">Copy a service Connector URL or JSON config into Claude, Cursor, or Antigravity.</p>
           </div>
           <div class="setup-step-actions">
-            <a class="btn" href="#shared-services-grid" data-tooltip="Jump to service connection URLs and snippets.">Copy Connector</a>
+            <a class="btn" href="#sec-shared-connector" data-tooltip="Jump to the Shared MCP connection URLs and snippets.">Copy Connector</a>
             <button type="button" class="btn ${step4Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-client" data-step-val="${step4Done ? 'pending' : 'done'}" data-tooltip="${step4Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step4Done ? 'Undo' : 'Done'}</button>
           </div>
         </div>

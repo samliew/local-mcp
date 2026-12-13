@@ -621,20 +621,8 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/qr') {
-        const target = parsedUrl.searchParams.get('target') || 'publicMcp';
-        const allowedTargets = new Set([
-          'sharedPublicMcp',
-          'sharedLocalMcp',
-          'publicMcp',
-          'publicSse',
-          'localMcp',
-          'folderPublicMcp',
-          'folderLocalMcp',
-          'terminalPublicMcp',
-          'terminalLocalMcp',
-          'desktopPublicMcp',
-          'desktopLocalMcp',
-        ]);
+        const target = parsedUrl.searchParams.get('target') || 'sharedPublicMcp';
+        const allowedTargets = new Set(['sharedPublicMcp', 'sharedLocalMcp']);
         if (!allowedTargets.has(target)) {
           sendJson(res, 400, { error: 'Invalid QR target.' });
           return;

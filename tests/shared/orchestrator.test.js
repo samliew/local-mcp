@@ -117,29 +117,28 @@ server.listen(port, '127.0.0.1', () => {
       const unauthUnified = await fetch('http://127.0.0.1:18932/mcp');
       assert.equal(unauthUnified.status, 401);
 
-      // Unauthenticated /browser/mcp returns 401 + OAuth WWW-Authenticate
-      const unauthBrowser = await fetch('http://127.0.0.1:18932/browser/mcp');
-      assert.equal(unauthBrowser.status, 401);
+      // Removed per-service /browser/mcp returns 404
+      const removedBrowser = await fetch('http://127.0.0.1:18932/browser/mcp');
+      assert.equal(removedBrowser.status, 404);
 
-      // Authenticated browser request forwarded through Gateway -> LocalBrowserService -> AuthProxy -> Playwright
-      const okRes = await fetch(urls.localMcp, {
+      // Authenticated unified /mcp request lists tools from both Local Browser and Local Folder
+      const okRes = await fetch(urls.sharedLocalMcp, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
       });
       assert.equal(okRes.status, 200);
-      const okJson = /** @type {{ result: { ok: boolean } }} */ (await okRes.json());
-      assert.equal(okJson.result.ok, true);
+      const okJson = /** @type {{ result: { serverInfo: { name: string } } }} */ (await okRes.json());
+      assert.equal(okJson.result.serverInfo.name, 'local-mcp');
 
-      // Authenticated local-folder request works on the same gateway port
-      const folderRes = await fetch(urls.localFolderMcp, {
+      const toolsRes = await fetch(urls.sharedLocalMcp, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize' }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
       });
-      assert.equal(folderRes.status, 200);
-      const folderJson = /** @type {{ result: { serverInfo: { name: string } } }} */ (await folderRes.json());
-      assert.equal(folderJson.result.serverInfo.name, 'Local Folder');
+      assert.equal(toolsRes.status, 200);
+      const toolsJson = /** @type {{ result: { tools: Array<{ name: string }> } }} */ (await toolsRes.json());
+      assert.ok(toolsJson.result.tools.some((t) => t.name === 'list_mounts'));
 
       // Unified Dashboard routes (/, /browser, /folder, /assets/common.css, /api/status) all respond 200
       const dashRes = await fetch('http://127.0.0.1:18933/api/status');
@@ -148,13 +147,15 @@ server.listen(port, '127.0.0.1', () => {
       assert.match(sharedHtml, /brand-switcher-btn/);
       assert.match(sharedHtml, /id="sec-setup"/);
       assert.match(sharedHtml, /id="sec-overview"/);
+      assert.match(sharedHtml, /id="sec-shared-connector"/);
       assert.match(sharedHtml, /id="sec-settings-io"/);
       const browserHtml = await (await fetch('http://127.0.0.1:18933/browser')).text();
       assert.match(browserHtml, /brand-switcher-btn/);
+      assert.doesNotMatch(browserHtml, /id="sec-connector"/);
       const folderHtml = await (await fetch('http://127.0.0.1:18933/folder')).text();
       assert.match(folderHtml, /Mounted Folders/);
       assert.match(folderHtml, /id="sec-telemetry"/);
-      assert.match(folderHtml, /id="sec-connector"/);
+      assert.doesNotMatch(folderHtml, /id="sec-connector"/);
       const cssRes = await fetch('http://127.0.0.1:18933/assets/common.css');
       assert.equal(cssRes.status, 200);
 
@@ -163,7 +164,7 @@ server.listen(port, '127.0.0.1', () => {
       assert.equal(funnelOn, false);
       assert.ok(disableCalls >= 1);
 
-      const stillAlive = await fetch(urls.localMcp, {
+      const stillAlive = await fetch(urls.sharedLocalMcp, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),

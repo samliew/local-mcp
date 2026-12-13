@@ -186,58 +186,9 @@ export class GatewayServer {
       return;
     }
 
-    // 3. Per-service routing: /<service>/(mcp|sse|messages)[/<token>] or /<service>/(oauth|.well-known)/*
-    const resolved = this.registry.resolveByPath(pathname);
-    if (!resolved) {
-      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Not found. Use /mcp or /<service>/mcp (e.g. /browser/mcp or /folder/mcp).' }));
-      return;
-    }
-
-    const { plugin, subPath } = resolved;
-    if (subPath.startsWith('/.well-known/') || subPath.startsWith('/oauth/')) {
-      const handled = await this.oauth.handleRequest(req, res, url, {
-        publicBaseUrl: this._getPublicBaseUrl(),
-        serviceId: plugin.id,
-      });
-      if (handled) return;
-    }
-    const status = plugin.getStatus();
-    if (this._isPaused() || status.state === 'paused') {
-      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32000, message: 'Server is paused by operator.' },
-        })
-      );
-      return;
-    }
-    if (!status.enabled || status.state === 'stopped') {
-      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: `Service "${plugin.id}" is currently disabled or stopped.` }));
-      return;
-    }
-
-    // Parse endpoint + optional path token: /(mcp|sse|messages)[/<token>]
-    const epMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(subPath);
-    if (!epMatch) {
-      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: `Unknown endpoint "${subPath}" on service "${plugin.id}".` }));
-      return;
-    }
-
-    const cleanSubPath = `/${epMatch[1]}`;
-    const authContext = this._authenticateGatewayRequest(req, res, pathname, cleanSubPath, epMatch[2] ?? null, {
-      serviceId: plugin.id,
-      plugins: [plugin],
-    });
-    if (!authContext) return;
-    if (this._onActivity) this._onActivity();
-
-    // 6. Delegate to service plugin
-    await plugin.handleMcpRequest(req, res, cleanSubPath, authContext);
+    // Unknown / non-root route
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: 'Not found. Use /mcp or /sse.' }));
   }
 
   /**

@@ -506,7 +506,7 @@ export class OAuthServer {
    * @param {import('node:http').IncomingMessage} req
    * @param {import('node:http').ServerResponse} res
    * @param {URL} url
-   * @param {{ publicBaseUrl?: string | null, serviceId?: string | null }} [opts]
+   * @param {{ publicBaseUrl?: string | null }} [opts]
    * @returns {Promise<boolean>} True if the request matched an OAuth route and was handled.
    */
   async handleRequest(req, res, url, opts = {}) {
@@ -514,94 +514,45 @@ export class OAuthServer {
     const method = req.method || 'GET';
     const origin = this._resolveOrigin(req, opts.publicBaseUrl ?? null);
 
-    // 1. RFC 8414 Authorization Server Metadata (+ OIDC alias), root or per-service
-    if (method === 'GET') {
-      /** @type {string | null | undefined} */
-      let asServiceId;
-      const asRootMatch =
-        /^\/\.well-known\/(?:oauth-authorization-server|openid-configuration)(?:\/([a-z0-9-]+)(?:\/(?:mcp|sse))?)?\/?$/.exec(
-          rawPathname
-        );
-      const asPrefixedMatch =
-        /^\/([a-z0-9-]+)\/\.well-known\/(?:oauth-authorization-server|openid-configuration)\/?$/.exec(rawPathname);
-      if (asRootMatch) {
-        const matched = asRootMatch[1] ?? null;
-        asServiceId = opts.serviceId ?? (matched === 'mcp' || matched === 'sse' ? null : matched);
-      } else if (asPrefixedMatch) {
-        asServiceId = opts.serviceId ?? asPrefixedMatch[1];
-      }
-
-      if (asServiceId !== undefined) {
-        const allScopes = this._getAvailableScopes();
-        const svcScopes = asServiceId ? allScopes.filter((s) => s.startsWith(`${asServiceId}:`)) : allScopes;
-        const issuerBase = asServiceId ? `${origin}/${asServiceId}` : origin;
-        const oauthPrefix = asServiceId ? `${origin}/${asServiceId}/oauth` : `${origin}/oauth`;
-        this._sendJson(res, 200, {
-          issuer: issuerBase,
-          authorization_endpoint: `${oauthPrefix}/authorize`,
-          token_endpoint: `${oauthPrefix}/token`,
-          registration_endpoint: `${oauthPrefix}/register`,
-          response_types_supported: ['code'],
-          grant_types_supported: ['authorization_code', 'refresh_token'],
-          code_challenge_methods_supported: ['S256'],
-          token_endpoint_auth_methods_supported: ['none'],
-          scopes_supported: svcScopes.length > 0 ? svcScopes : allScopes,
-        });
-        return true;
-      }
+    // 1. RFC 8414 Authorization Server Metadata (+ OIDC alias)
+    if (
+      method === 'GET' &&
+      /^\/\.well-known\/(?:oauth-authorization-server|openid-configuration)(?:\/(?:mcp|sse))?\/?$/.test(rawPathname)
+    ) {
+      const allScopes = this._getAvailableScopes();
+      this._sendJson(res, 200, {
+        issuer: origin,
+        authorization_endpoint: `${origin}/oauth/authorize`,
+        token_endpoint: `${origin}/oauth/token`,
+        registration_endpoint: `${origin}/oauth/register`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none'],
+        scopes_supported: allScopes,
+      });
+      return true;
     }
 
-    // 2. RFC 9728 Protected Resource Metadata (root, /.well-known/oauth-protected-resource/<service>/mcp, or /<service>/.well-known/oauth-protected-resource)
-    if (method === 'GET') {
-      /** @type {string | null} */
-      let resourcePath = null;
-      /** @type {string | null} */
-      let serviceId = opts.serviceId ?? null;
-      if (rawPathname.startsWith('/.well-known/oauth-protected-resource')) {
-        const suffix = rawPathname.slice('/.well-known/oauth-protected-resource'.length);
-        resourcePath = suffix && suffix !== '/' ? suffix : '';
-        const serviceMatch = /^\/([a-z0-9-]+)\b/.exec(resourcePath);
-        const matchedService = serviceMatch?.[1] ?? null;
-        serviceId =
-          serviceId ??
-          (matchedService === 'mcp' || matchedService === 'sse' || matchedService === 'messages'
-            ? null
-            : matchedService);
-      } else {
-        const prefixedPrMatch = /^\/([a-z0-9-]+)\/\.well-known\/oauth-protected-resource(\/.*)?$/.exec(rawPathname);
-        if (prefixedPrMatch) {
-          serviceId = serviceId ?? prefixedPrMatch[1];
-          const suffix = prefixedPrMatch[2] && prefixedPrMatch[2] !== '/' ? prefixedPrMatch[2] : '';
-          resourcePath = `/${serviceId}${suffix}`;
-        }
-      }
-
-      if (resourcePath !== null) {
-        const allScopes = this._getAvailableScopes();
-        const scopes = serviceId ? allScopes.filter((s) => s.startsWith(`${serviceId}:`)) : allScopes;
-        const authServer = serviceId ? `${origin}/${serviceId}` : origin;
-        this._sendJson(res, 200, {
-          resource: `${origin}${resourcePath}`,
-          authorization_servers: [authServer],
-          bearer_methods_supported: ['header'],
-          scopes_supported: scopes.length > 0 ? scopes : allScopes,
-        });
-        return true;
-      }
+    // 2. RFC 9728 Protected Resource Metadata (root or /.well-known/oauth-protected-resource/(mcp|sse|messages))
+    if (
+      method === 'GET' &&
+      /^\/\.well-known\/oauth-protected-resource(?:\/(?:mcp|sse|messages))?\/?$/.test(rawPathname)
+    ) {
+      const suffix = rawPathname.slice('/.well-known/oauth-protected-resource'.length);
+      const resourcePath = suffix && suffix !== '/' ? suffix : '';
+      const allScopes = this._getAvailableScopes();
+      this._sendJson(res, 200, {
+        resource: `${origin}${resourcePath}`,
+        authorization_servers: [origin],
+        bearer_methods_supported: ['header'],
+        scopes_supported: allScopes,
+      });
+      return true;
     }
 
-    // Normalize optional /<service>/oauth/... prefix to /oauth/...
-    let pathname = rawPathname;
-    /** @type {string | null} */
-    let routeServiceId = opts.serviceId ?? null;
-    if (!rawPathname.startsWith('/oauth/')) {
-      const svcOAuthMatch = /^\/([a-z0-9-]+)(\/oauth\/.*)$/.exec(rawPathname);
-      if (svcOAuthMatch) {
-        routeServiceId = routeServiceId ?? svcOAuthMatch[1];
-        pathname = svcOAuthMatch[2];
-      }
-    }
-    const oauthBasePath = routeServiceId ? `/${routeServiceId}/oauth` : '/oauth';
+    const pathname = rawPathname;
+    const oauthBasePath = '/oauth';
 
     // 3. RFC 7591 Dynamic Client Registration
     if (method === 'POST' && pathname === '/oauth/register') {
@@ -707,23 +658,7 @@ export class OAuthServer {
       this._authorizeCreateLimiter.recordFailure(clientIp);
 
       const available = this._getAvailableScopes();
-      let defaultScopes = available;
-      if (routeServiceId) {
-        const svcScopes = available.filter((s) => s.startsWith(`${routeServiceId}:`));
-        if (svcScopes.length > 0) defaultScopes = svcScopes;
-      }
-      if (resource) {
-        try {
-          const resPath = resource.startsWith('http') ? new URL(resource).pathname : resource;
-          const svcMatch = /^\/([a-z0-9-]+)\b/.exec(resPath);
-          if (svcMatch) {
-            const svcScopes = available.filter((s) => s.startsWith(`${svcMatch[1]}:`));
-            if (svcScopes.length > 0) defaultScopes = svcScopes;
-          }
-        } catch {
-          // Ignore malformed resource string and fall back to available scopes.
-        }
-      }
+      const defaultScopes = available;
       const requestedScopes = scopeParam
         ? scopeParam
             .split(/\s+/)

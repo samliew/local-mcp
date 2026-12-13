@@ -69,8 +69,8 @@ describe('DashboardServer', () => {
     tailscale: { active: funnelEnabled, httpsPort: 443, funnelPath: '/browser' },
     startup: { supported: true, enabled: startupEnabled, scriptPath: 'C:\\Startup\\LocalBrowserMCP.vbs' },
     urls: {
-      publicMcp: 'https://sam-pc.pigeon-adelie.ts.net/browser/mcp/TEST_TOKEN_123456789012345678901234',
-      localMcp: 'http://127.0.0.1:8932/mcp/TEST_TOKEN_123456789012345678901234',
+      sharedPublicMcp: 'https://sam-pc.pigeon-adelie.ts.net/mcp/TEST_TOKEN_123456789012345678901234',
+      sharedLocalMcp: 'http://127.0.0.1:8932/mcp/TEST_TOKEN_123456789012345678901234',
     },
     agent: {
       agentEnabled: true,
@@ -307,11 +307,13 @@ describe('DashboardServer', () => {
     assert.equal(rotRes.statusCode, 200);
     assert.equal(JSON.parse(rotRes.body).status.tokenVersion, 2);
 
-    // QR code SVG endpoint
-    const qrRes = await rawReq(port, 'GET', '/api/qr?target=publicMcp', { host: `127.0.0.1:${port}` });
+    // QR code SVG endpoint (shared targets only; legacy per-service targets rejected)
+    const qrRes = await rawReq(port, 'GET', '/api/qr?target=sharedPublicMcp', { host: `127.0.0.1:${port}` });
     assert.equal(qrRes.statusCode, 200);
     assert.match(String(qrRes.headers['content-type']), /image\/svg\+xml/);
     assert.match(qrRes.body, /<svg/);
+    const legacyQrRes = await rawReq(port, 'GET', '/api/qr?target=publicMcp', { host: `127.0.0.1:${port}` });
+    assert.equal(legacyQrRes.statusCode, 400);
 
     // Settings update & approval decision endpoints
     const setRes = await rawReq(
@@ -635,7 +637,7 @@ describe('DashboardServer', () => {
     assert.equal(JSON.parse(badUrlHttp.body).error, 'Invalid request URL');
 
     // QR endpoint sets default-src 'none' CSP
-    const qrRes = await rawReq(port, 'GET', '/api/qr?target=publicMcp', { host: `127.0.0.1:${port}` });
+    const qrRes = await rawReq(port, 'GET', '/api/qr?target=sharedPublicMcp', { host: `127.0.0.1:${port}` });
     assert.equal(qrRes.statusCode, 200);
     assert.equal(qrRes.headers['content-security-policy'], "default-src 'none'");
 

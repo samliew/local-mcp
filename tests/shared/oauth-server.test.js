@@ -44,28 +44,22 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.equal(meta.issuer, 'https://example.ts.net');
     assert.deepEqual(meta.code_challenge_methods_supported, ['S256']);
 
-    const prRes = await fetch(`${base}/.well-known/oauth-protected-resource/folder/mcp`);
+    const prRes = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
     assert.equal(prRes.status, 200);
     const pr = await prRes.json();
-    assert.equal(pr.resource, 'https://example.ts.net/folder/mcp');
-    assert.deepEqual(pr.authorization_servers, ['https://example.ts.net/folder']);
+    assert.equal(pr.resource, 'https://example.ts.net/mcp');
+    assert.deepEqual(pr.authorization_servers, ['https://example.ts.net']);
     assert.ok(pr.scopes_supported.includes('folder:read'));
-    assert.ok(!pr.scopes_supported.includes('browser:read'));
+    assert.ok(pr.scopes_supported.includes('browser:read'));
 
-    // Per-service RFC 8414 path-inserted & prefixed metadata discovery
+    // Per-service RFC 8414 & RFC 9728 discovery routes are removed (404)
     for (const metaPath of [
       '/.well-known/oauth-authorization-server/folder',
       '/folder/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-protected-resource/folder/mcp',
     ]) {
       const svcMetaRes = await fetch(`${base}${metaPath}`);
-      assert.equal(svcMetaRes.status, 200);
-      const svcMeta = await svcMetaRes.json();
-      assert.equal(svcMeta.issuer, 'https://example.ts.net/folder');
-      assert.equal(svcMeta.authorization_endpoint, 'https://example.ts.net/folder/oauth/authorize');
-      assert.equal(svcMeta.token_endpoint, 'https://example.ts.net/folder/oauth/token');
-      assert.equal(svcMeta.registration_endpoint, 'https://example.ts.net/folder/oauth/register');
-      assert.ok(svcMeta.scopes_supported.includes('folder:read'));
-      assert.ok(!svcMeta.scopes_supported.includes('browser:read'));
+      assert.equal(svcMetaRes.status, 404);
     }
 
     // 2. Dynamic Client Registration
@@ -181,7 +175,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
   }
 });
 
-test('OAuthServer isolates multiple services via /<service>/oauth/* endpoints without cross-service scope leakage', async () => {
+test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while supporting root /oauth/*', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-multi-'));
   /** @type {http.Server | null} */
   let server = null;
@@ -210,8 +204,6 @@ test('OAuthServer isolates multiple services via /<service>/oauth/* endpoints wi
     const port = typeof addr === 'object' && addr ? addr.port : 0;
     const base = `http://127.0.0.1:${port}`;
 
-    /** @type {Record<string, string>} */
-    const tokens = {};
     for (const svc of ['browser', 'folder']) {
       const regRes = await fetch(`${base}/${svc}/oauth/register`, {
         method: 'POST',
@@ -221,54 +213,18 @@ test('OAuthServer isolates multiple services via /<service>/oauth/* endpoints wi
           redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
         }),
       });
-      assert.equal(regRes.status, 201);
-      const reg = await regRes.json();
-
-      const verifier = `verifier_for_${svc}_0123456789abcdefghijklmnopqrstuvwxyz`;
-      const authUrl = new URL(`${base}/${svc}/oauth/authorize`);
-      authUrl.searchParams.set('client_id', reg.client_id);
-      authUrl.searchParams.set('redirect_uri', 'https://claude.ai/api/mcp/auth_callback');
-      authUrl.searchParams.set('code_challenge', computePkceS256(verifier));
-      authUrl.searchParams.set('code_challenge_method', 'S256');
-      authUrl.searchParams.set('state', `state_${svc}`);
-
-      const pageRes = await fetch(authUrl);
-      assert.equal(pageRes.status, 200);
-      const html = await pageRes.text();
-      assert.ok(html.includes(`/${svc}/oauth/authorize/complete`));
-      assert.ok(html.includes(`/${svc}/oauth/authorize/status`));
-
-      const pending = oauth.listPendingAuthorizations().find((p) => p.clientId === reg.client_id);
-      assert.ok(pending);
-      assert.ok(pending.requestedScopes.every((s) => s.startsWith(`${svc}:`)));
-
-      oauth.approvePendingAuthorization(pending.requestId);
-      const statusRes = await fetch(
-        `${base}/${svc}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(pending.statusSecret || '')}`
-      );
-      const statusData = await statusRes.json();
-      const code = new URL(statusData.redirectUrl).searchParams.get('code') || '';
-
-      const tokRes = await fetch(`${base}/${svc}/oauth/token`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          code,
-          code_verifier: verifier,
-          client_id: reg.client_id,
-          redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
-        }),
-      });
-      assert.equal(tokRes.status, 200);
-      const tok = await tokRes.json();
-      tokens[svc] = tok.access_token;
+      assert.equal(regRes.status, 404);
     }
 
-    assert.equal(oauth.verifyAccessToken(tokens.browser, { requiredScope: 'browser:read' }).valid, true);
-    assert.equal(oauth.verifyAccessToken(tokens.browser, { requiredScope: 'folder:read' }).valid, false);
-    assert.equal(oauth.verifyAccessToken(tokens.folder, { requiredScope: 'folder:read' }).valid, true);
-    assert.equal(oauth.verifyAccessToken(tokens.folder, { requiredScope: 'browser:read' }).valid, false);
+    const rootRegRes = await fetch(`${base}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Root Unified Client',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+      }),
+    });
+    assert.equal(rootRegRes.status, 201);
   } finally {
     if (server) await new Promise((r) => server?.close(() => r(undefined)));
     await rm(tmpDir, { recursive: true, force: true });

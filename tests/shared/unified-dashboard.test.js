@@ -136,10 +136,9 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.doesNotMatch(browserHtml, /data-setup-val="skipped"/);
   assert.doesNotMatch(browserHtml, /' \/ ' \+ steps\.length \+ ' done'/);
   assert.match(browserHtml, /<span class="chevron">▾<\/span>Telemetry</);
-  assert.match(browserHtml, /<span class="chevron">▾<\/span>Connection</);
+  assert.doesNotMatch(browserHtml, /id="sec-connector"/);
   assert.match(browserHtml, /<span class="chevron">▾<\/span>Security Settings</);
   assert.match(browserHtml, /<span class="chevron">▾<\/span>Audit Log</);
-  assert.match(browserHtml, /Token hidden/);
   assert.doesNotMatch(browserHtml, /\.url-val\s*\{[^}]*overflow-x:\s*auto/);
 
   const folderHtml = renderFolderDashboardView({
@@ -160,11 +159,10 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(folderHtml, /class="card overview-card"/);
   assert.doesNotMatch(folderHtml, /\.url-val\s*\{/);
   assert.match(folderHtml, /<span class="chevron">▾<\/span>Telemetry</);
-  assert.match(folderHtml, /<span class="chevron">▾<\/span>Connection</);
+  assert.doesNotMatch(folderHtml, /id="sec-connector"/);
   assert.match(folderHtml, /<span class="chevron">▾<\/span>Security Settings</);
   assert.match(folderHtml, /<span class="chevron">▾<\/span>Modified Files</);
   assert.match(folderHtml, /<span class="chevron">▾<\/span>Audit Log</);
-  assert.match(folderHtml, /Token hidden/);
 
   // Master Keyring new key row in <tfoot> and Shared Audit Log Browser/Folder parity
   assert.match(sharedHtml, /<tfoot>[\s\S]*id="new-key-name"[\s\S]*data-action="add-key"[\s\S]*<\/tfoot>/);

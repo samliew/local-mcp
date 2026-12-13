@@ -59,36 +59,40 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
     const port = await gateway.start();
     const base = `http://127.0.0.1:${port}`;
 
-    // Unknown root routes must fail closed (404), while unauthenticated /mcp returns 401 for OAuth discovery
+    // Unknown root routes and removed per-service MCP routes must fail closed (404), while unauthenticated /mcp returns 401 for OAuth discovery
     const unknownRes = await fetch(`${base}/unknown/mcp`);
     assert.equal(unknownRes.status, 404);
+    const removedSvcRes = await fetch(`${base}/folder/mcp`);
+    assert.equal(removedSvcRes.status, 404);
     const bareRes = await fetch(`${base}/mcp`);
     assert.equal(bareRes.status, 401);
 
     // Unauthenticated probe -> 401 + WWW-Authenticate, NO brute-force strike even after 3 probes
     for (let i = 0; i < 3; i++) {
-      const probeRes = await fetch(`${base}/folder/mcp`);
+      const probeRes = await fetch(`${base}/mcp`);
       assert.equal(probeRes.status, 401);
       assert.match(
         probeRes.headers.get('www-authenticate') || '',
-        /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/folder\/mcp"/
+        /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/mcp"/
       );
     }
 
-    // Valid path-token auth succeeds
-    const okRes = await fetch(`${base}/folder/mcp/${activeKey.secret}`);
+    // Valid path-token auth succeeds on unified /mcp
+    const okRes = await fetch(`${base}/mcp/${activeKey.secret}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
     assert.equal(okRes.status, 200);
     const okData = await okRes.json();
-    assert.equal(okData.ok, true);
-    assert.equal(okData.subPath, '/mcp');
-    assert.equal(okData.method, 'token');
+    assert.ok(Array.isArray(okData.result?.tools));
 
     // Invalid token triggers lockout after 2 strikes
-    const bad1 = await fetch(`${base}/folder/mcp/invalid_token_1234567890`);
+    const bad1 = await fetch(`${base}/mcp/invalid_token_1234567890`);
     assert.equal(bad1.status, 403);
-    const bad2 = await fetch(`${base}/folder/mcp/invalid_token_1234567890`);
+    const bad2 = await fetch(`${base}/mcp/invalid_token_1234567890`);
     assert.equal(bad2.status, 403);
-    const locked = await fetch(`${base}/folder/mcp/${activeKey.secret}`);
+    const locked = await fetch(`${base}/mcp/${activeKey.secret}`);
     assert.equal(locked.status, 429);
   } finally {
     if (gateway) await gateway.stop();
@@ -156,27 +160,27 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
     const base = `http://127.0.0.1:${port}`;
 
     // OPTIONS CORS preflight returns 204
-    const optRes = await fetch(`${base}/folder/mcp`, { method: 'OPTIONS' });
+    const optRes = await fetch(`${base}/mcp`, { method: 'OPTIONS' });
     assert.equal(optRes.status, 204);
 
     // Malformed percent encoding returns 400
-    const badPct = await fetch(`${base}/folder/mcp/%ZZ`);
+    const badPct = await fetch(`${base}/mcp/%ZZ`);
     assert.equal(badPct.status, 400);
 
-    // Wrong-service keyring key returns 403 insufficient_scope WITHOUT brute-force strike
-    for (let i = 0; i < 4; i++) {
-      const scopeDenied = await fetch(`${base}/folder/mcp/${browserOnly.secret}`);
-      assert.equal(scopeDenied.status, 403);
-    }
+    // Per-service /<service>/mcp routes are removed (404).
+    assert.equal((await fetch(`${base}/folder/mcp/${browserOnly.secret}`)).status, 404);
 
     // External x-lmcp-* headers are stripped before reaching backend
     const activeSecret = keyring.getActiveSecret();
-    const okRes = await fetch(`${base}/folder/mcp`, {
+    const okRes = await fetch(`${base}/mcp`, {
+      method: 'POST',
       headers: {
         authorization: `Bearer ${activeSecret}`,
+        'content-type': 'application/json',
         'x-lmcp-read-only': '0',
         'x-lmcp-auth-method': 'spoofed',
       },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     });
     assert.equal(okRes.status, 200);
     assert.equal(capturedHeaders['x-lmcp-auth-method'], undefined);
@@ -184,48 +188,53 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
 
     // Global pause returns 503
     paused = true;
-    const pausedRes = await fetch(`${base}/folder/mcp`, {
+    const pausedRes = await fetch(`${base}/mcp`, {
       headers: { authorization: `Bearer ${activeSecret}` },
     });
     assert.equal(pausedRes.status, 503);
     paused = false;
 
-    // Per-service OAuth discovery, CORS preflight, SSE WWW-Authenticate, and 403 resource_metadata
-    const sseProbe = await fetch(`${base}/folder/sse`);
+    // Root OAuth discovery, CORS preflight, and SSE WWW-Authenticate
+    const sseProbe = await fetch(`${base}/sse`);
     assert.equal(sseProbe.status, 401);
     assert.match(
       sseProbe.headers.get('www-authenticate') || '',
-      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/folder\/sse"/
+      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/sse"/
     );
 
-    const svcAsRes = await fetch(`${base}/folder/.well-known/oauth-authorization-server`);
-    assert.equal(svcAsRes.status, 200);
-    const svcAs = await svcAsRes.json();
-    assert.equal(svcAs.issuer, 'https://sam-pc.pigeon-adelie.ts.net/folder');
-    assert.equal(svcAs.registration_endpoint, 'https://sam-pc.pigeon-adelie.ts.net/folder/oauth/register');
+    // Per-service OAuth routes return 404
+    assert.equal((await fetch(`${base}/folder/.well-known/oauth-authorization-server`)).status, 404);
+    assert.equal((await fetch(`${base}/folder/oauth/register`, { method: 'POST' })).status, 404);
 
-    const svcTokenOpt = await fetch(`${base}/folder/oauth/token`, { method: 'OPTIONS' });
-    assert.equal(svcTokenOpt.status, 204);
-    assert.equal(svcTokenOpt.headers.get('access-control-allow-origin'), null);
+    const rootAsRes = await fetch(`${base}/.well-known/oauth-authorization-server`);
+    assert.equal(rootAsRes.status, 200);
+    const rootAs = await rootAsRes.json();
+    assert.equal(rootAs.issuer, 'https://sam-pc.pigeon-adelie.ts.net');
+    assert.equal(rootAs.registration_endpoint, 'https://sam-pc.pigeon-adelie.ts.net/oauth/register');
 
-    const svcRegRes = await fetch(`${base}/folder/oauth/register`, {
+    const rootTokenOpt = await fetch(`${base}/oauth/token`, { method: 'OPTIONS' });
+    assert.equal(rootTokenOpt.status, 204);
+    assert.equal(rootTokenOpt.headers.get('access-control-allow-origin'), null);
+
+    const rootRegRes = await fetch(`${base}/oauth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        client_name: 'Gateway Folder Client',
+        client_name: 'Gateway Unified Client',
         redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
       }),
     });
-    assert.equal(svcRegRes.status, 201);
+    assert.equal(rootRegRes.status, 201);
 
-    const browserOAuthTok = await oauth._issueTokenPair('lmcp_client_test', ['browser:read'], null);
-    const wrongOAuthScope = await fetch(`${base}/folder/mcp`, {
-      headers: { authorization: `Bearer ${browserOAuthTok.access_token}` },
+    // OAuth token missing required scope returns 403 on unified /mcp
+    const noScopeTok = await oauth._issueTokenPair('lmcp_client_test', ['other:read'], null);
+    const wrongOAuthScope = await fetch(`${base}/mcp`, {
+      headers: { authorization: `Bearer ${noScopeTok.access_token}` },
     });
     assert.equal(wrongOAuthScope.status, 403);
     assert.match(
       wrongOAuthScope.headers.get('www-authenticate') || '',
-      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/folder\/mcp"/
+      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/mcp"/
     );
   } finally {
     if (gateway) await gateway.stop();

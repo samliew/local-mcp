@@ -516,27 +516,11 @@ export class LocalBrowserMcpOrchestrator {
             keys: this.keyringStore.listPublicKeys(),
             pendingOAuth: this.oauthServer.listPendingAuthorizations(),
             oauthClients: this.oauthServer.listClients(),
-            urls: (() => {
-              /** @type {Record<string, string | null | { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>} */
-              const out = {
-                sharedPublicMcp: flatUrls.sharedPublicMcp ?? null,
-                sharedPublicSse: flatUrls.sharedPublicSse ?? null,
-                sharedLocalMcp: flatUrls.sharedLocalMcp ?? null,
-              };
-              const gatewayPort = this.gateway.port || this.proxy.getPort();
-              const localBase = `http://127.0.0.1:${gatewayPort}`;
-              for (const svc of this.registry.list()) {
-                out[svc.id] = {
-                  oauthUrl: flatUrls.publicBase ? `${flatUrls.publicBase}${svc.routePrefix}/mcp` : undefined,
-                  tokenUrl:
-                    flatUrls.publicBase && activeSecret
-                      ? `${flatUrls.publicBase}${svc.routePrefix}/mcp/${activeSecret}`
-                      : undefined,
-                  localUrl: `${localBase}${svc.routePrefix}/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-                };
-              }
-              return out;
-            })(),
+            urls: {
+              sharedPublicMcp: flatUrls.sharedPublicMcp ?? null,
+              sharedPublicSse: flatUrls.sharedPublicSse ?? null,
+              sharedLocalMcp: flatUrls.sharedLocalMcp ?? null,
+            },
             startup: getWindowsStartupStatus(),
             proxy: this.proxy.getStats(),
             agent: await this.llmRouter.probeAll({ force: false }).catch(() => null),
@@ -563,9 +547,6 @@ export class LocalBrowserMcpOrchestrator {
             jobs: this.folderService.listJobs(),
             audit: this.auditLog.getRecent(80).filter((e) => e.transport === 'folder'),
             urls: {
-              publicMcp: allUrls.folderPublicMcp,
-              publicSse: allUrls.folderPublicSse,
-              localMcp: allUrls.folderLocalMcp,
               publicBase: allUrls.publicBase,
               dashboard: allUrls.dashboard,
             },
@@ -600,9 +581,8 @@ export class LocalBrowserMcpOrchestrator {
             registeredTools: this.terminalService.listRegisteredTools(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'terminal'),
             urls: {
-              localMcp: allUrls.terminalLocalMcp,
-              publicMcp: allUrls.terminalPublicMcp,
-              publicSse: allUrls.terminalPublicSse,
+              sharedPublicMcp: allUrls.sharedPublicMcp,
+              sharedLocalMcp: allUrls.sharedLocalMcp,
             },
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
@@ -665,9 +645,8 @@ export class LocalBrowserMcpOrchestrator {
             registeredTools: this.desktopService.listRegisteredTools(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'desktop'),
             urls: {
-              localMcp: allUrls.desktopLocalMcp,
-              publicMcp: allUrls.desktopPublicMcp,
-              publicSse: allUrls.desktopPublicSse,
+              sharedPublicMcp: allUrls.sharedPublicMcp,
+              sharedLocalMcp: allUrls.sharedLocalMcp,
             },
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
@@ -1477,21 +1456,6 @@ export class LocalBrowserMcpOrchestrator {
       sharedPublicMcp: publicBase ? `${publicBase}/mcp${tokenSuffix}` : null,
       sharedPublicSse: publicBase ? `${publicBase}/sse${tokenSuffix}` : null,
       sharedLocalMcp: `${localBase}/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-      publicMcp: publicBase ? `${publicBase}/browser/mcp${tokenSuffix}` : null,
-      publicSse: publicBase ? `${publicBase}/browser/sse${tokenSuffix}` : null,
-      folderPublicMcp: publicBase ? `${publicBase}/folder/mcp${tokenSuffix}` : null,
-      folderPublicSse: publicBase ? `${publicBase}/folder/sse${tokenSuffix}` : null,
-      localMcp: `${localBase}/browser/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-      localSse: `${localBase}/browser/sse${activeSecret ? `/${activeSecret}` : ''}`,
-      browserLocalMcp: `${localBase}/browser/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-      folderLocalMcp: `${localBase}/folder/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-      localFolderMcp: `${localBase}/folder/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-      terminalPublicMcp: publicBase ? `${publicBase}/terminal/mcp${tokenSuffix}` : null,
-      terminalPublicSse: publicBase ? `${publicBase}/terminal/sse${tokenSuffix}` : null,
-      terminalLocalMcp: `${localBase}/terminal/mcp${activeSecret ? `/${activeSecret}` : ''}`,
-      desktopPublicMcp: publicBase ? `${publicBase}/desktop/mcp${tokenSuffix}` : null,
-      desktopPublicSse: publicBase ? `${publicBase}/desktop/sse${tokenSuffix}` : null,
-      desktopLocalMcp: `${localBase}/desktop/mcp${activeSecret ? `/${activeSecret}` : ''}`,
     };
   }
 

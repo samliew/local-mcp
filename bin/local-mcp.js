@@ -69,18 +69,12 @@ function printReadyBanner(snap, daemonLogFile = null, redactSecrets = false) {
   console.log(daemonLogFile ? ' Local MCP is READY (Background Daemon)' : ' Local MCP is READY');
   console.log('==============================================================');
   console.log(` Local Dashboard  : ${urls.dashboard}`);
-  if (urls.browserLocalMcp || urls.localMcp) {
-    console.log(` Browser MCP URL  : ${formatUrl(urls.browserLocalMcp ?? urls.localMcp)}`);
+  if (urls.sharedLocalMcp) {
+    console.log(` Shared MCP URL   : ${formatUrl(urls.sharedLocalMcp)}`);
   }
-  if (urls.folderLocalMcp) {
-    console.log(` Folder MCP URL   : ${formatUrl(urls.folderLocalMcp)}`);
-  }
-  if (urls.publicMcp) {
-    console.log(` Public Browser   : ${formatUrl(urls.publicMcp)}`);
-    if (urls.publicSse) console.log(` Public SSE       : ${formatUrl(urls.publicSse)}`);
-  }
-  if (urls.folderPublicMcp) {
-    console.log(` Public Folder    : ${formatUrl(urls.folderPublicMcp)}`);
+  if (urls.sharedPublicMcp) {
+    console.log(` Public MCP       : ${formatUrl(urls.sharedPublicMcp)}`);
+    if (urls.sharedPublicSse) console.log(` Public SSE       : ${formatUrl(urls.sharedPublicSse)}`);
   }
   if (agent.agentEnabled === false) {
     console.log(' Task Agent LLM   : DISABLED');
@@ -280,11 +274,11 @@ async function main() {
       );
       console.log(`  Dashboard      : ${urls.dashboard}`);
       console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);
-      if (urls.publicMcp) {
-        console.log(`  Public Browser : ${urls.publicMcp}`);
+      if (urls.sharedPublicMcp) {
+        console.log(`  Public MCP     : ${urls.sharedPublicMcp}`);
       }
-      if (urls.folderPublicMcp) {
-        console.log(`  Public Folder  : ${urls.folderPublicMcp}`);
+      if (urls.sharedLocalMcp) {
+        console.log(`  Local MCP      : ${urls.sharedLocalMcp}`);
       }
       return;
     }

@@ -2,7 +2,6 @@
 import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
-  renderConnectionSection,
   renderReopenSetupButton,
   renderServiceClientScript,
   renderSetupSection,
@@ -78,9 +77,6 @@ export function renderTerminalDashboardView(state) {
   const aliveCount = state.sessions.filter((s) => s.alive).length;
   const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
   const tel = state.telemetry ?? {};
-  const publicUrl = state.urls?.publicMcp ?? null;
-  const publicSseUrl = state.urls?.publicSse ?? null;
-  const localUrl = state.urls?.localMcp ?? '/terminal/mcp';
   const idleMinutes = Math.max(1, Math.round((state.idleTimeoutMs ?? 15 * 60_000) / 60_000));
 
   const sessionsHtml =
@@ -99,7 +95,7 @@ export function renderTerminalDashboardView(state) {
   const bodyHtml = `
     ${renderSetupSection({
       subtitle:
-        'Configure shell guardrails, connect your MCP client to <span class="mono">/terminal/mcp</span>, and monitor PTY sessions.',
+        'Configure shell guardrails, connect your AI client via <span class="mono">/mcp</span>, and monitor PTY sessions.',
       setupDismissed,
       setupSteps,
       steps: [
@@ -117,10 +113,10 @@ export function renderTerminalDashboardView(state) {
           id: 'terminal-connect',
           title: '2. Connect MCP Client',
           descriptionHtml:
-            'Copy the <span class="mono">/terminal/mcp</span> connector URL into Claude, Cursor, or Antigravity.',
-          href: '#sec-connector',
-          linkLabel: 'Connection',
-          linkTooltip: 'Jump to Connection URLs and snippets.',
+            'Copy the shared <span class="mono">/mcp</span> connector URL from the Shared Dashboard into Claude, Cursor, or Antigravity.',
+          href: '/#sec-shared-connector',
+          linkLabel: 'Shared Connector',
+          linkTooltip: 'Open the Shared Connector URLs and snippets.',
         },
         {
           id: 'terminal-sessions',
@@ -153,7 +149,6 @@ export function renderTerminalDashboardView(state) {
             <div class="card overview-card">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(termStatusText)}</div>
-              <div class="meta">Endpoint: <span class="mono">/terminal/mcp</span></div>
               <div class="controls">
                 <button type="button" class="btn${termEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick">Quick Restart</button>
@@ -182,18 +177,6 @@ export function renderTerminalDashboardView(state) {
         { label: 'Commands Executed', value: tel.commandsExecuted ?? 0 },
       ],
       topTools: tel.topTools,
-    })}
-
-    ${renderConnectionSection({
-      serviceId: 'terminal',
-      serviceLabel: 'Local Terminal',
-      sectionId: 'sec-terminal-connector',
-      collapsedMap: collapsed,
-      publicUrl,
-      publicSseUrl,
-      localUrl,
-      qrPublicTarget: 'terminalPublicMcp',
-      qrLocalTarget: 'terminalLocalMcp',
     })}
 
     <div id="sec-terminal-security" class="card section">
@@ -269,18 +252,12 @@ export function renderTerminalDashboardView(state) {
     serviceLabel: 'Local Terminal',
     snippetServerName: 'local-terminal',
     settingsEndpoint: '/api/terminal/settings',
-    publicUrl,
-    publicSseUrl,
-    localUrl,
-    qrPublicTarget: 'terminalPublicMcp',
-    qrLocalTarget: 'terminalLocalMcp',
     disabledTools: state.disabledTools ?? [],
     auditEntries: state.audit ?? [],
     refreshSectionIds: [
       'sec-setup',
       'sec-overview',
       'sec-terminal-telemetry',
-      'sec-connector',
       'sec-terminal-security',
       'sec-terminal-sessions',
       'sec-terminal-agent',

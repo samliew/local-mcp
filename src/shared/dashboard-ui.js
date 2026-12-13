@@ -1,5 +1,5 @@
 // @ts-check
-import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
+import { renderDashboardShell } from './dashboard-shell.js';
 import { renderFallbackOrderListsHtml, TASK_AGENT_FALLBACK_CLIENT_JS } from './service-dashboard-helpers.js';
 
 /**
@@ -53,7 +53,6 @@ export function renderDashboardHtml(navItems) {
             <div class="card overview-card">
               <h2>Service Status</h2>
               <div class="metric" id="browser-svc-status">—</div>
-              <div class="meta">Endpoint: <span class="mono">/browser/mcp</span></div>
               <div class="controls">
                 <button type="button" id="btn-browser-toggle" class="btn danger" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
                 <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
@@ -146,50 +145,6 @@ export function renderDashboardHtml(navItems) {
         <div class="sec-body">
           <div id="shots-empty" class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>
           <div id="shots-strip" class="shots-strip"></div>
-        </div>
-      </details>
-    </div>
-
-    <div id="sec-connector" class="card section">
-      <details class="sec-details" data-section-id="sec-connector" open>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Connection</span>
-        </summary>
-        <div class="sec-body">
-          <div class="split">
-            <div>
-              <div class="url-row">
-                <div class="url-label">Public MCP (HTTP)</div>
-                <div class="url-val" id="url-public-mcp">—</div>
-                <button type="button" class="btn btn-icon" aria-label="Copy Public MCP URL" data-copy="publicMcp" data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">${COPY_ICON_SVG}</button>
-              </div>
-              <div class="url-row">
-                <div class="url-label">Public SSE (Legacy)</div>
-                <div class="url-val" id="url-public-sse">—</div>
-                <button type="button" class="btn btn-icon" aria-label="Copy Public SSE URL" data-copy="publicSse" data-tooltip="Copy the full Public SSE (Legacy) URL to clipboard.">${COPY_ICON_SVG}</button>
-              </div>
-              <div class="url-row">
-                <div class="url-label">Local MCP (Loopback)</div>
-                <div class="url-val" id="url-local-mcp">—</div>
-                <button type="button" class="btn btn-icon" aria-label="Copy Local MCP URL" data-copy="localMcp" data-tooltip="Copy the full Local MCP loopback URL to clipboard.">${COPY_ICON_SVG}</button>
-              </div>
-              <div class="meta" id="mounts-meta"></div>
-
-              <div class="tabs" aria-label="Copy client configuration snippets">
-                <button type="button" class="btn" data-snippet="web" data-tooltip="Copy setup instructions for Claude Web / ChatGPT.">Claude Web / ChatGPT</button>
-                <button type="button" class="btn" data-snippet="desktop" data-tooltip="Copy mcpServers JSON snippet for Claude Desktop.">Claude Desktop</button>
-                <button type="button" class="btn" data-snippet="cursor" data-tooltip="Copy MCP configuration snippet for Antigravity, Cursor, or Windsurf.">Antigravity / Cursor / Windsurf</button>
-                <button type="button" class="btn" data-snippet="curl" data-tooltip="Copy a cURL command to test this MCP endpoint.">cURL</button>
-              </div>
-            </div>
-            <div class="qr-box">
-              <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-              <div id="qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-tooltip="Click to reveal the QR code for 30 seconds.">
-                Token hidden<br />Click to show (30s)
-              </div>
-              <div id="qr-caption" class="qr-caption">Scan for Public MCP URL</div>
-            </div>
-          </div>
         </div>
       </details>
     </div>
@@ -501,9 +456,6 @@ export function renderDashboardHtml(navItems) {
       let pendingApprovals = [];
       let screenshots = [];
       let revealToken = false;
-      let qrRevealUntil = 0;
-      let qrRevealTimer = null;
-      let lastQrUrl = '';
       let lastShotsKey = '';
       let lastApprovalsKey = '';
       let lastSetupKey = '';
@@ -563,15 +515,15 @@ export function renderDashboardHtml(navItems) {
           },
           {
             id: 'copy_connector',
-            title: '3. Copy Public MCP URL',
+            title: '3. Connect MCP Client',
             steps: [
               'Ensure Tailscale Funnel is <strong>PUBLIC (ON)</strong> (or use the Local MCP URL for local-only clients).',
-              'Click <strong>Copy MCP URL</strong> below, or open <strong>Connector URLs</strong> for the QR code and Claude Desktop / Cursor / cURL snippets.',
+              'Click <strong>Copy MCP URL</strong> below, or open <strong>Shared Connector</strong> on the Shared Dashboard for the QR code and client snippets.',
               'Paste the URL into Claude Web (<em>Settings → Connectors</em>), ChatGPT, Antigravity, or Cursor.',
             ],
             actionHtml:
               '<button type="button" class="btn primary" data-setup-action="copy-mcp-url">Copy MCP URL</button>'
-              + '<a class="btn" href="#sec-connector">Connector URLs</a>',
+              + '<a class="btn" href="/#sec-shared-connector">Shared Connector</a>',
           },
           {
             id: 'configure_guardrails',
@@ -701,7 +653,7 @@ export function renderDashboardHtml(navItems) {
                 btn.disabled = false;
               }
             } else if (action === 'copy-mcp-url') {
-              const url = state?.urls?.publicMcp || state?.urls?.localMcp;
+              const url = state?.urls?.sharedPublicMcp || state?.urls?.sharedLocalMcp;
               if (!url) {
                 showToast('MCP URL not available yet', { type: 'error' });
                 return;
@@ -743,12 +695,6 @@ export function renderDashboardHtml(navItems) {
         }
       }
 
-      function maskUrl(url) {
-        if (!url) return '— (Funnel hostname unavailable)';
-        if (revealToken) return url;
-        return url.replace(/(\\/(?:mcp|sse|messages)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
-      }
-
       function fmtDuration(ms) {
         if (ms === null || ms === undefined) return 'Disabled';
         const sec = Math.max(0, Math.ceil(ms / 1000));
@@ -764,32 +710,6 @@ export function renderDashboardHtml(navItems) {
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
-      }
-
-      function buildSnippetText(kind, mask) {
-        const rawUrl = state?.urls?.publicMcp || state?.urls?.localMcp || 'https://<host>.ts.net:8443/browser/mcp/<TOKEN>';
-        const url = mask ? maskUrl(rawUrl) : rawUrl;
-        if (kind === 'web') {
-          return 'Connector URL (Streamable HTTP):\\n' + url;
-        }
-        if (kind === 'desktop') {
-          return JSON.stringify({
-            mcpServers: {
-              'local-browser': {
-                command: 'npx',
-                args: ['-y', 'mcp-remote', url],
-              },
-            },
-          }, null, 2);
-        }
-        if (kind === 'cursor') {
-          return JSON.stringify({
-            mcpServers: {
-              'local-browser': { type: 'http', url },
-            },
-          }, null, 2);
-        }
-        return 'curl -sS -X POST "' + url + '" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d \\'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}\\'';
       }
 
       function fmtBytes(b) {
@@ -1138,33 +1058,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           renderScreenshots();
         }
 
-        const urls = state.urls || {};
-        $('url-public-mcp').textContent = maskUrl(urls.publicMcp);
-        $('url-public-sse').textContent = maskUrl(urls.publicSse);
-        $('url-local-mcp').textContent = maskUrl(urls.localMcp);
-
-        const qrTarget = urls.publicMcp ? 'publicMcp' : 'localMcp';
-        const qrKey = (urls.publicMcp || urls.localMcp || '');
-        const qrImg = $('qr-img');
-        const qrPlaceholder = $('qr-placeholder');
-        if ((revealToken || Date.now() < qrRevealUntil) && qrKey) {
-          qrPlaceholder.style.display = 'none';
-          qrImg.style.display = 'block';
-          if (qrKey !== lastQrUrl) {
-            lastQrUrl = qrKey;
-            qrImg.src = '/api/qr?target=' + qrTarget + '&v=' + Date.now();
-          }
-        } else {
-          qrImg.style.display = 'none';
-          qrImg.removeAttribute('src');
-          lastQrUrl = '';
-          qrPlaceholder.style.display = 'flex';
-        }
-
-        const ts = state.tailscale || {};
-        const otherMounts = (ts.existingMounts || []).map((m) => m.hostPort + m.mountPath + ' -> ' + m.proxyTarget);
-        $('mounts-meta').textContent = otherMounts.length ? 'Active Tailscale mounts: ' + otherMounts.join(' | ') : '';
-
         renderAgentSection();
         renderSyntheticTools();
         renderBrowserToolToggles();
@@ -1476,29 +1369,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         await saveSettingPatch({ playwrightExtensionToken: '' }, 'Playwright extension token cleared');
       });
 
-      const qrPhEl = $('qr-placeholder');
-      if (qrPhEl) {
-        const triggerQrReveal = () => {
-          clearTimeout(qrRevealTimer);
-          qrRevealUntil = Date.now() + 30000;
-          renderState();
-          const capEl = $('qr-caption');
-          if (capEl) capEl.textContent = 'Visible for 30s — Scan for Public MCP URL';
-          qrRevealTimer = setTimeout(() => {
-            qrRevealUntil = 0;
-            renderState();
-            if (capEl) capEl.textContent = 'Scan for Public MCP URL';
-          }, 30000);
-        };
-        qrPhEl.addEventListener('click', triggerQrReveal);
-        qrPhEl.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            triggerQrReveal();
-          }
-        });
-      }
-
       $('btn-clear-shots').addEventListener('click', async () => {
         try { await apiPost('/api/screenshots/clear'); screenshots = []; renderScreenshots(); showToast('Screenshot gallery cleared'); }
         catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
@@ -1535,30 +1405,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       $('filter-outcome').addEventListener('change', renderAudit);
       $('search-audit').addEventListener('input', renderAudit);
-
-      document.querySelectorAll('button[data-snippet]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const kind = btn.getAttribute('data-snippet') || 'web';
-          const label = (btn.textContent || 'Client').trim();
-          const text = buildSnippetText(kind, false);
-          try {
-            await navigator.clipboard.writeText(text);
-            showToast('Copied ' + label + ' snippet to clipboard', { type: 'success' });
-          } catch {
-            showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' });
-          }
-        });
-      });
-
-      document.querySelectorAll('button[data-copy]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const key = btn.getAttribute('data-copy');
-          const value = state?.urls?.[key];
-          if (!value) { showToast('URL not available', { type: 'error' }); return; }
-          try { await navigator.clipboard.writeText(value); showToast('Copied URL to clipboard', { type: 'success' }); }
-          catch { showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' }); }
-        });
-      });
 
       loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
     })();
