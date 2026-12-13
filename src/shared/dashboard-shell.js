@@ -41,7 +41,7 @@ export function maskConnectorUrl(url) {
 /**
  * @typedef {Object} DashboardNavItem
  * @property {string} id - 'shared' | 'browser' | 'folder' | future service IDs.
- * @property {string} label - Display label (e.g. 'Local MCP (Shared)', 'Local Browser', 'Local Folder').
+ * @property {string} label - Display label (e.g. 'Local MCP Dashboard', 'Local Browser', 'Local Folder').
  * @property {string} href - Route path (e.g. '/', '/browser', '/folder').
  * @property {string} [badge] - Optional status pill text (e.g. 'RUNNING', 'STOPPED').
  */

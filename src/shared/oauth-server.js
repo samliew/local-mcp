@@ -11,6 +11,7 @@ import { extractClientIp, RateLimiter } from './rate-limiter.js';
  * @property {string} clientName
  * @property {string[]} redirectUris
  * @property {string} createdAt
+ * @property {string | null} [lastUsedAt]
  */
 
 /**
@@ -234,6 +235,7 @@ export class OAuthServer {
     this.authCodes = new Map();
     /** @type {Promise<void>} */
     this._persistQueue = Promise.resolve();
+    this._lastUsedPersistAt = 0;
   }
 
   /**
@@ -303,6 +305,23 @@ export class OAuthServer {
   }
 
   /**
+   * Updates `lastUsedAt` for an OAuth client and throttles background disk persistence.
+   *
+   * @param {string} clientId
+   * @param {boolean} [skipPersist]
+   */
+  _touchClientLastUsed(clientId, skipPersist = false) {
+    const client = this.clients.get(clientId);
+    if (!client) return;
+    const now = Date.now();
+    client.lastUsedAt = new Date(now).toISOString();
+    if (!skipPersist && now - this._lastUsedPersistAt >= 60_000) {
+      this._lastUsedPersistAt = now;
+      void this.persist().catch(() => {});
+    }
+  }
+
+  /**
    * Verifies a Bearer OAuth access token (`lmcp_at_*`).
    *
    * @param {string} token
@@ -324,6 +343,7 @@ export class OAuthServer {
     if (context.requiredScope && !rec.scopes.includes(context.requiredScope)) {
       return { valid: false, reason: `Token missing required scope "${context.requiredScope}"` };
     }
+    this._touchClientLastUsed(rec.clientId);
     return { valid: true, record: rec };
   }
 
@@ -415,7 +435,7 @@ export class OAuthServer {
       for (const t of this.accessTokens.values()) {
         if (t.clientId === c.clientId && t.expiresAt > now) activeTokens++;
       }
-      return { ...c, activeTokens };
+      return { ...c, lastUsedAt: c.lastUsedAt ?? null, activeTokens };
     });
   }
 
@@ -984,6 +1004,8 @@ export class OAuthServer {
       expiresAt: now + REFRESH_TOKEN_TTL_MS,
       createdAt: new Date(now).toISOString(),
     });
+    this._touchClientLastUsed(clientId, true);
+    this._lastUsedPersistAt = now;
     await this.persist();
     return {
       access_token: accessToken,

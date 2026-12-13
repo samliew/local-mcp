@@ -19,6 +19,7 @@
     "token": "node bin/local-mcp.js token",
     "rotate-token": "node bin/local-mcp.js rotate-token",
     "stop": "node bin/local-mcp.js stop",
+    "restart": "node bin/local-mcp.js restart",
     "install-startup": "node bin/local-mcp.js install-startup",
     "uninstall-startup": "node bin/local-mcp.js uninstall-startup",
     "build": "node scripts/build-assets.mjs",

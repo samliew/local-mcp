@@ -103,6 +103,7 @@ export class LocalBrowserService {
    */
   getStatus() {
     const pw = this._playwright.getSnapshot();
+    const proxyStats = this._proxy.getStats();
     const isRunning = pw.status === 'running';
     const effectiveState =
       this.state === 'stopped' ? 'stopped' : this._proxy.isPaused() ? 'paused' : isRunning ? 'running' : this.state;
@@ -116,6 +117,8 @@ export class LocalBrowserService {
       dashboardPath: this.dashboardPath,
       trayEnabled: this.trayEnabled,
       lastError: this.lastError,
+      totalRequests: proxyStats.totalForwarded,
+      activeSessions: proxyStats.activeSessions,
       details: {
         browserMode: pw.browserMode,
         playwrightPort: pw.port,

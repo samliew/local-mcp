@@ -34,7 +34,7 @@ test('renderDashboardShell adds data-nav-badge and updates service picker badges
     title: 'Test',
     activeId: 'desktop',
     navItems: [
-      { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+      { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
       { id: 'desktop', label: 'Local Desktop', href: '/desktop', badge: 'RUNNING' },
     ],
     bodyHtml: '<p>Body</p>',

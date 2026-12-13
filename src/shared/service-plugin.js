@@ -17,6 +17,8 @@
  * @property {string} dashboardPath - Unified dashboard route (e.g. '/browser', '/folder').
  * @property {boolean} trayEnabled - Whether this service's desktop tray icon is enabled.
  * @property {string | null} [lastError] - Optional last error message.
+ * @property {number} [totalRequests] - Total MCP requests handled by this service.
+ * @property {number} [activeSessions] - Current active MCP/SSE sessions for this service.
  * @property {Record<string, unknown>} [details] - Service-specific telemetry/details.
  */
 

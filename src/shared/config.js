@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'install-startup' | 'uninstall-startup' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'help'} CliCommand
  */
 
 /**
@@ -120,6 +120,7 @@ const VALID_COMMANDS = new Set([
   'token',
   'rotate-token',
   'stop',
+  'restart',
   'install-startup',
   'uninstall-startup',
   'help',
@@ -778,6 +779,7 @@ export function formatHelpText() {
     '  token              Print (or initialize) the persistent 256-bit secret token',
     '  rotate-token       Rotate the secret token and live-reload a running instance',
     '  stop               Gracefully stop the running orchestrator and remove our Funnel mount',
+    '  restart            Stop, rebuild assets (npm run build), and restart the background daemon',
     '  install-startup    Register detached daemon autostart on Windows login (Funnel ON by default)',
     '  uninstall-startup  Remove Windows login autostart launcher',
     '  help               Show this help message',

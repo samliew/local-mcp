@@ -49,7 +49,7 @@ export function renderSharedDashboardView(state) {
   const isPaused = Boolean(state.proxy?.paused);
   /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
   const navItems = [
-    { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+    { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
     ...state.services.map((s) => ({
       id: s.id,
       label: s.name,
@@ -104,6 +104,7 @@ export function renderSharedDashboardView(state) {
           <span>${escapeHtml(s.name)}</span>
           <span class="pill ${pillClass}">${escapeHtml(statusText)}</span>
         </h2>
+        <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Total Requests: ${s.totalRequests ?? 0} • Active Sessions: ${s.activeSessions ?? 0}</div>
         <div class="row mt-10">
           <a class="btn primary" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open this service's dedicated dashboard page.">Open Dashboard</a>
           <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
@@ -148,7 +149,7 @@ export function renderSharedDashboardView(state) {
     state.oauthClients.length === 0
       ? '<p class="muted">No OAuth 2.1 clients registered yet.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Client</th><th>Client ID</th><th>Active Tokens</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Client</th><th>Client ID</th><th>Active Tokens</th><th>Last Used</th><th>Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
               .map(
@@ -156,6 +157,7 @@ export function renderSharedDashboardView(state) {
                   <td>${escapeHtml(c.clientName || 'MCP Client')}</td>
                   <td class="mono">${escapeHtml(c.clientId)}</td>
                   <td>${c.activeTokens ?? 0}</td>
+                  <td class="mono" title="${escapeHtml(c.lastUsedAt || 'Never used')}">${c.lastUsedAt ? escapeHtml(String(c.lastUsedAt).slice(0, 16).replace('T', ' ')) : 'Never'}</td>
                   <td><button type="button" class="btn danger" data-action="revoke-oauth-client" data-client-id="${escapeHtml(c.clientId)}">Revoke</button></td>
                 </tr>`
               )
@@ -309,7 +311,7 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately stop or start all incoming Local MCP proxy traffic.">
                   ${isPaused ? 'Resume Proxy' : 'Pause Proxy'}
                 </button>
-                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Restart Local MCP via restart.bat (stops and relaunches the daemon and dashboard).">
+                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP (stops, runs npm run build, and relaunches the daemon and dashboard).">
                   Restart Local MCP
                 </button>
               </div>
@@ -358,19 +360,6 @@ export function renderSharedDashboardView(state) {
         </div>
       </details>
     </div>
-
-    ${renderConnectionSection({
-      serviceId: 'shared',
-      serviceLabel: 'Shared (All Services)',
-      sectionId: 'sec-shared-connector',
-      publicUrl: typeof state.urls?.sharedPublicMcp === 'string' ? state.urls.sharedPublicMcp : null,
-      publicSseUrl: typeof state.urls?.sharedPublicSse === 'string' ? state.urls.sharedPublicSse : null,
-      localUrl:
-        typeof state.urls?.sharedLocalMcp === 'string' ? state.urls.sharedLocalMcp : 'http://127.0.0.1:8932/mcp',
-      qrPublicTarget: 'sharedPublicMcp',
-      qrLocalTarget: 'sharedLocalMcp',
-      collapsedMap: collapsedSections,
-    })}
 
     <div class="card section" id="sec-shared-settings">
       <details class="sec-details" data-section-id="sec-shared-settings"${secOpen('sec-shared-settings')}>
@@ -515,6 +504,19 @@ export function renderSharedDashboardView(state) {
         </div>
       </details>
     </div>
+
+    ${renderConnectionSection({
+      serviceId: 'shared',
+      serviceLabel: 'Shared (All Services)',
+      sectionId: 'sec-shared-connector',
+      publicUrl: typeof state.urls?.sharedPublicMcp === 'string' ? state.urls.sharedPublicMcp : null,
+      publicSseUrl: typeof state.urls?.sharedPublicSse === 'string' ? state.urls.sharedPublicSse : null,
+      localUrl:
+        typeof state.urls?.sharedLocalMcp === 'string' ? state.urls.sharedLocalMcp : 'http://127.0.0.1:8932/mcp',
+      qrPublicTarget: 'sharedPublicMcp',
+      qrLocalTarget: 'sharedLocalMcp',
+      collapsedMap: collapsedSections,
+    })}
 
     <div class="card section" id="sec-oauth-clients">
       <details class="sec-details" data-section-id="sec-oauth-clients"${secOpen('sec-oauth-clients')}>
@@ -798,6 +800,10 @@ export function renderSharedDashboardView(state) {
               pill.className =
                 'pill ' + (!paused && s.enabled !== false && s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn');
               pill.textContent = statusText;
+            }
+            const telEl = card.querySelector('[data-service-telemetry]');
+            if (telEl) {
+              telEl.textContent = 'Total Requests: ' + (s.totalRequests ?? 0) + ' • Active Sessions: ' + (s.activeSessions ?? 0);
             }
             const toggleBtn = card.querySelector('[data-action="toggle-service"]');
             if (toggleBtn) {

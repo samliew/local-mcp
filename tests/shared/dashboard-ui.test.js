@@ -124,7 +124,7 @@ describe('Dashboard UI markup and inline script contract', () => {
 
     // Verify renderDashboardShell integration and default navItems
     assert.match(html, /href="\/assets\/common\.css"/);
-    assert.match(html, /Local MCP \(Shared\)/);
+    assert.match(html, /Local MCP Dashboard/);
     assert.match(html, /href="\/browser"/);
     assert.match(html, /href="\/folder"/);
 

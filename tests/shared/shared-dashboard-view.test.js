@@ -241,5 +241,45 @@ describe('Shared Dashboard View', () => {
     assert.match(html, /id="set-shared-retention"/);
     assert.doesNotMatch(html, /id="btn-startup"/);
     assert.doesNotMatch(html, /id="btn-global-notify"/);
+
+    // Nav label renamed to Local MCP Dashboard
+    assert.ok(html.includes('Local MCP Dashboard'));
+    assert.ok(!html.includes('Local MCP (Shared)'));
+
+    // Service telemetry rendered without Endpoint/Connector URL
+    assert.match(html, /data-service-telemetry="browser"[^>]*>Total Requests: 0 • Active Sessions: 0</);
+
+    // Connection section placed between Master Keyring and OAuth Clients
+    const keyringIdx = html.indexOf('id="sec-keyring"');
+    const connectorIdx = html.indexOf('id="sec-shared-connector"');
+    const oauthIdx = html.indexOf('id="sec-oauth-clients"');
+    assert.ok(keyringIdx !== -1 && connectorIdx !== -1 && oauthIdx !== -1);
+    assert.ok(keyringIdx < connectorIdx && connectorIdx < oauthIdx);
+
+    // OAuth Clients table shows Last Used column
+    assert.match(html, /<th>Last Used<\/th>/);
+    const oauthWithLastUsed = renderSharedDashboardView({
+      ...base,
+      oauthClients: [
+        {
+          clientId: 'lmcp_client_used',
+          clientName: 'Claude Desktop',
+          redirectUris: ['https://claude.ai/cb'],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastUsedAt: '2026-02-03T14:25:00.000Z',
+          activeTokens: 1,
+        },
+        {
+          clientId: 'lmcp_client_unused',
+          clientName: 'Unused Client',
+          redirectUris: ['https://claude.ai/cb'],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastUsedAt: null,
+          activeTokens: 0,
+        },
+      ],
+    });
+    assert.match(oauthWithLastUsed, /2026-02-03 14:25/);
+    assert.match(oauthWithLastUsed, />Never</);
   });
 });

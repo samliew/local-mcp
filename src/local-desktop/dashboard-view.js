@@ -52,7 +52,7 @@ import {
 export function renderDesktopDashboardView(state) {
   /** @type {import('../shared/dashboard-shell.js').DashboardNavItem[]} */
   const navItems = [
-    { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+    { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
     ...state.services.map((s) => ({
       id: s.id,
       label: s.name,

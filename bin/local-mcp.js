@@ -301,7 +301,13 @@ async function main() {
     return;
   }
 
-  if (config.command === 'stop') {
+  /**
+   * Stops any running Local MCP instance cleanly (with force-kill fallback) and cleans up Funnel.
+   *
+   * @param {import('../src/shared/config.js').AppConfig} config
+   * @returns {Promise<void>}
+   */
+  async function stopRunningInstance(config) {
     const state = await readStateFile(config.stateFile);
     const dashPort = state?.dashboardPort ?? config.dashboardPort;
     const stopped = await callDashboardApi(dashPort, '/api/shutdown', 'POST');
@@ -362,6 +368,42 @@ async function main() {
       await ts.disable();
     }
     console.log('No running instance found; ensured our Tailscale Funnel mount is OFF.');
+  }
+
+  /**
+   * Runs `npm run build` in the project root so asset bundles reflect recent changes.
+   *
+   * @param {string} projectRoot
+   * @returns {Promise<void>}
+   */
+  function runProjectBuild(projectRoot) {
+    return new Promise((resolve, reject) => {
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const child = spawn(npmBin, ['run', 'build'], {
+        cwd: projectRoot,
+        stdio: 'inherit',
+        shell: process.platform === 'win32',
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`npm run build exited with code ${code ?? 'unknown'}`));
+      });
+    });
+  }
+
+  if (config.command === 'stop') {
+    await stopRunningInstance(config);
+    return;
+  }
+
+  if (config.command === 'restart') {
+    await stopRunningInstance(config);
+    const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    console.log('Rebuilding project assets (npm run build)...');
+    await runProjectBuild(projectRoot);
+    const startArgv = rawArgv.map((a) => (a === 'restart' ? 'start' : a));
+    await launchDaemon(config, startArgv);
     return;
   }
 

@@ -130,6 +130,8 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.ok(tok.refresh_token.startsWith('lmcp_rt_'));
     assert.equal(oauth.verifyAccessToken(tok.access_token, { requiredScope: 'folder:read' }).valid, true);
     assert.equal(oauth.verifyAccessToken(tok.access_token, { requiredScope: 'folder:write' }).valid, false);
+    const listedAfterUse = oauth.listClients().find((c) => c.clientId === reg.client_id);
+    assert.ok(listedAfterUse?.lastUsedAt && !Number.isNaN(Date.parse(listedAfterUse.lastUsedAt)));
 
     // 6. Refresh token flow
     const refRes = await fetch(`${base}/oauth/token`, {

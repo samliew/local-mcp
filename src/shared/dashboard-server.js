@@ -255,7 +255,7 @@ export class DashboardServer {
   _buildNavItems() {
     if (!this._registry) return undefined;
     return [
-      { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+      { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
       ...this._registry.list().map((svc) => {
         const st = svc.getStatus();
         return {

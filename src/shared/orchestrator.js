@@ -1845,7 +1845,8 @@ export class LocalBrowserMcpOrchestrator {
     ];
     const outFd = openSync(logFile, 'a', 0o600);
     try {
-      const child = spawn(process.execPath, childArgs, {
+      const child = spawn('/bin/sh', ['-c', 'npm run build && exec "$0" "$@"', process.execPath, ...childArgs], {
+        cwd: projectRoot,
         detached: true,
         stdio: ['ignore', outFd, outFd],
         windowsHide: true,

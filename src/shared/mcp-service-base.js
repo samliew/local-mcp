@@ -230,6 +230,9 @@ export class McpServiceBase {
     this.lastError = null;
 
     this._telemetryTracker = new TelemetryTracker();
+    this._totalRequests = 0;
+    /** @type {Map<string, number>} */
+    this._activeSessions = new Map();
     /** @type {Map<string, import('node:http').ServerResponse>} */
     this._sseClients = new Map();
     /** @type {Map<string, AbortController>} */
@@ -345,6 +348,35 @@ export class McpServiceBase {
     }
   }
 
+  /**
+   * Records or refreshes an active non-SSE MCP session key.
+   *
+   * @param {string} sessionKey
+   */
+  _touchSession(sessionKey) {
+    if (!sessionKey || this._sseClients.has(sessionKey)) return;
+    if (this._activeSessions.has(sessionKey)) {
+      this._activeSessions.delete(sessionKey);
+    } else if (this._activeSessions.size >= 500) {
+      const oldest = this._activeSessions.keys().next().value;
+      if (oldest !== undefined) this._activeSessions.delete(oldest);
+    }
+    this._activeSessions.set(sessionKey, Date.now());
+  }
+
+  /**
+   * Prunes inactive non-SSE sessions older than 30 minutes and returns total active sessions.
+   *
+   * @returns {number}
+   */
+  _countActiveSessions() {
+    const cutoff = Date.now() - 30 * 60_000;
+    for (const [key, ts] of this._activeSessions.entries()) {
+      if (ts < cutoff) this._activeSessions.delete(key);
+    }
+    return this._sseClients.size + this._activeSessions.size;
+  }
+
   /** @returns {import('./service-plugin.js').ServiceHealthStatus} */
   getStatus() {
     return {
@@ -357,6 +389,8 @@ export class McpServiceBase {
       dashboardPath: this.dashboardPath,
       trayEnabled: this.trayEnabled,
       lastError: this.lastError,
+      totalRequests: this._totalRequests,
+      activeSessions: this._countActiveSessions(),
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
       },
@@ -565,6 +599,10 @@ export class McpServiceBase {
    * @returns {Promise<Record<string, unknown> | null>}
    */
   async _dispatchRpc(rpc, authContext, clientIp, httpMethod, rawPath, rpcCtx = {}) {
+    this._totalRequests++;
+    if (rpcCtx.sessionKey) {
+      this._touchSession(rpcCtx.sessionKey);
+    }
     const id = rpc.id ?? null;
     const method = String(rpc.method || '');
     const params = /** @type {Record<string, unknown>} */ (rpc.params ?? {});

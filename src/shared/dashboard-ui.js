@@ -13,7 +13,7 @@ export function renderDashboardHtml(navItems) {
     Array.isArray(navItems) && navItems.length > 0
       ? navItems
       : [
-          { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+          { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
           { id: 'browser', label: 'Local Browser', href: '/browser' },
           { id: 'folder', label: 'Local Folder', href: '/folder' },
         ];
