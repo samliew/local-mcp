@@ -62,7 +62,10 @@ export function maskConnectorUrl(url) {
  * @returns {string}
  */
 export function renderDashboardShell(options) {
-  const navItems = Array.isArray(options.navItems) ? options.navItems : [];
+  const baseNav = Array.isArray(options.navItems) ? options.navItems : [];
+  const navItems = baseNav.some((n) => n.id === 'playground')
+    ? baseNav
+    : [...baseNav, { id: 'playground', label: 'Tool Playground', href: '/playground' }];
   const activeItem = navItems.find((n) => n.id === options.activeId) ?? navItems[0];
   const extraCss = (options.extraStylesheets ?? [])
     .filter((href) => typeof href === 'string' && href.trim().length > 0)

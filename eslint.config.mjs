@@ -11,6 +11,7 @@ export default [
       '.git/**',
       'src/local-browser/mcp-app/inspector.html',
       'src/shared/css/dist/**',
+      'src/shared/dist/**',
     ],
   },
   js.configs.recommended,

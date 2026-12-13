@@ -7,3 +7,5 @@ AGENTS.md
 .github/
 src/local-browser/mcp-app/inspector.html
 src/shared/css/dist/
+
+src/shared/dist/

@@ -87,6 +87,8 @@ export class PtyManager {
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.bufferLimitBytes = options.bufferLimitBytes ?? DEFAULT_BUFFER_LIMIT;
+    /** @type {Map<string, Set<(chunk: string) => void>>} */
+    this._subscribers = new Map();
     this.allowFallbackSpawn = options.allowFallbackSpawn ?? true;
     this._onChange = options.onChange ?? null;
     /** @type {Map<string, {
@@ -254,6 +256,16 @@ export class PtyManager {
         const removedChars = session.buffer.length - sliced.length;
         session.buffer = sliced;
         session.baseOffset += Math.max(0, removedChars);
+      }
+      const subs = this._subscribers.get(id);
+      if (subs) {
+        for (const fn of subs) {
+          try {
+            fn(chunk);
+          } catch {
+            // Ignore listener errors.
+          }
+        }
       }
     };
 
@@ -512,5 +524,41 @@ export class PtyManager {
         });
       });
     });
+  }
+
+  /**
+   * Returns the current raw ANSI buffer for a PTY session.
+   *
+   * @param {string} id
+   * @returns {string}
+   */
+  getRawBuffer(id) {
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Terminal session "${id}" not found.`);
+    return s.buffer;
+  }
+
+  /**
+   * Subscribes to live raw ANSI output chunks for a PTY session. Returns an unsubscribe function.
+   *
+   * @param {string} id
+   * @param {(chunk: string) => void} listener
+   * @returns {() => void}
+   */
+  subscribe(id, listener) {
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Terminal session "${id}" not found.`);
+    let set = this._subscribers.get(id);
+    if (!set) {
+      set = new Set();
+      this._subscribers.set(id, set);
+    }
+    set.add(listener);
+    return () => {
+      const cur = this._subscribers.get(id);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this._subscribers.delete(id);
+    };
   }
 }

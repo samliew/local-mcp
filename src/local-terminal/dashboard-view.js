@@ -228,6 +228,24 @@ export function renderTerminalDashboardView(state) {
       </details>
     </div>
 
+    <div id="sec-terminal-live" class="card section">
+      <details class="sec-details" open data-section-id="sec-terminal-live">
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Live Terminal</span>
+        </summary>
+        <div class="sec-body xterm-panel">
+          <div class="xterm-toolbar">
+            <label for="xterm-session-select">Session:</label>
+            <select id="xterm-session-select">
+              ${state.sessions.length === 0 ? '<option value="">No active sessions</option>' : state.sessions.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${escapeHtml(s.shell)})</option>`).join('')}
+            </select>
+            <span id="xterm-conn-status" class="muted">Idle</span>
+          </div>
+          <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>
+        </div>
+      </details>
+    </div>
+
     ${renderTaskAgentSectionHtml({
       serviceId: 'terminal',
       sectionId: 'sec-terminal-agent',
@@ -294,6 +312,7 @@ export function renderTerminalDashboardView(state) {
     title: 'Local Terminal — Local MCP',
     activeId: 'terminal',
     navItems,
+    extraStylesheets: ['/assets/xterm.css'],
     topbarActionsHtml: renderReopenSetupButton(setupDismissed),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
@@ -304,6 +323,84 @@ export function renderTerminalDashboardView(state) {
         sectionId: 'sec-terminal-agent',
         taskAgent: state.taskAgent,
         agentProbe: state.agent,
-      }),
+      }) +
+      `<script src="/assets/xterm.bundle.js"></script><script>
+(() => {
+  let term = null;
+  let fitAddon = null;
+  let es = null;
+  let activeSid = '';
+
+  function connectSession(sid) {
+    if (es) { es.close(); es = null; }
+    activeSid = sid || '';
+    const statusEl = document.getElementById('xterm-conn-status');
+    const mountEl = document.getElementById('xterm-mount');
+    if (!mountEl) return;
+    if (!sid) {
+      if (statusEl) statusEl.textContent = 'No session selected';
+      return;
+    }
+    const lib = window.LmcpXterm;
+    if (!lib || !lib.Terminal) {
+      if (statusEl) statusEl.textContent = 'xterm bundle unavailable';
+      return;
+    }
+    if (!term) {
+      term = new lib.Terminal({ convertEol: true, fontSize: 13, theme: { background: '#020617' } });
+      if (lib.FitAddon) {
+        fitAddon = new lib.FitAddon();
+        term.loadAddon(fitAddon);
+      }
+      mountEl.innerHTML = '';
+      term.open(mountEl);
+      if (fitAddon) fitAddon.fit();
+      term.onData((data) => {
+        if (!activeSid) return;
+        fetch('/api/terminal/input', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: activeSid, data }),
+        }).catch(() => {});
+      });
+      term.onResize((sz) => {
+        if (!activeSid) return;
+        fetch('/api/terminal/resize', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: activeSid, cols: sz.cols, rows: sz.rows }),
+        }).catch(() => {});
+      });
+    } else {
+      term.reset();
+    }
+    if (statusEl) statusEl.textContent = 'Connected: ' + sid;
+    es = new EventSource('/api/terminal/stream?id=' + encodeURIComponent(sid));
+    es.addEventListener('data', (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg && typeof msg.chunk === 'string' && term) {
+          term.write(msg.chunk);
+        }
+      } catch {}
+    });
+    es.onerror = () => {
+      if (statusEl) statusEl.textContent = 'Disconnected';
+    };
+  }
+
+  function initXtermPanel() {
+    const sel = document.getElementById('xterm-session-select');
+    if (!sel) return;
+    sel.addEventListener('change', () => connectSession(sel.value));
+    if (sel.value && sel.value !== activeSid) {
+      connectSession(sel.value);
+    }
+  }
+
+  initXtermPanel();
+  window.addEventListener('lmcp:view-refreshed', initXtermPanel);
+})();
+</script>`,
   });
 }

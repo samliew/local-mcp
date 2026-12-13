@@ -7,13 +7,17 @@ import { renderSVG } from 'uqr';
 import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
+import { renderPlaygroundView } from './dashboard-playground.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
 
-const COMMON_CSS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'css', 'dist', 'common.css');
+const SHARED_DIR = path.dirname(fileURLToPath(import.meta.url));
+const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
+const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
+const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
 const DASHBOARD_HTML_CSP =
-  "default-src 'self'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
 
 const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
 const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -265,6 +269,37 @@ export class DashboardServer {
   }
 
   /**
+   * Collects enabled tool definitions across all registered in-process services for `/playground`.
+   *
+   * @returns {Promise<Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>>}
+   */
+  async _collectPlaygroundTools() {
+    if (!this._registry) return [];
+    /** @type {Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>} */
+    const out = [];
+    for (const svc of this._registry.list()) {
+      const st = svc.getStatus();
+      if (st.enabled === false) continue;
+      const maybeBase =
+        /** @type {{ listActiveTools?: (scopes: string[]) => Array<Record<string, unknown>>, scopes?: string[] }} */ (
+          /** @type {unknown} */ (svc)
+        );
+      if (typeof maybeBase.listActiveTools === 'function') {
+        const list = maybeBase.listActiveTools(svc.scopes ?? []);
+        for (const t of list) {
+          out.push({
+            service: st.id,
+            name: String(t.name || ''),
+            description: String(t.description || ''),
+            inputSchema: /** @type {Record<string, unknown>} */ (t.inputSchema ?? { type: 'object', properties: {} }),
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * Broadcasts an SSE event to all connected local dashboard tabs.
    *
    * @param {string} eventName
@@ -457,6 +492,38 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/assets/xterm.css') {
+        try {
+          const css = await readFile(XTERM_CSS_PATH, 'utf8');
+          res.writeHead(200, {
+            'content-type': 'text/css; charset=utf-8',
+            'content-length': String(Buffer.byteLength(css)),
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(css);
+        } catch {
+          sendJson(res, 404, { error: 'xterm.css not found. Run npm run build.' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/xterm.bundle.js') {
+        try {
+          const js = await readFile(XTERM_BUNDLE_PATH, 'utf8');
+          res.writeHead(200, {
+            'content-type': 'application/javascript; charset=utf-8',
+            'content-length': String(Buffer.byteLength(js)),
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(js);
+        } catch {
+          sendJson(res, 404, { error: 'xterm.bundle.js not found. Run npm run build.' });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/') {
         const html = this._controller.getSharedDashboardState
           ? renderSharedDashboardView(
@@ -554,6 +621,147 @@ export class DashboardServer {
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/playground') {
+        const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
+        const tools = await this._collectPlaygroundTools();
+        const snapshot = await this._controller.getStatusSnapshot();
+        const html = renderPlaygroundView({
+          services,
+          tools,
+          proxy: /** @type {{ paused?: boolean } | undefined} */ (snapshot.proxy),
+        });
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/playground/tools') {
+        const tools = await this._collectPlaygroundTools();
+        sendJson(res, 200, { tools });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/playground/invoke') {
+        const body = await readJsonBody(req);
+        const serviceId = typeof body.service === 'string' ? body.service.trim() : '';
+        const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
+        const toolArgs =
+          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+            ? /** @type {Record<string, unknown>} */ (body.arguments)
+            : {};
+        if (!serviceId || !toolName) {
+          sendJson(res, 400, { error: 'service and tool are required.' });
+          return;
+        }
+        const svc = this._registry?.get(serviceId) ?? null;
+        if (!svc) {
+          sendJson(res, 404, { error: `Service "${serviceId}" not found.` });
+          return;
+        }
+        const maybeBase = /** @type {{ _dispatchRpc?: Function, scopes?: string[] }} */ (/** @type {unknown} */ (svc));
+        if (typeof maybeBase._dispatchRpc !== 'function') {
+          sendJson(res, 501, { error: `Playground invocation is not supported for "${serviceId}".` });
+          return;
+        }
+        const rpcRes = await maybeBase._dispatchRpc(
+          {
+            jsonrpc: '2.0',
+            id: `pg-${Date.now()}`,
+            method: 'tools/call',
+            params: { name: toolName, arguments: toolArgs },
+          },
+          { method: 'token', scopes: [...(svc.scopes ?? [])] },
+          '127.0.0.1',
+          'POST',
+          '/playground'
+        );
+        sendJson(res, 200, rpcRes ?? { error: 'Empty response' });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/terminal/stream') {
+        const sid = parsedUrl.searchParams.get('id') || '';
+        const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
+          this._registry?.get('terminal')
+        );
+        if (!termSvc?.pty || !sid) {
+          sendJson(res, 404, { error: 'Terminal session not found.' });
+          return;
+        }
+        let replay = '';
+        /** @type {() => void} */
+        let unsub = () => {};
+        try {
+          replay = termSvc.pty.getRawBuffer(sid);
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            connection: 'keep-alive',
+            'x-content-type-options': 'nosniff',
+          });
+          if (replay) {
+            res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
+          }
+          unsub = termSvc.pty.subscribe(sid, (chunk) => {
+            if (!res.writableEnded && !res.destroyed) {
+              res.write(`event: data\ndata: ${JSON.stringify({ chunk })}\n\n`);
+            }
+          });
+          req.on('close', () => {
+            unsub();
+            if (!res.writableEnded) res.end();
+          });
+        } catch {
+          unsub();
+          if (!res.headersSent) {
+            sendJson(res, 404, { error: `Terminal session "${sid}" not found.` });
+          } else if (!res.writableEnded) {
+            res.end();
+          }
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/input') {
+        const body = await readJsonBody(req);
+        const sid = typeof body.id === 'string' ? body.id : '';
+        const data = typeof body.data === 'string' ? body.data : '';
+        const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
+          this._registry?.get('terminal')
+        );
+        if (!termSvc?.pty || !sid) {
+          sendJson(res, 404, { error: 'Terminal session not found.' });
+          return;
+        }
+        await termSvc.pty.writeSession(sid, data);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/resize') {
+        const body = await readJsonBody(req);
+        const sid = typeof body.id === 'string' ? body.id : '';
+        const cols = Number(body.cols) || 120;
+        const rows = Number(body.rows) || 32;
+        const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
+          this._registry?.get('terminal')
+        );
+        if (!termSvc?.pty || !sid) {
+          sendJson(res, 404, { error: 'Terminal session not found.' });
+          return;
+        }
+        termSvc.pty.resizeSession(sid, cols, rows);
+        sendJson(res, 200, { ok: true });
         return;
       }
 

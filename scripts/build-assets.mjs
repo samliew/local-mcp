@@ -13,6 +13,11 @@ const TEMPLATE_PATH = path.join(ROOT_DIR, 'src', 'local-browser', 'mcp-app', 'te
 const ENTRY_PATH = path.join(ROOT_DIR, 'src', 'local-browser', 'mcp-app', 'app.js');
 const OUTPUT_PATH = path.join(ROOT_DIR, 'src', 'local-browser', 'mcp-app', 'inspector.html');
 const CSS_DIST_DIR = path.join(ROOT_DIR, 'src', 'shared', 'css', 'dist');
+const JS_DIST_DIR = path.join(ROOT_DIR, 'src', 'shared', 'dist');
+const XTERM_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'local-terminal', 'xterm-client.js');
+const XTERM_BUNDLE_OUT = path.join(JS_DIST_DIR, 'xterm.bundle.js');
+const XTERM_CSS_SRC = path.join(ROOT_DIR, 'node_modules', '@xterm', 'xterm', 'css', 'xterm.css');
+const XTERM_CSS_OUT = path.join(CSS_DIST_DIR, 'xterm.css');
 
 /** @type {Array<{ src: string, out: string }>} */
 const SCSS_ENTRIES = [
@@ -94,9 +99,37 @@ export async function buildInspectorHtml() {
   return html;
 }
 
+/**
+ * Bundles `@xterm/xterm` + `@xterm/addon-fit` for the `/terminal` dashboard view.
+ *
+ * @returns {Promise<{ js: string, css: string | null }>}
+ */
+export async function buildXtermAssets() {
+  const bundleResult = await esbuild.build({
+    entryPoints: [XTERM_ENTRY_PATH],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: true,
+    legalComments: 'none',
+  });
+  const js = bundleResult.outputFiles?.[0]?.text ?? '';
+  if (!js) {
+    throw new Error('esbuild produced empty bundle for src/local-terminal/xterm-client.js');
+  }
+  const css = existsSync(XTERM_CSS_SRC) ? await fs.readFile(XTERM_CSS_SRC, 'utf8') : null;
+  return { js, css };
+}
+
 async function main() {
   const isCheck = process.argv.includes('--check');
-  const [html, cssOutputs] = await Promise.all([buildInspectorHtml(), buildScssAssets()]);
+  const [html, cssOutputs, xtermAssets] = await Promise.all([
+    buildInspectorHtml(),
+    buildScssAssets(),
+    buildXtermAssets(),
+  ]);
 
   if (isCheck) {
     let stale = false;
@@ -126,23 +159,49 @@ async function main() {
       }
     }
 
+    try {
+      const curXtermJs = await fs.readFile(XTERM_BUNDLE_OUT, 'utf8');
+      if (curXtermJs !== xtermAssets.js) {
+        console.error(`Built xterm bundle at ${XTERM_BUNDLE_OUT} is out of date. Run "npm run build".`);
+        stale = true;
+      }
+    } catch {
+      console.error(`Missing built xterm bundle at ${XTERM_BUNDLE_OUT}. Run "npm run build".`);
+      stale = true;
+    }
+
+    if (xtermAssets.css !== null) {
+      try {
+        const curXtermCss = await fs.readFile(XTERM_CSS_OUT, 'utf8');
+        if (curXtermCss !== xtermAssets.css) {
+          console.error(`Built xterm CSS at ${XTERM_CSS_OUT} is out of date. Run "npm run build".`);
+          stale = true;
+        }
+      } catch {
+        console.error(`Missing built xterm CSS at ${XTERM_CSS_OUT}. Run "npm run build".`);
+        stale = true;
+      }
+    }
+
     if (stale) {
       process.exitCode = 1;
       return;
     }
     console.log(
-      `Assets up to date (inspector.html: ${Buffer.byteLength(html, 'utf8')} bytes, ${cssOutputs.length} CSS bundle(s)).`
+      `Assets up to date (inspector.html: ${Buffer.byteLength(html, 'utf8')} bytes, ${cssOutputs.length} CSS bundle(s), xterm.bundle.js).`
     );
     return;
   }
 
-  await fs.mkdir(CSS_DIST_DIR, { recursive: true });
+  await Promise.all([fs.mkdir(CSS_DIST_DIR, { recursive: true }), fs.mkdir(JS_DIST_DIR, { recursive: true })]);
   await Promise.all([
     fs.writeFile(OUTPUT_PATH, html, 'utf8'),
+    fs.writeFile(XTERM_BUNDLE_OUT, xtermAssets.js, 'utf8'),
+    ...(xtermAssets.css !== null ? [fs.writeFile(XTERM_CSS_OUT, xtermAssets.css, 'utf8')] : []),
     ...cssOutputs.map((item) => fs.writeFile(item.out, item.css, 'utf8')),
   ]);
   console.log(
-    `Built ${OUTPUT_PATH} (${Buffer.byteLength(html, 'utf8')} bytes) and ${cssOutputs.length} CSS bundle(s).`
+    `Built ${OUTPUT_PATH} (${Buffer.byteLength(html, 'utf8')} bytes), xterm.bundle.js, and ${cssOutputs.length} CSS bundle(s).`
   );
 }
 

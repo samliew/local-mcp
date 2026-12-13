@@ -1,0 +1,278 @@
+// @ts-check
+import { escapeHtml, renderDashboardShell } from './dashboard-shell.js';
+
+/**
+ * Renders the Interactive MCP Tool Playground (`/playground`).
+ *
+ * @param {{
+ *   services: import('./service-plugin.js').ServiceHealthStatus[],
+ *   tools: Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>,
+ *   proxy?: { paused?: boolean },
+ * }} state
+ * @returns {string}
+ */
+export function renderPlaygroundView(state) {
+  /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
+  const navItems = [
+    { id: 'shared', label: 'Local MCP (Shared)', href: '/' },
+    ...state.services.map((s) => ({
+      id: s.id,
+      label: s.name,
+      href: s.dashboardPath,
+      badge: state.proxy?.paused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
+    })),
+    { id: 'playground', label: 'Tool Playground', href: '/playground' },
+  ];
+
+  const toolsJson = JSON.stringify(state.tools || []).replace(/</g, '\\u003c');
+  const serviceOptions = Array.from(new Set((state.tools || []).map((t) => t.service))).sort();
+
+  const bodyHtml = `
+    <div class="playground-layout">
+      <section class="panel playground-sidebar">
+        <div class="section-head">
+          <h2>Tools (${state.tools.length})</h2>
+        </div>
+        <div class="playground-filters">
+          <select id="pg-service-filter" aria-label="Filter by service">
+            <option value="all">All Services</option>
+            ${serviceOptions.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')}
+          </select>
+          <input type="search" id="pg-search" placeholder="Filter tools..." aria-label="Filter tools" />
+        </div>
+        <div id="pg-tool-list" class="playground-tool-list" role="listbox" aria-label="Available MCP tools"></div>
+      </section>
+
+      <section class="panel playground-main">
+        <div class="section-head">
+          <h2 id="pg-selected-title">Select a tool</h2>
+          <span id="pg-selected-service" class="pill hidden"></span>
+        </div>
+        <p id="pg-selected-desc" class="muted">Choose an enabled tool from the left to generate its input form and execute it through the gateway.</p>
+        <form id="pg-form" class="playground-form">
+          <div id="pg-fields"></div>
+          <details class="playground-raw-toggle">
+            <summary>Raw JSON Arguments</summary>
+            <textarea id="pg-raw-json" rows="5" class="mono" spellcheck="false">{}</textarea>
+          </details>
+          <div class="row-actions">
+            <button type="submit" id="pg-run-btn" class="btn primary" disabled>Execute Tool</button>
+            <span id="pg-status" class="muted"></span>
+          </div>
+        </form>
+        <div class="playground-result-wrap">
+          <h3>Result</h3>
+          <div id="pg-image-preview" class="playground-image-preview hidden"></div>
+          <pre id="pg-result" class="snippet playground-result">No execution yet.</pre>
+        </div>
+      </section>
+    </div>
+  `;
+
+  const scriptHtml = `<script>
+(() => {
+  const tools = ${toolsJson};
+  const serviceEl = document.getElementById('pg-service-filter');
+  const searchEl = document.getElementById('pg-search');
+  const listEl = document.getElementById('pg-tool-list');
+  const titleEl = document.getElementById('pg-selected-title');
+  const svcBadgeEl = document.getElementById('pg-selected-service');
+  const descEl = document.getElementById('pg-selected-desc');
+  const fieldsEl = document.getElementById('pg-fields');
+  const rawEl = document.getElementById('pg-raw-json');
+  const runBtn = document.getElementById('pg-run-btn');
+  const statusEl = document.getElementById('pg-status');
+  const resultEl = document.getElementById('pg-result');
+  const imgPreviewEl = document.getElementById('pg-image-preview');
+  const formEl = document.getElementById('pg-form');
+  let selected = null;
+
+  function renderList() {
+    const svc = serviceEl.value;
+    const q = searchEl.value.trim().toLowerCase();
+    const filtered = tools.filter((t) =>
+      (svc === 'all' || t.service === svc) &&
+      (!q || t.name.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q))
+    );
+    listEl.innerHTML = '';
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<p class="muted">No matching tools.</p>';
+      return;
+    }
+    for (const tool of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'playground-tool-item' + (selected && selected.name === tool.name ? ' active' : '');
+      btn.innerHTML = '<span class="mono">' + escapeUi(tool.name) + '</span><span class="pill">' + escapeUi(tool.service) + '</span>';
+      btn.addEventListener('click', () => selectTool(tool));
+      listEl.appendChild(btn);
+    }
+  }
+
+  function escapeUi(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function selectTool(tool) {
+    selected = tool;
+    titleEl.textContent = tool.name;
+    svcBadgeEl.textContent = tool.service;
+    svcBadgeEl.classList.remove('hidden');
+    descEl.textContent = tool.description || '';
+    runBtn.disabled = false;
+    statusEl.textContent = '';
+    buildForm(tool.inputSchema || {});
+    syncRawFromForm();
+    renderList();
+  }
+
+  function buildForm(schema) {
+    fieldsEl.innerHTML = '';
+    const props = schema.properties || {};
+    const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+    const keys = Object.keys(props);
+    if (keys.length === 0) {
+      fieldsEl.innerHTML = '<p class="muted">No input parameters required.</p>';
+      return;
+    }
+    for (const key of keys) {
+      const prop = props[key] || {};
+      const row = document.createElement('div');
+      row.className = 'playground-field';
+      const label = document.createElement('label');
+      label.textContent = key + (required.has(key) ? ' *' : '');
+      label.setAttribute('for', 'pgf-' + key);
+      row.appendChild(label);
+
+      let input;
+      if (Array.isArray(prop.enum)) {
+        input = document.createElement('select');
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '-- optional --';
+        input.appendChild(emptyOpt);
+        for (const v of prop.enum) {
+          const opt = document.createElement('option');
+          opt.value = String(v);
+          opt.textContent = String(v);
+          input.appendChild(opt);
+        }
+      } else if (prop.type === 'boolean') {
+        input = document.createElement('input');
+        input.type = 'checkbox';
+      } else if (prop.type === 'integer' || prop.type === 'number') {
+        input = document.createElement('input');
+        input.type = 'number';
+        if (prop.type === 'number') input.step = 'any';
+      } else if (prop.type === 'object' || prop.type === 'array') {
+        input = document.createElement('textarea');
+        input.rows = 2;
+        input.className = 'mono';
+        input.placeholder = prop.type === 'array' ? '[]' : '{}';
+      } else {
+        input = document.createElement('input');
+        input.type = 'text';
+      }
+      input.id = 'pgf-' + key;
+      input.dataset.key = key;
+      input.dataset.ptype = String(prop.type || 'string');
+      if (prop.description) input.title = prop.description;
+      input.addEventListener('input', syncRawFromForm);
+      input.addEventListener('change', syncRawFromForm);
+      row.appendChild(input);
+      if (prop.description) {
+        const hint = document.createElement('div');
+        hint.className = 'muted playground-hint';
+        hint.textContent = prop.description;
+        row.appendChild(hint);
+      }
+      fieldsEl.appendChild(row);
+    }
+  }
+
+  function collectFormArgs() {
+    const out = {};
+    const inputs = fieldsEl.querySelectorAll('[data-key]');
+    for (const el of inputs) {
+      const k = el.dataset.key;
+      const t = el.dataset.ptype;
+      if (el.type === 'checkbox') {
+        if (el.checked) out[k] = true;
+      } else if (el.value !== '') {
+        if (t === 'integer' || t === 'number') {
+          out[k] = Number(el.value);
+        } else if (t === 'object' || t === 'array') {
+          try { out[k] = JSON.parse(el.value); } catch { out[k] = el.value; }
+        } else {
+          out[k] = el.value;
+        }
+      }
+    }
+    return out;
+  }
+
+  function syncRawFromForm() {
+    rawEl.value = JSON.stringify(collectFormArgs(), null, 2);
+  }
+
+  formEl.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!selected) return;
+    let args = {};
+    try {
+      args = rawEl.value.trim() ? JSON.parse(rawEl.value) : {};
+    } catch (e) {
+      statusEl.textContent = 'Invalid JSON arguments.';
+      return;
+    }
+    runBtn.disabled = true;
+    statusEl.textContent = 'Running...';
+    imgPreviewEl.classList.add('hidden');
+    imgPreviewEl.innerHTML = '';
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/api/playground/invoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ service: selected.service, tool: selected.name, arguments: args }),
+      });
+      const data = await res.json();
+      const dt = Math.round(performance.now() - t0);
+      statusEl.textContent = res.ok ? 'Done (' + dt + ' ms)' : 'HTTP ' + res.status;
+      resultEl.textContent = JSON.stringify(data, null, 2);
+      const blocks = data?.result?.content;
+      if (Array.isArray(blocks)) {
+        for (const b of blocks) {
+          if (b && b.type === 'image' && b.data) {
+            const img = document.createElement('img');
+            img.src = 'data:' + (b.mimeType || 'image/png') + ';base64,' + b.data;
+            img.alt = 'Tool output image';
+            imgPreviewEl.appendChild(img);
+            imgPreviewEl.classList.remove('hidden');
+          }
+        }
+      }
+    } catch (err) {
+      statusEl.textContent = 'Request failed';
+      resultEl.textContent = String(err);
+    } finally {
+      runBtn.disabled = false;
+    }
+  });
+
+  serviceEl.addEventListener('change', renderList);
+  searchEl.addEventListener('input', renderList);
+  renderList();
+  if (tools.length > 0) selectTool(tools[0]);
+})();
+</script>`;
+
+  return renderDashboardShell({
+    title: 'Tool Playground',
+    activeId: 'playground',
+    navItems,
+    bodyHtml,
+    scriptHtml,
+    paused: state.proxy?.paused,
+  });
+}
