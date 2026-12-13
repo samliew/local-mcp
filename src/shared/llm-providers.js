@@ -83,6 +83,7 @@ const execFileAsync = promisify(execFile);
  * @property {string} [imageMimeType]
  * @property {string} [toolCallId]
  * @property {string} [toolName]
+ * @property {LlmToolCall[]} [toolCalls]
  */
 
 /**

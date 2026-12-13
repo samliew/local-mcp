@@ -183,11 +183,21 @@ test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_t
   );
   assert.equal(screenRes.answer, 'Dialog says OK');
 
+  await assert.rejects(
+    () =>
+      svc.callTool(
+        'clipboard_transform',
+        { instruction: 'Convert CSV to JSON', writeBack: true },
+        { scopes: ['desktop:read'] }
+      ),
+    /Insufficient scope/
+  );
+
   const clipRes = /** @type {any} */ (
     await svc.callTool(
       'clipboard_transform',
       { instruction: 'Convert CSV to JSON', writeBack: true },
-      { scopes: ['desktop:read'] }
+      { scopes: ['desktop:read', 'desktop:write'] }
     )
   );
   assert.equal(clipRes.wroteBack, true);

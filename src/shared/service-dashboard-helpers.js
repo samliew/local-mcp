@@ -207,7 +207,7 @@ export function renderConnectionSection(opts) {
             </div>
             <div class="qr-box">
               <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-size:12px;color:#475569;text-align:center;">
+              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;text-align:center;">
                 Token hidden<br />Click to show (30s)
               </div>
               <div id="${idPrefix}-qr-caption" class="qr-caption">Scan for ${escapeHtml(opts.serviceLabel)} MCP URL</div>
@@ -312,8 +312,8 @@ export function renderAuditSection(opts) {
         </summary>
         <div class="sec-body">
           <div class="controls" style="margin:0 0 12px;">
-            <input id="search-${idPrefix}-audit" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, args, IP..." class="w-auto" style="flex:1;min-width:200px;" />
-            <select id="filter-${idPrefix}-outcome" aria-label="Filter outcome" style="width:auto;">
+            <input id="search-${idPrefix}-audit" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <select id="filter-${idPrefix}-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
               <option value="denied">Denied (403)</option>
@@ -343,6 +343,7 @@ export function renderAuditSection(opts) {
               </thead>
               <tbody id="${idPrefix}-audit-tbody">${rowsHtml}</tbody>
             </table>
+            <script type="application/json" id="${idPrefix}-audit-data">${JSON.stringify(opts.auditEntries ?? []).replace(/</g, '\\u003c')}</script>
           </div>
         </div>
       </details>
@@ -511,23 +512,30 @@ export function renderTaskAgentClientScript(opts) {
       let taTimer = null;
 
       async function saveTaskAgentPatch(patch, toastMsg) {
+        const prevTa = currentTa;
         currentTa = Object.assign({}, currentTa, patch);
-        const res = await fetch('/api/settings', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ services: { [TA_SVC]: { taskAgent: patch } } }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + res.status)), { type: 'error' });
-          return;
+        try {
+          const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ services: { [TA_SVC]: { taskAgent: patch } } }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            currentTa = prevTa;
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + res.status)), { type: 'error' });
+            return;
+          }
+          if (data.status && data.status.agent) currentAgent = data.status.agent;
+          if (data.status && data.status.settings && data.status.settings.services && data.status.settings.services[TA_SVC] && data.status.settings.services[TA_SVC].taskAgent) {
+            currentTa = data.status.settings.services[TA_SVC].taskAgent;
+          }
+          renderTaskAgentOrders();
+          if (toastMsg && typeof window.showToast === 'function') window.showToast(toastMsg);
+        } catch (err) {
+          currentTa = prevTa;
+          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         }
-        if (data.status && data.status.agent) currentAgent = data.status.agent;
-        if (data.status && data.status.settings && data.status.settings.services && data.status.settings.services[TA_SVC] && data.status.settings.services[TA_SVC].taskAgent) {
-          currentTa = data.status.settings.services[TA_SVC].taskAgent;
-        }
-        renderTaskAgentOrders();
-        if (toastMsg && typeof window.showToast === 'function') window.showToast(toastMsg);
       }
 
       function renderTaskAgentOrders() {
@@ -844,7 +852,7 @@ export function renderServiceClientScript(opts) {
           return hay.includes(q);
         });
         if (!filtered.length) {
-          tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">No matching requests.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching requests.</td></tr>';
           return;
         }
         tbody.innerHTML = filtered.slice(0, 150).map((e) => {
@@ -853,25 +861,33 @@ export function renderServiceClientScript(opts) {
           const toolName = e.toolName ? String(e.toolName) : '';
           const rpcMethod = String(e.rpcMethod ?? '');
           const methodCell = toolName
-            ? '<strong>' + escHtml(toolName) + '</strong> <span style="color:var(--muted)">(' + escHtml(rpcMethod) + ')</span>'
+            ? '<strong>' + escHtml(toolName) + '</strong> <span class="text-muted">(' + escHtml(rpcMethod) + ')</span>'
             : escHtml(rpcMethod || (String(e.httpMethod ?? '') + ' ' + String(e.path ?? '')).trim());
           return '<tr><td class="mono">' + escHtml(String(e.timestamp ?? '').slice(11, 19)) +
             '</td><td><span class="pill ' + oc + '">' + escHtml(outcome) + '</span></td><td class="mono">' +
             escHtml(e.statusCode ?? '') + '</td><td class="mono">' + escHtml(e.clientIp ?? '') + '</td><td class="mono">' +
             escHtml(e.transport ?? '') + '</td><td class="mono">' + methodCell +
-            '</td><td class="mono" style="max-width:340px;overflow-wrap:anywhere;">' + escHtml(e.argsSummary || e.note || '—') +
+            '</td><td class="mono audit-detail-cell">' + escHtml(e.argsSummary || e.note || '—') +
             '</td><td class="mono">' + escHtml(e.durationMs ?? 0) + 'ms</td></tr>';
         }).join('');
       }
 
       async function saveSettings(patch) {
-        const r = await fetch(SETTINGS_ENDPOINT, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(patch),
-        });
-        if (!r.ok) return;
-        await refreshView();
+        try {
+          const r = await fetch(SETTINGS_ENDPOINT, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(patch),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          await refreshView();
+        } catch (err) {
+          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
       }
 
       function collectAutoSavePatch() {
@@ -927,8 +943,15 @@ export function renderServiceClientScript(opts) {
               if (curEl.innerHTML !== nextEl.innerHTML) {
                 curEl.innerHTML = nextEl.innerHTML;
               }
+              const auditDataEl = nextEl.querySelector('#' + SERVICE_ID + '-audit-data');
+              if (auditDataEl && auditDataEl.textContent) {
+                try {
+                  auditEntries = JSON.parse(auditDataEl.textContent);
+                } catch {}
+              }
             }
           }
+          renderAuditTable();
           window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
         } catch {
           // Ignore transient polling errors.
@@ -944,6 +967,10 @@ export function renderServiceClientScript(opts) {
       document.addEventListener('change', (ev) => {
         const target = ev.target;
         if (!(target instanceof HTMLElement)) return;
+        if (target.id === 'filter-' + SERVICE_ID + '-outcome') {
+          renderAuditTable();
+          return;
+        }
         const action = target.getAttribute('data-action');
         if (action === 'toggle-tool') {
           const tool = target.getAttribute('data-tool');
@@ -973,8 +1000,6 @@ export function renderServiceClientScript(opts) {
           }, 400);
         }
       });
-
-      document.getElementById('filter-' + SERVICE_ID + '-outcome')?.addEventListener('change', renderAuditTable);
 
       document.addEventListener('toggle', (ev) => {
         const det = ev.target;
@@ -1079,17 +1104,44 @@ export function renderServiceClientScript(opts) {
         if (action === 'restart-service') {
           const sid = btn.getAttribute('data-service');
           const mode = btn.getAttribute('data-mode') || 'quick';
-          await fetch('/api/services/' + encodeURIComponent(sid || '') + '/restart', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ mode }),
-          });
-          await refreshView();
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const r = await fetch('/api/services/' + encodeURIComponent(sid || '') + '/restart', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ mode }),
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) {
+              if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            } else {
+              if (typeof window.showToast === 'function') window.showToast('Service restarted (' + mode + ')');
+              await refreshView();
+            }
+          } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
           return;
         }
         if (action === 'clear-audit') {
-          auditEntries = [];
-          renderAuditTable();
+          try {
+            const r = await fetch('/api/audit/clear', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({}),
+            });
+            if (!r.ok) {
+              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+              return;
+            }
+            auditEntries = [];
+            renderAuditTable();
+            if (typeof window.showToast === 'function') window.showToast('Audit view cleared');
+          } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
           return;
         }
         if (action === 'dismiss-setup' || action === 'reopen-setup') {

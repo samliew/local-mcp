@@ -718,11 +718,17 @@ test('LocalFolderService exposes folder_run_task and folder_review_diff dynamica
     assert.ok(names.includes('folder_run_task'));
     assert.ok(names.includes('folder_review_diff'));
 
+    await assert.rejects(
+      () =>
+        svc.callTool('folder_run_task', { task: 'Inspect workspace', allowWrite: true }, { scopes: ['folder:read'] }),
+      /Insufficient scope/
+    );
+
     const taskRes = /** @type {any} */ (
       await svc.callTool(
         'folder_run_task',
         { task: 'Inspect workspace', allowWrite: true },
-        { scopes: ['folder:read'] }
+        { scopes: ['folder:read', 'folder:write'] }
       )
     );
     assert.equal(taskRes.summary, 'Found hello.txt');

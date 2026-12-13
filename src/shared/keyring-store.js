@@ -349,6 +349,10 @@ export class KeyringStore {
       return { valid: false, reason: `Key "${matched.name}" lacks scope "${context.requiredScope}"` };
     }
     matched.lastUsedAt = new Date().toISOString();
+    if (!this._lastUsedPersistAt || Date.now() - this._lastUsedPersistAt >= 60_000) {
+      this._lastUsedPersistAt = Date.now();
+      void this._persist().catch(() => {});
+    }
     return { valid: true, key: matched };
   }
 

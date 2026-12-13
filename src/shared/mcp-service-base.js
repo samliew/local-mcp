@@ -419,7 +419,7 @@ export class McpServiceBase {
   /**
    * Override in subclasses to build the `ctx` argument passed to tool handlers.
    *
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[] }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -427,6 +427,9 @@ export class McpServiceBase {
       getSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
       }),
+      ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
+        ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
+        : {}),
       ...(runtime.signal ? { signal: runtime.signal } : {}),
       ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
     };
@@ -514,7 +517,10 @@ export class McpServiceBase {
     if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') {
       throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
     }
-    const running = this._toolLimiter.run(() => tool.handler(args, this._buildToolContext(runtime)), runtime.signal);
+    const running = this._toolLimiter.run(
+      () => tool.handler(args, this._buildToolContext({ ...runtime, scopes: authContext.scopes })),
+      runtime.signal
+    );
     const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
     this._onToolExecuted(tool, result);
     return result;
@@ -793,6 +799,42 @@ export class McpServiceBase {
       return;
     }
 
+    const rawMcpSession = req.headers['mcp-session-id'];
+    const mcpSessionId = Array.isArray(rawMcpSession) ? rawMcpSession[0] : (rawMcpSession ?? null);
+    const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
+    const sessionKey = sseSessionId ?? (mcpSessionId ? `${callerIdentity}:${mcpSessionId}` : callerIdentity);
+    const connectionAbort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) connectionAbort.abort();
+    });
+    let streaming = false;
+    let wantsStream = false;
+    /** @param {Record<string, unknown>} msg */
+    const notify = (msg) => {
+      if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+        try {
+          sseRes.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+        } catch {
+          if (sseSessionId) this._sseClients.delete(sseSessionId);
+        }
+        return;
+      }
+      if (!wantsStream || res.writableEnded || res.destroyed) return;
+      try {
+        if (!streaming) {
+          streaming = true;
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+        }
+        res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+      } catch {
+        // Client went away; the abort signal handles cleanup.
+      }
+    };
+
     if (Array.isArray(parsed)) {
       if (parsed.length === 0) {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
@@ -818,7 +860,8 @@ export class McpServiceBase {
             authContext,
             clientIp,
             httpMethod,
-            `${this.routePrefix}${subPath}`
+            `${this.routePrefix}${subPath}`,
+            { sessionKey, signal: connectionAbort.signal, notify }
           );
           if (reply) replies.push(reply);
         } else {
@@ -845,12 +888,12 @@ export class McpServiceBase {
           return;
         }
       }
-      sendCompressedJson(req, res, 200, replies);
+      await sendCompressedJson(req, res, 200, replies);
       return;
     }
 
     if (!parsed || typeof parsed !== 'object') {
-      sendCompressedJson(req, res, 400, {
+      await sendCompressedJson(req, res, 400, {
         jsonrpc: '2.0',
         id: null,
         error: { code: -32600, message: 'Invalid Request' },
@@ -858,40 +901,11 @@ export class McpServiceBase {
       return;
     }
 
-    const rawMcpSession = req.headers['mcp-session-id'];
-    const mcpSessionId = Array.isArray(rawMcpSession) ? rawMcpSession[0] : (rawMcpSession ?? null);
-    const sessionKey = sseSessionId ?? mcpSessionId ?? authContext.keyId ?? clientIp;
-    const wantsStream =
+    wantsStream =
       !sseRes &&
       String(req.headers.accept ?? '').includes('text/event-stream') &&
       /** @type {{ params?: { _meta?: { progressToken?: unknown } } }} */ (parsed).params?._meta?.progressToken !==
         undefined;
-    let streaming = false;
-    const connectionAbort = new AbortController();
-    res.on('close', () => {
-      if (!res.writableEnded) connectionAbort.abort();
-    });
-    /** @param {Record<string, unknown>} msg */
-    const notify = (msg) => {
-      try {
-        if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
-          sseRes.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
-          return;
-        }
-        if (!wantsStream || res.writableEnded || res.destroyed) return;
-        if (!streaming) {
-          streaming = true;
-          res.writeHead(200, {
-            'content-type': 'text/event-stream; charset=utf-8',
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-          });
-        }
-        res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
-      } catch {
-        // Client went away; the abort signal handles cleanup.
-      }
-    };
     const reply = await this._dispatchRpc(
       /** @type {Record<string, unknown>} */ (parsed),
       authContext,

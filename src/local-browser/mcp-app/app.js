@@ -65,6 +65,7 @@ function selectTab(tab) {
     if (btn) {
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.setAttribute('tabindex', active ? '0' : '-1');
     }
     if (panel) panel.classList.toggle('hidden', !active);
   }
@@ -72,6 +73,24 @@ function selectTab(tab) {
     void loadLatestScreenshots();
   }
 }
+
+document.querySelector('nav.tabs[role="tablist"]')?.addEventListener('keydown', (ev) => {
+  const e = /** @type {KeyboardEvent} */ (ev);
+  const tabs = /** @type {const} */ (['trace', 'shots', 'status']);
+  const current = tabs.findIndex((t) => document.activeElement?.id === `tab-btn-${t}`);
+  if (current === -1) return;
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (current + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (current - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = tabs.length - 1;
+  if (nextIdx !== -1) {
+    e.preventDefault();
+    const nextTab = tabs[nextIdx];
+    selectTab(nextTab);
+    $(`tab-btn-${nextTab}`)?.focus();
+  }
+});
 
 /**
  * @param {string} label
@@ -107,6 +126,9 @@ function appendKv(parent, label, value) {
  */
 function renderTrace(data) {
   currentResultData = data;
+  if (app.getHostCapabilities()?.updateModelContext) {
+    $('btn-attach-ctx')?.classList.toggle('hidden', !currentResultData);
+  }
   const emptyEl = $('trace-empty');
   const contentEl = $('trace-content');
   const kpisEl = $('trace-kpis');
@@ -421,7 +443,7 @@ async function main() {
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
     const caps = app.getHostCapabilities();
-    if (caps?.updateModelContext) {
+    if (caps?.updateModelContext && currentResultData) {
       $('btn-attach-ctx')?.classList.remove('hidden');
     }
     if (!caps?.serverTools) {

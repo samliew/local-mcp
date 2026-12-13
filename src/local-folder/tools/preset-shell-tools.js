@@ -35,7 +35,7 @@ export function buildScrubbedEnv() {
  *
  * @param {string} bin
  * @param {string[]} args
- * @param {{ cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffer: number }} opts
+ * @param {{ cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffer: number, signal?: AbortSignal }} opts
  * @returns {Promise<{ stdout: string, stderr: string }>}
  */
 function spawnWithTreeTimeout(bin, args, opts) {
@@ -56,9 +56,19 @@ function spawnWithTreeTimeout(bin, args, opts) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
       if (err) reject(err);
       else resolve({ stdout, stderr });
     };
+    const onAbort = () => {
+      killProcessTree(child);
+      finish(new Error('Command aborted by caller.'));
+    };
+    if (opts.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
       killProcessTree(child);
       finish(new Error(`Command timed out after ${opts.timeoutMs}ms`));
@@ -253,7 +263,7 @@ export function createPresetAndShellTools(options) {
             execArgs = [npmCli, ...preset.args];
           } else {
             for (const a of [preset.command, ...preset.args]) {
-              if (/[\r\n\0"&|<>^%!]/.test(a)) {
+              if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
                 throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
               }
             }
@@ -307,6 +317,7 @@ export function createPresetAndShellTools(options) {
           env: buildScrubbedEnv(),
           timeoutMs: timeout,
           maxBuffer: 2 * 1024 * 1024,
+          signal: ctx.signal,
         });
         return { ok: true, mount: mount.name, stdout, stderr };
       },

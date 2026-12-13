@@ -427,8 +427,19 @@ export function createFsTools() {
         let totalBudgetUsed = 0;
         for (const item of entries.slice(0, 20)) {
           const p = typeof item === 'string' ? item : String(item?.path ?? '');
-          const startLine = typeof item === 'object' && item ? Number(item.startLine) || 1 : 1;
-          const endLine = typeof item === 'object' && item ? Number(item.endLine) || 0 : 0;
+          const rawStart =
+            typeof item === 'object' && item && item.startLine !== undefined ? Number(item.startLine) : 1;
+          const rawEnd = typeof item === 'object' && item && item.endLine !== undefined ? Number(item.endLine) : 0;
+          if (!Number.isInteger(rawStart) || rawStart < 1) {
+            results.push({ path: p, error: 'startLine must be a positive integer >= 1.' });
+            continue;
+          }
+          if (rawEnd !== 0 && (!Number.isInteger(rawEnd) || rawEnd < rawStart)) {
+            results.push({ path: p, error: 'endLine must be a positive integer >= startLine.' });
+            continue;
+          }
+          const startLine = rawStart;
+          const endLine = rawEnd;
           try {
             const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
               mount: typeof args.mount === 'string' ? args.mount : undefined,
@@ -445,7 +456,12 @@ export function createFsTools() {
               results.push({ path: p, error: `File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).` });
               continue;
             }
-            const raw = await readFile(absPath, 'utf8');
+            const rawBuf = await readFile(absPath);
+            if (rawBuf.includes(0)) {
+              results.push({ path: p, error: 'Binary file detected (contains NUL bytes).' });
+              continue;
+            }
+            const raw = rawBuf.toString('utf8');
             let content = raw;
             if (startLine > 1 || endLine > 0) {
               const lines = raw.split(/\r?\n/);
@@ -585,20 +601,44 @@ export function createFsTools() {
 
         if (rawPattern && isDynamicPattern(rawPattern)) {
           const globIgnore = Array.from(IGNORED_DIRS).map((d) => `**/${d}/**`);
-          const candidates = await glob(rawPattern, {
-            cwd: absPath,
-            dot: true,
-            onlyFiles: true,
-            followSymbolicLinks: false,
-            ignore: globIgnore,
-          });
-          for (const rel of candidates) {
-            if (matches.length >= cap) break;
-            const full = path.join(absPath, rel);
-            const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
-            if (!safe.ok || !safe.isFile) continue;
-            if (isGitignored(safe.canonicalRel, false)) continue;
-            matches.push(safe.canonicalRel);
+          const globAc = new AbortController();
+          const globTimer = setTimeout(() => globAc.abort(), WALK_TIMEOUT_MS);
+          const onCallerAbort = () => globAc.abort();
+          ctx.signal?.addEventListener('abort', onCallerAbort, { once: true });
+          try {
+            const candidates = await Promise.race([
+              glob(rawPattern, {
+                cwd: absPath,
+                dot: true,
+                onlyFiles: true,
+                followSymbolicLinks: false,
+                deep: 12,
+                ignore: globIgnore,
+                signal: globAc.signal,
+              }),
+              new Promise((_resolve, reject) => {
+                globAc.signal.addEventListener(
+                  'abort',
+                  () => reject(new Error('find_files glob timed out or aborted.')),
+                  {
+                    once: true,
+                  }
+                );
+              }),
+            ]);
+            let scanned = 0;
+            for (const rel of /** @type {string[]} */ (candidates)) {
+              if (matches.length >= cap || scanned >= WALK_MAX_FILES || ctx.signal?.aborted) break;
+              scanned += 1;
+              const full = path.join(absPath, rel);
+              const safe = await inspectSafeChild(mount.rootPath, full, sgEnabled);
+              if (!safe.ok || !safe.isFile) continue;
+              if (isGitignored(safe.canonicalRel, false)) continue;
+              matches.push(safe.canonicalRel);
+            }
+          } finally {
+            clearTimeout(globTimer);
+            ctx.signal?.removeEventListener('abort', onCallerAbort);
           }
           return finishPage(matches);
         }

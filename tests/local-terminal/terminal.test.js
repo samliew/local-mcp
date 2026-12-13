@@ -120,7 +120,7 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.equal(/Security &amp; Terminal Controls/.test(html), false);
   assert.match(html, /Telemetry/);
   assert.match(html, /Connection/);
-  assert.match(html, /Disable ApprovalQueue/);
+  assert.match(html, /Disable Approval Queue/);
   assert.match(html, /data-autosave-invert="true"/);
   assert.match(html, /sec-terminal-security/);
   assert.equal(/sec-terminal-settings/.test(html), false);

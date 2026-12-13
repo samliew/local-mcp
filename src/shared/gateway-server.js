@@ -272,7 +272,7 @@ export class GatewayServer {
           outcome: 'rate_limited',
           note: 'Blocked by brute-force IP lockout',
         },
-        this.keyring.getActiveSecret()
+        this.keyring.keys.map((k) => k.secret).filter(Boolean)
       );
       res.writeHead(429, {
         'content-type': 'application/json; charset=utf-8',
@@ -340,7 +340,7 @@ export class GatewayServer {
             outcome: 'denied',
             note: `Invalid OAuth token: ${oauthRes.reason}`,
           },
-          this.keyring.getActiveSecret()
+          this.keyring.keys.map((k) => k.secret).filter(Boolean)
         );
         res.writeHead(401, {
           'content-type': 'application/json; charset=utf-8',
@@ -438,7 +438,7 @@ export class GatewayServer {
           outcome: 'denied',
           note: 'Invalid gateway credentials',
         },
-        this.keyring.getActiveSecret()
+        this.keyring.keys.map((k) => k.secret).filter(Boolean)
       );
       if (lockRes.locked && this._onRateLimitLockout) {
         this._onRateLimitLockout(clientIp, lockRes.retryAfterSec);
@@ -459,9 +459,11 @@ export class GatewayServer {
   _resolveOrigin(req) {
     const pub = this._getPublicBaseUrl();
     if (pub) return pub.replace(/\/+$/, '');
-    const rawHost = String(req.headers.host || `127.0.0.1:${this.port}`);
+    const rawHost = String(req.headers.host || '');
     const hostCandidate = rawHost.split(',')[0].trim();
-    const host = /^[a-z0-9.\-:[\]]+$/i.test(hostCandidate) ? hostCandidate : `127.0.0.1:${this.port}`;
-    return `http://${host}`;
+    if (/^(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(hostCandidate)) {
+      return `http://${hostCandidate}`;
+    }
+    return `http://127.0.0.1:${this.port}`;
   }
 }

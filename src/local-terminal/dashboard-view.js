@@ -218,7 +218,7 @@ export function renderTerminalDashboardView(state) {
               <div class="toggle-list">
                 <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
-                    <span class="toggle-title">Disable ApprovalQueue${state.approvalRequired ? '' : ' (ON — Auto-Execute)'}</span>
+                    <span class="toggle-title">Disable Approval Queue${state.approvalRequired ? '' : ' (ON — Auto-Execute)'}</span>
                     <span class="switch"><input id="set-term-approval" type="checkbox" data-autosave-key="approvalRequired" data-autosave-invert="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">When off (default), prompts the operator in the dashboard before creating PTY sessions or executing commands.</div>
@@ -289,12 +289,24 @@ export function renderTerminalDashboardView(state) {
       if (action === 'kill-session') {
         const sid = btn.getAttribute('data-sid');
         if (!sid) return;
-        await fetch('/api/terminal/sessions/kill', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: sid }),
-        });
-        await refreshView();
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/terminal/sessions/kill', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: sid }),
+          });
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+            return;
+          }
+          if (typeof window.showToast === 'function') window.showToast('Session terminated');
+          await refreshView();
+        } catch (err) {
+          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
         return;
       }
     `,

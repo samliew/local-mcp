@@ -75,6 +75,30 @@ export async function searchWithRipgrep(opts) {
   ]) {
     args.push('--glob', `!**/${dir}/**`);
   }
+  if (opts.secretGuardEnabled !== false) {
+    for (const pat of [
+      '!**/.ssh/**',
+      '!**/.aws/credentials',
+      '!**/.aws/config',
+      '!**/*.pem',
+      '!**/*.key',
+      '!**/*.pfx',
+      '!**/*.p12',
+      '!**/*.kdbx',
+      '!**/*.jks',
+      '!**/id_rsa',
+      '!**/id_ed25519',
+      '!**/id_ecdsa',
+      '!**/id_dsa',
+      '!**/.npmrc',
+      '!**/.netrc',
+      '!**/.pypirc',
+      '!**/.env',
+      '!**/.env.*',
+    ]) {
+      args.push('--glob', pat);
+    }
+  }
   args.push('--', opts.query, '.');
 
   return await new Promise((resolve, reject) => {

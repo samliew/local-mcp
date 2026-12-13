@@ -30,6 +30,7 @@ const WRITE_LOOP_TOOL_NAMES = ['edit_file', 'apply_patch', 'write_file', 'create
  *   getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null,
  *   getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings,
  *   getReadOnly: () => boolean,
+ *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
  * }} deps
@@ -65,10 +66,19 @@ export function createFolderTaskAgentTools(deps) {
 
         const ta = deps.getTaskAgentSettings();
         const readOnly = deps.getReadOnly();
-        const canWrite = Boolean(args.allowWrite) && !readOnly;
+        const callerScopes = Array.isArray(/** @type {{ scopes?: string[] }} */ (ctx)?.scopes)
+          ? /** @type {{ scopes?: string[] }} */ (ctx).scopes
+          : null;
+        const hasWriteScope = !callerScopes || callerScopes.includes('folder:write');
+        if (args.allowWrite && callerScopes && !hasWriteScope) {
+          throw new Error('Insufficient scope: "folder_run_task" with allowWrite=true requires "folder:write".');
+        }
+        const canWrite = Boolean(args.allowWrite) && !readOnly && hasWriteScope;
         const toolsMap = deps.getToolsMap();
+        const disabled = deps.getDisabledTools?.();
 
-        const allowedNames = canWrite ? [...READ_LOOP_TOOL_NAMES, ...WRITE_LOOP_TOOL_NAMES] : READ_LOOP_TOOL_NAMES;
+        const rawAllowedNames = canWrite ? [...READ_LOOP_TOOL_NAMES, ...WRITE_LOOP_TOOL_NAMES] : READ_LOOP_TOOL_NAMES;
+        const allowedNames = disabled ? rawAllowedNames.filter((n) => !disabled.has(n)) : rawAllowedNames;
         /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
         const llmTools = [];
         for (const name of allowedNames) {

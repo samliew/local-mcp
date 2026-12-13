@@ -2163,6 +2163,12 @@ export class BrowserTaskAgent {
 
     const evalStartedAt = Date.now();
     const policy = this._getEffectivePolicy();
+    if (policy.disabledTools?.includes('browser_evaluate')) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
+      };
+    }
     if (policy.approvalEnabled && policy.approvalTools.includes('browser_evaluate') && this._approvalQueue) {
       const approvalRes = await this._approvalQueue.requestApproval({
         toolName: 'browser_evaluate',
@@ -2311,6 +2317,12 @@ export class BrowserTaskAgent {
     }`;
     const scrollStartedAt = Date.now();
     const scrollPolicy = this._getEffectivePolicy();
+    if (scrollPolicy.disabledTools?.includes('browser_evaluate')) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
+      };
+    }
     if (
       scrollPolicy.approvalEnabled &&
       scrollPolicy.approvalTools.includes('browser_evaluate') &&
@@ -2994,6 +3006,13 @@ export class BrowserTaskAgent {
             ? `TASK: ${safeTask}${priorContext}\n\nSTEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nEmit one or more ordered tool calls to advance the task (or agent_complete / agent_handoff).`
             : `STEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nContinue with the next tool call(s) (or agent_complete / agent_handoff).`;
 
+        // Strip older vision screenshots so only the most recent turn carries imageBase64.
+        for (const msg of conversation) {
+          if (msg.imageBase64) {
+            delete msg.imageBase64;
+            delete msg.imageMimeType;
+          }
+        }
         conversation.push({
           role: 'user',
           content: stepMessageText,

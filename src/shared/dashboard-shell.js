@@ -109,7 +109,7 @@ export function renderDashboardShell(options) {
             <span class="chevron" aria-hidden="true">▼</span>
           </button>
         </h1>
-        <div id="brand-switcher-menu" class="brand-menu" role="menu">
+        <div id="brand-switcher-menu" class="brand-menu" role="menu" aria-labelledby="brand-switcher-btn">
           ${menuItemsHtml}
         </div>
       </div>
@@ -169,6 +169,14 @@ export function renderDashboardShell(options) {
             e.preventDefault();
             const next = items[(idx + 1) % items.length];
             if (next instanceof HTMLElement) next.focus();
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            if (items[0] instanceof HTMLElement) items[0].focus();
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            if (items[items.length - 1] instanceof HTMLElement) items[items.length - 1].focus();
+          } else if (e.key === 'Tab') {
+            closeMenu(false);
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             const prev = items[(idx - 1 + items.length) % items.length];
@@ -492,6 +500,7 @@ export function renderDashboardShell(options) {
           const grantedScopes = Array.from(
             document.querySelectorAll('.oauth-scope-cb[data-request-id="' + CSS.escape(requestId) + '"]:checked')
           ).map((el) => el.value);
+          if (target instanceof HTMLButtonElement) target.disabled = true;
           try {
             await window.lmcpPostJson('/api/oauth/pending/' + encodeURIComponent(requestId), {
               approve,
@@ -501,7 +510,9 @@ export function renderDashboardShell(options) {
             renderGlobalOAuthBanner();
             window.showToast(approve ? 'OAuth approved' : 'OAuth denied');
           } catch (err) {
-            window.showToast('Error: ' + err.message);
+            window.showToast('Error: ' + err.message, { type: 'error' });
+          } finally {
+            if (target instanceof HTMLButtonElement) target.disabled = false;
           }
           return;
         }
@@ -509,13 +520,16 @@ export function renderDashboardShell(options) {
         if (approvalAction) {
           const approvalId = target.getAttribute('data-approval-id') || '';
           const approve = approvalAction === 'approve';
+          if (target instanceof HTMLButtonElement) target.disabled = true;
           try {
             await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(approvalId) + '/decide', { approved: approve });
             pendingApprovals = pendingApprovals.filter((a) => a.id !== approvalId);
             renderGlobalApprovalBanner();
             window.showToast(approve ? 'Tool approved' : 'Tool denied');
           } catch (err) {
-            window.showToast('Error: ' + err.message);
+            window.showToast('Error: ' + err.message, { type: 'error' });
+          } finally {
+            if (target instanceof HTMLButtonElement) target.disabled = false;
           }
         }
       });
@@ -528,11 +542,13 @@ export function renderDashboardShell(options) {
         }
       }
 
+      let bannerSeq = 0;
       function refreshGlobalBanners() {
+        const reqSeq = ++bannerSeq;
         fetch('/api/shared/status')
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
-            if (!data) return;
+            if (!data || reqSeq !== bannerSeq) return;
             if (Array.isArray(data.pendingOAuth)) {
               pendingOAuth = data.pendingOAuth;
               renderGlobalOAuthBanner();
@@ -542,7 +558,7 @@ export function renderDashboardShell(options) {
         fetch('/api/approvals')
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
-            if (!data) return;
+            if (!data || reqSeq !== bannerSeq) return;
             if (Array.isArray(data.pending)) {
               pendingApprovals = data.pending;
               renderGlobalApprovalBanner();
@@ -590,6 +606,7 @@ export function renderDashboardShell(options) {
         es.addEventListener('state', (ev) => {
           const detail = safeParse(ev.data);
           if (!detail) return;
+          bannerSeq += 1;
           if (detail.proxy && typeof detail.proxy.paused === 'boolean') {
             document.getElementById('global-paused-banner')?.classList.toggle('show', detail.proxy.paused);
           }

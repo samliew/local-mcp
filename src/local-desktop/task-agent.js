@@ -30,6 +30,7 @@ function sleepAbortable(ms, signal) {
  *   getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null,
  *   getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings,
  *   getReadOnly: () => boolean,
+ *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
  * }} deps
@@ -225,8 +226,20 @@ export function createDesktopTaskAgentTools(deps) {
         if (!instruction) throw new Error('instruction is required.');
 
         const writeBack = Boolean(args.writeBack);
-        if (writeBack && deps.getReadOnly()) {
-          throw new Error('clipboard_transform with writeBack=true is blocked in Read-Only mode.');
+        if (writeBack) {
+          if (deps.getReadOnly()) {
+            throw new Error('clipboard_transform with writeBack=true is blocked in Read-Only mode.');
+          }
+          const callerScopes = Array.isArray(/** @type {{ scopes?: string[] }} */ (ctx)?.scopes)
+            ? /** @type {{ scopes?: string[] }} */ (ctx).scopes
+            : null;
+          if (callerScopes && !callerScopes.includes('desktop:write')) {
+            throw new Error('Insufficient scope: "clipboard_transform" with writeBack=true requires "desktop:write".');
+          }
+          const disabled = deps.getDisabledTools?.();
+          if (disabled?.has('clipboard_write')) {
+            throw new Error('Tool "clipboard_write" is disabled in Desktop settings.');
+          }
         }
 
         const ta = deps.getTaskAgentSettings();

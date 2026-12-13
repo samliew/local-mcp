@@ -111,6 +111,7 @@ export class LocalFolderService extends McpServiceBase {
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
         getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
         buildContext: (signal) => this._buildToolContext({ signal }),
       }),
@@ -217,7 +218,7 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[] }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -230,6 +231,9 @@ export class LocalFolderService extends McpServiceBase {
         shellEnabled: this.shellEnabled,
         secretGuardEnabled: this.secretGuardEnabled,
       }),
+      ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
+        ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
+        : {}),
       ...(runtime.signal ? { signal: runtime.signal } : {}),
       ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
     };
@@ -269,7 +273,10 @@ export class LocalFolderService extends McpServiceBase {
     if (!this.shellEnabled && tool.category === 'shell') {
       throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
     }
-    const running = this._toolLimiter.run(() => tool.handler(args, this._buildToolContext(runtime)), runtime.signal);
+    const running = this._toolLimiter.run(
+      () => tool.handler(args, this._buildToolContext({ ...runtime, scopes: authContext.scopes })),
+      runtime.signal
+    );
     const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
     if (name === 'read_file' || name === 'read_files' || name === 'file_outline' || name === 'read_symbol') {
       this._telemetry.filesRead += 1;

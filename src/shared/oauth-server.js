@@ -477,10 +477,13 @@ export class OAuthServer {
     if (publicBaseUrl) {
       return publicBaseUrl.replace(/\/+$/, '');
     }
-    const rawHost = String(req.headers.host || '127.0.0.1:8932');
+    const fallbackPort = 8932;
+    const rawHost = String(req.headers.host || '');
     const hostCandidate = rawHost.split(',')[0].trim();
-    const host = /^[a-z0-9.\-:[\]]+$/i.test(hostCandidate) ? hostCandidate : '127.0.0.1:8932';
-    return `http://${host}`;
+    if (/^(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(hostCandidate)) {
+      return `http://${hostCandidate}`;
+    }
+    return `http://127.0.0.1:${fallbackPort}`;
   }
 
   /**
@@ -767,6 +770,14 @@ export class OAuthServer {
 
     // 5. GET /oauth/authorize/status — Poll for dashboard approval (bound to consent secret)
     if (method === 'GET' && pathname === '/oauth/authorize/status') {
+      const clientIp = extractClientIp(req);
+      if (this.rateLimiter) {
+        const lock = this.rateLimiter.check(clientIp);
+        if (!lock.allowed) {
+          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
+          return true;
+        }
+      }
       const requestId = url.searchParams.get('request_id') || '';
       const secret = url.searchParams.get('secret') || '';
       const pending = this.pendingAuths.get(requestId);
@@ -806,7 +817,11 @@ export class OAuthServer {
         return true;
       }
       const originHeader = String(req.headers.origin || '');
-      if (originHeader && originHeader !== 'null') {
+      if (originHeader === 'null') {
+        this._sendJson(res, 403, { error: 'access_denied', error_description: 'Null origin blocked' });
+        return true;
+      }
+      if (originHeader) {
         const expectedHost = String(req.headers.host || '');
         let originMatches = false;
         try {

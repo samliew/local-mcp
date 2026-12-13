@@ -658,7 +658,6 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.desktopService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             allowScreenCapture: this.desktopService.allowScreenCapture,
-            allowClipboardWrite: this.desktopService.allowClipboardWrite,
             maxImageWidth: this.desktopService.maxImageWidth,
             imageQuality: this.desktopService.imageQuality,
             disabledTools: Array.from(this.desktopService.disabledTools),
@@ -687,9 +686,6 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.allowScreenCapture === 'boolean') {
             this.desktopService.allowScreenCapture = patch.allowScreenCapture;
           }
-          if (typeof patch.allowClipboardWrite === 'boolean') {
-            this.desktopService.allowClipboardWrite = patch.allowClipboardWrite;
-          }
           if (typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)) {
             this.desktopService.maxImageWidth = Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)));
           }
@@ -704,7 +700,6 @@ export class LocalBrowserMcpOrchestrator {
               desktop: {
                 readOnly: this.desktopService.readOnly,
                 allowScreenCapture: this.desktopService.allowScreenCapture,
-                allowClipboardWrite: this.desktopService.allowClipboardWrite,
                 maxImageWidth: this.desktopService.maxImageWidth,
                 imageQuality: this.desktopService.imageQuality,
                 disabledTools: Array.from(this.desktopService.disabledTools),
@@ -766,12 +761,12 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {{ enabled?: boolean }} */ (svc).enabled = prevEnabled;
             throw err;
           }
-          const cur = this.settingsStore.get().services;
-          if (serviceId === 'browser') cur.browser.enabled = enabled;
-          if (serviceId === 'folder') cur.folder.enabled = enabled;
-          if (serviceId === 'terminal') cur.terminal.enabled = enabled;
-          if (serviceId === 'desktop') cur.desktop.enabled = enabled;
-          await this.settingsStore.update({ services: cur });
+          await this._updateServicesSettings((cur) => {
+            if (serviceId === 'browser') cur.browser.enabled = enabled;
+            if (serviceId === 'folder') cur.folder.enabled = enabled;
+            if (serviceId === 'terminal') cur.terminal.enabled = enabled;
+            if (serviceId === 'desktop') cur.desktop.enabled = enabled;
+          });
           this.gateway.getUnifiedMcp().clearBridgeSessions();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { id: serviceId, enabled, status: svc.getStatus() };
@@ -813,21 +808,21 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
-          const cur = this.settingsStore.get().services;
-          if (svc === this.browserService) {
-            this.browserService.trayEnabled = enabled;
-            cur.browser.trayEnabled = enabled;
-          } else if (svc === this.folderService) {
-            this.folderService.trayEnabled = enabled;
-            cur.folder.trayEnabled = enabled;
-          } else if (svc === this.terminalService) {
-            this.terminalService.trayEnabled = enabled;
-            cur.terminal.trayEnabled = enabled;
-          } else if (svc === this.desktopService) {
-            this.desktopService.trayEnabled = enabled;
-            cur.desktop.trayEnabled = enabled;
-          }
-          await this.settingsStore.update({ services: cur });
+          await this._updateServicesSettings((cur) => {
+            if (svc === this.browserService) {
+              this.browserService.trayEnabled = enabled;
+              cur.browser.trayEnabled = enabled;
+            } else if (svc === this.folderService) {
+              this.folderService.trayEnabled = enabled;
+              cur.folder.trayEnabled = enabled;
+            } else if (svc === this.terminalService) {
+              this.terminalService.trayEnabled = enabled;
+              cur.terminal.trayEnabled = enabled;
+            } else if (svc === this.desktopService) {
+              this.desktopService.trayEnabled = enabled;
+              cur.desktop.trayEnabled = enabled;
+            }
+          });
           await this.trayManager.setServiceTrayEnabled(serviceId, enabled, this._buildTrayConfig(svc));
           return { id: serviceId, trayEnabled: enabled };
         },
@@ -1217,6 +1212,31 @@ export class LocalBrowserMcpOrchestrator {
         await this.folderService.stop().catch(() => {});
       }
       this.folderService.notifyToolsListChanged();
+
+      this.terminalService.enabled = updated.services.terminal.enabled;
+      this.terminalService.trayEnabled = updated.services.terminal.trayEnabled;
+      this.terminalService.readOnly = updated.services.terminal.readOnly;
+      this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
+      this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
+      if (updated.services.terminal.enabled && this.terminalService.getStatus().state !== 'running') {
+        await this.terminalService.start().catch(() => {});
+      } else if (!updated.services.terminal.enabled && this.terminalService.getStatus().state === 'running') {
+        await this.terminalService.stop().catch(() => {});
+      }
+      this.terminalService.notifyToolsListChanged();
+
+      this.desktopService.enabled = updated.services.desktop.enabled;
+      this.desktopService.trayEnabled = updated.services.desktop.trayEnabled;
+      this.desktopService.readOnly = updated.services.desktop.readOnly;
+      this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
+      this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
+      if (updated.services.desktop.enabled && this.desktopService.getStatus().state !== 'running') {
+        await this.desktopService.start().catch(() => {});
+      } else if (!updated.services.desktop.enabled && this.desktopService.getStatus().state === 'running') {
+        await this.desktopService.stop().catch(() => {});
+      }
+      this.desktopService.notifyToolsListChanged();
+      this.gateway.getUnifiedMcp().clearBridgeSessions();
     }
 
     if (
@@ -1397,31 +1417,46 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
+   * Serializes read-modify-write updates to `settingsStore.services` to prevent lost-update races.
+   *
+   * @param {(services: import('./settings-store.js').UserSettings['services']) => void} mutator
+   * @returns {Promise<void>}
+   */
+  _updateServicesSettings(mutator) {
+    this._servicesUpdateQueue = (this._servicesUpdateQueue ?? Promise.resolve()).then(async () => {
+      const cur = this.settingsStore.get().services;
+      mutator(cur);
+      await this.settingsStore.update({ services: cur });
+    });
+    return this._servicesUpdateQueue;
+  }
+
+  /**
    * Persists current `folderService` mounts, presets, and security flags to `config.json`.
    */
   async _persistFolderSettings() {
-    const cur = this.settingsStore.get().services;
-    cur.folder = {
-      ...cur.folder,
-      enabled: this.folderService.enabled,
-      trayEnabled: this.folderService.trayEnabled,
-      readOnly: this.folderService.readOnly,
-      secretGuardEnabled: this.folderService.secretGuardEnabled,
-      shellEnabled: this.folderService.shellEnabled,
-      mounts: this.folderService.mounts.listMounts().map((m) => ({
-        name: m.name,
-        path: m.rootPath,
-        readOnly: m.readOnly,
-      })),
-      presets: this.folderService.presets.map((p) => ({
-        name: p.name,
-        command: p.command,
-        args: p.args,
-        ...(p.mount ? { mountName: p.mount } : {}),
-      })),
-      disabledTools: Array.from(this.folderService.disabledTools),
-    };
-    await this.settingsStore.update({ services: cur });
+    await this._updateServicesSettings((cur) => {
+      cur.folder = {
+        ...cur.folder,
+        enabled: this.folderService.enabled,
+        trayEnabled: this.folderService.trayEnabled,
+        readOnly: this.folderService.readOnly,
+        secretGuardEnabled: this.folderService.secretGuardEnabled,
+        shellEnabled: this.folderService.shellEnabled,
+        mounts: this.folderService.mounts.listMounts().map((m) => ({
+          name: m.name,
+          path: m.rootPath,
+          readOnly: m.readOnly,
+        })),
+        presets: this.folderService.presets.map((p) => ({
+          name: p.name,
+          command: p.command,
+          args: p.args,
+          ...(p.mount ? { mountName: p.mount } : {}),
+        })),
+        disabledTools: Array.from(this.folderService.disabledTools),
+      };
+    });
   }
 
   /**
@@ -1523,16 +1558,17 @@ export class LocalBrowserMcpOrchestrator {
    *
    * @param {boolean} [refreshTailscale]
    * @param {boolean} [refreshAgent]
+   * @param {{ skipAgentProbe?: boolean }} [opts]
    * @returns {Promise<Record<string, unknown>>}
    */
-  async getStatusSnapshot(refreshTailscale = false, refreshAgent = false) {
+  async getStatusSnapshot(refreshTailscale = false, refreshAgent = false, opts = {}) {
     const tsSnapshot = refreshTailscale
       ? await this.tailscale.getStatus()
       : (this.tailscale.getLastSnapshot() ?? (await this.tailscale.getStatus()));
     const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
     const gatewayPort = this.gateway.port || this.proxy.getPort();
     const cachedAgent = !refreshAgent ? this.llmRouter.getLastProbeSummary() : null;
-    const agentSummary = cachedAgent ?? (await this.llmRouter.probeAll({ force: false }));
+    const agentSummary = cachedAgent ?? (opts.skipAgentProbe ? null : await this.llmRouter.probeAll({ force: false }));
 
     return {
       startedAt: this._startedAt,
@@ -1702,7 +1738,7 @@ export class LocalBrowserMcpOrchestrator {
         void open(`http://127.0.0.1:${dashPort}`).catch(() => {});
       }
 
-      return this.getStatusSnapshot(false);
+      return this.getStatusSnapshot(false, false, { skipAgentProbe: true });
     } catch (err) {
       await this.stop();
       throw err;

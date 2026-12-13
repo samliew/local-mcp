@@ -241,7 +241,7 @@ export function renderFolderDashboardView(state) {
                       const blocked =
                         Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
                         Boolean(!state.shellEnabled && t.category === 'shell');
-                      return `<label class="pill${blocked ? ' disabled' : ' cursor-pointer'}">
+                      return `<label class="pill${blocked || !enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
                         <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
                         <span class="mono">${escapeHtml(t.name)}</span>
                       </label>`;
@@ -459,7 +459,7 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="qr-box">
               <img id="folder-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${publicUrl ? 'folderPublicMcp' : 'folderLocalMcp'}"`} alt="Local Folder MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="folder-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
+              <div id="folder-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:${hasTokenInUrl ? 'flex' : 'none'};align-items:center;justify-content:center;font-weight:600;text-align:center;">
                 Token hidden<br />Click to show (30s)
               </div>
               <div id="folder-qr-caption" class="qr-caption">Scan for Folder MCP URL</div>
@@ -546,6 +546,8 @@ export function renderFolderDashboardView(state) {
             <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add Preset</button>
             <button type="button" class="btn" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest from Mount</button>
           </div>
+          <script type="application/json" id="folder-presets-data">${JSON.stringify(state.presets).replace(/</g, '\\u003c')}</script>
+          <script type="application/json" id="folder-urls-data">${JSON.stringify({ publicMcp: publicUrl, publicSse: publicSseUrl, localMcp: localUrl, activeConnectUrl: qrTargetUrl }).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
     </div>
@@ -637,12 +639,12 @@ export function renderFolderDashboardView(state) {
       let currentDisabledTools = new Set(${disabledJson});
       let auditEntries = ${auditJson};
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
-      const connectorUrls = {
+      let connectorUrls = {
         publicMcp: ${JSON.stringify(publicUrl).replace(/</g, '\\u003c')},
         publicSse: ${JSON.stringify(publicSseUrl).replace(/</g, '\\u003c')},
         localMcp: ${JSON.stringify(localUrl).replace(/</g, '\\u003c')},
       };
-      const activeConnectUrl = ${activeConnectUrlJson};
+      let activeConnectUrl = ${activeConnectUrlJson};
       let revealToken = false;
       let qrRevealUntil = 0;
       let qrRevealTimer = null;
@@ -739,10 +741,32 @@ export function renderFolderDashboardView(state) {
             'sec-folder-snapshots',
             'sec-folder-agent',
           ];
+          const presetsDataEl = doc.getElementById('folder-presets-data');
+          if (presetsDataEl && presetsDataEl.textContent) {
+            try {
+              currentPresets = JSON.parse(presetsDataEl.textContent);
+            } catch {}
+          }
+          const urlsDataEl = doc.getElementById('folder-urls-data');
+          if (urlsDataEl && urlsDataEl.textContent) {
+            try {
+              const parsedUrls = JSON.parse(urlsDataEl.textContent);
+              connectorUrls = {
+                publicMcp: parsedUrls.publicMcp || '',
+                publicSse: parsedUrls.publicSse || '',
+                localMcp: parsedUrls.localMcp || '',
+              };
+              activeConnectUrl = parsedUrls.activeConnectUrl || '';
+            } catch {}
+          }
+          const activeEl = document.activeElement;
           for (const id of ids) {
             const cur = document.getElementById(id);
             const next = doc.getElementById(id);
             if (!cur || !next) continue;
+            if (activeEl && cur.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+              continue;
+            }
             const curDetails = cur.querySelector('details.sec-details');
             const wasOpen = curDetails ? curDetails.open : null;
             cur.replaceWith(next);
@@ -913,7 +937,7 @@ export function renderFolderDashboardView(state) {
                 field === 'name' &&
                 currentPresets.some((p, i) => i !== idx && String(p.name || '').trim().toLowerCase() === nextVal.toLowerCase())
               ) {
-                window.showToast('Error: Preset "' + nextVal + '" already exists');
+                window.showToast('Error: Preset "' + nextVal + '" already exists', { type: 'error' });
                 restore();
                 return;
               }
@@ -928,7 +952,7 @@ export function renderFolderDashboardView(state) {
                 window.showToast('Preset updated');
                 await refreshFolderView();
               } catch (saveErr) {
-                window.showToast('Error: ' + saveErr.message);
+                window.showToast('Error: ' + saveErr.message, { type: 'error' });
                 restore();
               }
             };
@@ -1005,7 +1029,7 @@ export function renderFolderDashboardView(state) {
             window.showToast('Audit view cleared');
           }
         } catch (err) {
-          window.showToast('Error: ' + err.message);
+          window.showToast('Error: ' + err.message, { type: 'error' });
         }
       });
 
@@ -1069,7 +1093,7 @@ export function renderFolderDashboardView(state) {
             await refreshFolderView();
           } catch (err) {
             el.checked = !value;
-            window.showToast('Error: ' + err.message);
+            window.showToast('Error: ' + err.message, { type: 'error' });
           }
           return;
         }
@@ -1085,7 +1109,7 @@ export function renderFolderDashboardView(state) {
           if (el instanceof HTMLInputElement) el.checked = !enabled;
           if (enabled) currentDisabledTools.add(toolName);
           else currentDisabledTools.delete(toolName);
-          window.showToast('Error: ' + err.message);
+          window.showToast('Error: ' + err.message, { type: 'error' });
         }
       });
 
@@ -1109,8 +1133,11 @@ export function renderFolderDashboardView(state) {
         const postureEl = document.getElementById('folder-sec-posture');
         if (postureEl && st.settings) {
           const ro = Boolean(st.settings.readOnlyMode || (svc && svc.readOnly));
-          postureEl.textContent = ro ? 'READ-ONLY' : 'STANDARD';
+          const sg = svc ? svc.secretGuardEnabled !== false : true;
+          const sh = svc ? Boolean(svc.shellEnabled) : false;
+          postureEl.textContent = ro ? 'READ-ONLY' : sg && !sh ? 'PROTECTED' : 'CUSTOM';
         }
+        void refreshFolderView();
       });
 
       window.addEventListener('lmcp:entry', (ev) => {

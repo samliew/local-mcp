@@ -184,7 +184,7 @@ export function renderDashboardHtml(navItems) {
             </div>
             <div class="qr-box">
               <img id="qr-img" alt="Public MCP QR Code" style="display:none;" />
-              <div id="qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;background:#e2e8f0;border-radius:8px;font-weight:600;text-align:center;">
+              <div id="qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-tooltip="Click to reveal the QR code for 30 seconds." style="width:180px;height:180px;margin:0 auto;display:flex;align-items:center;justify-content:center;font-weight:600;text-align:center;">
                 Token hidden<br />Click to show (30s)
               </div>
               <div id="qr-caption" class="qr-caption">Scan for Public MCP URL</div>
@@ -1264,7 +1264,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const pillClass = t.injected ? 'pill allowed' : 'pill paused';
           const label = t.injected ? 'Injected' : 'Excluded';
           const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || label));
-          return '<div class="synthetic-tool-row' + (t.injected ? '' : ' excluded') + '" title="' + titleAttr + '">'
+          return '<div class="synthetic-tool-row' + (t.injected ? '' : ' excluded') + '" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
             + '<span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span>'
             + '<span class="' + pillClass + '">' + label + '</span>'
             + '</div>';
@@ -1481,7 +1481,29 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (ev.target === $('lightbox') || ev.target === $('lightbox-close')) closeLightbox();
       });
       document.addEventListener?.('keydown', (ev) => {
-        if (ev.key === 'Escape') closeLightbox();
+        const lb = $('lightbox');
+        if (!lb || !lb.classList.contains('show')) return;
+        if (ev.key === 'Escape') {
+          closeLightbox();
+          return;
+        }
+        if (ev.key === 'Tab') {
+          const focusable = Array.from(lb.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+            .filter((el) => el instanceof HTMLElement && !el.hasAttribute('disabled'));
+          if (focusable.length === 0) {
+            ev.preventDefault();
+            return;
+          }
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (ev.shiftKey && (document.activeElement === first || !lb.contains(document.activeElement))) {
+            ev.preventDefault();
+            last.focus();
+          } else if (!ev.shiftKey && (document.activeElement === last || !lb.contains(document.activeElement))) {
+            ev.preventDefault();
+            first.focus();
+          }
+        }
       });
 
       $('filter-outcome').addEventListener('change', renderAudit);

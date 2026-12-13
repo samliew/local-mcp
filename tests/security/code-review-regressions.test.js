@@ -14,7 +14,9 @@ import { OAuthServer } from '../../src/shared/oauth-server.js';
 import { KeyringStore } from '../../src/shared/keyring-store.js';
 import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
-import { isPrivateIpv6 } from '../../src/shared/ssrf-guard.js';
+import { isPrivateIpv4, isPrivateIpv6 } from '../../src/shared/ssrf-guard.js';
+import { extractClientIp } from '../../src/shared/rate-limiter.js';
+import { runLlmToolLoop } from '../../src/shared/task-agent-runner.js';
 
 describe('Code Review Hardening Regressions', () => {
   it('blocks non-canonical IPv6 private/loopback/embedded addresses in isPrivateIpv6', () => {
@@ -345,8 +347,68 @@ describe('Code Review Hardening Regressions', () => {
         null
       );
       assert.equal(origin, 'http://127.0.0.1:8932');
+      const poisonedOrigin = oauth._resolveOrigin(
+        /** @type {any} */ ({
+          socket: { remoteAddress: '127.0.0.1' },
+          headers: { host: 'evil.attacker.com:8932' },
+        }),
+        null
+      );
+      assert.equal(poisonedOrigin, 'http://127.0.0.1:8932');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('blocks Teredo IPv6, test-net IPv4, spoofed XFF, and preserves toolCalls/toolName in runLlmToolLoop', async () => {
+    assert.equal(isPrivateIpv6('2001:0000:4136:e378:8000:63bf:3fff:fdd2'), true);
+    assert.equal(isPrivateIpv4('192.0.2.1'), true);
+    assert.equal(isPrivateIpv4('198.51.100.42'), true);
+    assert.equal(isPrivateIpv4('203.0.113.99'), true);
+
+    const ip = extractClientIp({
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { 'x-forwarded-for': 'not-an-ip-spoof' },
+    });
+    assert.equal(ip, '127.0.0.1');
+
+    /** @type {Array<Array<Record<string, unknown>>>} */
+    const seenMessages = [];
+    let callNum = 0;
+    const mockRouter = /** @type {any} */ ({
+      completeWithFallback: async (/** @type {{ messages: Array<Record<string, unknown>> }} */ req) => {
+        seenMessages.push(structuredClone(req.messages));
+        callNum += 1;
+        if (callNum === 1) {
+          return {
+            text: '',
+            toolCalls: [{ id: 'tc_1', name: 'ping_tool', arguments: {} }],
+            providerId: 'mock',
+            model: 'mock-1',
+            kind: 'local',
+          };
+        }
+        return { text: 'Done.', toolCalls: [], providerId: 'mock', model: 'mock-1', kind: 'local' };
+      },
+    });
+    const res = await runLlmToolLoop({
+      llmRouter: mockRouter,
+      serviceId: 'folder',
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      tools: [{ name: 'ping_tool', description: 'ping', parameters: { type: 'object', properties: {} } }],
+      maxSteps: 3,
+      timeoutMs: 5_000,
+      executeTool: async () => ({ ok: true }),
+    });
+    assert.equal(res.summary, 'Done.');
+    assert.equal(seenMessages.length, 2);
+    const assistantMsg = seenMessages[1][1];
+    const toolMsg = seenMessages[1][2];
+    assert.equal(assistantMsg.role, 'assistant');
+    assert.ok(Array.isArray(assistantMsg.toolCalls) && assistantMsg.toolCalls.length === 1);
+    assert.equal(toolMsg.role, 'tool');
+    assert.equal(toolMsg.toolName, 'ping_tool');
+    assert.equal(toolMsg.toolCallId, 'tc_1');
   });
 });

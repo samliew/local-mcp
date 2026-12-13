@@ -1,9 +1,17 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { McpServiceBase, negotiateProtocolVersion } from './mcp-service-base.js';
 import { paginate } from './cursor.js';
+
+const brotliDecompressAsync = promisify(zlib.brotliDecompress);
+const gunzipAsync = promisify(zlib.gunzip);
+const inflateAsync = promisify(zlib.inflate);
+const MAX_DECOMPRESSED_BYTES = 10 * 1024 * 1024;
+const MAX_RESOURCE_OWNERS = 2000;
+const ROUTE_CACHE_TTL_MS = 30_000;
 
 /**
  * @typedef {import('./service-plugin.js').McpServicePlugin} McpServicePlugin
@@ -26,21 +34,25 @@ import { paginate } from './cursor.js';
  * @param {Buffer} rawBuf
  * @param {Record<string, string | string[] | undefined>} headers
  * @param {string | number | null} expectedId
- * @returns {Record<string, unknown> | null}
+ * @returns {Promise<Record<string, unknown> | null>}
  */
-function parseBridgedMcpResponse(rawBuf, headers, expectedId) {
+async function parseBridgedMcpResponse(rawBuf, headers, expectedId) {
   const enc = String(headers['content-encoding'] || '')
     .trim()
     .toLowerCase();
   /** @type {Buffer} */
   let buf = rawBuf;
   if (buf.length > 0) {
-    if (enc === 'br') {
-      buf = zlib.brotliDecompressSync(buf);
-    } else if (enc === 'gzip') {
-      buf = zlib.gunzipSync(buf);
-    } else if (enc === 'deflate') {
-      buf = zlib.inflateSync(buf);
+    try {
+      if (enc === 'br') {
+        buf = await brotliDecompressAsync(buf, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+      } else if (enc === 'gzip') {
+        buf = await gunzipAsync(buf, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+      } else if (enc === 'deflate') {
+        buf = await inflateAsync(buf, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+      }
+    } catch {
+      return null;
     }
   }
   const text = buf.toString('utf8').trim();
@@ -169,7 +181,7 @@ async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId) {
   await reqPromise;
 
   const expectedId = rpc.id === undefined ? null : /** @type {string | number | null} */ (rpc.id);
-  const body = parseBridgedMcpResponse(Buffer.concat(chunks), resHeaders, expectedId);
+  const body = await parseBridgedMcpResponse(Buffer.concat(chunks), resHeaders, expectedId);
   return { statusCode, headers: resHeaders, body };
 }
 
@@ -201,16 +213,41 @@ export class UnifiedMcpGateway extends McpServiceBase {
     this._registry = options.registry;
     /** @type {Map<string, string>} */
     this._bridgeSessions = new Map();
+    /** @type {Map<string, Promise<string | null>>} */
+    this._pendingSessions = new Map();
     /** @type {Map<string, string>} */
     this._resourceOwners = new Map();
+    /** @type {Map<string, { expiresAt: number, value: Awaited<ReturnType<UnifiedMcpGateway['_collectTools']>> }>} */
+    this._toolsCache = new Map();
+    /** @type {Map<string, { expiresAt: number, value: Awaited<ReturnType<UnifiedMcpGateway['_collectPrompts']>> }>} */
+    this._promptsCache = new Map();
   }
 
   /**
-   * Clears cached HTTP bridge sessions (e.g. when a service restarts).
+   * Clears cached HTTP bridge sessions and tool/prompt routing caches.
    */
   clearBridgeSessions() {
     this._bridgeSessions.clear();
+    this._pendingSessions.clear();
     this._resourceOwners.clear();
+    this._toolsCache.clear();
+    this._promptsCache.clear();
+  }
+
+  /**
+   * @override
+   */
+  notifyToolsListChanged() {
+    this._toolsCache.clear();
+    super.notifyToolsListChanged();
+  }
+
+  /**
+   * Clears cached prompt routing and notifies connected clients that prompts changed.
+   */
+  notifyPromptsListChanged() {
+    this._promptsCache.clear();
+    this._broadcast({ jsonrpc: '2.0', method: 'notifications/prompts/list_changed' });
   }
 
   /**
@@ -288,35 +325,43 @@ export class UnifiedMcpGateway extends McpServiceBase {
     const sessionCacheKey = `${plugin.id}:${isReadOnly ? 'ro' : 'rw'}`;
 
     const ensureSession = async () => {
-      let sid = this._bridgeSessions.get(sessionCacheKey) ?? null;
-      if (sid) return sid;
-      const initRes = await callPluginViaHttpBridge(
-        plugin,
-        {
-          jsonrpc: '2.0',
-          id: 'lmcp-init',
-          method: 'initialize',
-          params: {
-            protocolVersion: negotiateProtocolVersion(undefined),
-            capabilities: {},
-            clientInfo: { name: 'local-mcp-unified', version: this.serverVersion },
-          },
-        },
-        svcAuthContext,
-        null
-      );
-      const rawSid = initRes.headers['mcp-session-id'];
-      sid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? null);
-      if (sid) {
-        this._bridgeSessions.set(sessionCacheKey, sid);
-        await callPluginViaHttpBridge(
+      const existing = this._bridgeSessions.get(sessionCacheKey) ?? null;
+      if (existing) return existing;
+      const inflight = this._pendingSessions.get(sessionCacheKey);
+      if (inflight) return inflight;
+      const initPromise = (async () => {
+        const initRes = await callPluginViaHttpBridge(
           plugin,
-          { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+          {
+            jsonrpc: '2.0',
+            id: 'lmcp-init',
+            method: 'initialize',
+            params: {
+              protocolVersion: negotiateProtocolVersion(undefined),
+              capabilities: {},
+              clientInfo: { name: 'local-mcp-unified', version: this.serverVersion },
+            },
+          },
           svcAuthContext,
-          sid
-        ).catch(() => {});
-      }
-      return sid;
+          null
+        );
+        const rawSid = initRes.headers['mcp-session-id'];
+        const sid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? null);
+        if (sid) {
+          this._bridgeSessions.set(sessionCacheKey, sid);
+          await callPluginViaHttpBridge(
+            plugin,
+            { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+            svcAuthContext,
+            sid
+          ).catch(() => {});
+        }
+        return sid;
+      })().finally(() => {
+        this._pendingSessions.delete(sessionCacheKey);
+      });
+      this._pendingSessions.set(sessionCacheKey, initPromise);
+      return initPromise;
     };
 
     let sid = await ensureSession();
@@ -341,8 +386,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    */
   async _collectTools(authContext, clientIp, rpcCtx) {
     const authorized = this._getAuthorizedPlugins(authContext);
-    /** @type {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }, tools: Array<Record<string, unknown>> }>} */
-    const perPlugin = await Promise.all(
+    const settled = await Promise.allSettled(
       authorized.map(async ({ plugin, svcAuthContext }) => {
         /** @type {Array<Record<string, unknown>>} */
         const collected = [];
@@ -375,6 +419,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
         return { plugin, svcAuthContext, tools: collected };
       })
     );
+    const perPlugin = settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
 
     /** @type {Map<string, number>} */
     const nameCounts = new Map();
@@ -421,7 +466,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
     const authorized = this._getAuthorizedPlugins(authContext);
     const key = method === 'resources/templates/list' ? 'resourceTemplates' : 'resources';
     const items = [];
-    const results = await Promise.all(
+    const settled = await Promise.allSettled(
       authorized.map(async ({ plugin, svcAuthContext }) => {
         const reply = await this._invokePluginRpc(
           plugin,
@@ -435,11 +480,17 @@ export class UnifiedMcpGateway extends McpServiceBase {
         return { plugin, list: /** @type {Record<string, unknown> | undefined} */ (reply?.result)?.[key] };
       })
     );
-    for (const { plugin, list } of results) {
+    for (const res of settled) {
+      if (res.status !== 'fulfilled') continue;
+      const { plugin, list } = res.value;
       if (Array.isArray(list)) {
         for (const item of list) {
           if (item && typeof item === 'object') {
             if (typeof item.uri === 'string') {
+              if (!this._resourceOwners.has(item.uri) && this._resourceOwners.size >= MAX_RESOURCE_OWNERS) {
+                const oldestUri = this._resourceOwners.keys().next().value;
+                if (oldestUri !== undefined) this._resourceOwners.delete(oldestUri);
+              }
               this._resourceOwners.set(item.uri, plugin.id);
             }
             items.push(item);
@@ -460,7 +511,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    */
   async _collectPrompts(authContext, clientIp, rpcCtx) {
     const authorized = this._getAuthorizedPlugins(authContext);
-    const perPlugin = await Promise.all(
+    const settled = await Promise.allSettled(
       authorized.map(async ({ plugin, svcAuthContext }) => {
         const reply = await this._invokePluginRpc(
           plugin,
@@ -475,6 +526,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
         return { plugin, svcAuthContext, prompts: Array.isArray(list) ? list : [] };
       })
     );
+    const perPlugin = settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
 
     /** @type {Map<string, number>} */
     const counts = new Map();
@@ -541,8 +593,20 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/call') {
       const toolName = String(params.name || '');
-      const { routeMap } = await this._collectTools(authContext, clientIp, rpcCtx);
-      const target = routeMap.get(toolName);
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}`;
+      const cached = this._toolsCache.get(cacheKey);
+      let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
+      if (!collected) {
+        collected = await this._collectTools(authContext, clientIp, rpcCtx);
+        this._toolsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+      }
+      let target = collected.routeMap.get(toolName);
+      if (!target && cached) {
+        // Cache miss on tool name: refresh once in case a plugin just registered a new tool
+        collected = await this._collectTools(authContext, clientIp, rpcCtx);
+        this._toolsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+        target = collected.routeMap.get(toolName);
+      }
       if (!target) {
         return {
           jsonrpc: '2.0',
@@ -629,8 +693,19 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'prompts/get') {
       const promptName = String(params.name || '');
-      const { routeMap } = await this._collectPrompts(authContext, clientIp, rpcCtx);
-      const target = routeMap.get(promptName);
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}`;
+      const cached = this._promptsCache.get(cacheKey);
+      let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
+      if (!collected) {
+        collected = await this._collectPrompts(authContext, clientIp, rpcCtx);
+        this._promptsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+      }
+      let target = collected.routeMap.get(promptName);
+      if (!target && cached) {
+        collected = await this._collectPrompts(authContext, clientIp, rpcCtx);
+        this._promptsCache.set(cacheKey, { expiresAt: Date.now() + ROUTE_CACHE_TTL_MS, value: collected });
+        target = collected.routeMap.get(promptName);
+      }
       if (!target) {
         return {
           jsonrpc: '2.0',

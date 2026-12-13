@@ -635,10 +635,14 @@ export function renderSharedDashboardView(state) {
             'sec-keyring',
             'sec-oauth-clients',
           ];
+          const activeEl = document.activeElement;
           for (const id of ids) {
             const cur = document.getElementById(id);
             const next = doc.getElementById(id);
             if (!cur || !next) continue;
+            if (activeEl && cur.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+              continue;
+            }
             const curDetails = cur.querySelector('details.sec-details');
             const wasOpen = curDetails ? curDetails.open : null;
             cur.replaceWith(next);
@@ -885,7 +889,7 @@ export function renderSharedDashboardView(state) {
             const kind = el.getAttribute('data-url-kind') || '';
             const val = sharedConnectorUrls[kind];
             if (!val) {
-              window.showToast('URL is currently unavailable', true);
+              window.showToast('URL is currently unavailable', { type: 'error' });
               return;
             }
             await navigator.clipboard.writeText(val);
@@ -902,34 +906,46 @@ export function renderSharedDashboardView(state) {
               sharedQrRevealUntil = 0;
               renderSharedConnector();
             }, 30000);
-          } else if (action === 'toggle-service') {
-            const id = el.getAttribute('data-service') || '';
-            const enabled = el.getAttribute('data-enabled') === 'true';
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
-            window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
-            await refreshSharedView();
-          } else if (action === 'restart-service') {
-            const id = el.getAttribute('data-service') || '';
-            const mode = el.getAttribute('data-mode') || 'quick';
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/restart', { mode });
-            window.showToast('Restarted ' + id + ' (' + mode + ')');
-            await refreshSharedView();
-          } else if (action === 'restart-all') {
-            const mode = el.getAttribute('data-mode') || 'quick';
-            await window.lmcpPostJson('/api/services/restart-all', { mode });
-            window.showToast('Restarted all services (' + mode + ')');
-            await refreshSharedView();
-          } else if (action === 'toggle-tray') {
-            const id = el.getAttribute('data-service') || '';
-            const enabled = el.getAttribute('data-enabled') === 'true';
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/tray', { enabled });
-            window.showToast('Updated tray for ' + id);
-            await refreshSharedView();
-          } else if (action === 'toggle-pause') {
-            const paused = el.getAttribute('data-paused') === 'true';
-            await window.lmcpPostJson('/api/pause', { paused });
-            window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
-            await refreshSharedView();
+          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'toggle-global-setting') {
+            if (el instanceof HTMLButtonElement) el.disabled = true;
+            try {
+              if (action === 'toggle-service') {
+                const id = el.getAttribute('data-service') || '';
+                const enabled = el.getAttribute('data-enabled') === 'true';
+                await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
+                window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
+              } else if (action === 'restart-service') {
+                const id = el.getAttribute('data-service') || '';
+                const mode = el.getAttribute('data-mode') || 'quick';
+                await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/restart', { mode });
+                window.showToast('Restarted ' + id + ' (' + mode + ')');
+              } else if (action === 'restart-all') {
+                const mode = el.getAttribute('data-mode') || 'quick';
+                await window.lmcpPostJson('/api/services/restart-all', { mode });
+                window.showToast('Restarted all services (' + mode + ')');
+              } else if (action === 'toggle-tray') {
+                const id = el.getAttribute('data-service') || '';
+                const enabled = el.getAttribute('data-enabled') === 'true';
+                await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/tray', { enabled });
+                window.showToast('Updated tray for ' + id);
+              } else if (action === 'toggle-pause') {
+                const paused = el.getAttribute('data-paused') === 'true';
+                await window.lmcpPostJson('/api/pause', { paused });
+                window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
+              } else if (action === 'toggle-funnel') {
+                const enabled = el.getAttribute('data-enabled') === 'true';
+                await window.lmcpPostJson('/api/funnel', { enabled });
+                window.showToast(enabled ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled');
+              } else if (action === 'toggle-global-setting') {
+                const key = el.getAttribute('data-key') || '';
+                const value = el.getAttribute('data-value') === 'true';
+                await window.lmcpPostJson('/api/shared/settings', { [key]: value });
+                window.showToast('Settings updated');
+              }
+              await refreshSharedView();
+            } finally {
+              if (el instanceof HTMLButtonElement) el.disabled = false;
+            }
           } else if (action === 'restart-daemon') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
             el.textContent = 'Restarting...';
@@ -954,18 +970,7 @@ export function renderSharedDashboardView(state) {
             }
             if (el instanceof HTMLButtonElement) el.disabled = false;
             el.textContent = 'Restart Local MCP';
-            window.showToast('Daemon restart timed out; check daemon.log', true);
-          } else if (action === 'toggle-funnel') {
-            const enabled = el.getAttribute('data-enabled') === 'true';
-            await window.lmcpPostJson('/api/funnel', { enabled });
-            window.showToast(enabled ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled');
-            await refreshSharedView();
-          } else if (action === 'toggle-global-setting') {
-            const key = el.getAttribute('data-key') || '';
-            const value = el.getAttribute('data-value') === 'true';
-            await window.lmcpPostJson('/api/shared/settings', { [key]: value });
-            window.showToast('Settings updated');
-            await refreshSharedView();
+            window.showToast('Daemon restart timed out; check daemon.log', { type: 'error' });
           } else if (action === 'add-key') {
             const name = ((document.getElementById('new-key-name') || {}).value || '').trim() || 'API Key';
             const allowedServices = Array.from(document.querySelectorAll('.new-key-svc:checked')).map((c) => c.value);
@@ -1241,21 +1246,31 @@ export function renderSharedDashboardView(state) {
       let lastCloudGridKey = '';
 
       async function toggleProviderEnabled(providerId, enabled) {
-        const current = Array.isArray(sharedSettingsState?.agentDisabledProviders)
+        const prevDisabled = Array.isArray(sharedSettingsState?.agentDisabledProviders)
           ? [...sharedSettingsState.agentDisabledProviders]
           : [];
         const nextDisabled = enabled
-          ? current.filter((id) => id !== providerId)
-          : (current.includes(providerId) ? current : [...current, providerId]);
+          ? prevDisabled.filter((id) => id !== providerId)
+          : (prevDisabled.includes(providerId) ? prevDisabled : [...prevDisabled, providerId]);
         sharedSettingsState = { ...(sharedSettingsState || {}), agentDisabledProviders: nextDisabled };
         for (const list of [sharedAgentState?.localRunners, sharedAgentState?.cloudProviders]) {
           const item = Array.isArray(list) ? list.find((p) => p.id === providerId) : null;
           if (item) item.enabled = enabled;
         }
         renderSharedProviderGrids();
-        const res = await window.lmcpPostJson('/api/settings', { agentDisabledProviders: nextDisabled });
-        if (res && res.status) applySharedState(res.status);
-        window.showToast(providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
+        try {
+          const res = await window.lmcpPostJson('/api/settings', { agentDisabledProviders: nextDisabled });
+          if (res && res.status) applySharedState(res.status);
+          window.showToast(providerId + ' ' + (enabled ? 'enabled' : 'disabled'));
+        } catch (err) {
+          sharedSettingsState = { ...(sharedSettingsState || {}), agentDisabledProviders: prevDisabled };
+          for (const list of [sharedAgentState?.localRunners, sharedAgentState?.cloudProviders]) {
+            const item = Array.isArray(list) ? list.find((p) => p.id === providerId) : null;
+            if (item) item.enabled = !enabled;
+          }
+          renderSharedProviderGrids();
+          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
       }
 
       async function selectLocalRunnerModel(runnerId, model) {
@@ -1264,9 +1279,13 @@ export function renderSharedDashboardView(state) {
             ? { ...sharedSettingsState.agentLocalModels }
             : {};
         currentMap[runnerId] = model;
-        const res = await window.lmcpPostJson('/api/settings', { agentLocalModels: currentMap });
-        if (res && res.status) applySharedState(res.status);
-        window.showToast(model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto');
+        try {
+          const res = await window.lmcpPostJson('/api/settings', { agentLocalModels: currentMap });
+          if (res && res.status) applySharedState(res.status);
+          window.showToast(model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto');
+        } catch (err) {
+          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
       }
 
       function renderSharedProviderGrids() {
@@ -1352,9 +1371,10 @@ export function renderSharedDashboardView(state) {
               if (p.online && Array.isArray(p.models) && p.models.length > 0) {
                 const savedChoice = savedLocalModels[p.id] || '';
                 const modelOptions = savedChoice && !p.models.includes(savedChoice) ? [savedChoice, ...p.models] : p.models;
+                const selectId = 'field-' + escAttr(p.id) + '-model';
                 cardControlsHtml +=
-                  '<div class="card-field"><label>Model</label>'
-                  + '<select data-select-model="' + escAttr(p.id) + '" aria-label="Select model for ' + escAttr(p.name) + '">'
+                  '<div class="card-field"><label for="' + selectId + '">Model</label>'
+                  + '<select id="' + selectId + '" data-select-model="' + escAttr(p.id) + '" aria-label="Select model for ' + escAttr(p.name) + '">'
                   + '<option value=""' + (!savedChoice ? ' selected' : '') + '>Auto (' + escAttr(p.models[0]) + ')</option>'
                   + modelOptions.map((m) =>
                       '<option value="' + escAttr(m) + '"' + (savedChoice === m ? ' selected' : '') + '>' + escAttr(m) + '</option>'
@@ -1365,45 +1385,47 @@ export function renderSharedDashboardView(state) {
               }
               if (p.id === 'custom_local') {
                 cardControlsHtml +=
-                  '<div class="card-field"><label>Base URL</label>'
-                  + '<input type="text" aria-label="Custom local base URL" data-setting-input="agentCustomLocalUrl" value="' + escAttr(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
-                  + '<div class="card-field"><label>Model</label>'
-                  + '<input type="text" aria-label="Custom local model" data-setting-input="agentCustomLocalModel" value="' + escAttr(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
+                  '<div class="card-field"><label for="field-custom-local-url">Base URL</label>'
+                  + '<input id="field-custom-local-url" type="text" aria-label="Custom local base URL" data-setting-input="agentCustomLocalUrl" value="' + escAttr(settings.agentCustomLocalUrl || '') + '" placeholder="http://127.0.0.1:8080/v1" /></div>'
+                  + '<div class="card-field"><label for="field-custom-local-model">Model</label>'
+                  + '<input id="field-custom-local-model" type="text" aria-label="Custom local model" data-setting-input="agentCustomLocalModel" value="' + escAttr(settings.agentCustomLocalModel || '') + '" placeholder="my-local-model" /></div>';
               }
             } else {
               const settingKey = CLOUD_MODEL_SETTING_KEY[p.id];
               const currentModel = (settingKey && settings[settingKey]) || p.selectedModel || '';
               if (p.id === 'custom_cloud') {
                 cardControlsHtml +=
-                  '<div class="card-field"><label>Base URL</label>'
-                  + '<input type="text" aria-label="Custom cloud base URL" data-setting-input="agentCustomCloudUrl" value="' + escAttr(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
+                  '<div class="card-field"><label for="field-custom-cloud-url">Base URL</label>'
+                  + '<input id="field-custom-cloud-url" type="text" aria-label="Custom cloud base URL" data-setting-input="agentCustomCloudUrl" value="' + escAttr(settings.agentCustomCloudUrl || '') + '" placeholder="https://api.example.com/v1" /></div>';
               }
               if (p.id === 'google_vertex') {
                 cardControlsHtml +=
                   '<div class="grid-2col">'
-                  + '<div class="card-field"><label>Project ID</label>'
-                  + '<input type="text" aria-label="Vertex Project ID" data-setting-input="agentVertexProject" value="' + escAttr(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
-                  + '<div class="card-field"><label>Region</label>'
-                  + '<input type="text" aria-label="Vertex Region" data-setting-input="agentVertexLocation" value="' + escAttr(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
+                  + '<div class="card-field"><label for="field-vertex-project">Project ID</label>'
+                  + '<input id="field-vertex-project" type="text" aria-label="Vertex Project ID" data-setting-input="agentVertexProject" value="' + escAttr(settings.agentVertexProject || '') + '" placeholder="my-gcp-project" /></div>'
+                  + '<div class="card-field"><label for="field-vertex-region">Region</label>'
+                  + '<input id="field-vertex-region" type="text" aria-label="Vertex Region" data-setting-input="agentVertexLocation" value="' + escAttr(settings.agentVertexLocation || 'us-central1') + '" placeholder="us-central1" /></div>'
                   + '</div>';
               }
               if (settingKey) {
+                const modelInputId = 'field-' + escAttr(p.id) + '-cloud-model';
                 cardControlsHtml +=
-                  '<div class="card-field"><label>Model</label>'
-                  + '<input type="text" aria-label="' + escAttr(p.name) + ' model" data-cloud-model="' + escAttr(p.id) + '" data-setting-input="' + escAttr(settingKey) + '" value="' + escAttr(currentModel) + '" placeholder="' + escAttr(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
+                  '<div class="card-field"><label for="' + modelInputId + '">Model</label>'
+                  + '<input id="' + modelInputId + '" type="text" aria-label="' + escAttr(p.name) + ' model" data-cloud-model="' + escAttr(p.id) + '" data-setting-input="' + escAttr(settingKey) + '" value="' + escAttr(currentModel) + '" placeholder="' + escAttr(CLOUD_MODEL_PLACEHOLDER[p.id] || 'model') + '" /></div>';
               }
               const sec = secretMap[p.id];
               const secretConfigured = Boolean((sec && sec.configured) || p.configured);
               const maskedHint = (sec && sec.masked) || p.maskedSecret || '';
               const secretStatus = secretConfigured ? ('SET' + (maskedHint ? ' ' + maskedHint : '')) : 'NOT SET';
               const secretPlaceholder = CLOUD_SECRET_PLACEHOLDER[p.id] || 'API key';
+              const secretInputId = 'field-' + escAttr(p.id) + '-secret';
               cardControlsHtml +=
                 '<div class="card-field">'
-                + '<label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
+                + '<label for="' + secretInputId + '" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
                 + '<span>API Key</span>'
-                + '<span class="mono" style="font-size:12px;color:' + (secretConfigured ? '#86efac' : 'var(--muted)') + ';">' + escAttr(secretStatus) + '</span>'
+                + '<span class="mono ' + (secretConfigured ? 'status-set' : 'text-muted') + '" style="font-size:12px;">' + escAttr(secretStatus) + '</span>'
                 + '</label>'
-                + '<input type="password" autocomplete="off" aria-label="' + escAttr(p.name) + ' API key" data-secret-provider="' + escAttr(p.id) + '" placeholder="' + escAttr(secretPlaceholder) + '" />'
+                + '<input id="' + secretInputId + '" type="password" autocomplete="off" aria-label="' + escAttr(p.name) + ' API key" data-secret-provider="' + escAttr(p.id) + '" placeholder="' + escAttr(secretPlaceholder) + '" />'
                 + '</div>';
             }
 
@@ -1435,9 +1457,13 @@ export function renderSharedDashboardView(state) {
             inp.addEventListener('change', async () => {
               const key = inp.getAttribute('data-setting-input');
               if (!key) return;
-              const res = await window.lmcpPostJson('/api/settings', { [key]: inp.value.trim() });
-              if (res && res.status) applySharedState(res.status);
-              window.showToast('Provider setting saved');
+              try {
+                const res = await window.lmcpPostJson('/api/settings', { [key]: inp.value.trim() });
+                if (res && res.status) applySharedState(res.status);
+                window.showToast('Provider setting saved');
+              } catch (err) {
+                window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+              }
             });
           });
           el.querySelectorAll('input[data-secret-provider]').forEach((inp) => {

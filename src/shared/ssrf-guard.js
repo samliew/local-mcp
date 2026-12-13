@@ -26,8 +26,11 @@ export function isPrivateIpv4(ip) {
   if (a === 169 && b === 254) return true; // Cloud metadata / link-local
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
   if (a === 192 && b === 168) return true;
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale 100.64.0.0/10
   if (a >= 224) return true; // Multicast & reserved
   return false;
@@ -115,8 +118,8 @@ export function isPrivateIpv6(rawIp) {
   // 100::/64 (discard-only)
   if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
 
-  // 2001:db8::/32 (documentation)
-  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  // 2001:db8::/32 (documentation) and 2001:0000::/32 (Teredo)
+  if (g[0] === 0x2001 && (g[1] === 0x0db8 || g[1] === 0x0000)) return true;
 
   // IPv4-mapped ::ffff:0:0/96
   if (isAllZeroPrefix(5) && g[5] === 0xffff) {
@@ -339,13 +342,29 @@ function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal) 
         const status = incoming.statusCode ?? 0;
         const location = incoming.headers.location;
         if (status >= 300 && status < 400 && location) {
-          incoming.resume();
-          try {
-            const nextUrl = new URL(location, targetUrl);
-            done(null, { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin });
-          } catch (err) {
-            done(err instanceof Error ? err : new Error(String(err)));
-          }
+          let redirectBytes = 0;
+          let redirectSettled = false;
+          const finishRedirect = () => {
+            if (redirectSettled) return;
+            redirectSettled = true;
+            try {
+              const nextUrl = new URL(location, targetUrl);
+              done(null, { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin });
+            } catch (err) {
+              done(err instanceof Error ? err : new Error(String(err)));
+            }
+          };
+          incoming.on('data', (chunk) => {
+            const len = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+            redirectBytes += len;
+            if (redirectBytes > 64 * 1024 && !redirectSettled) {
+              incoming.destroy();
+              finishRedirect();
+            }
+          });
+          incoming.once('end', finishRedirect);
+          incoming.once('close', finishRedirect);
+          incoming.once('error', finishRedirect);
           return;
         }
 
@@ -417,11 +436,16 @@ function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal) 
 export async function pinnedFetch(rawUrl, options = {}) {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   let currentHeaders = { ...(options.headers ?? {}) };
 
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    const remainingBeforeDns = deadline - Date.now();
+    if (remainingBeforeDns <= 0) {
+      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    }
     const check = await validateOutboundUrl(currentUrl, { lookupFn: options.lookupFn });
     if (!check.ok) {
       throw new Error(check.reason);
@@ -432,8 +456,12 @@ export async function pinnedFetch(rawUrl, options = {}) {
     /** @type {Error | null} */
     let lastIpErr = null;
     for (const pinned of check.resolvedIps) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`Request timed out after ${timeoutMs}ms`);
+      }
       try {
-        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, timeoutMs, maxBytes, options.signal);
+        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, remaining, maxBytes, options.signal);
         lastIpErr = null;
         break;
       } catch (err) {

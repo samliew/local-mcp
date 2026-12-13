@@ -1226,7 +1226,7 @@ export class SettingsStore {
    * @returns {UserSettings}
    */
   get() {
-    return mergeUserSettings({}, this._current);
+    return structuredClone(this._current);
   }
 
   /**

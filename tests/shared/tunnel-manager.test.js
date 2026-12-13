@@ -106,6 +106,24 @@ test('CloudflareManager.ensureBinary downloads cloudflared into binDir when miss
       fetchFn: /** @type {any} */ (
         async (/** @type {string} */ url) => {
           fetchedUrls.push(url);
+          if (url.includes('api.github.com/repos/cloudflare/cloudflared/releases/latest')) {
+            const sha = '9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a';
+            const body = [
+              `cloudflared-windows-amd64.exe: ${sha}`,
+              `cloudflared-windows-386.exe: ${sha}`,
+              `cloudflared-linux-amd64: ${sha}`,
+              `cloudflared-linux-arm64: ${sha}`,
+              `cloudflared-linux-arm: ${sha}`,
+              `cloudflared-darwin-amd64.tgz: ${sha}`,
+              `cloudflared-darwin-arm64.tgz: ${sha}`,
+            ].join('\n');
+            return {
+              ok: true,
+              status: 200,
+              statusText: 'OK',
+              json: async () => ({ body }),
+            };
+          }
           return {
             ok: true,
             status: 200,
@@ -119,8 +137,9 @@ test('CloudflareManager.ensureBinary downloads cloudflared into binDir when miss
     assert.ok(binPath.startsWith(tmpBin));
     assert.equal(existsSync(binPath), true);
     assert.deepEqual(Array.from(await readFile(binPath)), [1, 2, 3, 4]);
-    assert.equal(fetchedUrls.length, 1);
-    assert.match(fetchedUrls[0], /github\.com\/cloudflare\/cloudflared\/releases\/latest\/download\//);
+    assert.equal(fetchedUrls.length, 2);
+    assert.match(fetchedUrls[0], /api\.github\.com\/repos\/cloudflare\/cloudflared\/releases\/latest/);
+    assert.match(fetchedUrls[1], /github\.com\/cloudflare\/cloudflared\/releases\/latest\/download\//);
   } finally {
     await rm(tmpBin, { recursive: true, force: true });
   }

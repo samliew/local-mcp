@@ -92,7 +92,7 @@ test('common.css exists and maintains >=12px font sizes for readability', async 
   assert.match(css, /table th,table td\{[^}]*vertical-align:middle/);
   assert.match(
     css,
-    /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td\{[^}]*vertical-align:top/
+    /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td,#sec-desktop-audit table td,#sec-terminal-audit table td\{[^}]*vertical-align:top/
   );
 });
 

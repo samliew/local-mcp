@@ -121,16 +121,44 @@ export class CloudflareManager {
     const exeName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
     const destPath = path.join(this.binDir, exeName);
     const tmpPath = `${destPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const releaseMetaUrl = 'https://api.github.com/repos/cloudflare/cloudflared/releases/latest';
     const url = `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
 
     this._downloadPromise = (async () => {
       try {
         await mkdir(this.binDir, { recursive: true });
+        const metaRes = await this._fetch(releaseMetaUrl, {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'local-mcp' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!metaRes.ok) {
+          throw new Error(
+            `Failed to fetch cloudflared release metadata (${metaRes.status} ${metaRes.statusText}) from ${releaseMetaUrl}`
+          );
+        }
+        const metaJson = /** @type {{ body?: string }} */ (await metaRes.json());
+        const releaseBody = typeof metaJson?.body === 'string' ? metaJson.body : '';
+        const escapedAsset = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const shaRe = new RegExp(
+          `(?:${escapedAsset}[^0-9a-f\\n]*([0-9a-f]{64})|([0-9a-f]{64})\\s+\\*?${escapedAsset})`,
+          'i'
+        );
+        const shaMatch = shaRe.exec(releaseBody);
+        const expectedSha256 = (shaMatch?.[1] || shaMatch?.[2] || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(expectedSha256)) {
+          throw new Error(`Missing SHA-256 checksum for ${asset} in cloudflared release metadata.`);
+        }
+
         const res = await this._fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
         if (!res.ok) {
           throw new Error(`Failed to download cloudflared (${res.status} ${res.statusText}) from ${url}`);
         }
         const buf = Buffer.from(await res.arrayBuffer());
+        const actualSha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+        if (actualSha256 !== expectedSha256) {
+          throw new Error(`SHA-256 checksum mismatch for ${asset}: expected ${expectedSha256}, got ${actualSha256}`);
+        }
         await writeFile(tmpPath, buf);
         if (process.platform !== 'win32') {
           await chmod(tmpPath, 0o755);
@@ -194,14 +222,6 @@ export class CloudflareManager {
       });
       this._child = child;
 
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        this._lastError = 'Timed out waiting for Cloudflare Quick Tunnel URL.';
-        void this.stop();
-        reject(new Error(this._lastError));
-      }, this.startupTimeoutMs);
-
       let rollingOutput = '';
       /** @param {Buffer | string} chunk */
       const onChunk = (chunk) => {
@@ -211,10 +231,28 @@ export class CloudflareManager {
         if (match) {
           settled = true;
           clearTimeout(timer);
+          cleanupListeners();
           this._publicUrl = match[0];
           resolve(this.getStatus());
         }
       };
+
+      const cleanupListeners = () => {
+        child.stdout?.off('data', onChunk);
+        child.stderr?.off('data', onChunk);
+      };
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        this._lastError = 'Timed out waiting for Cloudflare Quick Tunnel URL.';
+        void this.stop()
+          .catch(() => {})
+          .finally(() => {
+            reject(new Error(this._lastError ?? 'Timed out waiting for Cloudflare Quick Tunnel URL.'));
+          });
+      }, this.startupTimeoutMs);
 
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
@@ -224,6 +262,7 @@ export class CloudflareManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        cleanupListeners();
         this._lastError = `Failed to launch cloudflared: ${err.message}`;
         reject(new Error(this._lastError));
       });
@@ -236,6 +275,7 @@ export class CloudflareManager {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
+          cleanupListeners();
           this._lastError = `cloudflared exited before tunnel became ready (code=${code ?? 'null'}).`;
           reject(new Error(this._lastError));
         }

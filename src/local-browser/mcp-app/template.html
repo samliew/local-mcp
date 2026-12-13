@@ -204,7 +204,7 @@
       <div class="title-wrap">
         <h1 class="title">Local Browser MCP</h1>
         <div class="badges">
-          <span id="badge-status" class="badge">Connecting...</span>
+          <span id="badge-status" class="badge" aria-live="polite">Connecting...</span>
           <span id="badge-mode" class="badge hidden"></span>
           <span id="badge-approvals" class="badge hidden"></span>
         </div>
@@ -223,6 +223,7 @@
         role="tab"
         aria-selected="true"
         aria-controls="panel-trace"
+        tabindex="0"
         class="tab-btn active"
         type="button"
       >
@@ -233,6 +234,7 @@
         role="tab"
         aria-selected="false"
         aria-controls="panel-shots"
+        tabindex="-1"
         class="tab-btn"
         type="button"
       >
@@ -243,6 +245,7 @@
         role="tab"
         aria-selected="false"
         aria-controls="panel-status"
+        tabindex="-1"
         class="tab-btn"
         type="button"
       >
@@ -258,18 +261,20 @@
           <div id="trace-summary" class="card"></div>
           <div id="trace-steps-card" class="card hidden">
             <h2 style="margin: 0 0 6px; font-size: 14px">Execution Steps</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Tool</th>
-                  <th>Outcome</th>
-                  <th>Latency</th>
-                  <th>Summary</th>
-                </tr>
-              </thead>
-              <tbody id="trace-steps-body"></tbody>
-            </table>
+            <div style="overflow-x: auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Tool</th>
+                    <th>Outcome</th>
+                    <th>Latency</th>
+                    <th>Summary</th>
+                  </tr>
+                </thead>
+                <tbody id="trace-steps-body"></tbody>
+              </table>
+            </div>
           </div>
           <div id="trace-data-card" class="card hidden">
             <h2 style="margin: 0 0 6px; font-size: 14px">Extracted Data</h2>

@@ -1,4 +1,5 @@
 // @ts-check
+import net from 'node:net';
 
 /**
  * @typedef {Object} RateLimitOptions
@@ -75,7 +76,10 @@ export function extractClientIp(req) {
         .filter((p) => p.length > 0 && p.length <= 64);
       const rightmost = parts[parts.length - 1];
       if (rightmost) {
-        return normalizeClientIp(rightmost);
+        const normalized = normalizeClientIp(rightmost);
+        if (net.isIP(normalized) !== 0) {
+          return normalized;
+        }
       }
     }
   }

@@ -1,7 +1,9 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
-import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { appendFile, mkdir, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { redactToken } from './keyring-store.js';
 
 /**
@@ -250,13 +252,12 @@ export class AuditLog extends EventEmitter {
     const tail = [];
     for (const file of recentFiles) {
       try {
-        const text = await readFile(path.join(this.logDir, file), 'utf8');
-        let start = 0;
-        while (start < text.length) {
-          let nl = text.indexOf('\n', start);
-          if (nl === -1) nl = text.length;
-          const line = text.slice(start, nl).trim();
-          start = nl + 1;
+        const rl = createInterface({
+          input: createReadStream(path.join(this.logDir, file), { encoding: 'utf8' }),
+          crlfDelay: Infinity,
+        });
+        for await (const rawLine of rl) {
+          const line = rawLine.trim();
           if (!line) continue;
           try {
             const parsed = /** @type {AuditEntry} */ (JSON.parse(line));
@@ -287,7 +288,7 @@ export class AuditLog extends EventEmitter {
    * Appends a new redacted audit entry, queues async JSONL write (if enabled), and emits `'entry'`.
    *
    * @param {Omit<AuditEntry, 'id' | 'timestamp'>} data
-   * @param {string} [activeToken]
+   * @param {string | string[] | null} [activeToken]
    * @returns {AuditEntry}
    */
   record(data, activeToken) {
@@ -298,14 +299,16 @@ export class AuditLog extends EventEmitter {
       clientIp: data.clientIp,
       httpMethod: data.httpMethod,
       transport: data.transport,
-      path: redactToken(data.path, activeToken),
+      path: redactToken(data.path, activeToken ?? undefined),
       rpcMethod: data.rpcMethod,
       toolName: data.toolName,
-      argsSummary: data.argsSummary ? redactInlineCredentials(redactToken(data.argsSummary, activeToken)) : null,
+      argsSummary: data.argsSummary
+        ? redactInlineCredentials(redactToken(data.argsSummary, activeToken ?? undefined))
+        : null,
       statusCode: data.statusCode,
       durationMs: Math.max(0, Math.round(data.durationMs)),
       outcome: data.outcome,
-      note: data.note ? redactInlineCredentials(redactToken(data.note, activeToken)) : null,
+      note: data.note ? redactInlineCredentials(redactToken(data.note, activeToken ?? undefined)) : null,
     };
 
     this._entries.push(entry);
@@ -318,25 +321,38 @@ export class AuditLog extends EventEmitter {
       const day = entry.timestamp.slice(0, 10);
       const filePath = path.join(logDir, `audit-${day}.jsonl`);
       const line = `${JSON.stringify(entry)}\n`;
-      this._writeQueue = this._writeQueue
-        .then(async () => {
-          if (!this._dirEnsured) {
-            await mkdir(logDir, { recursive: true, mode: 0o700 });
-            this._dirEnsured = true;
-          }
-          try {
-            await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
-          } catch (err) {
-            if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
-              await mkdir(logDir, { recursive: true, mode: 0o700 });
-              this._dirEnsured = true;
-              await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
-            } else {
-              throw err;
-            }
-          }
-        })
-        .catch(() => {});
+      if (!this._pendingLines) this._pendingLines = new Map();
+      this._pendingLines.set(filePath, (this._pendingLines.get(filePath) ?? '') + line);
+      if (!this._flushScheduled) {
+        this._flushScheduled = true;
+        queueMicrotask(() => {
+          this._flushScheduled = false;
+          const batch = this._pendingLines;
+          this._pendingLines = new Map();
+          if (!batch || batch.size === 0) return;
+          this._writeQueue = this._writeQueue
+            .then(async () => {
+              if (!this._dirEnsured) {
+                await mkdir(logDir, { recursive: true, mode: 0o700 });
+                this._dirEnsured = true;
+              }
+              for (const [targetPath, chunk] of batch.entries()) {
+                try {
+                  await appendFile(targetPath, chunk, { encoding: 'utf8', mode: 0o600 });
+                } catch (err) {
+                  if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+                    await mkdir(logDir, { recursive: true, mode: 0o700 });
+                    this._dirEnsured = true;
+                    await appendFile(targetPath, chunk, { encoding: 'utf8', mode: 0o600 });
+                  } else {
+                    throw err;
+                  }
+                }
+              }
+            })
+            .catch(() => {});
+        });
+      }
     }
 
     this.emit('entry', entry);

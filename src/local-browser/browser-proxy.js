@@ -1668,10 +1668,13 @@ export class AuthProxyServer {
                 typeof parsedObj === 'object' &&
                 !Array.isArray(parsedObj) &&
                 Array.isArray(parsedObj.result?.tools);
+              const basePolicy = this._getPolicy();
+              const forceReadOnly = req.headers['x-lmcp-read-only'] === '1';
               const extraTools = isToolsList ? await this._buildInjectedTools() : undefined;
               const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
               const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
-                readOnlyMode: this._getPolicy().readOnlyMode,
+                readOnlyMode: basePolicy.readOnlyMode || forceReadOnly,
+                disabledTools: basePolicy.disabledTools,
                 rpcMethod: isToolsList ? 'tools/list' : 'tools/call',
                 toolName: null,
                 screenshotOptions: this._getScreenshotOptions(),
@@ -1946,6 +1949,7 @@ export class AuthProxyServer {
                 };
 
                 let frameQueue = Promise.resolve();
+                let pendingFrames = 0;
                 upstreamRes.on('data', (chunk) => {
                   this._onActivity();
                   const str =
@@ -1955,13 +1959,24 @@ export class AuthProxyServer {
                   rem += str;
                   const frames = rem.split(/\r?\n\r?\n/);
                   rem = frames.pop() ?? '';
+                  if (frames.length === 0) return;
+                  pendingFrames += frames.length;
+                  if (pendingFrames > 16) {
+                    upstreamRes.pause();
+                  }
                   frameQueue = frameQueue
                     .then(async () => {
                       for (const f of frames) {
                         await processFrame(f);
                       }
                     })
-                    .catch(() => {});
+                    .catch(() => {})
+                    .finally(() => {
+                      pendingFrames = Math.max(0, pendingFrames - frames.length);
+                      if (pendingFrames <= 8 && !res.writableEnded && !res.destroyed) {
+                        upstreamRes.resume();
+                      }
+                    });
                 });
                 upstreamRes.on('end', () => {
                   const tail = rem + decoder.end();

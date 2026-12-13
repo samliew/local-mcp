@@ -202,9 +202,13 @@ export async function runLlmToolLoop(opts) {
       steps = step;
 
       if (conversation.length > MAX_CONVERSATION_MESSAGES) {
-        const excess = conversation.length - MAX_CONVERSATION_MESSAGES;
-        const removeCount = excess % 2 === 0 ? excess : excess + 1;
-        conversation.splice(1, Math.min(removeCount, conversation.length - 1));
+        let removeCount = conversation.length - MAX_CONVERSATION_MESSAGES;
+        while (1 + removeCount < conversation.length && conversation[1 + removeCount]?.role === 'tool') {
+          removeCount += 1;
+        }
+        if (removeCount > 0) {
+          conversation.splice(1, Math.min(removeCount, conversation.length - 1));
+        }
       }
 
       const resp = await opts.llmRouter.completeWithFallback(
@@ -236,7 +240,8 @@ export async function runLlmToolLoop(opts) {
 
       conversation.push({
         role: 'assistant',
-        content: resp.text || `Calling ${resp.toolCalls.map((c) => c.name).join(', ')}`,
+        content: resp.text || '',
+        toolCalls: resp.toolCalls,
       });
 
       for (const tc of resp.toolCalls) {
@@ -260,6 +265,7 @@ export async function runLlmToolLoop(opts) {
         conversation.push({
           role: 'tool',
           toolCallId: tc.id,
+          toolName: tc.name,
           content: toolOutput,
         });
       }

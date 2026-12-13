@@ -46,7 +46,6 @@ export class LocalDesktopService extends McpServiceBase {
     this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.allowScreenCapture = options.allowScreenCapture ?? true;
-    this.allowClipboardWrite = options.allowClipboardWrite ?? false;
     this.maxImageWidth = options.maxImageWidth ?? 1280;
     this.imageQuality = options.imageQuality ?? 80;
     this.disabledTools = new Set(options.disabledTools ?? []);
@@ -65,6 +64,7 @@ export class LocalDesktopService extends McpServiceBase {
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
         getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
         buildContext: (signal) => this._buildToolContext({ signal }),
       }),
@@ -80,7 +80,6 @@ export class LocalDesktopService extends McpServiceBase {
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
-        allowClipboardWrite: this.allowClipboardWrite,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
       },
@@ -109,7 +108,6 @@ export class LocalDesktopService extends McpServiceBase {
       getDesktopSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
-        allowClipboardWrite: this.allowClipboardWrite,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
       }),

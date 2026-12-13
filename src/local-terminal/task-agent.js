@@ -130,7 +130,7 @@ export function createTerminalTaskAgentTools(deps) {
         let outputTail = '';
         if (lastSessionId) {
           try {
-            const readRes = ctx.pty.read(lastSessionId);
+            const readRes = ctx.pty.readSession(lastSessionId);
             outputTail = String(readRes?.output ?? '').slice(-2000);
           } catch {
             outputTail = '';
@@ -189,7 +189,7 @@ export function createTerminalTaskAgentTools(deps) {
         let lastCheckedLen = -1;
 
         while (Date.now() - startedAt < maxWait) {
-          const snap = ctx.pty.read(sessionId, offset, true);
+          const snap = ctx.pty.readSession(sessionId, { offset, stripAnsi: true });
           const chunk = String(snap?.output ?? '');
           if (typeof snap?.nextOffset === 'number') offset = snap.nextOffset;
           if (chunk) {
@@ -259,7 +259,7 @@ export function createTerminalTaskAgentTools(deps) {
 
         let text = typeof args.output === 'string' ? args.output : '';
         if (!text && typeof args.sessionId === 'string' && args.sessionId.trim()) {
-          const snap = ctx.pty.read(args.sessionId.trim(), 0, true);
+          const snap = ctx.pty.readSession(args.sessionId.trim(), { offset: 0, stripAnsi: true });
           text = String(snap?.output ?? '');
         }
         if (!text.trim()) throw new Error('Provide either sessionId with output or non-empty output.');

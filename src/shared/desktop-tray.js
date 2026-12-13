@@ -324,9 +324,12 @@ export class DesktopTray {
 
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let readyTimer;
+      let trayReady = false;
       try {
         await Promise.race([
-          readyPromise,
+          readyPromise.then(() => {
+            trayReady = true;
+          }),
           new Promise((r) => {
             readyTimer = setTimeout(r, 3000);
             if (typeof readyTimer.unref === 'function') {
@@ -339,11 +342,14 @@ export class DesktopTray {
           clearTimeout(readyTimer);
         }
       }
-      if (this._stopped) {
+      if (this._stopped || !trayReady) {
         try {
           await tray.kill(false);
         } catch {
-          // Ignore teardown error on cancelled start.
+          // Ignore teardown error on cancelled/timed-out start.
+        }
+        if (!this._stopped && !trayReady) {
+          throw new Error('System tray timed out waiting for ready event');
         }
         return;
       }

@@ -266,19 +266,23 @@ export class TailscaleManager {
    * @returns {Promise<string | null>}
    */
   async _discoverDnsName() {
-    if (this._cachedDnsName) return this._cachedDnsName;
+    const now = Date.now();
+    if (this._cachedDnsName && this._cachedDnsNameAt && now - this._cachedDnsNameAt < 300_000) {
+      return this._cachedDnsName;
+    }
     try {
       const { stdout } = await this._execFile(this.tailscaleBin, ['status', '--json']);
       const parsed = JSON.parse(stdout);
       const raw = parsed?.Self?.DNSName;
       if (typeof raw === 'string' && raw.trim().length > 0) {
         this._cachedDnsName = raw.trim().toLowerCase().replace(/\.$/, '');
+        this._cachedDnsNameAt = now;
         return this._cachedDnsName;
       }
     } catch {
       // Fallback handled by funnel status JSON.
     }
-    return null;
+    return this._cachedDnsName || null;
   }
 
   /**

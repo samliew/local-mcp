@@ -336,6 +336,19 @@ async function main() {
           throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);
         }
         console.log(`Force-killed PID(s): ${[...new Set(killed)].join(', ')}`);
+        try {
+          const ts = new TailscaleManager({
+            tailscaleBin: config.tailscaleBin,
+            proxyPort: state?.proxyPort ?? config.proxyPort,
+          });
+          const tsSnap = await ts.getStatus();
+          if (tsSnap.available && tsSnap.active) {
+            await ts.disable();
+            console.log('Disabled lingering Tailscale Funnel mount.');
+          }
+        } catch {
+          // Best-effort cleanup after force-kill.
+        }
         return;
       }
       console.log('Shutdown signal delivered to running Local MCP instance.');
