@@ -446,4 +446,62 @@ describe('Unified /mcp Gateway', () => {
       registry.unregister('future');
     }
   });
+
+  it('Wave 2: filters tools by Keyring toolProfile and supports dynamic tools_search + tools_enable', async () => {
+    const customKey = await keyring.createKey({
+      name: 'custom-profile',
+      toolProfile: 'custom',
+      allowedTools: ['alpha_read'],
+    });
+    const { json: customList } = await rpcPost(`${baseUrl}/mcp/${customKey.secret}`, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {},
+    });
+    const customNames = customList.result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+    assert.deepEqual(customNames, ['alpha_read']);
+
+    const dynKey = await keyring.createKey({
+      name: 'dynamic-tools',
+      dynamicTools: true,
+    });
+    const { json: initialDyn } = await rpcPost(`${baseUrl}/mcp/${dynKey.secret}`, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: {},
+    });
+    const dynNames = initialDyn.result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+    assert.ok(dynNames.includes('tools_search'));
+    assert.ok(dynNames.includes('tools_enable'));
+    assert.ok(!dynNames.includes('alpha_read'));
+
+    const { json: searchRes } = await rpcPost(`${baseUrl}/mcp/${dynKey.secret}`, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'tools_search', arguments: { query: 'alpha' } },
+    });
+    assert.ok(
+      searchRes.result.structuredContent.tools.some((/** @type {{ name: string }} */ t) => t.name === 'alpha_read')
+    );
+
+    const { json: enableRes } = await rpcPost(`${baseUrl}/mcp/${dynKey.secret}`, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'tools_enable', arguments: { tools: ['alpha_read'] } },
+    });
+    assert.deepEqual(enableRes.result.structuredContent.activated, ['alpha_read']);
+
+    const { json: afterEnable } = await rpcPost(`${baseUrl}/mcp/${dynKey.secret}`, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/list',
+      params: {},
+    });
+    const afterNames = afterEnable.result.tools.map((/** @type {{ name: string }} */ t) => t.name);
+    assert.ok(afterNames.includes('alpha_read'));
+  });
 });

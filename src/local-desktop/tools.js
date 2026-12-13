@@ -1,8 +1,11 @@
 // @ts-check
 import { execFile } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import clipboard from 'clipboardy';
 import sharp from 'sharp';
+import { z } from 'zod';
 
 const execFileAsync = promisify(execFile);
 
@@ -74,12 +77,202 @@ async function loadScreenshotDesktop() {
 }
 
 /**
+ * @typedef {Object} DesktopWindowInfo
+ * @property {string} id
+ * @property {string} title
+ * @property {string} processName
+ * @property {number} [x]
+ * @property {number} [y]
+ * @property {number} [width]
+ * @property {number} [height]
+ */
+
+/**
+ * Default OS window list across Windows, macOS, and Linux.
+ *
+ * @returns {Promise<{ supported: boolean, windows: DesktopWindowInfo[] }>}
+ */
+export async function listDesktopWindows() {
+  try {
+    if (process.platform === 'win32') {
+      const ps = [
+        'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |',
+        'Select-Object @{n="id";e={[string]$_.MainWindowHandle}},@{n="title";e={$_.MainWindowTitle}},@{n="processName";e={$_.ProcessName}} |',
+        'ConvertTo-Json -Compress',
+      ].join(' ');
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+        timeout: 4_000,
+        windowsHide: true,
+      });
+      const raw = stdout.trim();
+      if (!raw) return { supported: true, windows: [] };
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      return {
+        supported: true,
+        windows: list.map((w) => ({
+          id: String(w.id ?? ''),
+          title: String(w.title ?? ''),
+          processName: String(w.processName ?? ''),
+        })),
+      };
+    }
+    if (process.platform === 'darwin') {
+      const script =
+        'tell application "System Events" to get {name, title of every window} of (every application process whose visible is true)';
+      const { stdout } = await execFileAsync('osascript', ['-e', script], { timeout: 3_000 });
+      const windows = stdout
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((line, i) => ({ id: String(i + 1), title: line, processName: '' }));
+      return { supported: true, windows };
+    }
+    const { stdout } = await execFileAsync('wmctrl', ['-lG'], { timeout: 3_000 });
+    const windows = stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.trim().split(/\s+/);
+        return {
+          id: parts[0] || '',
+          x: Number(parts[2]) || 0,
+          y: Number(parts[3]) || 0,
+          width: Number(parts[4]) || 0,
+          height: Number(parts[5]) || 0,
+          processName: '',
+          title: parts.slice(7).join(' '),
+        };
+      });
+    return { supported: true, windows };
+  } catch {
+    return { supported: false, windows: [] };
+  }
+}
+
+/**
+ * Focuses a window by numeric/hex ID or title substring.
+ *
+ * @param {{ id?: string, title?: string }} target
+ * @returns {Promise<{ focused: boolean, title?: string }>}
+ */
+export async function focusDesktopWindow(target) {
+  if (process.platform === 'win32') {
+    const idNum = target.id ? Number(target.id) : 0;
+    const safeTitle = String(target.title || '').replace(/'/g, "''");
+    const ps = [
+      'Add-Type -TypeDefinition @"',
+      'using System; using System.Runtime.InteropServices;',
+      'public class Win32Focus {',
+      '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
+      '}',
+      '"@;',
+      idNum > 0
+        ? `$h=[IntPtr]${Math.trunc(idNum)};`
+        : `$p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*${safeTitle}*' } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;`,
+      '[void][Win32Focus]::ShowWindow($h, 9);',
+      '$ok=[Win32Focus]::SetForegroundWindow($h);',
+      '@{focused=$ok}|ConvertTo-Json -Compress',
+    ].join(' ');
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      timeout: 4_000,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(stdout.trim() || '{}');
+    return { focused: Boolean(parsed.focused), ...(target.title ? { title: target.title } : {}) };
+  }
+  if (process.platform === 'darwin') {
+    const safeTitle = String(target.title || '').replace(/"/g, '\\"');
+    await execFileAsync('osascript', ['-e', `tell application "${safeTitle}" to activate`], { timeout: 3_000 });
+    return { focused: true, ...(target.title ? { title: target.title } : {}) };
+  }
+  if (target.id) {
+    await execFileAsync('wmctrl', ['-ia', target.id], { timeout: 3_000 });
+  } else if (target.title) {
+    await execFileAsync('wmctrl', ['-a', target.title], { timeout: 3_000 });
+  }
+  return { focused: true, ...(target.title ? { title: target.title } : {}) };
+}
+
+/**
+ * Moves/resizes a window by ID or title substring.
+ *
+ * @param {{ id?: string, title?: string, x: number, y: number, width: number, height: number }} target
+ * @returns {Promise<{ resized: boolean }>}
+ */
+export async function resizeDesktopWindow(target) {
+  if (process.platform === 'win32') {
+    const idNum = target.id ? Number(target.id) : 0;
+    const safeTitle = String(target.title || '').replace(/'/g, "''");
+    const ps = [
+      'Add-Type -TypeDefinition @"',
+      'using System; using System.Runtime.InteropServices;',
+      'public class Win32Move {',
+      '  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);',
+      '}',
+      '"@;',
+      idNum > 0
+        ? `$h=[IntPtr]${Math.trunc(idNum)};`
+        : `$p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*${safeTitle}*' } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;`,
+      `$ok=[Win32Move]::MoveWindow($h, ${Math.trunc(target.x)}, ${Math.trunc(target.y)}, ${Math.trunc(target.width)}, ${Math.trunc(target.height)}, $true);`,
+      '@{resized=$ok}|ConvertTo-Json -Compress',
+    ].join(' ');
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      timeout: 4_000,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(stdout.trim() || '{}');
+    return { resized: Boolean(parsed.resized) };
+  }
+  if (process.platform === 'linux') {
+    const spec = `0,${Math.trunc(target.x)},${Math.trunc(target.y)},${Math.trunc(target.width)},${Math.trunc(target.height)}`;
+    if (target.id) {
+      await execFileAsync('wmctrl', ['-ir', target.id, '-e', spec], { timeout: 3_000 });
+    } else if (target.title) {
+      await execFileAsync('wmctrl', ['-r', target.title, '-e', spec], { timeout: 3_000 });
+    }
+    return { resized: true };
+  }
+  throw new Error(`window_resize is not supported on ${process.platform}`);
+}
+
+/**
+ * Runs offline OCR on a PNG/JPEG buffer using `tesseract.js`.
+ *
+ * @param {Buffer} imageBuf
+ * @param {string} [language]
+ * @returns {Promise<{ text: string, confidence: number, language: string }>}
+ */
+async function defaultRecognizeImage(imageBuf, language = 'eng') {
+  const { createWorker } = await import('tesseract.js');
+  const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
+  const worker = await createWorker(language, 1, { cachePath });
+  try {
+    const res = await worker.recognize(imageBuf);
+    return {
+      text: String(res.data?.text ?? '').trim(),
+      confidence: Number(res.data?.confidence ?? 0),
+      language,
+    };
+  } finally {
+    await worker.terminate();
+  }
+}
+
+/**
  * Creates the MCP tool definitions for `LocalDesktopService`.
  *
  * @param {{
  *   clipboard?: { read: () => Promise<string>, write: (text: string) => Promise<void> },
  *   screenshot?: { capture: (opts?: Record<string, unknown>) => Promise<Buffer>, listDisplays: () => Promise<unknown[]> },
  *   activeWindow?: () => Promise<{ supported: boolean, title?: string, processName?: string }>,
+ *   ocr?: (imageBuf: Buffer, language?: string) => Promise<{ text: string, confidence: number, language: string }>,
+ *   window?: {
+ *     list?: () => Promise<{ supported: boolean, windows: DesktopWindowInfo[] }>,
+ *     focus?: (target: { id?: string, title?: string }) => Promise<{ focused: boolean, title?: string }>,
+ *     resize?: (target: { id?: string, title?: string, x: number, y: number, width: number, height: number }) => Promise<{ resized: boolean }>,
+ *   },
  * }} [providers]
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
@@ -87,6 +280,12 @@ export function createDesktopTools(providers = {}) {
   const clip = providers.clipboard ?? clipboard;
   const getScreen = async () => providers.screenshot ?? (await loadScreenshotDesktop());
   const getActiveWin = providers.activeWindow ?? queryActiveWindow;
+  const recognizeImage = providers.ocr ?? defaultRecognizeImage;
+  const winProvider = {
+    list: providers.window?.list ?? listDesktopWindows,
+    focus: providers.window?.focus ?? focusDesktopWindow,
+    resize: providers.window?.resize ?? resizeDesktopWindow,
+  };
 
   return [
     {
@@ -232,6 +431,125 @@ export function createDesktopTools(providers = {}) {
       },
       handler: async () => {
         return getActiveWin();
+      },
+    },
+    {
+      name: 'screen_ocr',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      description: 'Capture a display and extract visible text offline via Tesseract OCR without needing a vision LLM.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          screen: { type: 'string', description: 'Optional display ID.' },
+          language: { type: 'string', description: 'Tesseract language code (default "eng").' },
+        },
+      },
+      zodSchema: z.object({
+        screen: z.string().optional(),
+        language: z.string().min(2).max(16).optional(),
+      }),
+      handler: async (args, ctx) => {
+        const sec = ctx.getDesktopSecurity();
+        if (!sec.allowScreenCapture) {
+          throw new Error('Screen capture is disabled in Local Desktop settings.');
+        }
+        const scr = await getScreen();
+        const rawBuf = await scr.capture(
+          args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
+        );
+        const lang = typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'eng';
+        return recognizeImage(rawBuf, lang);
+      },
+    },
+    {
+      name: 'window_list',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      description: 'List visible top-level desktop windows (id, title, processName).',
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => winProvider.list(),
+    },
+    {
+      name: 'window_focus',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description: 'Bring a desktop window to the foreground by window id or title substring.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Window handle/ID from window_list.' },
+          title: { type: 'string', description: 'Case-insensitive title substring to match.' },
+        },
+      },
+      zodSchema: z
+        .object({
+          id: z.string().min(1).optional(),
+          title: z.string().min(1).optional(),
+        })
+        .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
+      handler: async (args, ctx) => {
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('window_focus', { id: args.id, title: args.title });
+          if (decision && decision.approved === false) {
+            throw new Error(decision.reason || 'window_focus denied by operator.');
+          }
+        }
+        return winProvider.focus({
+          ...(args.id ? { id: String(args.id) } : {}),
+          ...(args.title ? { title: String(args.title) } : {}),
+        });
+      },
+    },
+    {
+      name: 'window_resize',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description: 'Move and resize a desktop window by id or title substring.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          title: { type: 'string' },
+          x: { type: 'integer' },
+          y: { type: 'integer' },
+          width: { type: 'integer', minimum: 100 },
+          height: { type: 'integer', minimum: 100 },
+        },
+        required: ['x', 'y', 'width', 'height'],
+      },
+      zodSchema: z
+        .object({
+          id: z.string().min(1).optional(),
+          title: z.string().min(1).optional(),
+          x: z.number().int(),
+          y: z.number().int(),
+          width: z.number().int().min(100),
+          height: z.number().int().min(100),
+        })
+        .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
+      handler: async (args, ctx) => {
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('window_resize', {
+            id: args.id,
+            title: args.title,
+            x: args.x,
+            y: args.y,
+            width: args.width,
+            height: args.height,
+          });
+          if (decision && decision.approved === false) {
+            throw new Error(decision.reason || 'window_resize denied by operator.');
+          }
+        }
+        return winProvider.resize({
+          ...(args.id ? { id: String(args.id) } : {}),
+          ...(args.title ? { title: String(args.title) } : {}),
+          x: Number(args.x),
+          y: Number(args.y),
+          width: Number(args.width),
+          height: Number(args.height),
+        });
       },
     },
   ];

@@ -2,10 +2,13 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { Lang, parse as astParse } from '@ast-grep/napi';
 import { rgPath } from '@vscode/ripgrep';
+import { glob } from 'tinyglobby';
 import ts from 'typescript';
+import { z } from 'zod';
 import { LruCache } from '../../shared/perf.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
@@ -387,6 +390,23 @@ export function extractAstOutline(content, filePath = '') {
     result = extractTsJsOutline(content, filePath);
   } else if (MD_EXTS.has(ext)) {
     result = extractMarkdownOutline(content);
+  } else if (ext === '.html' || ext === '.htm' || ext === '.css') {
+    const lang = ext === '.css' ? Lang.Css : Lang.Html;
+    const tree = astParse(lang, content);
+    const root = tree.root();
+    const kind = ext === '.css' ? 'rule_set' : 'element';
+    const nodes = root.findAll({ rule: { kind } });
+    result = nodes.slice(0, 200).map((node) => {
+      const r = node.range();
+      const text = node.text().split(/\r?\n/)[0].trim().slice(0, 120);
+      return {
+        line: r.start.line + 1,
+        endLine: r.end.line + 1,
+        kind: ext === '.css' ? 'css_rule' : 'html_element',
+        name: text.slice(0, 60),
+        text,
+      };
+    });
   } else {
     const lines = content.split(/\r?\n/);
     /** @type {SymbolOutlineEntry[]} */
@@ -446,4 +466,198 @@ export function extractSymbolBodies(content, filePath, symbolName) {
     endLine: s.endLine,
     content: lines.slice(s.line - 1, s.endLine).join('\n'),
   }));
+}
+
+/**
+ * Resolves `@ast-grep/napi` `Lang` from an explicit language name or file extension.
+ *
+ * @param {string} [langName]
+ * @param {string} [filePath]
+ * @returns {Lang | null}
+ */
+function resolveAstLang(langName, filePath = '') {
+  const key = (langName || path.extname(filePath).replace(/^\./, '')).toLowerCase();
+  switch (key) {
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+    case 'jsx':
+    case 'javascript':
+      return Lang.JavaScript;
+    case 'ts':
+    case 'mts':
+    case 'cts':
+    case 'typescript':
+      return Lang.TypeScript;
+    case 'tsx':
+      return Lang.Tsx;
+    case 'html':
+    case 'htm':
+      return Lang.Html;
+    case 'css':
+      return Lang.Css;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Creates `ast_search` and `ast_replace` structural code-intelligence tools powered by `@ast-grep/napi`.
+ *
+ * @returns {Array<import('../../shared/mcp-service-base.js').McpToolEntry>}
+ */
+export function createAstTools() {
+  return [
+    {
+      name: 'ast_search',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description:
+        'Structural AST pattern search across JS, TS, TSX, HTML, and CSS files using ast-grep patterns (e.g. "console.log($$$ARGS)").',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Optional mount name.' },
+          path: { type: 'string', description: 'Optional relative directory or file (defaults to mount root).' },
+          pattern: { type: 'string', description: 'ast-grep structural pattern.' },
+          language: {
+            type: 'string',
+            enum: ['javascript', 'typescript', 'tsx', 'html', 'css'],
+            description: 'Optional language override (otherwise inferred from file extension).',
+          },
+          maxResults: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum matches to return.' },
+        },
+        required: ['pattern'],
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().optional(),
+        pattern: z.string().min(1),
+        language: z.enum(['javascript', 'typescript', 'tsx', 'html', 'css']).optional(),
+        maxResults: z.number().int().min(1).max(200).optional(),
+      }),
+      handler: async (args, ctx) => {
+        const { mount, absPath } = await ctx.mounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.path || ''),
+        });
+        const st = await stat(absPath);
+        const files = st.isFile()
+          ? [absPath]
+          : await glob(['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,html,htm,css}'], {
+              cwd: absPath,
+              absolute: true,
+              ignore: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**'],
+            });
+        const maxResults = Number(args.maxResults ?? 50);
+        const pattern = String(args.pattern);
+        const matches = [];
+
+        for (const file of files) {
+          if (matches.length >= maxResults) break;
+          const rel = path.relative(mount.rootPath, file).replace(/\\/g, '/');
+          if (ctx.secretGuardEnabled !== false && checkSecretGuard(rel).blocked) continue;
+          const lang = resolveAstLang(args.language ? String(args.language) : undefined, file);
+          if (!lang) continue;
+          const content = await readFile(file, 'utf8').catch(() => null);
+          if (content === null) continue;
+          const root = astParse(lang, content).root();
+          const found = root.findAll(pattern);
+          for (const node of found) {
+            if (matches.length >= maxResults) break;
+            const r = node.range();
+            matches.push({
+              path: rel,
+              line: r.start.line + 1,
+              endLine: r.end.line + 1,
+              text: node.text().slice(0, 400),
+            });
+          }
+        }
+
+        return { mount: mount.name, count: matches.length, matches };
+      },
+    },
+    {
+      name: 'ast_replace',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description:
+        'Structural AST search-and-replace across JS, TS, TSX, HTML, or CSS files using ast-grep patterns, with pre-edit snapshots.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Optional mount name.' },
+          path: { type: 'string', description: 'Relative file or directory path.' },
+          pattern: { type: 'string', description: 'ast-grep pattern to match.' },
+          replacement: { type: 'string', description: 'Replacement template (e.g. using captured $NAME vars).' },
+          language: { type: 'string', enum: ['javascript', 'typescript', 'tsx', 'html', 'css'] },
+          dryRun: { type: 'boolean', description: 'Preview changes without writing files.' },
+        },
+        required: ['path', 'pattern', 'replacement'],
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().min(1),
+        pattern: z.string().min(1),
+        replacement: z.string(),
+        language: z.enum(['javascript', 'typescript', 'tsx', 'html', 'css']).optional(),
+        dryRun: z.boolean().optional(),
+      }),
+      handler: async (args, ctx) => {
+        const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.path || ''),
+          write: true,
+        });
+        const st = await stat(absPath);
+        const files = st.isFile()
+          ? [absPath]
+          : await glob(['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,html,htm,css}'], {
+              cwd: absPath,
+              absolute: true,
+              ignore: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**'],
+            });
+        const dryRun = args.dryRun === true;
+        const pattern = String(args.pattern);
+        const replacement = String(args.replacement);
+        const changedFiles = [];
+
+        for (const file of files) {
+          const rel = path.relative(mount.rootPath, file).replace(/\\/g, '/');
+          if (ctx.secretGuardEnabled !== false && checkSecretGuard(rel).blocked) continue;
+          const lang = resolveAstLang(args.language ? String(args.language) : undefined, file);
+          if (!lang) continue;
+          const content = await readFile(file, 'utf8').catch(() => null);
+          if (content === null) continue;
+          const root = astParse(lang, content).root();
+          const nodes = root.findAll(pattern);
+          if (nodes.length === 0) continue;
+          const edits = nodes.map((n) => {
+            const filled = replacement.replace(/\$\$\$([A-Z0-9_]+)|\$([A-Z0-9_]+)/g, (m, multi, single) => {
+              if (multi) {
+                const matched = n.getMultipleMatches(multi);
+                return matched.length > 0 ? matched.map((x) => x.text()).join('') : m;
+              }
+              return n.getMatch(single)?.text() ?? m;
+            });
+            return n.replace(filled);
+          });
+          const updated = root.commitEdits(edits);
+          if (updated !== content) {
+            if (!dryRun) {
+              ctx.snapshots?.save?.(file, content, `ast_replace:${rel}`);
+              await writeFile(file, updated, 'utf8');
+            }
+            changedFiles.push({ path: rel || relPath, replacements: nodes.length });
+          }
+        }
+
+        if (!dryRun && changedFiles.length > 0) {
+          invalidateCodeIntelCache();
+        }
+        return { mount: mount.name, dryRun, filesChanged: changedFiles.length, changedFiles };
+      },
+    },
+  ];
 }

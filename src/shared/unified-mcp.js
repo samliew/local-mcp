@@ -14,6 +14,46 @@ const MAX_RESOURCE_OWNERS = 2000;
 const ROUTE_CACHE_TTL_MS = 30_000;
 const MAX_ROUTE_CACHE_ENTRIES = 100;
 
+const CORE_MINIMAL_TOOLS = new Set([
+  'browser_navigate',
+  'browser_snapshot',
+  'read_file',
+  'list_dir',
+  'search_files',
+  'terminal_list',
+  'terminal_exec',
+  'active_window',
+]);
+
+const DYNAMIC_META_TOOLS = [
+  {
+    name: 'tools_search',
+    description:
+      'Search all authorized tools across enabled services by keyword when dynamic tool discovery is active.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional keyword to filter tool names and descriptions.' },
+      },
+    },
+  },
+  {
+    name: 'tools_enable',
+    description: 'Activate one or more tools discovered via tools_search for the current MCP session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tools: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Exact tool names to enable for this session.',
+        },
+      },
+      required: ['tools'],
+    },
+  },
+];
+
 /**
  * @template T
  * @param {Map<string, { expiresAt: number, value: T }>} cache
@@ -41,6 +81,9 @@ function setBoundedRouteCache(cache, key, value) {
  *   keyId?: string,
  *   clientId?: string,
  *   allowedServices?: string[] | null,
+ *   toolProfile?: string,
+ *   allowedTools?: string[] | null,
+ *   dynamicTools?: boolean,
  *   pathToken?: string,
  * }} UnifiedAuthContext
  */
@@ -238,6 +281,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
     this._resourceOwners = new Map();
     /** @type {Map<string, { expiresAt: number, value: Awaited<ReturnType<UnifiedMcpGateway['_collectTools']>> }>} */
     this._toolsCache = new Map();
+    /** @type {Map<string, Set<string>>} */
+    this._sessionEnabledTools = new Map();
     /** @type {Map<string, { expiresAt: number, value: Awaited<ReturnType<UnifiedMcpGateway['_collectPrompts']>> }>} */
     this._promptsCache = new Map();
   }
@@ -460,6 +505,9 @@ export class UnifiedMcpGateway extends McpServiceBase {
         if (!originalName) continue;
         const collides = (nameCounts.get(originalName) ?? 0) > 1;
         const exposedName = collides ? `${entry.plugin.id}_${originalName}` : originalName;
+        if (!this._isToolAllowedByProfile(exposedName, originalName, entry.plugin.id, authContext)) {
+          continue;
+        }
         tools.push(collides ? { ...tool, name: exposedName } : tool);
         routeMap.set(exposedName, {
           plugin: entry.plugin,
@@ -470,6 +518,42 @@ export class UnifiedMcpGateway extends McpServiceBase {
     }
 
     return { tools, routeMap };
+  }
+
+  /**
+   * Checks whether a tool passes the caller's `toolProfile` / `allowedTools` policy.
+   *
+   * @param {string} exposedName
+   * @param {string} originalName
+   * @param {string} pluginId
+   * @param {UnifiedAuthContext} authContext
+   * @returns {boolean}
+   */
+  _isToolAllowedByProfile(exposedName, originalName, pluginId, authContext) {
+    const profile = authContext.toolProfile || 'all';
+    const allowList = authContext.allowedTools;
+    if (profile === 'custom' && Array.isArray(allowList)) {
+      return allowList.includes(exposedName) || allowList.includes(originalName);
+    }
+    if (profile === 'all') {
+      if (Array.isArray(allowList) && allowList.length > 0) {
+        return allowList.includes(exposedName) || allowList.includes(originalName);
+      }
+      return true;
+    }
+    if (profile === 'code') {
+      return pluginId === 'folder' || pluginId === 'terminal';
+    }
+    if (profile === 'web') {
+      return pluginId === 'browser' || originalName === 'fetch_web_page';
+    }
+    if (profile === 'ops') {
+      return pluginId === 'terminal' || pluginId === 'desktop';
+    }
+    if (profile === 'minimal') {
+      return CORE_MINIMAL_TOOLS.has(originalName) || CORE_MINIMAL_TOOLS.has(exposedName);
+    }
+    return true;
   }
 
   /**
@@ -595,7 +679,23 @@ export class UnifiedMcpGateway extends McpServiceBase {
     if (method === 'tools/list') {
       try {
         const { tools } = await this._collectTools(authContext, clientIp, rpcCtx);
-        const page = paginate(tools, typeof params.cursor === 'string' ? params.cursor : undefined, this.toolsPageSize);
+        let visibleTools = tools;
+        if (authContext.dynamicTools) {
+          const sessionId = rpcCtx.sessionKey || authContext.keyId || 'default';
+          const enabledSet = this._sessionEnabledTools.get(sessionId);
+          visibleTools = [
+            ...tools.filter((t) => {
+              const tName = String(t.name || '');
+              return CORE_MINIMAL_TOOLS.has(tName) || Boolean(enabledSet?.has(tName));
+            }),
+            ...DYNAMIC_META_TOOLS,
+          ];
+        }
+        const page = paginate(
+          visibleTools,
+          typeof params.cursor === 'string' ? params.cursor : undefined,
+          this.toolsPageSize
+        );
         return {
           jsonrpc: '2.0',
           id,
@@ -612,7 +712,63 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/call') {
       const toolName = String(params.name || '');
-      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}`;
+      const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      if (authContext.dynamicTools && (toolName === 'tools_search' || toolName === 'tools_enable')) {
+        const { tools } = await this._collectTools(authContext, clientIp, rpcCtx);
+        if (toolName === 'tools_search') {
+          const q = String(toolArgs.query || '')
+            .trim()
+            .toLowerCase();
+          const matches = tools
+            .filter(
+              (t) =>
+                !q ||
+                String(t.name || '')
+                  .toLowerCase()
+                  .includes(q) ||
+                String(t.description || '')
+                  .toLowerCase()
+                  .includes(q)
+            )
+            .slice(0, 25)
+            .map((t) => ({ name: t.name, description: String(t.description || '').slice(0, 200) }));
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify({ count: matches.length, tools: matches }) }],
+              structuredContent: { count: matches.length, tools: matches },
+            },
+          };
+        }
+        const requested = Array.isArray(toolArgs.tools) ? toolArgs.tools.map(String) : [];
+        const sessionId = rpcCtx.sessionKey || authContext.keyId || 'default';
+        let set = this._sessionEnabledTools.get(sessionId);
+        if (!set) {
+          set = new Set();
+          this._sessionEnabledTools.set(sessionId, set);
+        }
+        const available = new Set(tools.map((t) => String(t.name || '')));
+        const activated = [];
+        for (const name of requested) {
+          if (available.has(name)) {
+            set.add(name);
+            activated.push(name);
+          }
+        }
+        if (activated.length > 0) {
+          this.notifyToolsListChanged();
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ activated, totalEnabled: set.size }) }],
+            structuredContent: { activated, totalEnabled: set.size },
+          },
+        };
+      }
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}`;
       const cached = this._toolsCache.get(cacheKey);
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {

@@ -76,6 +76,9 @@ export function redactToken(text, activeTokens) {
  * @property {string | null} lastUsedAt - ISO-8601 last verification timestamp.
  * @property {string[] | null} allowedServices - Optional service allowlist (null = all services).
  * @property {string[] | null} allowedScopes - Optional scope allowlist (null = all scopes).
+ * @property {'all' | 'code' | 'web' | 'ops' | 'minimal' | 'custom'} [toolProfile]
+ * @property {string[] | null} [allowedTools]
+ * @property {boolean} [dynamicTools]
  */
 
 /**
@@ -89,6 +92,9 @@ export function redactToken(text, activeTokens) {
  * @property {string | null} lastUsedAt
  * @property {string[] | null} allowedServices
  * @property {string[] | null} allowedScopes
+ * @property {'all' | 'code' | 'web' | 'ops' | 'minimal' | 'custom'} [toolProfile]
+ * @property {string[] | null} [allowedTools]
+ * @property {boolean} [dynamicTools]
  */
 
 /**
@@ -184,9 +190,10 @@ export class KeyringStore {
    * @param {string} name
    * @param {string[] | null} allowedServices
    * @param {string[] | null} allowedScopes
+   * @param {{ toolProfile?: KeyringEntry['toolProfile'], allowedTools?: string[] | null, dynamicTools?: boolean }} [extra]
    * @returns {KeyringEntry}
    */
-  _buildEntry(name, allowedServices, allowedScopes) {
+  _buildEntry(name, allowedServices, allowedScopes, extra = {}) {
     return {
       id: `key_${crypto.randomBytes(6).toString('hex')}`,
       name:
@@ -198,6 +205,9 @@ export class KeyringStore {
       lastUsedAt: null,
       allowedServices: Array.isArray(allowedServices) && allowedServices.length > 0 ? [...allowedServices] : null,
       allowedScopes: Array.isArray(allowedScopes) && allowedScopes.length > 0 ? [...allowedScopes] : null,
+      toolProfile: extra.toolProfile ?? 'all',
+      allowedTools: Array.isArray(extra.allowedTools) && extra.allowedTools.length > 0 ? [...extra.allowedTools] : null,
+      dynamicTools: Boolean(extra.dynamicTools),
     };
   }
 
@@ -239,18 +249,33 @@ export class KeyringStore {
       lastUsedAt: k.lastUsedAt,
       allowedServices: k.allowedServices ? [...k.allowedServices] : null,
       allowedScopes: k.allowedScopes ? [...k.allowedScopes] : null,
+      toolProfile: k.toolProfile ?? 'all',
+      allowedTools: k.allowedTools ? [...k.allowedTools] : null,
+      dynamicTools: Boolean(k.dynamicTools),
     }));
   }
 
   /**
    * Creates a new named key and optionally sets it as active.
    *
-   * @param {{ name: string, allowedServices?: string[] | null, allowedScopes?: string[] | null, makeActive?: boolean }} options
+   * @param {{
+   *   name: string,
+   *   allowedServices?: string[] | null,
+   *   allowedScopes?: string[] | null,
+   *   toolProfile?: KeyringEntry['toolProfile'],
+   *   allowedTools?: string[] | null,
+   *   dynamicTools?: boolean,
+   *   makeActive?: boolean,
+   * }} options
    * @returns {Promise<KeyringEntry>}
    */
   async createKey(options) {
     if (!this._loaded) await this.ensure();
-    const entry = this._buildEntry(options.name, options.allowedServices ?? null, options.allowedScopes ?? null);
+    const entry = this._buildEntry(options.name, options.allowedServices ?? null, options.allowedScopes ?? null, {
+      toolProfile: options.toolProfile,
+      allowedTools: options.allowedTools,
+      dynamicTools: options.dynamicTools,
+    });
     this.keys.push(entry);
     if (options.makeActive) {
       this.activeKeyId = entry.id;

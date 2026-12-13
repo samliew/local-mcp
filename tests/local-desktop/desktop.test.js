@@ -211,3 +211,71 @@ test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_t
   );
   await svc.stop();
 });
+
+test('Wave 2: LocalDesktopService supports screen_ocr and window_list/focus/resize with Read-Only guard', async () => {
+  const mockPng = await sharp({
+    create: { width: 100, height: 60, channels: 3, background: { r: 20, g: 30, b: 40 } },
+  })
+    .png()
+    .toBuffer();
+
+  /** @type {string[]} */
+  const calls = [];
+  const svc = new LocalDesktopService({
+    providers: {
+      screenshot: {
+        listDisplays: async () => [{ id: 0 }],
+        capture: async () => mockPng,
+      },
+      ocr: async (_buf, language) => ({
+        text: 'Save Changes',
+        confidence: 94.5,
+        language: language || 'eng',
+      }),
+      window: {
+        list: async () => ({
+          supported: true,
+          windows: [{ id: '101', title: 'VS Code', processName: 'Code' }],
+        }),
+        focus: async (target) => {
+          calls.push(`focus:${target.id || target.title}`);
+          return { focused: true, title: target.title || 'VS Code' };
+        },
+        resize: async (target) => {
+          calls.push(`resize:${target.width}x${target.height}`);
+          return { resized: true };
+        },
+      },
+    },
+  });
+
+  const ocrRes = /** @type {{ text: string, confidence: number }} */ (
+    await svc.callTool('screen_ocr', { language: 'eng' }, { scopes: ['desktop:read'] })
+  );
+  assert.equal(ocrRes.text, 'Save Changes');
+  assert.equal(ocrRes.confidence, 94.5);
+
+  const listRes = /** @type {{ windows: Array<{ title: string }> }} */ (
+    await svc.callTool('window_list', {}, { scopes: ['desktop:read'] })
+  );
+  assert.equal(listRes.windows[0].title, 'VS Code');
+
+  const focusRes = /** @type {{ focused: boolean }} */ (
+    await svc.callTool('window_focus', { id: '101' }, { scopes: ['desktop:write'] })
+  );
+  assert.equal(focusRes.focused, true);
+
+  const resizeRes = /** @type {{ resized: boolean }} */ (
+    await svc.callTool(
+      'window_resize',
+      { title: 'VS Code', x: 10, y: 20, width: 800, height: 600 },
+      { scopes: ['desktop:write'] }
+    )
+  );
+  assert.equal(resizeRes.resized, true);
+  assert.deepEqual(calls, ['focus:101', 'resize:800x600']);
+
+  svc.readOnly = true;
+  await assert.rejects(() => svc.callTool('window_focus', { id: '101' }, { scopes: ['desktop:write'] }), /Read-Only/);
+  await svc.stop();
+});

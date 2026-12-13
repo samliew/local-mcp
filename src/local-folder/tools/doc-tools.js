@@ -1,0 +1,104 @@
+// @ts-check
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { extractText, getMeta } from 'unpdf';
+import { z } from 'zod';
+import { checkSecretGuard } from '../secret-guard.js';
+
+const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024; // 25 MiB
+
+/**
+ * Extracts text and metadata from a local PDF (or plain-text/Markdown) document inside a mounted root.
+ *
+ * @returns {Array<import('../../shared/mcp-service-base.js').McpToolEntry>}
+ */
+export function createDocTools() {
+  return [
+    {
+      name: 'read_document',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description:
+        'Extract text and metadata from a local PDF or text document under a mounted root, with optional page range and maxChars pagination.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
+          path: { type: 'string', description: 'Relative path to the PDF or document.' },
+          pageStart: { type: 'integer', minimum: 1, description: 'First 1-based page to return (PDF).' },
+          pageEnd: { type: 'integer', minimum: 1, description: 'Last 1-based page to return (PDF).' },
+          maxChars: { type: 'integer', minimum: 200, maximum: 200000, description: 'Maximum characters to return.' },
+        },
+        required: ['path'],
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().min(1),
+        pageStart: z.number().int().min(1).optional(),
+        pageEnd: z.number().int().min(1).optional(),
+        maxChars: z.number().int().min(200).max(200_000).optional(),
+      }),
+      handler: async (args, ctx) => {
+        const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.path || ''),
+        });
+        if (ctx.secretGuardEnabled !== false) {
+          const guard = checkSecretGuard(relPath);
+          if (guard.blocked) {
+            throw new Error(`Access blocked by Secret Guard: ${guard.reason || relPath}`);
+          }
+        }
+        const info = await stat(absPath);
+        if (!info.isFile()) {
+          throw new Error(`Path is not a file: ${relPath}`);
+        }
+        if (info.size > MAX_DOCUMENT_BYTES) {
+          throw new Error(`Document exceeds ${MAX_DOCUMENT_BYTES} byte limit (${info.size} bytes).`);
+        }
+
+        const maxChars = Number(args.maxChars ?? 30_000);
+        const ext = path.extname(absPath).toLowerCase();
+        if (ext !== '.pdf') {
+          const raw = await readFile(absPath, 'utf8');
+          const truncated = raw.length > maxChars;
+          return {
+            mount: mount.name,
+            path: relPath,
+            format: ext.replace(/^\./, '') || 'text',
+            totalPages: 1,
+            truncated,
+            text: raw.slice(0, maxChars),
+          };
+        }
+
+        const buf = await readFile(absPath);
+        const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        const [{ totalPages, text: pages }, metaRes] = await Promise.all([
+          extractText(data, { mergePages: false }),
+          getMeta(data).catch(() => ({ info: {}, metadata: null })),
+        ]);
+
+        const pageList = Array.isArray(pages) ? pages : [String(pages || '')];
+        const pStart = Math.max(1, Number(args.pageStart ?? 1));
+        const pEnd = Math.min(totalPages || pageList.length, Number(args.pageEnd ?? pageList.length));
+        const selected = pageList.slice(pStart - 1, Math.max(pStart - 1, pEnd));
+        const joined = selected
+          .map((pageText, idx) => `--- Page ${pStart + idx} ---\n${String(pageText || '').trim()}`)
+          .join('\n\n');
+        const truncated = joined.length > maxChars;
+
+        return {
+          mount: mount.name,
+          path: relPath,
+          format: 'pdf',
+          totalPages: totalPages || pageList.length,
+          pageRange: [pStart, pEnd],
+          metadata: metaRes?.info ?? {},
+          truncated,
+          text: joined.slice(0, maxChars),
+        };
+      },
+    },
+  ];
+}

@@ -202,7 +202,7 @@ export class GatewayServer {
    * @param {string} cleanSubPath
    * @param {string | null} rawPathToken
    * @param {{ serviceId: string | null, plugins: import('./service-plugin.js').McpServicePlugin[] }} target
-   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, pathToken?: string } | null}
+   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string } | null}
    */
   _authenticateGatewayRequest(req, res, pathname, cleanSubPath, rawPathToken, target) {
     const { serviceId, plugins } = target;
@@ -264,7 +264,7 @@ export class GatewayServer {
       return null;
     }
 
-    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, pathToken?: string } | null} */
+    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string } | null} */
     let authContext = null;
 
     if (bearerToken && bearerToken.startsWith('lmcp_at_')) {
@@ -369,6 +369,9 @@ export class GatewayServer {
           scopes: effectiveScopes,
           keyId: keyRes.key.id,
           allowedServices: keyRes.key.allowedServices ?? null,
+          toolProfile: keyRes.key.toolProfile ?? 'all',
+          allowedTools: keyRes.key.allowedTools ?? null,
+          dynamicTools: Boolean(keyRes.key.dynamicTools),
           pathToken: !bearerToken && pathToken ? pathToken : undefined,
         };
       }

@@ -9,6 +9,8 @@ import { SnapshotStore } from './snapshot-store.js';
 import { createFolderTaskAgentTools } from './task-agent.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { createBatchTools } from './tools/batch-tools.js';
+import { createAstTools } from './tools/code-intel.js';
+import { createDocTools } from './tools/doc-tools.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createGitTools } from './tools/git-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
@@ -107,6 +109,8 @@ export class LocalFolderService extends McpServiceBase {
       ...presetShellTools,
       ...createWebTools(),
       ...createBatchTools(),
+      ...createAstTools(),
+      ...createDocTools(),
       ...createFolderTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
