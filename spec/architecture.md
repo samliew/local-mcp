@@ -43,9 +43,11 @@
 |   |   |-- mcp-service-base.js     # Shared MCP protocol base (`McpServiceBase`, compression, negotiation)
 |   |   |-- notifier.js             # Throttled desktop toast wrapper
 |   |   |-- oauth-server.js         # OAuth 2.1 + PKCE + DCR provider
+|   |   |-- openapi-generator.js    # Dynamic OpenAPI 3.1 schema generator from live MCP tools
 |   |   |-- orchestrator.js         # Full runtime composition, service registry, state.json, shutdown
 |   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
+|   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
 |   |   |-- service-dashboard-helpers.js # Shared Telemetry, Connection/QR, Setup Guide, Tool Toggles, Task Agent Fallback UI, Audit UI
 |   |   |-- service-plugin.js       # Service registry & health status contract
 |   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
@@ -56,7 +58,10 @@
 |   |   |-- task-agent-runner.js    # Shared bounded LLM tool-calling loop & single-turn vision/text runner
 |   |   |-- telemetry.js            # Latency p50/p95, bandwidth savings, tool counts
 |   |   |-- tray-manager.js         # Per-service tray coordinator
+|   |   |-- tunnel-health-monitor.js# Quick-Tunnel HTTP liveness prober & exponential backoff recovery
 |   |   |-- tunnel-manager.js       # Unified Tailscale / Cloudflare tunnel abstraction
+|   |   |-- tunnel-setup.js         # Interactive `local-mcp tunnel setup` Named Tunnel wizard
+|   |   |-- tui/                    # Terminal UI (`index.js`, `client.js`, `ansi.js`, `views/*`)
 |   |   `-- unified-mcp.js          # Root `/mcp` aggregator across all enabled & authorized services
 |   |-- local-browser/
 |   |   |-- aria-resolver.js        # ARIA tree parser, semantic matcher & zero-LLM fast-path compiler

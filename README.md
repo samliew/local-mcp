@@ -175,6 +175,9 @@ Run `node bin/local-mcp.js help` for the full list.
 | `doctor` | Diagnose environment, Playwright, sharp, Tailscale, ports. |
 | `token` / `rotate-token` | Print or rotate the secret token. |
 | `stop` | Stop gracefully and remove only our Funnel mount. |
+| `restart` | Stop, rebuild assets, and restart the background daemon. |
+| `tunnel setup` | Interactive wizard to configure a Cloudflare Named Tunnel. |
+| `tui` | Attach the Terminal UI to a running `local-mcp` daemon. |
 | `install-startup` / `uninstall-startup` | Windows login autostart. |
 
 Common `start` options:
@@ -191,6 +194,10 @@ Common `start` options:
 | `--proxy-port`, `--dashboard-port`, `--playwright-port` | Override ports (8932 / 8933 / 8931). |
 | `--data-dir <dir>` | Custom runtime directory. |
 | `--open`, `--no-tray`, `--no-notify` | Dashboard/UX toggles. |
+| `--tui` | Launch the interactive Terminal UI in the foreground. |
+| `--pick-folder` | Open the interactive Folder Navigator before starting. |
+| `--enable-openapi` | Enable opt-in OpenAPI 3.1 / REST Action endpoints on all services. |
+| `--tunnel-health-interval <s>` / `--no-tunnel-health-check` | Configure or disable Quick Tunnel HTTP health probing (default `30s`). |
 
 ## Configuration & Data Locations
 

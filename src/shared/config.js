@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'help'} CliCommand
  */
 
 /**
@@ -34,6 +34,8 @@ import {
  * @property {number} tunnelMaxConsecutiveFailures
  * @property {string | null} tunnelSubcommand
  * @property {boolean} enableOpenApi
+ * @property {boolean} tui
+ * @property {boolean} pickFolder
  * @property {import('./settings-store.js').ServicesSettings} services
  * @property {BrowserMode} browserMode
  * @property {string} profileDir
@@ -128,6 +130,7 @@ const VALID_COMMANDS = new Set([
   'install-startup',
   'uninstall-startup',
   'tunnel',
+  'tui',
   'help',
 ]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
@@ -416,6 +419,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   /** @type {string | null} */
   let tunnelSubcommand = null;
   let enableOpenApi = false;
+  let tui = false;
+  let pickFolder = false;
 
   let idx = 0;
   if (mainArgs.length > 0 && !mainArgs[0].startsWith('-')) {
@@ -471,6 +476,12 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         break;
       case '--enable-openapi':
         enableOpenApi = true;
+        break;
+      case '--tui':
+        tui = true;
+        break;
+      case '--pick-folder':
+        pickFolder = true;
         break;
       case '--playwright-port':
         playwrightPort = parsePort(nextValue(arg), arg);
@@ -698,6 +709,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     tunnelMaxConsecutiveFailures,
     tunnelSubcommand,
     enableOpenApi,
+    tui,
+    pickFolder,
     services: {
       ...persisted.services,
       browser: {
@@ -829,6 +842,7 @@ export function formatHelpText() {
     '  install-startup    Register detached daemon autostart on Windows login (Funnel ON by default)',
     '  uninstall-startup  Remove Windows login autostart launcher',
     '  tunnel setup       Interactive wizard to configure a Cloudflare Named Tunnel',
+    '  tui                Attach the Terminal UI to a running local-mcp daemon',
     '  help               Show this help message',
     '',
     'Options:',
@@ -840,6 +854,8 @@ export function formatHelpText() {
     '  --tunnel-health-interval <s> Quick Tunnel probe interval in seconds (default: 30, 0 disables)',
     '  --no-tunnel-health-check   Disable automatic Quick Tunnel health probing',
     '  --enable-openapi           Enable OpenAPI 3.1 / REST Action endpoints on all services',
+    '  --tui                      Launch the interactive Terminal UI in the foreground',
+    '  --pick-folder              Open the interactive Folder Navigator before starting',
     '  --extension                Attach to existing Chrome/Edge via extension (default)',
     '  --isolated                 Use ephemeral clean browser profile',
     '  --profile [dir]            Use dedicated persistent profile (~/.local-mcp/chrome-profile)',

@@ -1,6 +1,7 @@
 // @ts-check
 import { realpathSync, statSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 /**
@@ -12,6 +13,104 @@ import path from 'node:path';
  */
 
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+const POSIX_BLOCKED_PREFIXES = [
+  '/etc',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+  '/boot',
+  '/dev',
+  '/proc',
+  '/sys',
+  '/root',
+  '/system',
+  '/library',
+  '/applications',
+  '/private/etc',
+  '/private/var',
+];
+
+const WIN_SYSTEM_SEGMENTS = new Set(['windows', 'program files', 'program files (x86)', 'programdata']);
+
+/**
+ * Validates that a candidate directory is safe to mount (blocks filesystem roots,
+ * OS system directories, `~/.local-mcp`, UNC roots, and raw user home unless overridden).
+ *
+ * @param {string} candidatePath
+ * @param {{ allowUnsafeHome?: boolean, platform?: NodeJS.Platform, homeDir?: string, skipRealpath?: boolean }} [opts]
+ * @returns {{ safe: boolean, resolvedPath: string, reason?: string }}
+ */
+export function validateMountPathSafety(candidatePath, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const homeDir = pathApi.resolve(opts.homeDir ?? os.homedir());
+  const raw = String(candidatePath ?? '').trim();
+  if (!raw || raw.includes('\0')) {
+    return { safe: false, resolvedPath: '', reason: 'Invalid or empty directory path.' };
+  }
+
+  let resolved = pathApi.resolve(raw);
+  if (!opts.skipRealpath && platform === process.platform) {
+    try {
+      resolved = realpathSync.native(resolved);
+    } catch {
+      // Path may not exist yet or may be synthetic in tests; validate resolved path.
+    }
+  }
+
+  const norm =
+    platform === 'win32' ? resolved.toLowerCase().replace(/\/+/g, '\\') : resolved.replace(/\/+$/, '') || '/';
+
+  // 1. UNC root / network share on Windows
+  if (platform === 'win32' && norm.startsWith('\\\\')) {
+    return { safe: false, resolvedPath: resolved, reason: 'Mounting UNC network paths is blocked.' };
+  }
+
+  // 2. Filesystem root (/ or C:\)
+  const parsed = pathApi.parse(resolved);
+  if (norm === parsed.root.toLowerCase() || resolved === parsed.root) {
+    return { safe: false, resolvedPath: resolved, reason: `Mounting filesystem root "${resolved}" is blocked.` };
+  }
+
+  // 3. OS system directories
+  if (platform === 'win32') {
+    const rest = norm.slice(parsed.root.length);
+    const firstSeg = rest.split('\\')[0];
+    if (firstSeg && WIN_SYSTEM_SEGMENTS.has(firstSeg)) {
+      return { safe: false, resolvedPath: resolved, reason: `Mounting Windows system path "${resolved}" is blocked.` };
+    }
+  } else {
+    const lowerPosix = norm.toLowerCase();
+    for (const prefix of POSIX_BLOCKED_PREFIXES) {
+      if (lowerPosix === prefix || lowerPosix.startsWith(`${prefix}/`)) {
+        return { safe: false, resolvedPath: resolved, reason: `Mounting system path "${resolved}" is blocked.` };
+      }
+    }
+  }
+
+  // 4. ~/.local-mcp runtime/secrets directory
+  const lmcpDir = pathApi.join(homeDir, '.local-mcp');
+  const normLmcp = platform === 'win32' ? lmcpDir.toLowerCase() : lmcpDir;
+  const sep = platform === 'win32' ? '\\' : '/';
+  if (norm === normLmcp || norm.startsWith(`${normLmcp}${sep}`)) {
+    return { safe: false, resolvedPath: resolved, reason: `Mounting "${lmcpDir}" is blocked for security.` };
+  }
+
+  // 5. Raw user home directory
+  const normHome = platform === 'win32' ? homeDir.toLowerCase() : homeDir;
+  if (!opts.allowUnsafeHome && norm === normHome) {
+    return {
+      safe: false,
+      resolvedPath: resolved,
+      reason: `Mounting raw user home directory "${homeDir}" is blocked (pick a subdirectory instead).`,
+    };
+  }
+
+  return { safe: true, resolvedPath: resolved };
+}
 
 /**
  * Multi-mount workspace jail for `local-folder`.
@@ -121,6 +220,45 @@ export class MountManager {
     this._mounts.splice(idx, 1);
     this.onChange?.();
     return true;
+  }
+
+  /**
+   * Atomically replaces all mounts after validating each path against the safety blocklist.
+   *
+   * @param {Array<{ path: string, readOnly?: boolean }>} nextMounts
+   * @param {{ allowUnsafeHome?: boolean }} [opts]
+   * @returns {FolderMount[]}
+   */
+  replaceMounts(nextMounts, opts = {}) {
+    /** @type {FolderMount[]} */
+    const built = [];
+    const seen = new Set();
+    for (const item of nextMounts) {
+      const safety = validateMountPathSafety(item.path, opts);
+      if (!safety.safe) {
+        throw new Error(safety.reason || `Unsafe mount path: ${item.path}`);
+      }
+      const st = statSync(safety.resolvedPath);
+      if (!st.isDirectory()) {
+        throw new Error(`Path is not a directory: ${safety.resolvedPath}`);
+      }
+      const canonical = realpathSync.native(safety.resolvedPath);
+      const name = path.basename(canonical);
+      const key = this._normKey(name);
+      if (seen.has(key)) {
+        throw new Error(`Duplicate mount name "${name}".`);
+      }
+      seen.add(key);
+      built.push({
+        name,
+        rootPath: canonical,
+        readOnly: Boolean(item.readOnly),
+        addedAt: new Date().toISOString(),
+      });
+    }
+    this._mounts = built;
+    this.onChange?.();
+    return this.listMounts();
   }
 
   /**

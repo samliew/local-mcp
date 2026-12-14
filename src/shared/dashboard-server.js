@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createTwoFilesPatch, diffLines } from 'diff';
 import { renderSVG } from 'uqr';
 import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
@@ -65,6 +66,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [pickFolderMount]
  * @property {(dirPath: string, readOnly?: boolean) => Promise<Record<string, unknown>>} [addFolderMount]
  * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
+ * @property {(mounts: Array<{ path: string, readOnly?: boolean }>) => Promise<Record<string, unknown>>} [replaceFolderMounts]
+ * @property {() => Promise<Array<Record<string, unknown>>>} [listFolderSnapshots]
  * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
@@ -1293,6 +1296,25 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/folder/mounts') {
+        if (!this._controller.replaceFolderMounts) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.mounts)) {
+          sendJson(res, 400, { error: 'Missing "mounts" array.' });
+          return;
+        }
+        const mounts = body.mounts
+          .filter((m) => m && typeof m === 'object' && typeof m.path === 'string')
+          .map((m) => ({ path: String(m.path).trim(), readOnly: Boolean(m.readOnly) }));
+        const result = await this._controller.replaceFolderMounts(mounts);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/folder/mounts/pick') {
         if (!this._controller.pickFolderMount) {
           sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
@@ -1395,8 +1417,42 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/folder/snapshots') {
+        if (!this._controller.listFolderSnapshots) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const rawSnaps = await this._controller.listFolderSnapshots();
+        const snapshots = rawSnaps.map((snap) => {
+          const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
+          const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
+          let addedLines = 0;
+          let removedLines = 0;
+          for (const part of diffLines(before, after)) {
+            const count = part.count ?? 0;
+            if (part.added) addedLines += count;
+            else if (part.removed) removedLines += count;
+          }
+          const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '');
+          const diffText = createTwoFilesPatch(label || 'before', label || 'after', before, after);
+          return {
+            id: snap.id,
+            timestamp: snap.timestamp,
+            tool: snap.tool,
+            mountName: snap.mountName,
+            relPath: snap.relPath,
+            reverted: Boolean(snap.reverted),
+            addedLines,
+            removedLines,
+            diff: diffText,
+          };
+        });
+        sendJson(res, 200, { snapshots });
+        return;
+      }
+
       const folderSnapMatch =
-        method === 'POST' ? /^\/api\/folder\/snapshots\/([A-Za-z0-9_-]+)\/revert$/.exec(pathname) : null;
+        method === 'POST' ? /^\/api\/folder\/snapshots\/([A-Za-z0-9_-]+)\/(?:revert|rollback)$/.exec(pathname) : null;
       if (folderSnapMatch) {
         if (!this._controller.revertFolderSnapshot) {
           sendJson(res, 501, { error: 'Local Folder service is not enabled.' });

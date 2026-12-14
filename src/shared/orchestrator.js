@@ -1030,6 +1030,16 @@ export class LocalBrowserMcpOrchestrator {
           await this._persistFolderSettings();
           return { removed };
         },
+        replaceFolderMounts: async (mounts) => {
+          const updated = this.folderService.mounts.replaceMounts(mounts);
+          await this._persistFolderSettings();
+          return { mounts: updated };
+        },
+        listFolderSnapshots: async () => {
+          return /** @type {Array<Record<string, unknown>>} */ (
+            /** @type {unknown} */ (this.folderService.snapshots.list())
+          );
+        },
         updateFolderSecurity: async (patch) => {
           if (typeof patch.readOnly === 'boolean') {
             if (!patch.readOnly && this.settingsStore.get().readOnlyMode) {

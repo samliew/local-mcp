@@ -13,6 +13,8 @@ import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
 import { KeyringStore, redactToken } from '../src/shared/keyring-store.js';
+import { SettingsStore } from '../src/shared/settings-store.js';
+import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
 
 /**
  * Reads runtime state metadata if an instance is running.
@@ -200,6 +202,20 @@ async function main() {
       return;
     }
     throw new Error(`Unknown tunnel subcommand "${config.tunnelSubcommand ?? ''}". Supported: local-mcp tunnel setup`);
+  }
+
+  if (config.command === 'tui') {
+    const state = await readStateFile(config.stateFile);
+    const dashPort = state?.dashboardPort ?? config.dashboardPort;
+    const live = await callDashboardApi(dashPort, '/api/status', 'GET');
+    if (!live.reachable || !live.ok) {
+      console.error(
+        `Local MCP daemon is not running on 127.0.0.1:${dashPort}. Start it with: node bin/local-mcp.js start --daemon`
+      );
+      process.exit(1);
+    }
+    await runTui({ port: dashPort });
+    return;
   }
 
   if (config.command === 'doctor') {
@@ -422,6 +438,21 @@ async function main() {
     return;
   }
 
+  if (config.pickFolder && !config.daemon && !config.daemonChild) {
+    const picked = await runFolderPickerTui({ initialMounts: config.services.folder.mounts });
+    if (picked) {
+      const normalized = picked.map((m) => ({
+        name: path.basename(m.path),
+        path: m.path,
+        readOnly: m.readOnly,
+      }));
+      const store = new SettingsStore(config.configFile);
+      await store.load();
+      await store.update({ services: /** @type {any} */ ({ folder: { mounts: normalized } }) });
+      config.services.folder.mounts = normalized;
+    }
+  }
+
   // Default: start
   const orchestrator = new LocalBrowserMcpOrchestrator({ config });
 
@@ -458,6 +489,13 @@ async function main() {
   });
 
   const snap = await orchestrator.start();
+  if (config.tui && !config.daemon && !config.daemonChild && process.stdout.isTTY) {
+    await runTui({
+      port: orchestrator.dashboard.getPort(),
+      onQuit: () => handleShutdown('TUI quit', 0),
+    });
+    return;
+  }
   printReadyBanner(snap, null, config.daemonChild);
 }
 
