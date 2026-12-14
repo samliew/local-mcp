@@ -683,6 +683,7 @@ export class PlaywrightManager extends EventEmitter {
     const spawnEnv = buildPlaywrightEnv(this.options.playwrightExtensionToken);
     const baseSpawnOpts = {
       stdio: /** @type {import('node:child_process').StdioOptions} */ (['ignore', 'pipe', 'pipe']),
+      detached: process.platform !== 'win32',
       ...(spawnEnv ? { env: spawnEnv } : {}),
     };
 
@@ -871,12 +872,26 @@ export class PlaywrightManager extends EventEmitter {
           }
         }
       } else {
-        child.kill('SIGTERM');
-        const forceTimer = setTimeout(() => {
+        try {
+          if (child.pid) process.kill(-child.pid, 'SIGTERM');
+          else child.kill('SIGTERM');
+        } catch {
           try {
-            child.kill('SIGKILL');
+            child.kill('SIGTERM');
           } catch {
             // Process already exited.
+          }
+        }
+        const forceTimer = setTimeout(() => {
+          try {
+            if (child.pid) process.kill(-child.pid, 'SIGKILL');
+            else child.kill('SIGKILL');
+          } catch {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Process already exited.
+            }
           }
         }, 3000);
         forceTimer.unref();

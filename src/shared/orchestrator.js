@@ -1481,12 +1481,17 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<void>}
    */
   _updateServicesSettings(mutator) {
-    this._servicesUpdateQueue = (this._servicesUpdateQueue ?? Promise.resolve()).then(async () => {
+    const run = async () => {
       const cur = this.settingsStore.get().services;
       mutator(cur);
       await this.settingsStore.update({ services: cur });
-    });
-    return this._servicesUpdateQueue;
+    };
+    /** @type {Promise<void>} */
+    const prev = this._servicesUpdateQueue ?? Promise.resolve();
+    /** @type {Promise<void>} */
+    const next = prev.then(run, run);
+    this._servicesUpdateQueue = next.catch(() => {});
+    return next;
   }
 
   /**
@@ -1854,7 +1859,7 @@ export class LocalBrowserMcpOrchestrator {
 
     await safeStop('trayManager', () => this.trayManager.stopAll());
 
-    if (this._funnelOwned || this.tunnelManager.getStatus().active) {
+    if (this._funnelOwned || this.tunnelManager.provider !== 'none' || this.tunnelManager.getStatus().active) {
       this._funnelOwned = false;
       try {
         await this.tunnelManager.disable();

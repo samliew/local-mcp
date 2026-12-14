@@ -114,6 +114,7 @@ export class GatewayServer {
    * @returns {Promise<void>}
    */
   async stop() {
+    await this._unifiedMcp.stop();
     const server = this._server;
     this._server = null;
     if (!server) return;

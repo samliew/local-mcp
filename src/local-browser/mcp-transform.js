@@ -509,7 +509,12 @@ async function transformRpcObject(obj, ctx) {
       (b) => b && typeof b === 'object' && /** @type {Record<string, unknown>} */ (b).type === 'image'
     );
     let hydratedFromFile = false;
-    if (!hasImageBlock && (ctx.toolName === 'browser_take_screenshot' || ctx.isBatch)) {
+    if (
+      !hasImageBlock &&
+      (ctx.toolName === 'browser_take_screenshot' ||
+        ctx.isBatch ||
+        (ctx.rpcMethod === 'tools/call' && ctx.toolName === null))
+    ) {
       const saved = await readSavedScreenshotFromText(
         /** @type {Array<Record<string, unknown>>} */ (resObj.content),
         allowedRoots

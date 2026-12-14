@@ -1,5 +1,6 @@
 // @ts-check
 import { execFile } from 'node:child_process';
+import treeKill from 'tree-kill';
 
 /**
  * @typedef {(file: string, args: string[]) => Promise<string>} ExecFn
@@ -23,7 +24,10 @@ export function parseNetstatListeners(output, port) {
   const pids = new Set();
   for (const line of output.split(/\r?\n/)) {
     const cols = line.trim().split(/\s+/);
-    if (cols.length < 5 || cols[0].toUpperCase() !== 'TCP' || cols[3].toUpperCase() !== 'LISTENING') continue;
+    if (cols.length < 5 || cols[0].toUpperCase() !== 'TCP') continue;
+    // Match English LISTENING or locale-independent unbound foreign address (0.0.0.0:0 / [::]:0)
+    const isListening = cols[3].toUpperCase() === 'LISTENING' || cols[2] === '0.0.0.0:0' || cols[2] === '[::]:0';
+    if (!isListening) continue;
     if (!cols[1].endsWith(`:${port}`)) continue;
     const pid = Number(cols[4]);
     if (Number.isInteger(pid) && pid > 0) pids.add(pid);
@@ -64,11 +68,11 @@ export async function forceKillPort(port, exec = defaultExec, platform = process
     if (platform === 'win32') {
       await exec('taskkill', ['/PID', String(pid), '/T', '/F']);
     } else {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Already exited.
-      }
+      await new Promise((resolve) => {
+        /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+          /** @type {unknown} */ (treeKill)
+        )(pid, 'SIGKILL', () => resolve(undefined));
+      });
     }
   }
   return pids;

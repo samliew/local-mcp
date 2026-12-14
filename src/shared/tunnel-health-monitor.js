@@ -82,6 +82,8 @@ export class TunnelHealthMonitor {
     this._timer = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     this._backoffTimer = null;
+    /** @type {((value: unknown) => void) | null} */
+    this._backoffResolve = null;
     this._stopped = true;
     this._checking = false;
     this._recovering = false;
@@ -120,6 +122,11 @@ export class TunnelHealthMonitor {
     if (this._backoffTimer) {
       clearTimeout(this._backoffTimer);
       this._backoffTimer = null;
+    }
+    if (this._backoffResolve) {
+      const resolve = this._backoffResolve;
+      this._backoffResolve = null;
+      resolve(undefined);
     }
   }
 
@@ -170,11 +177,14 @@ export class TunnelHealthMonitor {
         this._probeUrl = null;
         if (this._state !== 'STARTING') {
           this._recordFailure('Quick tunnel public URL is unavailable.');
+          if (this._consecutiveFailures >= this.maxConsecutiveFailures && !this._stopped) {
+            await this._recover(null);
+          }
         }
         return this.getStatus();
       }
 
-      const targetUrl = `${baseUrl.replace(/\/+$/, '')}/mcp`;
+      const targetUrl = `${baseUrl.replace(/\/+$/, '')}/.well-known/oauth-authorization-server`;
       this._probeUrl = targetUrl;
       this._totalChecks += 1;
       this._lastCheckAt = new Date().toISOString();
@@ -252,8 +262,10 @@ export class TunnelHealthMonitor {
       const waitMs = this.computeBackoffMs(attempt);
       if (waitMs > 0) {
         await new Promise((resolve) => {
+          this._backoffResolve = resolve;
           this._backoffTimer = setTimeout(() => {
             this._backoffTimer = null;
+            this._backoffResolve = null;
             resolve(undefined);
           }, waitMs);
         });

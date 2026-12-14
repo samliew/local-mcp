@@ -684,6 +684,10 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/terminal/stream') {
+        if (this._sseClients.size >= MAX_SSE_CLIENTS) {
+          sendJson(res, 503, { error: 'Too many SSE clients connected.' });
+          return;
+        }
         const sid = parsedUrl.searchParams.get('id') || '';
         const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
           this._registry?.get('terminal')
@@ -695,32 +699,51 @@ export class DashboardServer {
         let replay = '';
         /** @type {() => void} */
         let unsub = () => {};
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          unsub();
+          this._sseClients.delete(res);
+          if (!res.writableEnded && !res.destroyed) {
+            try {
+              res.end();
+            } catch {
+              // Ignore teardown write errors.
+            }
+          }
+        };
         try {
           replay = termSvc.pty.getRawBuffer(sid);
+          res.setTimeout(0);
           res.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
             'cache-control': 'no-cache, no-transform',
             connection: 'keep-alive',
             'x-content-type-options': 'nosniff',
           });
+          this._sseClients.add(res);
           if (replay) {
             res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
           }
           unsub = termSvc.pty.subscribe(sid, (chunk) => {
-            if (!res.writableEnded && !res.destroyed) {
+            if (cleaned || res.writableEnded || res.destroyed) {
+              cleanup();
+              return;
+            }
+            try {
               res.write(`event: data\ndata: ${JSON.stringify({ chunk })}\n\n`);
+            } catch {
+              cleanup();
             }
           });
-          req.on('close', () => {
-            unsub();
-            if (!res.writableEnded) res.end();
-          });
+          req.once('close', cleanup);
+          res.once('close', cleanup);
+          res.once('error', cleanup);
         } catch {
-          unsub();
+          cleanup();
           if (!res.headersSent) {
             sendJson(res, 404, { error: `Terminal session "${sid}" not found.` });
-          } else if (!res.writableEnded) {
-            res.end();
           }
         }
         return;

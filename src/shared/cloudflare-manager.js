@@ -240,6 +240,9 @@ export class CloudflareManager {
       const cleanupListeners = () => {
         child.stdout?.off('data', onChunk);
         child.stderr?.off('data', onChunk);
+        // Drain stdout/stderr so cloudflared cannot block on a full OS pipe buffer.
+        if (typeof child.stdout?.resume === 'function') child.stdout.resume();
+        if (typeof child.stderr?.resume === 'function') child.stderr.resume();
       };
 
       const timer = setTimeout(() => {

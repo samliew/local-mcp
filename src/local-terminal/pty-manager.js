@@ -48,23 +48,43 @@ export function defaultShell() {
  */
 function killProcessTree(pid) {
   return new Promise((resolve) => {
-    const fallbackTimer = setTimeout(() => resolve(undefined), 1500);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallbackTimer);
+      resolve(undefined);
+    };
+    const tk = /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+      /** @type {unknown} */ (treeKill)
+    );
+    const escalate = () => {
+      try {
+        tk(pid, 'SIGKILL', () => finish());
+      } catch {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+        finish();
+      }
+    };
+    const fallbackTimer = setTimeout(() => {
+      if (process.platform !== 'win32') escalate();
+      else finish();
+    }, 1500);
     fallbackTimer.unref?.();
     try {
-      /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
-        /** @type {unknown} */ (treeKill)
-      )(pid, 'SIGTERM', () => {
-        clearTimeout(fallbackTimer);
-        resolve(undefined);
+      tk(pid, 'SIGTERM', (err) => {
+        if (err && process.platform !== 'win32') {
+          escalate();
+        } else {
+          finish();
+        }
       });
     } catch {
-      clearTimeout(fallbackTimer);
-      try {
-        process.kill(pid);
-      } catch {
-        // Already exited.
-      }
-      resolve(undefined);
+      escalate();
     }
   });
 }
@@ -115,18 +135,39 @@ export class PtyManager {
     this._sessions = new Map();
     /** @type {ReturnType<typeof setInterval> | null} */
     this._reapTimer = null;
+    this._pendingCreates = 0;
   }
 
-  /** Starts periodic idle session reaping. */
+  /** Starts periodic idle session reaping and exited-session pruning. */
   startReaper() {
     if (this._reapTimer) return;
     this._reapTimer = setInterval(() => {
       const now = Date.now();
+      const exitedRetentionMs = Math.max(60_000, this.idleTimeoutMs);
+      let changed = false;
       for (const s of this._sessions.values()) {
         if (s.alive && this.idleTimeoutMs > 0 && now - s.lastActivityMs > this.idleTimeoutMs) {
           void this.killSession(s.id);
+        } else if (!s.alive && now - s.lastActivityMs > exitedRetentionMs) {
+          this._sessions.delete(s.id);
+          this._subscribers.delete(s.id);
+          changed = true;
         }
       }
+      // Cap retained exited sessions to prevent unbounded memory growth
+      const dead = Array.from(this._sessions.values())
+        .filter((s) => !s.alive)
+        .sort((a, b) => a.lastActivityMs - b.lastActivityMs);
+      const maxDead = Math.max(4, this.maxSessions);
+      while (dead.length > maxDead) {
+        const oldest = dead.shift();
+        if (oldest) {
+          this._sessions.delete(oldest.id);
+          this._subscribers.delete(oldest.id);
+          changed = true;
+        }
+      }
+      if (changed) this._onChange?.();
     }, 30_000);
     this._reapTimer.unref?.();
   }
@@ -140,6 +181,7 @@ export class PtyManager {
     const ids = [...this._sessions.keys()];
     await Promise.all(ids.map((id) => this.killSession(id)));
     this._sessions.clear();
+    this._subscribers.clear();
   }
 
   /**
@@ -189,7 +231,7 @@ export class PtyManager {
    * @returns {Promise<TerminalSessionInfo>}
    */
   async createSession(opts = {}) {
-    const activeCount = Array.from(this._sessions.values()).filter((s) => s.alive).length;
+    const activeCount = Array.from(this._sessions.values()).filter((s) => s.alive).length + this._pendingCreates;
     if (activeCount >= this.maxSessions) {
       throw new Error(
         `Maximum active terminal sessions reached (${this.maxSessions}). Kill an existing session first.`
@@ -201,14 +243,28 @@ export class PtyManager {
     if (allowedShells.length > 0 && !allowedShells.includes(shell)) {
       throw new Error(`Shell "${shell}" is not in the allowedShells list.`);
     }
-    const args = Array.isArray(opts.args) ? opts.args.map(String) : [];
-    const cwd = path.resolve(opts.cwd || os.homedir());
+    this._pendingCreates += 1;
+    try {
+      return await this._createSessionReserved(opts, shell);
+    } finally {
+      this._pendingCreates = Math.max(0, this._pendingCreates - 1);
+    }
+  }
+
+  /**
+   * @param {NonNullable<Parameters<PtyManager['createSession']>[0]>} opts
+   * @param {string} shell
+   * @returns {Promise<TerminalSessionInfo>}
+   */
+  async _createSessionReserved(opts, shell) {
+    const args = Array.isArray(opts?.args) ? opts.args.map(String) : [];
+    const cwd = path.resolve(opts?.cwd || os.homedir());
     const st = await stat(cwd);
     if (!st.isDirectory()) {
       throw new Error(`Working directory "${cwd}" is not a directory.`);
     }
-    const cols = Math.min(300, Math.max(20, Number(opts.cols) || 120));
-    const rows = Math.min(120, Math.max(5, Number(opts.rows) || 32));
+    const cols = Math.min(300, Math.max(20, Number(opts?.cols) || 120));
+    const rows = Math.min(120, Math.max(5, Number(opts?.rows) || 32));
     const id = crypto.randomBytes(6).toString('hex');
     const createdAt = new Date().toISOString();
 
@@ -258,7 +314,13 @@ export class PtyManager {
       session.nextOffset += chunk.length;
       if (Buffer.byteLength(session.buffer, 'utf8') > this.bufferLimitBytes) {
         const buf = Buffer.from(session.buffer, 'utf8');
-        const sliced = buf.subarray(buf.length - this.bufferLimitBytes).toString('utf8');
+        const targetBytes = Math.max(1024, Math.floor(this.bufferLimitBytes * 0.75));
+        let start = Math.max(0, buf.length - targetBytes);
+        // Advance past any UTF-8 continuation bytes (10xxxxxx) to avoid splitting multi-byte chars.
+        while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+          start += 1;
+        }
+        const sliced = buf.subarray(start).toString('utf8');
         const removedChars = session.buffer.length - sliced.length;
         session.buffer = sliced;
         session.baseOffset += Math.max(0, removedChars);
@@ -461,6 +523,7 @@ export class PtyManager {
     if (!s) return false;
     await s.kill();
     this._sessions.delete(id);
+    this._subscribers.delete(id);
     this._onChange?.();
     return true;
   }

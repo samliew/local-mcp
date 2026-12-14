@@ -1312,6 +1312,31 @@ export class AuthProxyServer {
       }
     };
 
+    // Handle notifications/cancelled before the shouldInterceptPostResponse gate so both Streamable HTTP
+    // and Legacy SSE (/messages) can abort in-flight local agent tasks, strictly scoped to the caller's session.
+    if (
+      (parsed.endpoint === 'mcp' || parsed.endpoint === 'messages') &&
+      httpMethod === 'POST' &&
+      bodyBuf !== null &&
+      !batchInfo.isBatch &&
+      rpcInfo.rpcMethod === 'notifications/cancelled'
+    ) {
+      this._telemetry?.recordCancelled();
+      try {
+        const parsedReq = JSON.parse(bodyText);
+        const reqId = parsedReq?.params?.requestId;
+        if (reqId !== undefined && reqId !== null) {
+          const sessionKey = clientSessionId ?? legacySseSessionId ?? clientIp;
+          const exact = this._activeAgentByRequestId.get(`${sessionKey}:${String(reqId)}`);
+          if (exact) {
+            exact.abort(new Error('Request cancelled by client.'));
+          }
+        }
+      } catch {
+        // Ignore malformed cancellation notifications and let normal forwarding handle them.
+      }
+    }
+
     if (shouldInterceptPostResponse && bodyBuf !== null) {
       try {
         if ((parsed.endpoint === 'mcp' || parsed.endpoint === 'messages') && batchInfo.isBatch) {
@@ -1387,36 +1412,6 @@ export class AuthProxyServer {
             if (handled) {
               return;
             }
-          }
-        }
-
-        if (
-          (parsed.endpoint === 'mcp' || parsed.endpoint === 'messages') &&
-          httpMethod === 'POST' &&
-          !batchInfo.isBatch &&
-          rpcInfo.rpcMethod === 'notifications/cancelled'
-        ) {
-          this._telemetry?.recordCancelled();
-          try {
-            const parsedReq = JSON.parse(bodyText);
-            const reqId = parsedReq?.params?.requestId;
-            if (reqId !== undefined && reqId !== null) {
-              const sessionKey = clientSessionId ?? legacySseSessionId ?? clientIp;
-              const exact = this._activeAgentByRequestId.get(`${sessionKey}:${String(reqId)}`);
-              if (exact) {
-                exact.abort(new Error('Request cancelled by client.'));
-              } else {
-                const suffix = `:${String(reqId)}`;
-                for (const [k, ac] of this._activeAgentByRequestId.entries()) {
-                  if (k.endsWith(suffix)) {
-                    ac.abort(new Error('Request cancelled by client.'));
-                    break;
-                  }
-                }
-              }
-            }
-          } catch {
-            // Ignore malformed cancellation notifications and let normal forwarding handle them.
           }
         }
 
@@ -1615,6 +1610,12 @@ export class AuthProxyServer {
                   ? chunk
                   : sseDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
               sseRemainder += str;
+              if (sseRemainder.length > MAX_TRANSFORM_RESPONSE_BYTES) {
+                msgTransformer.push(sseRemainder, 'utf8');
+                sseRemainder = '';
+                cb();
+                return;
+              }
               const frames = sseRemainder.split(/\r?\n\r?\n/);
               sseRemainder = frames.pop() ?? '';
               sseQueue = sseQueue
@@ -1662,11 +1663,9 @@ export class AuthProxyServer {
             if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return frame;
             try {
               const parsedObj = JSON.parse(jsonStr);
-              const isToolsList =
-                parsedObj &&
-                typeof parsedObj === 'object' &&
-                !Array.isArray(parsedObj) &&
-                Array.isArray(parsedObj.result?.tools);
+              const isObj = Boolean(parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj));
+              const isToolsList = isObj && Array.isArray(parsedObj.result?.tools);
+              const isInitialize = isObj && Boolean(parsedObj.result?.serverInfo || parsedObj.result?.capabilities);
               const basePolicy = this._getPolicy();
               const forceReadOnly = req.headers['x-lmcp-read-only'] === '1';
               const extraTools = isToolsList ? await this._buildInjectedTools() : undefined;
@@ -1674,7 +1673,7 @@ export class AuthProxyServer {
               const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
                 readOnlyMode: basePolicy.readOnlyMode || forceReadOnly,
                 disabledTools: basePolicy.disabledTools,
-                rpcMethod: isToolsList ? 'tools/list' : 'tools/call',
+                rpcMethod: isToolsList ? 'tools/list' : isInitialize ? 'initialize' : 'tools/call',
                 toolName: null,
                 screenshotOptions: this._getScreenshotOptions(),
                 gallery: this._screenshotGallery,
@@ -1938,8 +1937,13 @@ export class AuthProxyServer {
                             r();
                             return;
                           }
-                          res.once('drain', r);
-                          res.once('close', r);
+                          const done = () => {
+                            res.off('drain', done);
+                            res.off('close', done);
+                            r();
+                          };
+                          res.once('drain', done);
+                          res.once('close', done);
                         })
                       );
                       if (!upstreamRes.destroyed) upstreamRes.resume();
@@ -1956,6 +1960,11 @@ export class AuthProxyServer {
                       ? chunk
                       : decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
                   rem += str;
+                  if (rem.length > MAX_TRANSFORM_RESPONSE_BYTES) {
+                    if (!res.writableEnded && !res.destroyed) res.write(rem);
+                    rem = '';
+                    return;
+                  }
                   const frames = rem.split(/\r?\n\r?\n/);
                   rem = frames.pop() ?? '';
                   if (frames.length === 0) return;

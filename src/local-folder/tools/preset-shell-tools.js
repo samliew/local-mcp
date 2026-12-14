@@ -115,11 +115,24 @@ function killProcessTree(child) {
     if (process.platform === 'win32') {
       execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
     } else {
+      const pid = child.pid;
       try {
-        process.kill(-child.pid, 'SIGTERM');
+        process.kill(-pid, 'SIGTERM');
       } catch {
         child.kill('SIGTERM');
       }
+      const forceTimer = setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+      }, 1500);
+      forceTimer.unref?.();
     }
   } catch {
     // Ignore already exited processes.
@@ -232,21 +245,24 @@ export function createPresetAndShellTools(options) {
           throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
         }
         const env = buildScrubbedEnv();
-        const isWinCmdShim =
-          process.platform === 'win32' &&
-          (preset.command === 'npm' ||
-            preset.command === 'npx' ||
-            /\.(cmd|bat)$/i.test(preset.command) ||
-            (!path.isAbsolute(preset.command) &&
-              !/\.exe$/i.test(preset.command) &&
-              (env.PATH || '')
-                .split(path.delimiter)
-                .some(
-                  (dir) =>
-                    dir &&
-                    (existsSync(path.join(dir, `${preset.command}.cmd`)) ||
-                      existsSync(path.join(dir, `${preset.command}.bat`)))
-                )));
+        const winShimExt =
+          process.platform === 'win32'
+            ? /\.(cmd|bat)$/i.test(preset.command)
+              ? ''
+              : preset.command === 'npm' || preset.command === 'npx'
+                ? '.cmd'
+                : !path.isAbsolute(preset.command) && !/\.exe$/i.test(preset.command)
+                  ? (() => {
+                      for (const dir of (env.PATH || '').split(path.delimiter)) {
+                        if (!dir) continue;
+                        if (existsSync(path.join(dir, `${preset.command}.cmd`))) return '.cmd';
+                        if (existsSync(path.join(dir, `${preset.command}.bat`))) return '.bat';
+                      }
+                      return null;
+                    })()
+                  : null
+            : null;
+        const isWinCmdShim = winShimExt !== null;
         let execBin = preset.command;
         let execArgs = preset.args;
         if (isWinCmdShim) {
@@ -268,13 +284,7 @@ export function createPresetAndShellTools(options) {
               }
             }
             execBin = process.env.ComSpec || 'cmd.exe';
-            execArgs = [
-              '/d',
-              '/s',
-              '/c',
-              `${preset.command}${/\.(cmd|bat)$/i.test(preset.command) ? '' : '.cmd'}`,
-              ...preset.args,
-            ];
+            execArgs = ['/d', '/s', '/c', `${preset.command}${winShimExt}`, ...preset.args];
           }
         }
         const { stdout, stderr } = await spawnWithTreeTimeout(execBin, execArgs, {
@@ -282,6 +292,7 @@ export function createPresetAndShellTools(options) {
           env,
           timeoutMs: 60_000,
           maxBuffer: 2 * 1024 * 1024,
+          signal: ctx.signal,
         });
         return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
       },
