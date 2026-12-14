@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
-import { DashboardServer, isAllowedDashboardHost, isAllowedMutationOrigin } from '../../src/shared/dashboard-server.js';
+import {
+  DashboardServer,
+  isAllowedDashboardClientIp,
+  isAllowedDashboardHost,
+  isAllowedMutationOrigin,
+} from '../../src/shared/dashboard-server.js';
 import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
 
 /**
@@ -588,6 +593,7 @@ describe('DashboardServer', () => {
           method: 'GET',
           url: 'http://[::bad',
           headers: { host: `127.0.0.1:${port}` },
+          socket: { remoteAddress: '127.0.0.1' },
         })
       );
       let statusSent = 0;
@@ -848,6 +854,72 @@ describe('DashboardServer', () => {
       assert.equal(restartCalled, 1);
     } finally {
       await withRestartDash.stop();
+    }
+  });
+
+  it('enforces LAN IP/CIDR allowlist, LAN Host/Origin rules, and live rebind()', async () => {
+    assert.equal(isAllowedDashboardClientIp('127.0.0.1', false, ''), true);
+    assert.equal(isAllowedDashboardClientIp('::ffff:127.0.0.1', false, ''), true);
+    assert.equal(isAllowedDashboardClientIp('192.168.4.50', false, ''), false);
+    assert.equal(isAllowedDashboardClientIp('192.168.4.50', true, ''), true);
+    assert.equal(isAllowedDashboardClientIp('::ffff:10.0.0.15', true, ''), true);
+    assert.equal(isAllowedDashboardClientIp('100.64.1.2', true, ''), true);
+    assert.equal(isAllowedDashboardClientIp('203.0.113.5', true, ''), false);
+    assert.equal(isAllowedDashboardClientIp('192.168.4.50', true, '192.168.4.0/24'), true);
+    assert.equal(isAllowedDashboardClientIp('192.168.5.50', true, '192.168.4.0/24'), false);
+    assert.equal(isAllowedDashboardClientIp('127.0.0.1', true, '192.168.4.0/24'), true);
+
+    assert.equal(isAllowedDashboardHost('192.168.4.72:8933', 8933, false), false);
+    assert.equal(isAllowedDashboardHost('192.168.4.72:8933', 8933, true), true);
+    assert.equal(isAllowedDashboardHost('203.0.113.5:8933', 8933, true), false);
+    assert.equal(isAllowedDashboardHost('evil.example:8933', 8933, true), false);
+    assert.equal(
+      isAllowedMutationOrigin(
+        { host: '192.168.4.72:8933', origin: 'http://192.168.4.72:8933', 'content-type': 'application/json' },
+        8933,
+        true,
+        true
+      ),
+      true
+    );
+    assert.equal(
+      isAllowedMutationOrigin(
+        { host: '192.168.4.72:8933', origin: 'http://192.168.4.99:8933', 'content-type': 'application/json' },
+        8933,
+        true,
+        true
+      ),
+      false
+    );
+
+    const tmpAudit = new AuditLog(10);
+    const lanDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      lanEnabled: false,
+      auditLog: tmpAudit,
+      controller: {
+        getStatusSnapshot: async () => ({}),
+        setPaused: async () => ({}),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({}),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+      },
+    });
+    const p1 = await lanDash.start();
+    try {
+      const blocked = await rawReq(p1, 'GET', '/api/status', { host: `192.168.4.72:${p1}` });
+      assert.equal(blocked.statusCode, 403);
+
+      lanDash.setLanAccess({ enabled: true, allowlist: '192.168.4.0/24' });
+      const p2 = await lanDash.rebind('0.0.0.0');
+      assert.equal(lanDash.host, '0.0.0.0');
+      const allowed = await rawReq(p2, 'GET', '/api/status', { host: `192.168.4.72:${p2}` });
+      assert.equal(allowed.statusCode, 200);
+    } finally {
+      await lanDash.stop();
     }
   });
 });

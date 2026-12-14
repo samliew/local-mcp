@@ -154,6 +154,8 @@ import path from 'node:path';
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
  * @property {boolean} autoOpenDashboard
+ * @property {boolean} dashboardLanEnabled
+ * @property {string} dashboardLanAllowlist
  * @property {boolean} agentEnabled
  * @property {AgentProviderId} agentProvider
  * @property {string} agentModel
@@ -360,6 +362,8 @@ export const DEFAULT_USER_SETTINGS = {
   trayEnabled: true,
   notifyEnabled: true,
   autoOpenDashboard: false,
+  dashboardLanEnabled: false,
+  dashboardLanAllowlist: '',
   agentEnabled: true,
   agentProvider: 'auto',
   agentModel: '',
@@ -927,6 +931,10 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   if (typeof patch.trayEnabled === 'boolean') next.trayEnabled = patch.trayEnabled;
   if (typeof patch.notifyEnabled === 'boolean') next.notifyEnabled = patch.notifyEnabled;
   if (typeof patch.autoOpenDashboard === 'boolean') next.autoOpenDashboard = patch.autoOpenDashboard;
+  if (typeof patch.dashboardLanEnabled === 'boolean') next.dashboardLanEnabled = patch.dashboardLanEnabled;
+  if (typeof patch.dashboardLanAllowlist === 'string') {
+    next.dashboardLanAllowlist = patch.dashboardLanAllowlist.trim().slice(0, 1024);
+  }
 
   if (typeof patch.agentEnabled === 'boolean') next.agentEnabled = patch.agentEnabled;
   if (typeof patch.agentProvider === 'string') {

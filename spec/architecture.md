@@ -30,7 +30,7 @@
 |   |   |-- cloudflare-manager.js   # Cloudflare Tunnel quick/named lifecycle
 |   |   |-- config.js               # CLI > env > config.json > defaults resolution
 |   |   |-- cursor.js               # Shared opaque pagination cursor helpers
-|   |   |-- dashboard-server.js     # Hardened loopback HTTP + SSE control/API/QR server (`127.0.0.1:8933`)
+|   |   |-- dashboard-server.js     # Hardened HTTP + SSE control/API/QR server (`127.0.0.1:8933`, opt-in LAN `0.0.0.0` with IP/CIDR allowlist)
 |   |   |-- dashboard-shell.js      # Shared HTML shell, nav switcher, global banners, `maskConnectorUrl()`
 |   |   |-- dashboard-ui.js         # Local Browser dashboard view (`/browser`)
 |   |   |-- desktop-tray.js         # System tray controller (`systray2`)

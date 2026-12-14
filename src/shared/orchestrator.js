@@ -10,7 +10,7 @@ import { ApprovalQueue } from './approval-queue.js';
 import { AuditLog } from './audit-log.js';
 import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
 import { CloudflareManager } from './cloudflare-manager.js';
-import { DashboardServer } from './dashboard-server.js';
+import { DashboardServer, getLanDashboardUrls } from './dashboard-server.js';
 import { GatewayServer } from './gateway-server.js';
 import { KeyringStore } from './keyring-store.js';
 import { LlmProviderRouter } from './llm-providers.js';
@@ -97,6 +97,8 @@ export class LocalBrowserMcpOrchestrator {
       trayEnabled: this.config.trayEnabled,
       notifyEnabled: this.config.notifyEnabled,
       autoOpenDashboard: this.config.autoOpenDashboard,
+      dashboardLanEnabled: false,
+      dashboardLanAllowlist: '',
       agentEnabled: this.config.agentEnabled,
       agentProvider: this.config.agentProvider,
       agentModel: this.config.agentModel,
@@ -773,6 +775,9 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.notifyEnabled === 'boolean') sPatch.notifyEnabled = patch.notifyEnabled;
           if (typeof patch.trayEnabled === 'boolean') sPatch.trayEnabled = patch.trayEnabled;
           if (typeof patch.autoOpenDashboard === 'boolean') sPatch.autoOpenDashboard = patch.autoOpenDashboard;
+          if (typeof patch.dashboardLanEnabled === 'boolean') sPatch.dashboardLanEnabled = patch.dashboardLanEnabled;
+          if (typeof patch.dashboardLanAllowlist === 'string')
+            sPatch.dashboardLanAllowlist = patch.dashboardLanAllowlist;
           if (
             typeof patch.auditRetentionDays === 'number' &&
             Number.isInteger(patch.auditRetentionDays) &&
@@ -789,8 +794,13 @@ export class LocalBrowserMcpOrchestrator {
           }
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
+          this._syncDashboardLan(updated);
           this._syncTray();
-          return { linkMode: updated.linkMode, cloudflareHostname: updated.cloudflareHostname };
+          return {
+            linkMode: updated.linkMode,
+            cloudflareHostname: updated.cloudflareHostname,
+            dashboardLanEnabled: updated.dashboardLanEnabled,
+          };
         },
         setServiceEnabled: async (serviceId, enabled) => {
           const svc = this.registry.get(serviceId);
@@ -1349,11 +1359,46 @@ export class LocalBrowserMcpOrchestrator {
       this.terminalService.notifyToolsListChanged();
       this.desktopService.notifyToolsListChanged();
     }
+    if ('dashboardLanEnabled' in patchObj || 'dashboardLanAllowlist' in patchObj) {
+      this._syncDashboardLan(updated);
+    }
     if (!uiOnlyPatch) {
       this._syncTray();
       this._log('[settings] Applied settings in config.json.');
     }
     return this.getStatusSnapshot(false);
+  }
+
+  /**
+   * Updates DashboardServer LAN access policy and schedules a live rebind if the
+   * listen host changed (after the current HTTP response flushes).
+   *
+   * @param {import('./settings-store.js').UserSettings} updated
+   * @returns {void}
+   */
+  _syncDashboardLan(updated) {
+    this.dashboard.setLanAccess({
+      enabled: updated.dashboardLanEnabled,
+      allowlist: updated.dashboardLanAllowlist,
+    });
+    const targetHost = updated.dashboardLanEnabled ? '0.0.0.0' : '127.0.0.1';
+    if (this.dashboard.host !== targetHost) {
+      setTimeout(() => {
+        if (this._stopping) return;
+        this.dashboard
+          .rebind(targetHost)
+          .then((port) => {
+            this._log(
+              `[dashboard] Rebound dashboard server to http://${targetHost}:${port} (LAN=${updated.dashboardLanEnabled})`
+            );
+          })
+          .catch((err) => {
+            this._log(
+              `[dashboard] Failed to rebind dashboard server: ${err instanceof Error ? err.message : String(err)}`
+            );
+          });
+      }, 50).unref?.();
+    }
   }
 
   /**
@@ -1625,10 +1670,12 @@ export class LocalBrowserMcpOrchestrator {
     const cachedAgent = !refreshAgent ? this.llmRouter.getLastProbeSummary() : null;
     const agentSummary = cachedAgent ?? (opts.skipAgentProbe ? null : await this.llmRouter.probeAll({ force: false }));
 
+    const currentSettings = this.settingsStore.getPublic();
     return {
       startedAt: this._startedAt,
       pid: process.pid,
-      settings: this.settingsStore.getPublic(),
+      settings: currentSettings,
+      dashboardLanUrls: currentSettings.dashboardLanEnabled ? getLanDashboardUrls(this.dashboard.getPort()) : [],
       services: this.registry.list().map((s) => s.getStatus()),
       tunnel: this.tunnelManager.getStatus(),
       playwright: this.playwright.getSnapshot(),
@@ -1734,8 +1781,15 @@ export class LocalBrowserMcpOrchestrator {
       );
       assertNotStopping();
 
+      this.dashboard.host = loadedSettings.dashboardLanEnabled ? '0.0.0.0' : '127.0.0.1';
+      this.dashboard.setLanAccess({
+        enabled: loadedSettings.dashboardLanEnabled,
+        allowlist: loadedSettings.dashboardLanAllowlist,
+      });
       const dashPort = await this.dashboard.start();
-      this._log(`[dashboard] Unified loopback dashboard listening on http://127.0.0.1:${dashPort}`);
+      this._log(
+        `[dashboard] Unified dashboard listening on http://${this.dashboard.host}:${dashPort}${loadedSettings.dashboardLanEnabled ? ' (LAN enabled)' : ''}`
+      );
       assertNotStopping();
 
       if (this.config.funnelEnabled && loadedSettings.tunnelProvider !== 'none') {

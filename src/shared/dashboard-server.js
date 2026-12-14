@@ -1,6 +1,8 @@
 // @ts-check
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
@@ -79,8 +81,10 @@ const MAX_SSE_CLIENTS = 50;
 
 /**
  * @typedef {Object} DashboardServerOptions
- * @property {'127.0.0.1'} [host]
+ * @property {string} [host]
  * @property {number} listenPort - Loopback port (default 8933, 0 allowed in tests).
+ * @property {boolean} [lanEnabled] - Allow opt-in intranet (LAN) access.
+ * @property {string} [lanAllowlist] - Optional comma-separated IP/CIDR allowlist.
  * @property {import('./audit-log.js').AuditLog} auditLog
  * @property {import('./approval-queue.js').ApprovalQueue | null} [approvalQueue]
  * @property {import('../local-browser/mcp-transform.js').ScreenshotGallery | null} [screenshotGallery]
@@ -89,17 +93,169 @@ const MAX_SSE_CLIENTS = 50;
  */
 
 /**
- * Validates that the HTTP `Host` header strictly targets loopback on the bound dashboard port,
- * defending against browser DNS rebinding attacks.
+ * Normalizes a socket or Host IP string (strips IPv6-mapped IPv4 prefix and zone ID).
+ *
+ * @param {string} rawIp
+ * @returns {string}
+ */
+function normalizeIp(rawIp) {
+  let ip = rawIp.trim().toLowerCase();
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
+  if (ip.startsWith('::ffff:')) {
+    const v4 = ip.slice(7);
+    if (net.isIPv4(v4)) return v4;
+  }
+  return ip;
+}
+
+/**
+ * Converts a dotted IPv4 address into an unsigned 32-bit integer.
+ *
+ * @param {string} ip
+ * @returns {number | null}
+ */
+function ipv4ToInt(ip) {
+  if (!net.isIPv4(ip)) return null;
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+}
+
+/**
+ * Checks whether an IPv4 address falls within a CIDR block.
+ *
+ * @param {string} ip
+ * @param {string} cidr
+ * @returns {boolean}
+ */
+function matchesIpv4Cidr(ip, cidr) {
+  const slashIdx = cidr.indexOf('/');
+  if (slashIdx === -1) return ip === cidr;
+  const netIp = cidr.slice(0, slashIdx);
+  const prefix = Number(cidr.slice(slashIdx + 1));
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
+  const ipInt = ipv4ToInt(ip);
+  const netInt = ipv4ToInt(netIp);
+  if (ipInt === null || netInt === null) return false;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return (ipInt & mask) === (netInt & mask);
+}
+
+/**
+ * Returns true if the normalized IP is a loopback address.
+ *
+ * @param {string} ip
+ * @returns {boolean}
+ */
+function isLoopbackIp(ip) {
+  return ip === '::1' || matchesIpv4Cidr(ip, '127.0.0.0/8');
+}
+
+/**
+ * Returns true if the normalized IP is a private/intranet/Tailscale address.
+ *
+ * @param {string} ip
+ * @returns {boolean}
+ */
+function isPrivateLanIp(ip) {
+  if (isLoopbackIp(ip)) return true;
+  if (net.isIPv4(ip)) {
+    return (
+      matchesIpv4Cidr(ip, '10.0.0.0/8') ||
+      matchesIpv4Cidr(ip, '172.16.0.0/12') ||
+      matchesIpv4Cidr(ip, '192.168.0.0/16') ||
+      matchesIpv4Cidr(ip, '169.254.0.0/16') ||
+      matchesIpv4Cidr(ip, '100.64.0.0/10')
+    );
+  }
+  if (net.isIPv6(ip)) {
+    // ULA fc00::/7 (fc.. or fd..) and link-local fe80::/10 (fe80..febf)
+    return ip.startsWith('fc') || ip.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(ip);
+  }
+  return false;
+}
+
+/**
+ * Validates whether a remote socket IP is permitted to access the dashboard.
+ * Loopback is always allowed; non-loopback requires `lanEnabled` and either
+ * matching an explicit IP/CIDR allowlist or (when blank) private/intranet subnets.
+ *
+ * @param {string | undefined} remoteAddress
+ * @param {boolean} [lanEnabled]
+ * @param {string} [allowlist]
+ * @returns {boolean}
+ */
+export function isAllowedDashboardClientIp(remoteAddress, lanEnabled = false, allowlist = '') {
+  if (!remoteAddress) return false;
+  const ip = normalizeIp(remoteAddress);
+  if (isLoopbackIp(ip)) return true;
+  if (!lanEnabled) return false;
+
+  const entries = allowlist
+    .split(/[\s,]+/)
+    .map((s) => normalizeIp(s))
+    .filter(Boolean);
+  if (entries.length === 0) {
+    return isPrivateLanIp(ip);
+  }
+  return entries.some((entry) => (entry.includes('/') ? matchesIpv4Cidr(ip, entry) : ip === entry));
+}
+
+/**
+ * Returns sorted LAN dashboard URLs for non-internal IPv4 interfaces.
+ *
+ * @param {number} port
+ * @returns {string[]}
+ */
+export function getLanDashboardUrls(port) {
+  /** @type {string[]} */
+  const urls = [];
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (!info.internal && info.family === 'IPv4' && info.address) {
+        urls.push(`http://${info.address}:${port}`);
+      }
+    }
+  }
+  return [...new Set(urls)].sort();
+}
+
+/**
+ * Validates that the HTTP `Host` header targets loopback (or an allowed LAN host
+ * when `lanEnabled` is true) on the bound dashboard port, defending against DNS rebinding.
  *
  * @param {string | undefined} hostHeader
  * @param {number} boundPort
+ * @param {boolean} [lanEnabled]
  * @returns {boolean}
  */
-export function isAllowedDashboardHost(hostHeader, boundPort) {
+export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false) {
   if (!hostHeader) return false;
   const normalized = hostHeader.trim().toLowerCase();
-  return normalized === `127.0.0.1:${boundPort}` || normalized === `localhost:${boundPort}`;
+  if (
+    normalized === `127.0.0.1:${boundPort}` ||
+    normalized === `localhost:${boundPort}` ||
+    normalized === `[::1]:${boundPort}`
+  ) {
+    return true;
+  }
+  if (!lanEnabled) return false;
+
+  const portSuffix = `:${boundPort}`;
+  if (!normalized.endsWith(portSuffix)) return false;
+  const hostPart = normalized.slice(0, -portSuffix.length);
+  if (hostPart.startsWith('[') && hostPart.endsWith(']')) {
+    const inner = normalizeIp(hostPart.slice(1, -1));
+    return net.isIPv6(inner) && isPrivateLanIp(inner);
+  }
+  if (net.isIPv4(hostPart)) {
+    return isPrivateLanIp(hostPart);
+  }
+  const machineHost = os.hostname().trim().toLowerCase();
+  return Boolean(machineHost) && (hostPart === machineHost || hostPart === `${machineHost}.local`);
 }
 
 /**
@@ -109,9 +265,10 @@ export function isAllowedDashboardHost(hostHeader, boundPort) {
  * @param {http.IncomingHttpHeaders} headers
  * @param {number} boundPort
  * @param {boolean} [isMutation]
+ * @param {boolean} [lanEnabled]
  * @returns {boolean}
  */
-export function isAllowedMutationOrigin(headers, boundPort, isMutation = true) {
+export function isAllowedMutationOrigin(headers, boundPort, isMutation = true, lanEnabled = false) {
   const fetchSite = headers['sec-fetch-site'];
   if (typeof fetchSite === 'string') {
     const normalizedFetchSite = fetchSite.trim().toLowerCase();
@@ -122,7 +279,14 @@ export function isAllowedMutationOrigin(headers, boundPort, isMutation = true) {
   const origin = headers.origin;
   if (typeof origin === 'string' && origin.length > 0) {
     const normalized = origin.trim().toLowerCase();
-    if (normalized !== `http://127.0.0.1:${boundPort}` && normalized !== `http://localhost:${boundPort}`) {
+    const isLoopbackOrigin =
+      normalized === `http://127.0.0.1:${boundPort}` ||
+      normalized === `http://localhost:${boundPort}` ||
+      normalized === `http://[::1]:${boundPort}`;
+    const hostHeader = typeof headers.host === 'string' ? headers.host.trim().toLowerCase() : '';
+    const isSameLanOrigin =
+      lanEnabled && isAllowedDashboardHost(hostHeader, boundPort, true) && normalized === `http://${hostHeader}`;
+    if (!isLoopbackOrigin && !isSameLanOrigin) {
       return false;
     }
   }
@@ -221,6 +385,8 @@ export class DashboardServer {
   constructor(options) {
     this.host = options.host ?? '127.0.0.1';
     this.listenPort = options.listenPort;
+    this.lanEnabled = Boolean(options.lanEnabled);
+    this.lanAllowlist = typeof options.lanAllowlist === 'string' ? options.lanAllowlist : '';
     this._auditLog = options.auditLog;
     this._approvalQueue = options.approvalQueue ?? null;
     this._screenshotGallery = options.screenshotGallery ?? null;
@@ -425,6 +591,33 @@ export class DashboardServer {
   }
 
   /**
+   * Updates intranet (LAN) access policy dynamically.
+   *
+   * @param {{ enabled?: boolean, allowlist?: string }} opts
+   */
+  setLanAccess(opts) {
+    if (typeof opts.enabled === 'boolean') this.lanEnabled = opts.enabled;
+    if (typeof opts.allowlist === 'string') this.lanAllowlist = opts.allowlist;
+  }
+
+  /**
+   * Rebinds the HTTP server to a new listen host (e.g. `127.0.0.1` <-> `0.0.0.0`).
+   *
+   * @param {string} nextHost
+   * @returns {Promise<number>}
+   */
+  async rebind(nextHost) {
+    if (!this._server) {
+      this.host = nextHost;
+      return this.listenPort;
+    }
+    if (this.host === nextHost) return this.getPort();
+    await this.stop();
+    this.host = nextHost;
+    return this.start();
+  }
+
+  /**
    * Returns the bound TCP port.
    *
    * @returns {number}
@@ -445,9 +638,13 @@ export class DashboardServer {
    * @returns {Promise<void>}
    */
   async _handleRequest(req, res) {
+    if (!isAllowedDashboardClientIp(req.socket?.remoteAddress, this.lanEnabled, this.lanAllowlist)) {
+      sendJson(res, 403, { error: 'Forbidden: client IP is not allowed to access the dashboard.' });
+      return;
+    }
     const boundPort = this.getPort();
-    if (!isAllowedDashboardHost(req.headers.host, boundPort)) {
-      sendJson(res, 403, { error: 'Forbidden: invalid Host header for loopback dashboard.' });
+    if (!isAllowedDashboardHost(req.headers.host, boundPort, this.lanEnabled)) {
+      sendJson(res, 403, { error: 'Forbidden: invalid Host header for dashboard.' });
       return;
     }
 
@@ -470,7 +667,7 @@ export class DashboardServer {
 
       if (pathname.startsWith('/api/')) {
         const isMutation = method !== 'GET' && method !== 'HEAD';
-        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation)) {
+        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation, this.lanEnabled)) {
           sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
           return;
         }

@@ -6,7 +6,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { redactSecretsInValue } from '../../src/local-browser/browser-agent.js';
-import { isAllowedDashboardHost, isAllowedMutationOrigin } from '../../src/shared/dashboard-server.js';
+import {
+  isAllowedDashboardClientIp,
+  isAllowedDashboardHost,
+  isAllowedMutationOrigin,
+} from '../../src/shared/dashboard-server.js';
 import {
   inlineSavedSnapshotsInText,
   ScreenshotGallery,
@@ -91,6 +95,9 @@ describe('Adversarial Security Suite', () => {
     assert.equal(isAllowedDashboardHost('127.0.0.1.evil.com:8933', 8933), false);
     assert.equal(isAllowedDashboardHost('127.0.0.1:9999', 8933), false);
     assert.equal(isAllowedDashboardHost(undefined, 8933), false);
+    assert.equal(isAllowedDashboardHost('203.0.113.5:8933', 8933, true), false);
+    assert.equal(isAllowedDashboardClientIp('203.0.113.5', true, ''), false);
+    assert.equal(isAllowedDashboardClientIp('192.168.1.10', false, ''), false);
 
     assert.equal(
       isAllowedMutationOrigin({ origin: 'http://evil.com', 'content-type': 'application/json' }, 8933, true),

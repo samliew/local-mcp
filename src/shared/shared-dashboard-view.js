@@ -18,6 +18,8 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *     notifyEnabled?: boolean,
  *     trayEnabled?: boolean,
  *     autoOpenDashboard?: boolean,
+ *     dashboardLanEnabled?: boolean,
+ *     dashboardLanAllowlist?: string,
  *     auditRetentionDays?: number,
  *     cloudflareHostname?: string,
  *     tunnelSecrets?: { cloudflareTokenConfigured?: boolean },
@@ -47,6 +49,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *   pendingOAuth: import('./oauth-server.js').PendingAuthorization[],
  *   oauthClients: Array<import('./oauth-server.js').OAuthClientRecord & { activeTokens: number }>,
  *   urls?: Record<string, string | null | { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>,
+ *   dashboardLanUrls?: string[],
  *   startup?: { supported?: boolean, enabled?: boolean },
  *   proxy?: { paused?: boolean, totalRequests?: number },
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
@@ -63,6 +66,9 @@ export function renderSharedDashboardView(state) {
   const notifyEnabled = state.settings?.notifyEnabled !== false;
   const trayEnabled = state.settings?.trayEnabled !== false;
   const autoOpenDashboard = Boolean(state.settings?.autoOpenDashboard);
+  const dashboardLanEnabled = Boolean(state.settings?.dashboardLanEnabled);
+  const dashboardLanAllowlist = state.settings?.dashboardLanAllowlist ?? '';
+  const dashboardLanUrls = Array.isArray(state.dashboardLanUrls) ? state.dashboardLanUrls : [];
   const auditRetentionDays = state.settings?.auditRetentionDays ?? 14;
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
@@ -403,6 +409,23 @@ export function renderSharedDashboardView(state) {
               <label for="set-shared-retention">Audit Log Retention (Days)</label>
               <input id="set-shared-retention" type="number" min="1" max="365" data-shared-setting="auditRetentionDays" value="${escapeHtml(String(auditRetentionDays))}" />
               <div class="field-desc" style="margin-top:6px;">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-shared-lan">
+                    <span class="toggle-title">Expose Dashboard to Intranet (LAN)</span>
+                    <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Binds the dashboard to <code>0.0.0.0</code> so devices on your private LAN/intranet can access it without login. Keep OFF on untrusted networks.</div>
+                  <div id="shared-lan-urls" class="field-desc mono" style="margin-top:6px;${dashboardLanEnabled ? '' : 'display:none;'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no non-internal IPv4 interface detected).') : ''}</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-shared-lan-allowlist">Intranet IP/CIDR Allowlist (Optional)</label>
+              <input id="set-shared-lan-allowlist" type="text" placeholder="192.168.4.0/24, 192.168.4.50" data-shared-setting="dashboardLanAllowlist" value="${escapeHtml(dashboardLanAllowlist)}" />
+              <div class="field-desc" style="margin-top:6px;">Comma-separated IPs or IPv4 CIDRs allowed when LAN exposure is ON. Leave blank to allow all private/intranet subnets (RFC1918, Tailscale 100.64/10, link-local). Loopback is always allowed.</div>
             </div>
           </div>
         </div>
@@ -918,6 +941,25 @@ export function renderSharedDashboardView(state) {
           if (rEl instanceof HTMLInputElement && document.activeElement !== rEl && st.settings.auditRetentionDays != null) {
             rEl.value = String(st.settings.auditRetentionDays);
           }
+          const lanEl = document.getElementById('set-shared-lan');
+          if (lanEl instanceof HTMLInputElement && document.activeElement !== lanEl) {
+            lanEl.checked = Boolean(st.settings.dashboardLanEnabled);
+          }
+          const lanAllowEl = document.getElementById('set-shared-lan-allowlist');
+          if (lanAllowEl instanceof HTMLInputElement && document.activeElement !== lanAllowEl) {
+            lanAllowEl.value = String(st.settings.dashboardLanAllowlist || '');
+          }
+          const lanUrlsEl = document.getElementById('shared-lan-urls');
+          if (lanUrlsEl) {
+            if (st.settings.dashboardLanEnabled) {
+              const urls = Array.isArray(st.dashboardLanUrls) ? st.dashboardLanUrls : [];
+              lanUrlsEl.style.display = '';
+              lanUrlsEl.textContent = urls.length > 0 ? 'LAN URL(s): ' + urls.join(', ') : 'LAN enabled (no non-internal IPv4 interface detected).';
+            } else {
+              lanUrlsEl.style.display = 'none';
+              lanUrlsEl.textContent = '';
+            }
+          }
         }
         if (st.startup && typeof st.startup === 'object') {
           const sEl = document.getElementById('set-startup');
@@ -1205,6 +1247,9 @@ export function renderSharedDashboardView(state) {
               const raw = Math.round(Number(el.value || 14));
               value = Math.max(1, Math.min(365, Number.isFinite(raw) ? raw : 14));
               el.value = String(value);
+            } else if (el instanceof HTMLInputElement && el.type === 'text') {
+              value = el.value.trim();
+              el.value = value;
             } else {
               return;
             }

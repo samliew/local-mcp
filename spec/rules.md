@@ -14,7 +14,7 @@
 - **MCP App Bundle Sync**: Keep `src/local-browser/mcp-app/inspector.html` in `.prettierignore` and `eslint.config.mjs` `ignores`, keep `@modelcontextprotocol/ext-apps` and `esbuild` in `devDependencies`, and use a function replacer (`() => safeJs`) in `String.prototype.replace` when bundling JS into HTML.
 
 ## 3. Security Guardrails (Non-Negotiable)
-- **Strict Loopback Binding**: Playwright MCP (`8931`), Gateway (`8932`), and Dashboard (`8933`) MUST bind strictly to `127.0.0.1`. Never bind to `0.0.0.0` or pass `--allowed-hosts '*'` to Playwright MCP.
+- **Strict Loopback Binding**: Playwright MCP (`8931`) and Gateway (`8932`) MUST bind strictly to `127.0.0.1`. Never bind them to `0.0.0.0` or pass `--allowed-hosts '*'` to Playwright MCP. Dashboard (`8933`) defaults to strict `127.0.0.1` binding and may only bind `0.0.0.0` when `dashboardLanEnabled` is explicitly enabled, gated by private-subnet/custom IP/CIDR allowlist and strict `Host`/`Origin` checks.
 - **Constant-Time Auth & Fail-Closed Routing**: Verify tokens using `crypto.timingSafeEqual` over equal-length SHA-256 digests. Reject unmatched paths and invalid tokens with `403 Forbidden`.
 - **Host Header Rewrite**: Always rewrite the upstream `Host` header to `127.0.0.1:<playwrightPort>` when proxying to Playwright MCP.
 - **Zero Secret Leakage**: Never log, print to audit feeds, or persist in `state.json` raw secret tokens or `agentSecrets`. Always redact secrets with `redactToken()` / `maskConnectorUrl()`.
