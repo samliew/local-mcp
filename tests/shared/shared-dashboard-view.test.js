@@ -307,6 +307,8 @@ describe('Shared Dashboard View', () => {
     });
     assert.match(oauthWithLastUsed, /2026-02-03 14:25/);
     assert.match(oauthWithLastUsed, />Never</);
+    assert.match(oauthWithLastUsed, /id="oauth-clients-count">2</);
+    assert.match(oauthWithLastUsed, /function renderOAuthClients\(/);
 
     // Styled modal helpers & replaced native dialogs
     assert.match(html, /window\.lmcpConfirm\s*=/);

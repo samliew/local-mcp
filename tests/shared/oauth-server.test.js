@@ -74,6 +74,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.equal(regRes.status, 201);
     const reg = await regRes.json();
     assert.ok(reg.client_id.startsWith('lmcp_client_'));
+    assert.equal(oauth.listClients().length, 0, 'Unverified DCR client should not appear before token issuance');
 
     // 3. Authorize with PKCE S256
     const verifier = 'test_pkce_verifier_string_0123456789abcdef_xyz';
@@ -229,6 +230,52 @@ test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while su
     assert.equal(rootRegRes.status, 201);
   } finally {
     if (server) await new Promise((r) => server?.close(() => r(undefined)));
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and no tokens', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-prune-'));
+  try {
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    await keyring.ensure();
+    const oauthFile = path.join(tmpDir, 'oauth.json');
+    const { writeFile, readFile } = await import('node:fs/promises');
+    await writeFile(
+      oauthFile,
+      JSON.stringify({
+        version: 1,
+        clients: [
+          {
+            clientId: 'lmcp_client_orphan',
+            clientName: 'Orphan DCR',
+            redirectUris: ['https://example.com/cb'],
+            createdAt: '2026-12-13T07:04:01.067Z',
+          },
+          {
+            clientId: 'lmcp_client_verified',
+            clientName: 'Verified Client',
+            redirectUris: ['https://example.com/cb'],
+            createdAt: '2026-12-10T15:43:40.079Z',
+            lastUsedAt: '2026-12-14T06:52:17.755Z',
+          },
+        ],
+        accessTokens: [],
+        refreshTokens: [],
+      }),
+      'utf8'
+    );
+
+    const oauth = new OAuthServer({ oauthFile, keyring });
+    await oauth.load();
+    const clients = oauth.listClients();
+    assert.equal(clients.length, 1);
+    assert.equal(clients[0].clientId, 'lmcp_client_verified');
+
+    const persisted = JSON.parse(await readFile(oauthFile, 'utf8'));
+    assert.equal(persisted.clients.length, 1);
+    assert.equal(persisted.clients[0].clientId, 'lmcp_client_verified');
+  } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
 });

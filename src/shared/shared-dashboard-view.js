@@ -516,7 +516,7 @@ export function renderSharedDashboardView(state) {
     <div class="card section" id="sec-oauth-clients">
       <details class="sec-details" data-section-id="sec-oauth-clients"${secOpen('sec-oauth-clients')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>OAuth Clients (${state.oauthClients.length})</span>
+          <span class="summary-left"><span class="chevron">▾</span>OAuth Clients (<span id="oauth-clients-count">${state.oauthClients.length}</span>)</span>
         </summary>
         <div class="sec-body">
           <div id="oauth-clients-wrap">${oauthClientsHtml}</div>
@@ -905,6 +905,9 @@ export function renderSharedDashboardView(state) {
         if (Array.isArray(st.keys) && Array.isArray(st.oauthClients)) {
           const authEl = document.getElementById('overview-auth-count');
           if (authEl) authEl.textContent = st.keys.length + ' / ' + st.oauthClients.length;
+        }
+        if (Array.isArray(st.oauthClients)) {
+          renderOAuthClients(st.oauthClients);
         }
         if (st.settings && typeof st.settings === 'object') {
           const nEl = document.getElementById('set-shared-notify');
@@ -1377,6 +1380,42 @@ export function renderSharedDashboardView(state) {
       let sharedSettingsState = ${JSON.stringify(state.settings || {}).replace(/</g, '\\u003c')};
       let lastLocalGridKey = '';
       let lastCloudGridKey = '';
+      let lastOAuthClientsKey = '';
+
+      function renderOAuthClients(clients) {
+        const countEl = document.getElementById('oauth-clients-count');
+        if (countEl) countEl.textContent = String(clients.length);
+        const wrap = document.getElementById('oauth-clients-wrap');
+        if (!wrap) return;
+        const sig = JSON.stringify(clients.map((c) => [c.clientId, c.clientName, c.activeTokens ?? 0, c.lastUsedAt ?? null]));
+        if (sig === lastOAuthClientsKey && wrap.children.length > 0) return;
+        lastOAuthClientsKey = sig;
+        if (clients.length === 0) {
+          wrap.innerHTML = '<p class="muted">No OAuth 2.1 clients registered yet.</p>';
+          return;
+        }
+        const esc = window.escapeHtml || ((v) => String(v ?? ''));
+        const rows = clients
+          .map((c) => {
+            const lastUsed = c.lastUsedAt ? esc(String(c.lastUsedAt).slice(0, 16).replace('T', ' ')) : 'Never';
+            const title = esc(c.lastUsedAt || 'Never used');
+            return (
+              '<tr>' +
+              '<td>' + esc(c.clientName || 'MCP Client') + '</td>' +
+              '<td class="mono">' + esc(c.clientId) + '</td>' +
+              '<td>' + String(c.activeTokens ?? 0) + '</td>' +
+              '<td class="mono" title="' + title + '">' + lastUsed + '</td>' +
+              '<td><button type="button" class="btn danger" data-action="revoke-oauth-client" data-client-id="' + esc(c.clientId) + '">Revoke</button></td>' +
+              '</tr>'
+            );
+          })
+          .join('\\n');
+        wrap.innerHTML =
+          '<div class="table-wrap"><table>' +
+          '<thead><tr><th>Client</th><th>Client ID</th><th>Active Tokens</th><th>Last Used</th><th>Actions</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody>' +
+          '</table></div>';
+      }
 
       async function toggleProviderEnabled(providerId, enabled) {
         const prevDisabled = Array.isArray(sharedSettingsState?.agentDisabledProviders)

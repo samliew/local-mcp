@@ -69,6 +69,7 @@ const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const AUTH_CODE_TTL_MS = 60 * 1000; // 60 seconds
 const PENDING_AUTH_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const UNVERIFIED_CLIENT_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_CLIENTS = 100;
 const MAX_PENDING_AUTHS = 50;
 const MAX_AUTH_CODES = 100;
@@ -225,6 +226,8 @@ export class OAuthServer {
 
     /** @type {Map<string, OAuthClientRecord>} */
     this.clients = new Map();
+    /** @type {Map<string, OAuthClientRecord & { expiresAt: number }>} */
+    this.pendingClients = new Map();
     /** @type {Map<string, OAuthAccessTokenRecord>} */
     this.accessTokens = new Map();
     /** @type {Map<string, OAuthRefreshTokenRecord>} */
@@ -249,11 +252,6 @@ export class OAuthServer {
       const raw = await readFile(this.oauthFile, 'utf8');
       const parsed = JSON.parse(raw);
       const now = Date.now();
-      if (Array.isArray(parsed.clients)) {
-        for (const c of parsed.clients) {
-          if (c && typeof c.clientId === 'string') this.clients.set(c.clientId, c);
-        }
-      }
       if (Array.isArray(parsed.accessTokens)) {
         for (const t of parsed.accessTokens) {
           if (t && typeof t.token === 'string' && t.expiresAt > now) this.accessTokens.set(t.token, t);
@@ -262,6 +260,24 @@ export class OAuthServer {
       if (Array.isArray(parsed.refreshTokens)) {
         for (const r of parsed.refreshTokens) {
           if (r && typeof r.token === 'string' && r.expiresAt > now) this.refreshTokens.set(r.token, r);
+        }
+      }
+      if (Array.isArray(parsed.clients)) {
+        let prunedLegacy = false;
+        for (const c of parsed.clients) {
+          if (!c || typeof c.clientId !== 'string') continue;
+          const hasActiveToken =
+            Array.from(this.accessTokens.values()).some((t) => t.clientId === c.clientId) ||
+            Array.from(this.refreshTokens.values()).some((r) => r.clientId === c.clientId);
+          // Prune legacy unverified DCR registrations that never obtained a token.
+          if (!c.lastUsedAt && !hasActiveToken) {
+            prunedLegacy = true;
+            continue;
+          }
+          this.clients.set(c.clientId, c);
+        }
+        if (prunedLegacy) {
+          await this.persist().catch(() => {});
         }
       }
     } catch {
@@ -447,6 +463,7 @@ export class OAuthServer {
    */
   async revokeClient(clientId) {
     this.clients.delete(clientId);
+    this.pendingClients.delete(clientId);
     for (const [tok, rec] of this.accessTokens.entries()) {
       if (rec.clientId === clientId) this.accessTokens.delete(tok);
     }
@@ -474,6 +491,9 @@ export class OAuthServer {
    * @param {number} [now]
    */
   _pruneExpired(now = Date.now()) {
+    for (const [id, c] of this.pendingClients.entries()) {
+      if (c.expiresAt <= now) this.pendingClients.delete(id);
+    }
     for (const [id, p] of this.pendingAuths.entries()) {
       if (p.expiresAt <= now) this.pendingAuths.delete(id);
     }
@@ -598,7 +618,8 @@ export class OAuthServer {
           });
           return true;
         }
-        if (this.clients.size >= MAX_CLIENTS) {
+        this._pruneExpired();
+        if (this.clients.size + this.pendingClients.size >= MAX_CLIENTS) {
           this._sendJson(res, 503, {
             error: 'temporarily_unavailable',
             error_description: 'Maximum registered OAuth clients reached.',
@@ -618,8 +639,10 @@ export class OAuthServer {
           redirectUris,
           createdAt: new Date().toISOString(),
         };
-        this.clients.set(clientId, rec);
-        await this.persist();
+        this.pendingClients.set(clientId, {
+          ...rec,
+          expiresAt: Date.now() + UNVERIFIED_CLIENT_TTL_MS,
+        });
         this._sendJson(res, 201, {
           client_id: rec.clientId,
           client_name: rec.clientName,
@@ -656,7 +679,8 @@ export class OAuthServer {
       const resource = url.searchParams.get('resource');
       const scopeParam = url.searchParams.get('scope') || '';
 
-      const client = this.clients.get(clientId);
+      this._pruneExpired();
+      const client = this.clients.get(clientId) || this.pendingClients.get(clientId);
       if (!client || !client.redirectUris.includes(redirectUri)) {
         this._authorizeLimiter.recordFailure(clientIp);
         this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Unknown client_id or redirect_uri' });
@@ -1004,6 +1028,12 @@ export class OAuthServer {
       expiresAt: now + REFRESH_TOKEN_TTL_MS,
       createdAt: new Date(now).toISOString(),
     });
+    const pendingClient = this.pendingClients.get(clientId);
+    if (pendingClient) {
+      this.pendingClients.delete(clientId);
+      const { expiresAt: _expiresAt, ...promoted } = pendingClient;
+      this.clients.set(clientId, promoted);
+    }
     this._touchClientLastUsed(clientId, true);
     this._lastUsedPersistAt = now;
     await this.persist();
