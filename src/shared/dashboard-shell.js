@@ -287,6 +287,158 @@ export function renderDashboardShell(options) {
         return data;
       };
 
+      let activeModalClose = null;
+      function openLmcpModal(opts) {
+        if (typeof activeModalClose === 'function') activeModalClose(null);
+        return new Promise((resolve) => {
+          const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          let backdrop = document.getElementById('lmcp-modal-backdrop');
+          if (!backdrop) {
+            backdrop = document.createElement('div');
+            backdrop.id = 'lmcp-modal-backdrop';
+            backdrop.className = 'lmcp-modal-backdrop';
+            backdrop.setAttribute('role', 'dialog');
+            backdrop.setAttribute('aria-modal', 'true');
+            backdrop.setAttribute('aria-labelledby', 'lmcp-modal-title');
+            backdrop.setAttribute('aria-describedby', 'lmcp-modal-body');
+            document.body.appendChild(backdrop);
+          }
+          backdrop.innerHTML = '';
+          const dialog = document.createElement('div');
+          dialog.className = 'lmcp-modal';
+
+          const titleEl = document.createElement('h3');
+          titleEl.id = 'lmcp-modal-title';
+          titleEl.className = 'lmcp-modal-title';
+          titleEl.textContent = String(opts.title || 'Confirm Action');
+          dialog.appendChild(titleEl);
+
+          const bodyEl = document.createElement('p');
+          bodyEl.id = 'lmcp-modal-body';
+          bodyEl.className = 'lmcp-modal-body';
+          bodyEl.textContent = String(opts.message || '');
+          dialog.appendChild(bodyEl);
+
+          if (opts.details) {
+            const detailsEl = document.createElement('div');
+            detailsEl.className = 'lmcp-modal-details';
+            detailsEl.textContent = String(opts.details);
+            dialog.appendChild(detailsEl);
+          }
+
+          let checkboxEl = null;
+          if (opts.checkboxLabel) {
+            const checkLabel = document.createElement('label');
+            checkLabel.className = 'lmcp-modal-check';
+            checkboxEl = document.createElement('input');
+            checkboxEl.type = 'checkbox';
+            checkboxEl.checked = Boolean(opts.checkboxChecked);
+            const span = document.createElement('span');
+            span.textContent = String(opts.checkboxLabel);
+            checkLabel.appendChild(checkboxEl);
+            checkLabel.appendChild(span);
+            dialog.appendChild(checkLabel);
+          }
+
+          let inputEl = null;
+          if (opts.isPrompt) {
+            inputEl = document.createElement('input');
+            inputEl.type = 'text';
+            inputEl.className = 'lmcp-modal-input';
+            inputEl.value = String(opts.defaultValue ?? '');
+            if (opts.placeholder) inputEl.placeholder = String(opts.placeholder);
+            dialog.appendChild(inputEl);
+          }
+
+          const actionsEl = document.createElement('div');
+          actionsEl.className = 'lmcp-modal-actions';
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn';
+          cancelBtn.textContent = String(opts.cancelLabel || 'Cancel');
+
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'btn ' + (opts.danger ? 'danger' : 'primary');
+          confirmBtn.textContent = String(opts.confirmLabel || 'Confirm');
+
+          actionsEl.appendChild(cancelBtn);
+          actionsEl.appendChild(confirmBtn);
+          dialog.appendChild(actionsEl);
+          backdrop.appendChild(dialog);
+          backdrop.classList.add('show');
+
+          let settled = false;
+          const cleanup = (result) => {
+            if (settled) return;
+            settled = true;
+            activeModalClose = null;
+            document.removeEventListener('keydown', onKeyDown, true);
+            backdrop.removeEventListener('click', onBackdropClick);
+            backdrop.classList.remove('show');
+            backdrop.innerHTML = '';
+            if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
+            resolve(result);
+          };
+          activeModalClose = cleanup;
+
+          const submit = () => {
+            if (opts.isPrompt) {
+              cleanup({ confirmed: true, value: inputEl ? inputEl.value : '' });
+            } else {
+              cleanup({ confirmed: true, checked: checkboxEl ? checkboxEl.checked : false });
+            }
+          };
+          const cancel = () => {
+            cleanup({ confirmed: false, checked: false, value: null });
+          };
+
+          const onKeyDown = (ev) => {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              cancel();
+            } else if (ev.key === 'Enter' && opts.isPrompt && ev.target === inputEl) {
+              ev.preventDefault();
+              submit();
+            }
+          };
+          const onBackdropClick = (ev) => {
+            if (ev.target === backdrop) cancel();
+          };
+
+          cancelBtn.addEventListener('click', cancel);
+          confirmBtn.addEventListener('click', submit);
+          document.addEventListener('keydown', onKeyDown, true);
+          backdrop.addEventListener('click', onBackdropClick);
+
+          if (inputEl) {
+            inputEl.focus();
+            inputEl.select();
+          } else if (opts.danger) {
+            cancelBtn.focus();
+          } else {
+            confirmBtn.focus();
+          }
+        });
+      }
+
+      window.lmcpConfirm = async function (opts) {
+        const normalized = typeof opts === 'string' ? { message: opts } : (opts || {});
+        const res = await openLmcpModal(normalized);
+        if (!res) return normalized.checkboxLabel ? { confirmed: false, checked: false } : false;
+        if (normalized.checkboxLabel) {
+          return { confirmed: Boolean(res.confirmed), checked: Boolean(res.checked) };
+        }
+        return Boolean(res.confirmed);
+      };
+
+      window.lmcpPrompt = async function (opts) {
+        const normalized = typeof opts === 'string' ? { message: opts } : (opts || {});
+        const res = await openLmcpModal(Object.assign({}, normalized, { isPrompt: true }));
+        return res && res.confirmed ? String(res.value ?? '') : null;
+      };
+
       window.__lmcpCollapsedSections = window.__lmcpCollapsedSections || {};
 
       window.lmcpInitCollapsibleSections = function (initialMap) {

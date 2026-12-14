@@ -307,5 +307,13 @@ describe('Shared Dashboard View', () => {
     });
     assert.match(oauthWithLastUsed, /2026-02-03 14:25/);
     assert.match(oauthWithLastUsed, />Never</);
+
+    // Styled modal helpers & replaced native dialogs
+    assert.match(html, /window\.lmcpConfirm\s*=/);
+    assert.match(html, /window\.lmcpPrompt\s*=/);
+    assert.match(html, /title:\s*'Rotate Master Key'/);
+    assert.match(html, /checkboxLabel:\s*'Also revoke existing OAuth 2\.1 tokens during key rotation'/);
+    assert.match(html, /title:\s*'Delete Key from Keyring'/);
+    assert.doesNotMatch(html, /\bwindow\.(confirm|prompt|alert)\s*\(/);
   });
 });

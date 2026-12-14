@@ -1089,13 +1089,32 @@ export function renderSharedDashboardView(state) {
                 await refreshSharedView();
               } else if (action === 'rotate-key') {
                 const keyId = el.getAttribute('data-key-id') || '';
-                const revokeOAuth = window.confirm('Also revoke existing OAuth 2.1 tokens during key rotation?');
-                await window.lmcpPostJson('/api/keyring/rotate', { keyId, revokeOAuth });
+                const modalRes = await window.lmcpConfirm({
+                  title: 'Rotate Master Key',
+                  message: 'Generate a new secret for this Master Key? The current secret will be invalidated immediately.',
+                  details:
+                    'Any MCP clients or connector URLs using the old secret will receive HTTP 403 until updated with the new key.',
+                  checkboxLabel: 'Also revoke existing OAuth 2.1 tokens during key rotation',
+                  checkboxChecked: false,
+                  confirmLabel: 'Rotate Key',
+                  cancelLabel: 'Cancel',
+                  danger: true,
+                });
+                if (!modalRes || !modalRes.confirmed) return;
+                await window.lmcpPostJson('/api/keyring/rotate', { keyId, revokeOAuth: Boolean(modalRes.checked) });
                 window.showToast('Master key rotated');
                 await refreshSharedView();
               } else if (action === 'delete-key') {
                 const keyId = el.getAttribute('data-key-id') || '';
-                if (!window.confirm('Delete this key from keyring?')) return;
+                const confirmed = await window.lmcpConfirm({
+                  title: 'Delete Key from Keyring',
+                  message: 'Are you sure you want to permanently delete this key from the Master Keyring?',
+                  details: 'Any clients authenticating with this key will immediately lose access. This action cannot be undone.',
+                  confirmLabel: 'Delete Key',
+                  cancelLabel: 'Cancel',
+                  danger: true,
+                });
+                if (!confirmed) return;
                 await window.lmcpPostJson('/api/keyring/delete', { keyId });
                 window.showToast('Key deleted');
                 await refreshSharedView();

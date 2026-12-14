@@ -1161,7 +1161,15 @@ export function renderServiceClientScript(opts) {
           return;
         }
         if (action === 'rotate-token') {
-          if (!window.confirm('Rotate connector token? Existing URLs with the old token will stop working.')) return;
+          const confirmed = await window.lmcpConfirm({
+            title: 'Rotate Connector Token',
+            message: 'Generate a new connector token and invalidate the current one?',
+            details: 'Existing MCP URLs and client snippets using the old token will immediately stop working with HTTP 403.',
+            confirmLabel: 'Rotate Token',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             const r = await fetch('/api/token/rotate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });

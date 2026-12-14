@@ -622,6 +622,30 @@ export function renderFolderDashboardView(state) {
         }
       }
 
+      async function confirmFolderSecurityChange(key, value) {
+        if (key === 'shellEnabled' && value) {
+          return window.lmcpConfirm({
+            title: 'Enable Unrestricted Shell Tool',
+            message: 'Enable the unrestricted shell tool (run_command) for Local Folder?',
+            details: 'Allows AI clients to execute arbitrary shell commands inside mounted workspace directories.',
+            confirmLabel: 'Enable Shell',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+        }
+        if (key === 'secretGuardEnabled' && !value) {
+          return window.lmcpConfirm({
+            title: 'Disable Secret Guard',
+            message: 'Disable Secret Guard protection for Local Folder?',
+            details: 'AI clients will be able to read and search sensitive files such as .env, .git, and .ssh.',
+            confirmLabel: 'Disable Guard',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+        }
+        return true;
+      }
+
       document.addEventListener('click', async (ev) => {
         const el = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
         if (!el) return;
@@ -697,12 +721,7 @@ export function renderFolderDashboardView(state) {
           } else if (action === 'toggle-security') {
             const key = el.getAttribute('data-key') || '';
             const value = el.getAttribute('data-value') === 'true';
-            if (key === 'shellEnabled' && value && !window.confirm('Enable unrestricted shell tool (run_command)?')) {
-              return;
-            }
-            if (key === 'secretGuardEnabled' && !value && !window.confirm('Disable Secret Guard (.env/.git/.ssh protection)?')) {
-              return;
-            }
+            if (!(await confirmFolderSecurityChange(key, value))) return;
             await window.lmcpPostJson('/api/folder/security', { [key]: value });
             window.showToast('Security settings updated');
             await refreshFolderView();
@@ -829,8 +848,20 @@ export function renderFolderDashboardView(state) {
             try {
               await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', {});
             } catch (err) {
-              if (String(err.message).toLowerCase().includes('modified') && window.confirm(err.message + ' Force revert anyway?')) {
-                await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', { force: true });
+              if (String(err.message).toLowerCase().includes('modified')) {
+                const confirmed = await window.lmcpConfirm({
+                  title: 'Force Revert Snapshot',
+                  message: String(err.message),
+                  details: 'Forcing this revert will overwrite any local edits made to the file since the snapshot was taken.',
+                  confirmLabel: 'Force Revert',
+                  cancelLabel: 'Cancel',
+                  danger: true,
+                });
+                if (confirmed) {
+                  await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', { force: true });
+                } else {
+                  throw err;
+                }
               } else {
                 throw err;
               }
@@ -906,14 +937,10 @@ export function renderFolderDashboardView(state) {
         if (!el) return;
         const action = el.getAttribute('data-action');
         if (action === 'toggle-security-switch' && el instanceof HTMLInputElement) {
-          const key = el.getAttribute('data-key');
+          const key = el.getAttribute('data-key') || '';
           const value = el.checked;
-          if (key === 'shellEnabled' && value && !window.confirm('Enable unrestricted shell tool (run_command)?')) {
-            el.checked = false;
-            return;
-          }
-          if (key === 'secretGuardEnabled' && !value && !window.confirm('Disable Secret Guard (.env/.git/.ssh protection)?')) {
-            el.checked = true;
+          if (!(await confirmFolderSecurityChange(key, value))) {
+            el.checked = !value;
             return;
           }
           try {
