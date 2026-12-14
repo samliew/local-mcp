@@ -407,6 +407,10 @@ export class OAuthServer {
     if (scopes.length === 0) {
       throw new Error('At least one valid scope must be granted.');
     }
+    if (!this.clients.has(pending.clientId) && !this.pendingClients.has(pending.clientId)) {
+      this.pendingAuths.delete(requestId);
+      throw new Error('OAuth client has been revoked.');
+    }
     capMap(this.authCodes, MAX_AUTH_CODES);
     const code = `lmcp_code_${crypto.randomBytes(24).toString('base64url')}`;
     this.authCodes.set(code, {
@@ -464,6 +468,12 @@ export class OAuthServer {
   async revokeClient(clientId) {
     this.clients.delete(clientId);
     this.pendingClients.delete(clientId);
+    for (const [reqId, pending] of this.pendingAuths.entries()) {
+      if (pending.clientId === clientId) this.pendingAuths.delete(reqId);
+    }
+    for (const [code, rec] of this.authCodes.entries()) {
+      if (rec.clientId === clientId) this.authCodes.delete(code);
+    }
     for (const [tok, rec] of this.accessTokens.entries()) {
       if (rec.clientId === clientId) this.accessTokens.delete(tok);
     }
@@ -947,6 +957,11 @@ export class OAuthServer {
         if (rec.clientId !== clientId || rec.redirectUri !== redirectUri) {
           this.rateLimiter?.recordFailure(clientIp);
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Client or redirect_uri mismatch' });
+          return true;
+        }
+        if (!this.clients.has(rec.clientId) && !this.pendingClients.has(rec.clientId)) {
+          this.rateLimiter?.recordFailure(clientIp);
+          this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'OAuth client has been revoked' });
           return true;
         }
         if (!PKCE_VERIFIER_RE.test(verifier) || computePkceS256(verifier) !== rec.codeChallenge) {

@@ -59,6 +59,12 @@ test('LocalDesktopService handles clipboard, sharp screen capture, displays, act
   const cr = await client.callTool({ name: 'clipboard_read', arguments: {} });
   assert.equal(/** @type {{ text: string }} */ (cr.structuredContent).text, 'initial clipboard');
 
+  // Default-deny allowClipboardWrite blocks clipboard_write until explicitly enabled
+  const blockedDefault = await client.callTool({ name: 'clipboard_write', arguments: { text: 'blocked' } });
+  assert.equal(blockedDefault.isError, true);
+  assert.equal(clipText, 'initial clipboard');
+
+  svc.allowClipboardWrite = true;
   const cw = await client.callTool({ name: 'clipboard_write', arguments: { text: 'updated' } });
   assert.equal(/** @type {{ ok: boolean }} */ (cw.structuredContent).ok, true);
   assert.equal(clipText, 'updated');
@@ -164,6 +170,7 @@ test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_t
   const svc = new LocalDesktopService({
     readOnly: false,
     allowScreenCapture: true,
+    allowClipboardWrite: true,
     llmRouter: mockRouter,
     providers: {
       clipboard: {

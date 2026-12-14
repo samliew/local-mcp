@@ -158,8 +158,17 @@ export async function listDesktopWindows() {
  */
 export async function focusDesktopWindow(target) {
   if (process.platform === 'win32') {
-    const idNum = target.id ? Number(target.id) : 0;
-    const safeTitle = String(target.title || '').replace(/'/g, "''");
+    let useId = false;
+    let idNum = 0;
+    if (target.id !== undefined && target.id !== '') {
+      idNum = Number(target.id);
+      if (!Number.isSafeInteger(idNum) || idNum <= 0) {
+        throw new Error(`Invalid window id "${target.id}". Expected a positive integer.`);
+      }
+      useId = true;
+    } else if (!target.title || !String(target.title).trim()) {
+      throw new Error('Either a valid window id or non-empty title is required.');
+    }
     const ps = [
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
@@ -168,9 +177,9 @@ export async function focusDesktopWindow(target) {
       '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
       '}',
       '"@;',
-      idNum > 0
+      useId
         ? `$h=[IntPtr]${Math.trunc(idNum)};`
-        : `$p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*${safeTitle}*' } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;`,
+        : "$t=$env:LMCP_WIN_TITLE; $p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;",
       '[void][Win32Focus]::ShowWindow($h, 9);',
       '$ok=[Win32Focus]::SetForegroundWindow($h);',
       '@{focused=$ok}|ConvertTo-Json -Compress',
@@ -178,14 +187,22 @@ export async function focusDesktopWindow(target) {
     const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
       timeout: 4_000,
       windowsHide: true,
+      env: { ...process.env, LMCP_WIN_TITLE: String(target.title || '') },
     });
     const parsed = JSON.parse(stdout.trim() || '{}');
     return { focused: Boolean(parsed.focused), ...(target.title ? { title: target.title } : {}) };
   }
   if (process.platform === 'darwin') {
-    const safeTitle = String(target.title || '').replace(/"/g, '\\"');
-    await execFileAsync('osascript', ['-e', `tell application "${safeTitle}" to activate`], { timeout: 3_000 });
-    return { focused: true, ...(target.title ? { title: target.title } : {}) };
+    const titleStr = String(target.title || '').trim();
+    if (!titleStr) {
+      throw new Error('A non-empty window/application title is required on macOS.');
+    }
+    await execFileAsync(
+      'osascript',
+      ['-e', 'on run argv', '-e', 'tell application (item 1 of argv) to activate', '-e', 'end run', '--', titleStr],
+      { timeout: 3_000 }
+    );
+    return { focused: true, title: titleStr };
   }
   if (target.id) {
     await execFileAsync('wmctrl', ['-ia', target.id], { timeout: 3_000 });
@@ -203,8 +220,17 @@ export async function focusDesktopWindow(target) {
  */
 export async function resizeDesktopWindow(target) {
   if (process.platform === 'win32') {
-    const idNum = target.id ? Number(target.id) : 0;
-    const safeTitle = String(target.title || '').replace(/'/g, "''");
+    let useId = false;
+    let idNum = 0;
+    if (target.id !== undefined && target.id !== '') {
+      idNum = Number(target.id);
+      if (!Number.isSafeInteger(idNum) || idNum <= 0) {
+        throw new Error(`Invalid window id "${target.id}". Expected a positive integer.`);
+      }
+      useId = true;
+    } else if (!target.title || !String(target.title).trim()) {
+      throw new Error('Either a valid window id or non-empty title is required.');
+    }
     const ps = [
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
@@ -212,15 +238,16 @@ export async function resizeDesktopWindow(target) {
       '  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);',
       '}',
       '"@;',
-      idNum > 0
+      useId
         ? `$h=[IntPtr]${Math.trunc(idNum)};`
-        : `$p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*${safeTitle}*' } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;`,
+        : "$t=$env:LMCP_WIN_TITLE; $p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;",
       `$ok=[Win32Move]::MoveWindow($h, ${Math.trunc(target.x)}, ${Math.trunc(target.y)}, ${Math.trunc(target.width)}, ${Math.trunc(target.height)}, $true);`,
       '@{resized=$ok}|ConvertTo-Json -Compress',
     ].join(' ');
     const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
       timeout: 4_000,
       windowsHide: true,
+      env: { ...process.env, LMCP_WIN_TITLE: String(target.title || '') },
     });
     const parsed = JSON.parse(stdout.trim() || '{}');
     return { resized: Boolean(parsed.resized) };
@@ -331,7 +358,11 @@ export function createDesktopTools(providers = {}) {
         properties: { ok: { type: 'boolean' }, length: { type: 'integer' } },
         required: ['ok', 'length'],
       },
-      handler: async (args, _ctx) => {
+      handler: async (args, ctx) => {
+        const sec = ctx.getDesktopSecurity();
+        if (!sec.allowClipboardWrite) {
+          throw new Error('Clipboard writes are disabled in Local Desktop settings.');
+        }
         const text = String(args.text ?? '');
         if (text.length > 256_000) {
           throw new Error('Clipboard text exceeds 256,000 character limit.');
@@ -447,7 +478,12 @@ export function createDesktopTools(providers = {}) {
       },
       zodSchema: z.object({
         screen: z.string().optional(),
-        language: z.string().min(2).max(16).optional(),
+        language: z
+          .string()
+          .min(2)
+          .max(32)
+          .regex(/^[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*$/, 'Invalid Tesseract language code')
+          .optional(),
       }),
       handler: async (args, ctx) => {
         const sec = ctx.getDesktopSecurity();
@@ -459,6 +495,9 @@ export function createDesktopTools(providers = {}) {
           args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
         );
         const lang = typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'eng';
+        if (!/^[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*$/.test(lang)) {
+          throw new Error(`Invalid Tesseract language code "${lang}".`);
+        }
         return recognizeImage(rawBuf, lang);
       },
     },

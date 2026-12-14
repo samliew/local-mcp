@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Lang, parse as astParse } from '@ast-grep/napi';
 import { rgPath } from '@vscode/ripgrep';
@@ -541,25 +541,35 @@ export function createAstTools() {
           mount: String(args.mount || ''),
           path: String(args.path || ''),
         });
+        const sec = ctx.getSecurity?.() ?? { readOnly: false, secretGuardEnabled: true, shellEnabled: false };
         const st = await stat(absPath);
         const files = st.isFile()
           ? [absPath]
           : await glob(['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,html,htm,css}'], {
               cwd: absPath,
               absolute: true,
+              followSymbolicLinks: false,
               ignore: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**'],
             });
         const maxResults = Number(args.maxResults ?? 50);
         const pattern = String(args.pattern);
         const matches = [];
+        const realRoot = await realpath(mount.rootPath);
 
         for (const file of files) {
+          if (ctx.signal?.aborted) throw new Error('Operation aborted.');
           if (matches.length >= maxResults) break;
-          const rel = path.relative(mount.rootPath, file).replace(/\\/g, '/');
-          if (ctx.secretGuardEnabled !== false && checkSecretGuard(rel).blocked) continue;
-          const lang = resolveAstLang(args.language ? String(args.language) : undefined, file);
+          const lst = await lstat(file).catch(() => null);
+          if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+          const realFile = await realpath(file).catch(() => null);
+          if (!realFile) continue;
+          const relCheck = path.relative(realRoot, realFile);
+          if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
+          const rel = relCheck.replace(/\\/g, '/');
+          if (checkSecretGuard(rel, { enabled: sec.secretGuardEnabled !== false }).blocked) continue;
+          const lang = resolveAstLang(args.language ? String(args.language) : undefined, realFile);
           if (!lang) continue;
-          const content = await readFile(file, 'utf8').catch(() => null);
+          const content = await readFile(realFile, 'utf8').catch(() => null);
           if (content === null) continue;
           const root = astParse(lang, content).root();
           const found = root.findAll(pattern);
@@ -605,30 +615,53 @@ export function createAstTools() {
         dryRun: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity?.() ?? { readOnly: false, secretGuardEnabled: true, shellEnabled: false };
+        const dryRun = args.dryRun === true;
+        if (!dryRun && sec.readOnly) {
+          throw new Error('Write operation "ast_replace" is blocked in Read-Only mode.');
+        }
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
           mount: String(args.mount || ''),
           path: String(args.path || ''),
-          write: true,
         });
+        if (!dryRun && mount.readOnly) {
+          throw new Error(`Mount "${mount.name}" is Read-Only.`);
+        }
         const st = await stat(absPath);
         const files = st.isFile()
           ? [absPath]
           : await glob(['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,html,htm,css}'], {
               cwd: absPath,
               absolute: true,
+              followSymbolicLinks: false,
               ignore: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**'],
             });
-        const dryRun = args.dryRun === true;
         const pattern = String(args.pattern);
         const replacement = String(args.replacement);
         const changedFiles = [];
+        const realRoot = await realpath(mount.rootPath);
 
         for (const file of files) {
-          const rel = path.relative(mount.rootPath, file).replace(/\\/g, '/');
-          if (ctx.secretGuardEnabled !== false && checkSecretGuard(rel).blocked) continue;
-          const lang = resolveAstLang(args.language ? String(args.language) : undefined, file);
+          if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+          const lst = await lstat(file).catch(() => null);
+          if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+          const realFile = await realpath(file).catch(() => null);
+          if (!realFile) continue;
+          const relCheck = path.relative(realRoot, realFile);
+          if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
+          const rel = relCheck.replace(/\\/g, '/');
+          if (
+            checkSecretGuard(rel, {
+              enabled: sec.secretGuardEnabled !== false,
+              isWrite: true,
+              shellEnabled: Boolean(sec.shellEnabled),
+            }).blocked
+          ) {
+            continue;
+          }
+          const lang = resolveAstLang(args.language ? String(args.language) : undefined, realFile);
           if (!lang) continue;
-          const content = await readFile(file, 'utf8').catch(() => null);
+          const content = await readFile(realFile, 'utf8').catch(() => null);
           if (content === null) continue;
           const root = astParse(lang, content).root();
           const nodes = root.findAll(pattern);
@@ -646,8 +679,16 @@ export function createAstTools() {
           const updated = root.commitEdits(edits);
           if (updated !== content) {
             if (!dryRun) {
-              ctx.snapshots?.save?.(file, content, `ast_replace:${rel}`);
-              await writeFile(file, updated, 'utf8');
+              ctx.snapshots?.record?.({
+                tool: 'ast_replace',
+                mountName: mount.name,
+                relPath: rel || relPath,
+                absPath: realFile,
+                existedBefore: true,
+                beforeContent: content,
+                afterContent: updated,
+              });
+              await writeFile(realFile, updated, 'utf8');
             }
             changedFiles.push({ path: rel || relPath, replacements: nodes.length });
           }

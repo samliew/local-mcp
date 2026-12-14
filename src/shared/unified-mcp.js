@@ -532,8 +532,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
   _isToolAllowedByProfile(exposedName, originalName, pluginId, authContext) {
     const profile = authContext.toolProfile || 'all';
     const allowList = authContext.allowedTools;
-    if (profile === 'custom' && Array.isArray(allowList)) {
-      return allowList.includes(exposedName) || allowList.includes(originalName);
+    if (profile === 'custom') {
+      return Array.isArray(allowList) && (allowList.includes(exposedName) || allowList.includes(originalName));
     }
     if (profile === 'all') {
       if (Array.isArray(allowList) && allowList.length > 0) {
@@ -553,7 +553,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
     if (profile === 'minimal') {
       return CORE_MINIMAL_TOOLS.has(originalName) || CORE_MINIMAL_TOOLS.has(exposedName);
     }
-    return true;
+    return false;
   }
 
   /**

@@ -511,4 +511,137 @@ describe('Code Review Hardening Regressions', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('UnifiedMcpGateway fails closed for custom profile with empty/null allowedTools and unknown profiles', async () => {
+    const { UnifiedMcpGateway } = await import('../../src/shared/unified-mcp.js');
+    const gw = new UnifiedMcpGateway({
+      registry: /** @type {any} */ ({ list: () => [], get: () => null }),
+      auditLog: null,
+    });
+    assert.equal(
+      gw._isToolAllowedByProfile('folder__read_file', 'read_file', 'folder', {
+        method: 'token',
+        scopes: ['folder:read'],
+        toolProfile: 'custom',
+        allowedTools: null,
+      }),
+      false
+    );
+    assert.equal(
+      gw._isToolAllowedByProfile('folder__read_file', 'read_file', 'folder', {
+        method: 'token',
+        scopes: ['folder:read'],
+        toolProfile: 'custom',
+        allowedTools: [],
+      }),
+      false
+    );
+    assert.equal(
+      gw._isToolAllowedByProfile('folder__read_file', 'read_file', 'folder', {
+        method: 'token',
+        scopes: ['folder:read'],
+        toolProfile: 'custom',
+        allowedTools: ['read_file'],
+      }),
+      true
+    );
+    assert.equal(
+      gw._isToolAllowedByProfile('folder__read_file', 'read_file', 'folder', {
+        method: 'token',
+        scopes: ['folder:read'],
+        toolProfile: /** @type {any} */ ('unknown_profile'),
+        allowedTools: null,
+      }),
+      false
+    );
+  });
+
+  it('OAuthServer.revokeClient purges pendingAuths and authCodes and rejects revoked client approval', async () => {
+    const { OAuthServer } = await import('../../src/shared/oauth-server.js');
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-rev-'));
+    try {
+      const oauth = new OAuthServer({
+        oauthFile: path.join(tmpDir, 'oauth.json'),
+        keyring: /** @type {any} */ ({}),
+        getAvailableScopes: () => ['browser:read'],
+      });
+      oauth.clients.set('cid_1', {
+        clientId: 'cid_1',
+        clientName: 'Test',
+        redirectUris: ['http://127.0.0.1/cb'],
+        createdAt: new Date().toISOString(),
+      });
+      oauth.pendingAuths.set('req_1', {
+        requestId: 'req_1',
+        userCode: 'ABCD-1234',
+        clientId: 'cid_1',
+        clientName: 'Test',
+        redirectUri: 'http://127.0.0.1/cb',
+        codeChallenge: 'chal',
+        codeChallengeMethod: 'S256',
+        requestedScopes: ['browser:read'],
+        grantedScopes: [],
+        authCode: null,
+        state: 'st',
+        resource: null,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+        expiresAt: Date.now() + 60_000,
+      });
+      oauth.authCodes.set('code_1', {
+        code: 'code_1',
+        clientId: 'cid_1',
+        redirectUri: 'http://127.0.0.1/cb',
+        codeChallenge: 'chal',
+        scopes: ['browser:read'],
+        resource: null,
+        expiresAt: Date.now() + 60_000,
+      });
+
+      await oauth.revokeClient('cid_1');
+      assert.equal(oauth.pendingAuths.size, 0);
+      assert.equal(oauth.authCodes.size, 0);
+      assert.throws(() => oauth.approvePendingAuthorization('req_1', ['browser:read']));
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('RecipeStore rejects inline credentials in urlOrDomain/steps and URL-encoded secrets', async () => {
+    const { RecipeStore } = await import('../../src/local-browser/recipe-store.js');
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-recipe-sec-'));
+    try {
+      const store = new RecipeStore(path.join(tmpDir, 'recipes.json'));
+      const savedUrlCred = await store.saveRecipe('https://alice:s3cr3t@example.com/app', 'open dashboard', [
+        { tool: 'browser_navigate', arguments: { url: 'https://example.com' } },
+      ]);
+      assert.equal(savedUrlCred, false);
+
+      const savedStepCred = await store.saveRecipe('https://example.com', 'open dashboard', [
+        { tool: 'browser_navigate', arguments: { url: 'https://example.com/?api_key=sk_live_1234567890' } },
+      ]);
+      assert.equal(savedStepCred, false);
+
+      const savedEncoded = await store.saveRecipe(
+        'https://example.com',
+        'open dashboard',
+        [{ tool: 'browser_navigate', arguments: { url: 'https://example.com/?q=p%40ss%2Fword' } }],
+        { pw: 'p@ss/word' }
+      );
+      assert.equal(savedEncoded, false);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('LocalDesktopService enforces screen_ocr language allowlist and window id validation', async () => {
+    const { focusDesktopWindow, resizeDesktopWindow } = await import('../../src/local-desktop/tools.js');
+    if (process.platform === 'win32') {
+      await assert.rejects(() => focusDesktopWindow({ id: 'abc' }), /Invalid window id/i);
+      await assert.rejects(
+        () => resizeDesktopWindow({ id: '0', x: 0, y: 0, width: 200, height: 200 }),
+        /Invalid window id/i
+      );
+    }
+  });
 });

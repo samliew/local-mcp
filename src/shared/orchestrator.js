@@ -429,6 +429,7 @@ export class LocalBrowserMcpOrchestrator {
       imageQuality: initialSettings.services.desktop.imageQuality,
       disabledTools: initialSettings.services.desktop.disabledTools,
       auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
       llmRouter: this.llmRouter,
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'desktop'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
@@ -700,6 +701,7 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.desktopService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             allowScreenCapture: this.desktopService.allowScreenCapture,
+            allowClipboardWrite: this.desktopService.allowClipboardWrite,
             enableOpenApi: Boolean(s.services?.desktop?.enableOpenApi),
             maxImageWidth: this.desktopService.maxImageWidth,
             imageQuality: this.desktopService.imageQuality,
@@ -730,6 +732,9 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.allowScreenCapture === 'boolean') {
             this.desktopService.allowScreenCapture = patch.allowScreenCapture;
           }
+          if (typeof patch.allowClipboardWrite === 'boolean') {
+            this.desktopService.allowClipboardWrite = patch.allowClipboardWrite;
+          }
           if (typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)) {
             this.desktopService.maxImageWidth = Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)));
           }
@@ -744,6 +749,7 @@ export class LocalBrowserMcpOrchestrator {
               desktop: {
                 readOnly: this.desktopService.readOnly,
                 allowScreenCapture: this.desktopService.allowScreenCapture,
+                allowClipboardWrite: this.desktopService.allowClipboardWrite,
                 maxImageWidth: this.desktopService.maxImageWidth,
                 imageQuality: this.desktopService.imageQuality,
                 disabledTools: Array.from(this.desktopService.disabledTools),
@@ -1287,6 +1293,7 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.trayEnabled = updated.services.desktop.trayEnabled;
       this.desktopService.readOnly = updated.services.desktop.readOnly;
       this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
+      this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
       this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
       if (updated.services.desktop.enabled && this.desktopService.getStatus().state !== 'running') {
         await this.desktopService.start().catch(() => {});

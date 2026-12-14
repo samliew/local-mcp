@@ -57,6 +57,7 @@ export class LocalTerminalService extends McpServiceBase {
     this.pty = new PtyManager({
       maxSessions: options.maxSessions,
       idleTimeoutMs: options.idleTimeoutMs,
+      getAllowedShells: () => this.allowedShells,
       onChange: () => this.notifyResourcesListChanged(),
     });
 
@@ -71,6 +72,7 @@ export class LocalTerminalService extends McpServiceBase {
       ...createTerminalTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
         buildContext: (signal) => this._buildToolContext({ signal }),
       }),

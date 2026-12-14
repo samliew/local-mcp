@@ -19,7 +19,7 @@ const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000);
  * @param {{ address: string, family: number }} pinned
  * @returns {Pool}
  */
-function getPinnedPool(targetUrl, pinned) {
+export function getPinnedPool(targetUrl, pinned) {
   const key = `${targetUrl.origin}|${pinned.address}`;
   const existing = PINNED_POOL_CACHE.get(key);
   if (existing && !existing.closed && !existing.destroyed) {

@@ -76,7 +76,16 @@ export function buildRecipeKey(urlOrDomain, taskText) {
 function containsRawSecret(value, secretValues) {
   if (secretValues.length === 0) return false;
   if (typeof value === 'string') {
-    return secretValues.some((s) => s.length >= 2 && value.includes(s));
+    return secretValues.some((s) => {
+      if (s.length < 2) return false;
+      if (value.includes(s)) return true;
+      try {
+        const encoded = encodeURIComponent(s);
+        return encoded !== s && value.includes(encoded);
+      } catch {
+        return false;
+      }
+    });
   }
   if (Array.isArray(value)) {
     return value.some((item) => containsRawSecret(item, secretValues));
@@ -168,8 +177,19 @@ export class RecipeStore {
     if (redactInlineCredentials(taskText) !== taskText) {
       return false;
     }
+    if (typeof urlOrDomain === 'string' && redactInlineCredentials(urlOrDomain) !== urlOrDomain) {
+      return false;
+    }
+    const serializedSteps = JSON.stringify(steps);
+    if (redactInlineCredentials(serializedSteps) !== serializedSteps) {
+      return false;
+    }
     const secretValues = Object.values(secrets).filter((v) => typeof v === 'string' && v.length >= 2);
-    if (containsRawSecret(taskText, secretValues) || containsRawSecret(steps, secretValues)) {
+    if (
+      containsRawSecret(taskText, secretValues) ||
+      containsRawSecret(urlOrDomain, secretValues) ||
+      containsRawSecret(steps, secretValues)
+    ) {
       return false;
     }
 

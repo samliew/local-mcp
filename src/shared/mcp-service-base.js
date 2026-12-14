@@ -235,6 +235,8 @@ export class McpServiceBase {
     this._activeSessions = new Map();
     /** @type {Map<string, import('node:http').ServerResponse>} */
     this._sseClients = new Map();
+    /** @type {Map<string, string>} */
+    this._sseClientOwners = new Map();
     /** @type {Map<string, AbortController>} */
     this._inflight = new Map();
     /** @type {Map<string, McpToolEntry>} */
@@ -314,13 +316,35 @@ export class McpServiceBase {
       method: 'notifications/message',
       params: { level, logger: this.id, data },
     };
-    if (sessionKey && this._sseClients.has(sessionKey)) {
-      const res = this._sseClients.get(sessionKey);
-      if (res && !res.writableEnded && !res.destroyed) {
+    if (sessionKey) {
+      if (this._sseClients.has(sessionKey)) {
+        const res = this._sseClients.get(sessionKey);
+        if (res && !res.writableEnded && !res.destroyed) {
+          try {
+            res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+          } catch {
+            this._sseClients.delete(sessionKey);
+            this._sseClientOwners.delete(sessionKey);
+          }
+        }
+        return;
+      }
+      // Streamable HTTP sessionKey is `callerIdentity` or `callerIdentity:mcpSessionId`.
+      // Deliver only to SSE streams owned by the same callerIdentity (never cross-client).
+      const payload = `event: message\ndata: ${JSON.stringify(msg)}\n\n`;
+      for (const [id, res] of this._sseClients.entries()) {
+        const owner = this._sseClientOwners.get(id);
+        if (!owner || (owner !== sessionKey && !sessionKey.startsWith(`${owner}:`))) continue;
+        if (res.writableEnded || res.destroyed) {
+          this._sseClients.delete(id);
+          this._sseClientOwners.delete(id);
+          continue;
+        }
         try {
-          res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+          res.write(payload);
         } catch {
-          this._sseClients.delete(sessionKey);
+          this._sseClients.delete(id);
+          this._sseClientOwners.delete(id);
         }
       }
       return;
@@ -797,11 +821,14 @@ export class McpServiceBase {
       } else {
         res.write(': connected\n\n');
       }
+      const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
       this._sseClients.set(sessionId, res);
+      this._sseClientOwners.set(sessionId, callerIdentity);
       const keepalive = setInterval(() => {
         if (res.writableEnded || res.destroyed) {
           clearInterval(keepalive);
           this._sseClients.delete(sessionId);
+          this._sseClientOwners.delete(sessionId);
           return;
         }
         try {
@@ -809,12 +836,14 @@ export class McpServiceBase {
         } catch {
           clearInterval(keepalive);
           this._sseClients.delete(sessionId);
+          this._sseClientOwners.delete(sessionId);
         }
       }, 25_000);
       keepalive.unref?.();
       const cleanupSse = () => {
         clearInterval(keepalive);
         this._sseClients.delete(sessionId);
+        this._sseClientOwners.delete(sessionId);
       };
       res.on('error', cleanupSse);
       res.on('close', cleanupSse);

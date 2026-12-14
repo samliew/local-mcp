@@ -65,9 +65,13 @@ export function createDesktopTaskAgentTools(deps) {
         if (!question) throw new Error('question is required.');
 
         const ta = deps.getTaskAgentSettings();
+        const disabled = deps.getDisabledTools?.();
+        if (disabled?.has('screen_capture')) {
+          throw new Error('Tool "screen_capture" is disabled in Desktop settings.');
+        }
         const toolsMap = deps.getToolsMap();
         const captureTool = toolsMap.get('screen_capture');
-        const activeWinTool = toolsMap.get('active_window');
+        const activeWinTool = disabled?.has('active_window') ? null : toolsMap.get('active_window');
         if (!captureTool) throw new Error('screen_capture tool is not registered.');
 
         const toolCtx = deps.buildContext(ctx?.signal);
@@ -135,9 +139,13 @@ export function createDesktopTaskAgentTools(deps) {
         if (!condition) throw new Error('condition is required.');
 
         const ta = deps.getTaskAgentSettings();
+        const disabled = deps.getDisabledTools?.();
+        if (disabled?.has('screen_capture')) {
+          throw new Error('Tool "screen_capture" is disabled in Desktop settings.');
+        }
         const toolsMap = deps.getToolsMap();
         const captureTool = toolsMap.get('screen_capture');
-        const activeWinTool = toolsMap.get('active_window');
+        const activeWinTool = disabled?.has('active_window') ? null : toolsMap.get('active_window');
         if (!captureTool) throw new Error('screen_capture tool is not registered.');
 
         const rawMaxWait = Number(args.timeoutMs ?? ta.timeoutMs);
@@ -235,6 +243,10 @@ export function createDesktopTaskAgentTools(deps) {
         const instruction = typeof args.instruction === 'string' ? args.instruction.trim() : '';
         if (!instruction) throw new Error('instruction is required.');
 
+        const disabled = deps.getDisabledTools?.();
+        if (disabled?.has('clipboard_read')) {
+          throw new Error('Tool "clipboard_read" is disabled in Desktop settings.');
+        }
         const writeBack = Boolean(args.writeBack);
         if (writeBack) {
           if (deps.getReadOnly()) {
@@ -246,7 +258,6 @@ export function createDesktopTaskAgentTools(deps) {
           if (callerScopes && !callerScopes.includes('desktop:write')) {
             throw new Error('Insufficient scope: "clipboard_transform" with writeBack=true requires "desktop:write".');
           }
-          const disabled = deps.getDisabledTools?.();
           if (disabled?.has('clipboard_write')) {
             throw new Error('Tool "clipboard_write" is disabled in Desktop settings.');
           }
@@ -259,6 +270,14 @@ export function createDesktopTaskAgentTools(deps) {
         if (!readTool) throw new Error('clipboard_read tool is not registered.');
 
         const toolCtx = deps.buildContext(ctx?.signal);
+        if (writeBack) {
+          const sec = /** @type {{ getDesktopSecurity?: () => { allowClipboardWrite?: boolean } }} */ (
+            toolCtx
+          ).getDesktopSecurity?.();
+          if (sec && sec.allowClipboardWrite === false) {
+            throw new Error('Clipboard writes are disabled in Local Desktop settings.');
+          }
+        }
         const clipRes = await readTool.handler({}, toolCtx);
         const clipText = String(/** @type {Record<string, unknown>} */ (clipRes)?.text ?? '');
 

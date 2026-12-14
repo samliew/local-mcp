@@ -6,6 +6,7 @@ import { MountManager } from './mount-manager.js';
 import { getPrompt, listPrompts } from './prompts.js';
 import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
 import { SnapshotStore } from './snapshot-store.js';
+import { checkSecretGuard } from './secret-guard.js';
 import { createFolderTaskAgentTools } from './task-agent.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { createBatchTools } from './tools/batch-tools.js';
@@ -432,7 +433,15 @@ export class LocalFolderService extends McpServiceBase {
       if (this._subscriptions.has(uri)) return { jsonrpc: '2.0', id, result: {} };
       if (this._subscriptions.size >= 100) throw new Error('Too many resource subscriptions (max 100).');
       const parsed = parseResourceUri(uri);
-      const { absPath } = await this.mounts.resolvePath({ mount: parsed.mount, path: parsed.path, mustExist: true });
+      const { absPath, relPath } = await this.mounts.resolvePath({
+        mount: parsed.mount,
+        path: parsed.path,
+        mustExist: true,
+      });
+      const sg = checkSecretGuard(relPath, { enabled: this.secretGuardEnabled });
+      if (sg.blocked) {
+        throw new Error(sg.reason || 'Access denied by Secret Guard.');
+      }
       /** @type {NodeJS.Timeout | null} */
       let timer = null;
       const watcher = watch(absPath, { persistent: false }, () => {

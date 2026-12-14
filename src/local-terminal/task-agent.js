@@ -36,6 +36,7 @@ function sleepAbortable(ms, signal) {
  * @param {{
  *   getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null,
  *   getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings,
+ *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
  * }} deps
@@ -69,11 +70,13 @@ export function createTerminalTaskAgentTools(deps) {
 
         await ctx.requireApproval('terminal_run_task', args);
         const ta = deps.getTaskAgentSettings();
+        const disabled = deps.getDisabledTools?.();
         const toolsMap = deps.getToolsMap();
 
         /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
         const llmTools = [];
         for (const name of TERMINAL_LOOP_TOOLS) {
+          if (disabled?.has(name)) continue;
           const entry = toolsMap.get(name);
           if (!entry) continue;
           llmTools.push({
@@ -110,6 +113,9 @@ export function createTerminalTaskAgentTools(deps) {
           executeTool: async (name, toolArgs) => {
             if (!TERMINAL_LOOP_TOOLS.includes(name)) {
               throw new Error(`Tool "${name}" is not permitted in terminal_run_task.`);
+            }
+            if (disabled?.has(name)) {
+              throw new Error(`Tool "${name}" is disabled in Local Terminal settings.`);
             }
             const entry = toolsMap.get(name);
             if (!entry) throw new Error(`Unknown tool "${name}".`);

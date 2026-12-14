@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveTaskAgentSettings, VALID_VERTEX_LOCATION_RE } from './settings-store.js';
-import { validateOutboundUrl } from './ssrf-guard.js';
+import { getPinnedPool, validateOutboundUrl } from './ssrf-guard.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1094,18 +1094,24 @@ export class LlmProviderRouter {
     }
 
     const endpoint = joinUrl(candidate.baseUrl, '/chat/completions');
+    /** @type {Record<string, unknown>} */
+    const fetchOpts = {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    };
     if (candidate.id === 'custom_cloud') {
       const ssrfCheck = await validateOutboundUrl(endpoint);
       if (!ssrfCheck.ok) {
         throw new Error(`Custom cloud URL blocked by SSRF guard: ${ssrfCheck.reason}`);
       }
+      fetchOpts.redirect = 'error';
+      if (this._fetch === fetch && ssrfCheck.resolvedIps.length > 0) {
+        fetchOpts.dispatcher = getPinnedPool(ssrfCheck.url, ssrfCheck.resolvedIps[0]);
+      }
     }
-    const res = await this._fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    });
+    const res = await this._fetch(endpoint, /** @type {RequestInit} */ (fetchOpts));
 
     const rawText = await res.text();
     if (!res.ok) {

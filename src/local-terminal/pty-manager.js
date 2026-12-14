@@ -80,6 +80,7 @@ export class PtyManager {
    *   idleTimeoutMs?: number,
    *   bufferLimitBytes?: number,
    *   allowFallbackSpawn?: boolean,
+   *   getAllowedShells?: () => string[],
    *   onChange?: () => void,
    * }} [options]
    */
@@ -90,6 +91,7 @@ export class PtyManager {
     /** @type {Map<string, Set<(chunk: string) => void>>} */
     this._subscribers = new Map();
     this.allowFallbackSpawn = options.allowFallbackSpawn ?? true;
+    this._getAllowedShells = options.getAllowedShells ?? null;
     this._onChange = options.onChange ?? null;
     /** @type {Map<string, {
      *   id: string,
@@ -195,6 +197,10 @@ export class PtyManager {
     }
 
     const shell = (opts.shell && opts.shell.trim()) || defaultShell();
+    const allowedShells = this._getAllowedShells?.() ?? [];
+    if (allowedShells.length > 0 && !allowedShells.includes(shell)) {
+      throw new Error(`Shell "${shell}" is not in the allowedShells list.`);
+    }
     const args = Array.isArray(opts.args) ? opts.args.map(String) : [];
     const cwd = path.resolve(opts.cwd || os.homedir());
     const st = await stat(cwd);
@@ -471,10 +477,13 @@ export class PtyManager {
     if (opts.signal?.aborted) throw new Error('Request cancelled.');
     const cwd = path.resolve(opts.cwd || os.homedir());
     const timeoutMs = Math.min(120_000, Math.max(500, Number(opts.timeoutMs) || 30_000));
+    const allowedShells = this._getAllowedShells?.() ?? [];
+    const execShell =
+      allowedShells.length > 0 ? (allowedShells.includes(defaultShell()) ? defaultShell() : allowedShells[0]) : true;
 
     return new Promise((resolve, reject) => {
       const child = spawn(command, {
-        shell: true,
+        shell: execShell,
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,

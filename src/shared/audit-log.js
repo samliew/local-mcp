@@ -56,6 +56,10 @@ const INLINE_CREDENTIAL_PATTERNS = [
     replace: '$1[REDACTED]',
   },
   {
+    re: /([a-z][a-z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
+    replace: '$1$2:[REDACTED]@',
+  },
+  {
     re: /\b((?:sk|rk|pk|AIza|ya29|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|github_pat|lmcp_at|lmcp_rt|lmcp_code)[-_A-Za-z0-9]{12,})\b/g,
     replace: '[REDACTED]',
   },

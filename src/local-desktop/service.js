@@ -22,6 +22,8 @@ export class LocalDesktopService extends McpServiceBase {
    *   imageQuality?: number,
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   approvalTimeoutMs?: number,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
    *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   isGlobalReadOnly?: () => boolean,
@@ -41,11 +43,14 @@ export class LocalDesktopService extends McpServiceBase {
       readOnly: options.readOnly ?? false,
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
+      approvalQueue: options.approvalQueue ?? null,
       llmRouter: options.llmRouter ?? null,
     });
     this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.allowScreenCapture = options.allowScreenCapture ?? true;
+    this.allowClipboardWrite = options.allowClipboardWrite ?? false;
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this.maxImageWidth = options.maxImageWidth ?? 1280;
     this.imageQuality = options.imageQuality ?? 80;
     this.disabledTools = new Set(options.disabledTools ?? []);
@@ -80,6 +85,7 @@ export class LocalDesktopService extends McpServiceBase {
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
+        allowClipboardWrite: this.allowClipboardWrite,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
       },
@@ -108,9 +114,22 @@ export class LocalDesktopService extends McpServiceBase {
       getDesktopSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
+        allowClipboardWrite: this.allowClipboardWrite,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
       }),
+      requestApproval: this._approvalQueue
+        ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
+            if (!this._approvalQueue) return { approved: true };
+            return this._approvalQueue.requestApproval({
+              toolName,
+              argsSummary: JSON.stringify(args).slice(0, 200),
+              clientIp: 'mcp',
+              timeoutMs: this.approvalTimeoutMs,
+              signal: runtime.signal,
+            });
+          }
+        : undefined,
     };
   }
 

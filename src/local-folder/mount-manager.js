@@ -184,6 +184,10 @@ export class MountManager {
     if (!st.isDirectory()) {
       throw new Error(`Path is not a directory: ${resolved}`);
     }
+    const safety = validateMountPathSafety(folderPath.trim());
+    if (!safety.safe) {
+      throw new Error(safety.reason || `Refused to mount unsafe path: ${resolved}`);
+    }
     const canonical = realpathSync.native(resolved);
     const name = path.basename(canonical);
     if (!name || name === '.' || name === '..') {
