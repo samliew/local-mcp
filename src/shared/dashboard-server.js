@@ -55,6 +55,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartAllServices]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceTrayEnabled]
  * @property {(provider: import('./tunnel-manager.js').TunnelProvider, opts?: { cloudflareToken?: string, clearCloudflareToken?: boolean, cloudflareHostname?: string }) => Promise<Record<string, unknown>>} [setTunnelProvider]
+ * @property {() => Promise<Record<string, unknown>>} [regenerateTunnel]
  * @property {(requestId: string, approve: boolean, grantedScopes?: string[]) => Promise<Record<string, unknown>>} [decideOAuth]
  * @property {(clientId: string) => Promise<Record<string, unknown>>} [revokeOAuthClient]
  * @property {(keyId?: string, revokeOAuth?: boolean) => Promise<Record<string, unknown>>} [rotateKeyringKey]
@@ -1184,6 +1185,17 @@ export class DashboardServer {
           cloudflareHostname: typeof body.cloudflareHostname === 'string' ? body.cloudflareHostname : undefined,
         };
         const result = await this._controller.setTunnelProvider(provider, opts);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/tunnel/regenerate') {
+        if (!this._controller.regenerateTunnel) {
+          sendJson(res, 501, { error: 'Tunnel regeneration is not enabled.' });
+          return;
+        }
+        const result = await this._controller.regenerateTunnel();
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

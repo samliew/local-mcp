@@ -83,6 +83,17 @@ export function renderSharedDashboardView(state) {
   const tunnelStatusLabel = state.tunnel.provider === 'none' ? 'LOCAL-ONLY' : tunnelOnline ? 'ONLINE' : 'OFFLINE';
   const tunnelStatusPillClass =
     state.tunnel.provider === 'none' ? 'info' : tunnelOnline ? 'ok' : state.tunnel.lastError ? 'err' : 'warn';
+  const tunnelHealth = /** @type {{ state?: string } | null} */ (state.tunnel.details?.health ?? null);
+  const tunnelHealthState = tunnelHealth?.state ?? null;
+  const tunnelHealthClass =
+    tunnelHealthState === 'HEALTHY'
+      ? 'ok'
+      : tunnelHealthState === 'FAILED'
+        ? 'err'
+        : tunnelHealthState
+          ? 'warn'
+          : 'info';
+  const isQuickTunnel = state.tunnel.provider === 'cloudflare-quick';
   const step1Done = isStepDone('shared-tunnel', state.tunnel.provider === 'none' || tunnelOnline);
   const step2Done = isStepDone('shared-keys', state.keys.length > 0);
   const step3Done = isStepDone('shared-services', activeServicesCount > 0);
@@ -317,10 +328,16 @@ export function renderSharedDashboardView(state) {
                 <span id="overview-tunnel-status"><span class="pill ${tunnelStatusPillClass}">${tunnelStatusLabel}</span></span>
               </h2>
               <div class="meta mono" id="overview-tunnel-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</div>
+              <div class="mt-6" id="overview-tunnel-health"${isQuickTunnel && tunnelHealthState ? '' : ' hidden'}>
+                ${isQuickTunnel && tunnelHealthState ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
+              </div>
               <div class="field-desc" style="margin-top:6px;">Exposes enabled MCP services to cloud AI clients over HTTPS.</div>
               <div class="controls">
                 <button type="button" class="btn ${tunnelOnline ? 'danger' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
                   ${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}
+                </button>
+                <button type="button" class="btn" id="btn-regenerate-tunnel" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
+                  Regenerate
                 </button>
               </div>
             </div>
@@ -769,6 +786,23 @@ export function renderSharedDashboardView(state) {
             funnelBtn.setAttribute('data-enabled', tOnline ? 'false' : 'true');
             funnelBtn.className = 'btn ' + (tOnline ? 'danger' : 'primary');
           }
+          const tHealthEl = document.getElementById('overview-tunnel-health');
+          const tHealth = st.tunnel.details && st.tunnel.details.health ? st.tunnel.details.health : null;
+          const isQuick = st.tunnel.provider === 'cloudflare-quick';
+          if (tHealthEl) {
+            if (isQuick && tHealth && tHealth.state) {
+              const hCls = tHealth.state === 'HEALTHY' ? 'ok' : tHealth.state === 'FAILED' ? 'err' : 'warn';
+              tHealthEl.hidden = false;
+              tHealthEl.innerHTML = '<span class="pill ' + hCls + '">HEALTH: ' + window.escapeHtml(String(tHealth.state)) + '</span>';
+            } else {
+              tHealthEl.hidden = true;
+              tHealthEl.innerHTML = '';
+            }
+          }
+          const regenBtn = document.getElementById('btn-regenerate-tunnel');
+          if (regenBtn) {
+            regenBtn.hidden = !(isQuick && tOnline);
+          }
         }
         if (Array.isArray(st.services)) {
           const paused = Boolean(st.proxy && st.proxy.paused);
@@ -1067,6 +1101,15 @@ export function renderSharedDashboardView(state) {
             await window.lmcpPostJson('/api/shared/settings', { linkMode: el.value });
             window.showToast('Link mode updated to ' + el.value);
             await refreshSharedView();
+          } else if (action === 'regenerate-tunnel') {
+            el.disabled = true;
+            try {
+              await window.lmcpPostJson('/api/tunnel/regenerate', {});
+              window.showToast('Quick Tunnel regenerated');
+              await refreshSharedView();
+            } finally {
+              el.disabled = false;
+            }
           } else if (action === 'set-tunnel-provider' && el instanceof HTMLSelectElement) {
             const cfBox = document.getElementById('cf-named-box');
             if (el.value === 'cloudflare-named') {

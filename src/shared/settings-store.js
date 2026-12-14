@@ -128,6 +128,7 @@ import path from 'node:path';
  * @property {TunnelProviderId} tunnelProvider
  * @property {string} cloudflareHostname
  * @property {TunnelSecrets} tunnelSecrets
+ * @property {{ healthIntervalMs: number, maxConsecutiveFailures: number }} tunnel
  * @property {ServicesSettings} services
  * @property {'extension' | 'isolated' | 'profile'} browserMode
  * @property {boolean} headless
@@ -269,6 +270,10 @@ export const DEFAULT_USER_SETTINGS = {
   tunnelProvider: 'tailscale',
   cloudflareHostname: '',
   tunnelSecrets: {},
+  tunnel: {
+    healthIntervalMs: 30_000,
+    maxConsecutiveFailures: 3,
+  },
   services: {
     browser: {
       enabled: true,
@@ -611,6 +616,10 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   const next = {
     ...base,
     tunnelSecrets: { ...(base.tunnelSecrets ?? {}) },
+    tunnel: {
+      healthIntervalMs: base.tunnel?.healthIntervalMs ?? 30_000,
+      maxConsecutiveFailures: base.tunnel?.maxConsecutiveFailures ?? 3,
+    },
     services: {
       browser: {
         ...(base.services?.browser ?? DEFAULT_USER_SETTINGS.services.browser),
@@ -694,6 +703,17 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
     }
     next.tunnelSecrets = mergedTs;
+  }
+  if (patch.tunnel && typeof patch.tunnel === 'object' && !Array.isArray(patch.tunnel)) {
+    const tPatch = /** @type {Record<string, unknown>} */ (patch.tunnel);
+    const mergedT = { ...(next.tunnel ?? { healthIntervalMs: 30_000, maxConsecutiveFailures: 3 }) };
+    if (typeof tPatch.healthIntervalMs === 'number' && Number.isFinite(tPatch.healthIntervalMs)) {
+      mergedT.healthIntervalMs = Math.max(0, Math.round(tPatch.healthIntervalMs));
+    }
+    if (typeof tPatch.maxConsecutiveFailures === 'number' && Number.isFinite(tPatch.maxConsecutiveFailures)) {
+      mergedT.maxConsecutiveFailures = Math.min(20, Math.max(1, Math.round(tPatch.maxConsecutiveFailures)));
+    }
+    next.tunnel = mergedT;
   }
   if (patch.services && typeof patch.services === 'object' && !Array.isArray(patch.services)) {
     const svcPatch = /** @type {Record<string, unknown>} */ (patch.services);

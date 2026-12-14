@@ -352,11 +352,23 @@ export class CloudflareManager {
   }
 
   /**
-   * Stops any running `cloudflared` child process cleanly.
+   * Regenerates the active Cloudflare Quick Tunnel by cleanly stopping the current
+   * `cloudflared` process and starting a fresh quick tunnel.
    *
+   * @returns {Promise<CloudflareTunnelStatus>}
+   */
+  async regenerate() {
+    await this.stop();
+    return this.startQuickTunnel();
+  }
+
+  /**
+   * Stops any running `cloudflared` child process cleanly (`SIGTERM` -> `SIGKILL` after `graceMs`).
+   *
+   * @param {number} [graceMs]
    * @returns {Promise<void>}
    */
-  async stop() {
+  async stop(graceMs = 3_000) {
     const child = this._child;
     this._child = null;
     this._publicUrl = null;
@@ -371,7 +383,7 @@ export class CloudflareManager {
           // Ignore.
         }
         done();
-      }, 2_000);
+      }, graceMs);
       killTimer.unref?.();
       function done() {
         if (resolved) return;

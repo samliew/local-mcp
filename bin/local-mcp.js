@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
 import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
+import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
 import { forceKillPort } from '../src/shared/force-stop.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
@@ -191,6 +192,14 @@ async function main() {
   if (config.command === 'help') {
     console.log(formatHelpText());
     return;
+  }
+
+  if (config.command === 'tunnel') {
+    if (config.tunnelSubcommand === 'setup') {
+      await runTunnelSetup({ config });
+      return;
+    }
+    throw new Error(`Unknown tunnel subcommand "${config.tunnelSubcommand ?? ''}". Supported: local-mcp tunnel setup`);
   }
 
   if (config.command === 'doctor') {

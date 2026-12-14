@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'help'} CliCommand
  */
 
 /**
@@ -30,6 +30,9 @@ import {
  * @property {import('./settings-store.js').TunnelProviderId} tunnelProvider
  * @property {string} cloudflareHostname
  * @property {import('./settings-store.js').TunnelSecrets} tunnelSecrets
+ * @property {number} tunnelHealthIntervalMs
+ * @property {number} tunnelMaxConsecutiveFailures
+ * @property {string | null} tunnelSubcommand
  * @property {import('./settings-store.js').ServicesSettings} services
  * @property {BrowserMode} browserMode
  * @property {string} profileDir
@@ -123,6 +126,7 @@ const VALID_COMMANDS = new Set([
   'restart',
   'install-startup',
   'uninstall-startup',
+  'tunnel',
   'help',
 ]);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
@@ -400,6 +404,16 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let tailscaleBin = env.LOCAL_MCP_TAILSCALE_BIN || env.LBM_TAILSCALE_BIN || 'tailscale';
   /** @type {string | null} */
   let playwrightCmd = env.LBM_PLAYWRIGHT_CMD || null;
+  let tunnelHealthIntervalMs =
+    env.LOCAL_MCP_TUNNEL_HEALTH_INTERVAL_MS !== undefined
+      ? Math.max(0, Number(env.LOCAL_MCP_TUNNEL_HEALTH_INTERVAL_MS))
+      : (persisted.tunnel?.healthIntervalMs ?? 30_000);
+  if (!Number.isFinite(tunnelHealthIntervalMs)) {
+    throw new Error('Invalid LOCAL_MCP_TUNNEL_HEALTH_INTERVAL_MS.');
+  }
+  const tunnelMaxConsecutiveFailures = persisted.tunnel?.maxConsecutiveFailures ?? 3;
+  /** @type {string | null} */
+  let tunnelSubcommand = null;
 
   let idx = 0;
   if (mainArgs.length > 0 && !mainArgs[0].startsWith('-')) {
@@ -409,6 +423,10 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     }
     command = /** @type {CliCommand} */ (candidate);
     idx = 1;
+    if (command === 'tunnel' && mainArgs[1] && !mainArgs[1].startsWith('-')) {
+      tunnelSubcommand = mainArgs[1];
+      idx = 2;
+    }
   }
 
   /**
@@ -437,6 +455,17 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         break;
       case '--funnel':
         funnelEnabled = true;
+        break;
+      case '--tunnel-health-interval': {
+        const secs = Number(nextValue(arg));
+        if (!Number.isFinite(secs) || secs < 0) {
+          throw new Error('--tunnel-health-interval must be a non-negative number of seconds (0 disables).');
+        }
+        tunnelHealthIntervalMs = Math.round(secs * 1000);
+        break;
+      }
+      case '--no-tunnel-health-check':
+        tunnelHealthIntervalMs = 0;
         break;
       case '--playwright-port':
         playwrightPort = parsePort(nextValue(arg), arg);
@@ -660,6 +689,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     tunnelProvider: persisted.tunnelProvider,
     cloudflareHostname: persisted.cloudflareHostname,
     tunnelSecrets: persisted.tunnelSecrets,
+    tunnelHealthIntervalMs,
+    tunnelMaxConsecutiveFailures,
+    tunnelSubcommand,
     services: {
       ...persisted.services,
       browser: {
@@ -782,6 +814,7 @@ export function formatHelpText() {
     '  restart            Stop, rebuild assets (npm run build), and restart the background daemon',
     '  install-startup    Register detached daemon autostart on Windows login (Funnel ON by default)',
     '  uninstall-startup  Remove Windows login autostart launcher',
+    '  tunnel setup       Interactive wizard to configure a Cloudflare Named Tunnel',
     '  help               Show this help message',
     '',
     'Options:',
@@ -790,6 +823,8 @@ export function formatHelpText() {
     '  --tray / --no-tray         Enable/disable desktop system tray icon (default: on)',
     '  --notify / --no-notify     Enable/disable desktop toast notifications (default: on)',
     '  --no-funnel                Run locally without enabling Tailscale Funnel',
+    '  --tunnel-health-interval <s> Quick Tunnel probe interval in seconds (default: 30, 0 disables)',
+    '  --no-tunnel-health-check   Disable automatic Quick Tunnel health probing',
     '  --extension                Attach to existing Chrome/Edge via extension (default)',
     '  --isolated                 Use ephemeral clean browser profile',
     '  --profile [dir]            Use dedicated persistent profile (~/.local-mcp/chrome-profile)',

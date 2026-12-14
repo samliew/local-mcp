@@ -73,6 +73,10 @@ export class LocalBrowserMcpOrchestrator {
       tunnelProvider: this.config.tunnelProvider,
       cloudflareHostname: this.config.cloudflareHostname,
       tunnelSecrets: this.config.tunnelSecrets,
+      tunnel: {
+        healthIntervalMs: this.config.tunnelHealthIntervalMs,
+        maxConsecutiveFailures: this.config.tunnelMaxConsecutiveFailures,
+      },
       services: this.config.services,
       browserMode: this.config.browserMode,
       headless: this.config.headless,
@@ -272,6 +276,71 @@ export class LocalBrowserMcpOrchestrator {
       tailscale: this.tailscale,
       cloudflare: this.cloudflare,
       initialProvider: this.config.funnelEnabled ? 'tailscale' : 'none',
+      healthIntervalMs: this.config.tunnelHealthIntervalMs,
+      maxConsecutiveFailures: this.config.tunnelMaxConsecutiveFailures,
+    });
+
+    this.tunnelManager.on('recovery', async ({ oldUrl, newUrl, manual }) => {
+      this._log(
+        `[tunnel] Quick Tunnel ${manual ? 'regenerated' : 'auto-recovered'}: ${oldUrl ?? 'none'} -> ${newUrl ?? 'none'}`
+      );
+      this.notifier.notify(
+        'tunnel_recovery',
+        manual ? 'Quick Tunnel Regenerated' : 'Quick Tunnel Recovered',
+        newUrl ? `Active URL: ${newUrl}` : 'Quick tunnel restarted.'
+      );
+      this.auditLog.record(
+        {
+          clientIp: '127.0.0.1',
+          httpMethod: 'INTERNAL',
+          transport: 'tunnel',
+          path: '/tunnel/recovery',
+          rpcMethod: null,
+          toolName: null,
+          argsSummary: null,
+          statusCode: 200,
+          durationMs: 0,
+          outcome: 'allowed',
+          note: manual
+            ? `Quick tunnel regenerated (${newUrl ?? 'none'})`
+            : `Quick tunnel auto-recovered (${newUrl ?? 'none'})`,
+        },
+        this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+      );
+      try {
+        this.dashboard?.broadcastState(await this.getStatusSnapshot(false, false));
+      } catch {
+        // Ignore broadcast errors during startup/shutdown.
+      }
+    });
+
+    this.tunnelManager.on('health', async () => {
+      try {
+        this.dashboard?.broadcastState(await this.getStatusSnapshot(false, false));
+      } catch {
+        // Ignore broadcast errors during startup/shutdown.
+      }
+    });
+
+    this.tunnelManager.on('recovery-failed', ({ error, attempt }) => {
+      this._log(`[tunnel] Quick Tunnel recovery attempt ${attempt + 1} failed: ${error}`);
+      this.notifier.notify('tunnel_recovery_failed', 'Quick Tunnel Recovery Failed', error);
+      this.auditLog.record(
+        {
+          clientIp: '127.0.0.1',
+          httpMethod: 'INTERNAL',
+          transport: 'tunnel',
+          path: '/tunnel/recovery',
+          rpcMethod: null,
+          toolName: null,
+          argsSummary: null,
+          statusCode: 503,
+          durationMs: 0,
+          outcome: 'error',
+          note: `Quick tunnel recovery failed: ${error}`,
+        },
+        this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+      );
     });
 
     this.idleMonitor = new IdleMonitor({
@@ -836,6 +905,12 @@ export class LocalBrowserMcpOrchestrator {
           });
           if (snap.active) this.idleMonitor.arm();
           else this.idleMonitor.disarm();
+          this._syncTray();
+          return snap;
+        },
+        regenerateTunnel: async () => {
+          const snap = await this.tunnelManager.regenerateTunnel();
+          if (snap.active) this.idleMonitor.arm();
           this._syncTray();
           return snap;
         },
