@@ -10,7 +10,9 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_REDIRECTS = 3;
 
 /** @type {LruCache<Pool>} */
-const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000);
+const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000, (pool) => {
+  void pool.close().catch(() => {});
+});
 
 /**
  * Returns a keep-alive `undici` `Pool` pinned to a specific validated `(origin, IP)` pair.

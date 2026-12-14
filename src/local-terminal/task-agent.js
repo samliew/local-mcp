@@ -192,18 +192,18 @@ export function createTerminalTaskAgentTools(deps) {
         const startedAt = Date.now();
         let offset = 0;
         let accumulated = '';
-        let lastCheckedLen = -1;
+        let lastCheckedOffset = -1;
 
         while (Date.now() - startedAt < maxWait) {
-          const snap = ctx.pty.readSession(sessionId, { offset, stripAnsi: true });
+          const snap = ctx.pty.readSession(sessionId, { offset, strip: true });
           const chunk = String(snap?.output ?? '');
           if (typeof snap?.nextOffset === 'number') offset = snap.nextOffset;
           if (chunk) {
             accumulated = (accumulated + chunk).slice(-8000);
           }
 
-          if (accumulated.length > 0 && accumulated.length !== lastCheckedLen) {
-            lastCheckedLen = accumulated.length;
+          if (accumulated.length > 0 && offset !== lastCheckedOffset) {
+            lastCheckedOffset = offset;
             const resp = await runSingleLlmTurn({
               llmRouter,
               serviceId: 'terminal',
@@ -265,7 +265,7 @@ export function createTerminalTaskAgentTools(deps) {
 
         let text = typeof args.output === 'string' ? args.output : '';
         if (!text && typeof args.sessionId === 'string' && args.sessionId.trim()) {
-          const snap = ctx.pty.readSession(args.sessionId.trim(), { offset: 0, stripAnsi: true });
+          const snap = ctx.pty.readSession(args.sessionId.trim(), { offset: 0, strip: true });
           text = String(snap?.output ?? '');
         }
         if (!text.trim()) throw new Error('Provide either sessionId with output or non-empty output.');

@@ -343,30 +343,7 @@ export class AuditLog extends EventEmitter {
         this._flushScheduled = true;
         queueMicrotask(() => {
           this._flushScheduled = false;
-          const batch = this._pendingLines;
-          this._pendingLines = new Map();
-          if (!batch || batch.size === 0) return;
-          this._writeQueue = this._writeQueue
-            .then(async () => {
-              if (!this._dirEnsured) {
-                await mkdir(logDir, { recursive: true, mode: 0o700 });
-                this._dirEnsured = true;
-              }
-              for (const [targetPath, chunk] of batch.entries()) {
-                try {
-                  await appendFile(targetPath, chunk, { encoding: 'utf8', mode: 0o600 });
-                } catch (err) {
-                  if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
-                    await mkdir(logDir, { recursive: true, mode: 0o700 });
-                    this._dirEnsured = true;
-                    await appendFile(targetPath, chunk, { encoding: 'utf8', mode: 0o600 });
-                  } else {
-                    throw err;
-                  }
-                }
-              }
-            })
-            .catch(() => {});
+          this._drainPendingToQueue(logDir);
         });
       }
     }
@@ -376,11 +353,46 @@ export class AuditLog extends EventEmitter {
   }
 
   /**
+   * Synchronously moves buffered JSONL lines onto `_writeQueue` so `flush()` awaits them reliably.
+   *
+   * @param {string} [logDirOverride]
+   */
+  _drainPendingToQueue(logDirOverride) {
+    const logDir = logDirOverride ?? this.logDir;
+    const batch = this._pendingLines;
+    this._pendingLines = new Map();
+    if (!logDir || !batch || batch.size === 0) return;
+    this._writeQueue = this._writeQueue
+      .then(async () => {
+        if (!this._dirEnsured) {
+          await mkdir(logDir, { recursive: true, mode: 0o700 });
+          this._dirEnsured = true;
+        }
+        for (const [targetPath, chunk] of batch.entries()) {
+          try {
+            await appendFile(targetPath, chunk, { encoding: 'utf8', mode: 0o600 });
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+              await mkdir(logDir, { recursive: true, mode: 0o700 });
+              this._dirEnsured = true;
+              await appendFile(targetPath, chunk, { encoding: 'utf8', mode: 0o600 });
+            } else {
+              throw err;
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  /**
    * Flushes any pending disk JSONL writes (used in tests and graceful shutdown).
    *
    * @returns {Promise<void>}
    */
   async flush() {
+    this._flushScheduled = false;
+    this._drainPendingToQueue();
     await this._writeQueue;
   }
 

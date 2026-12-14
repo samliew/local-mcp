@@ -9,10 +9,12 @@ export class LruCache {
   /**
    * @param {number} max Maximum number of entries.
    * @param {number} [ttlMs] Optional time-to-live per entry in milliseconds.
+   * @param {(value: V, key: string) => void} [onEvict] Optional callback invoked on TTL expiry or LRU eviction.
    */
-  constructor(max, ttlMs = 0) {
+  constructor(max, ttlMs = 0, onEvict) {
     this.max = max;
     this.ttlMs = ttlMs;
+    this._onEvict = onEvict ?? null;
     /** @type {Map<string, { value: V, at: number }>} */
     this._map = new Map();
   }
@@ -31,6 +33,7 @@ export class LruCache {
     if (!hit) return undefined;
     if (this.ttlMs > 0 && Date.now() - hit.at > this.ttlMs) {
       this._map.delete(key);
+      this._onEvict?.(hit.value, key);
       return undefined;
     }
     this._map.delete(key);
@@ -48,7 +51,9 @@ export class LruCache {
     while (this._map.size > this.max) {
       const oldest = this._map.keys().next().value;
       if (oldest === undefined) break;
+      const evicted = this._map.get(oldest);
       this._map.delete(oldest);
+      if (evicted) this._onEvict?.(evicted.value, oldest);
     }
   }
 

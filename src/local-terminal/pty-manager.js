@@ -505,11 +505,22 @@ export class PtyManager {
    * @param {number} cols
    * @param {number} rows
    */
+  /**
+   * Resizes an active terminal session and returns the clamped dimensions.
+   *
+   * @param {string} id
+   * @param {number} cols
+   * @param {number} rows
+   * @returns {{ cols: number, rows: number }}
+   */
   resizeSession(id, cols, rows) {
     const s = this._sessions.get(id);
     if (!s) throw new Error(`Unknown terminal session "${id}".`);
     if (!s.alive) throw new Error(`Terminal session "${id}" is not alive.`);
-    s.resize(Math.min(300, Math.max(20, cols)), Math.min(120, Math.max(5, rows)));
+    const safeCols = Number.isFinite(cols) ? Math.min(300, Math.max(20, Math.trunc(cols))) : s.cols;
+    const safeRows = Number.isFinite(rows) ? Math.min(120, Math.max(5, Math.trunc(rows))) : s.rows;
+    s.resize(safeCols, safeRows);
+    return { cols: safeCols, rows: safeRows };
   }
 
   /**

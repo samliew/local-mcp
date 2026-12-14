@@ -154,6 +154,10 @@ export function createFolderTaskAgentTools(deps) {
         const llmRouter = deps.getLlmRouter();
         if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
         const ta = deps.getTaskAgentSettings();
+        const disabled = deps.getDisabledTools?.();
+        if (disabled?.has('git_status') || disabled?.has('git_diff')) {
+          throw new Error('Git tools are disabled in Local Folder settings.');
+        }
         const toolsMap = deps.getToolsMap();
         const toolCtx = deps.buildContext(ctx?.signal);
 
@@ -161,8 +165,13 @@ export function createFolderTaskAgentTools(deps) {
         const diffTool = toolsMap.get('git_diff');
         if (!statusTool || !diffTool) throw new Error('Git tools are not registered.');
 
+        const mountsObj = /** @type {{ listMounts?: () => Array<{ name: string }> } | undefined} */ (toolCtx.mounts);
+        const defaultMount = mountsObj?.listMounts?.()[0]?.name ?? '';
+        const mountName = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : defaultMount;
+        if (!mountName) throw new Error('No mounted folder available for git review.');
+
         const gitArgs = {
-          ...(typeof args.mount === 'string' && args.mount.trim() ? { mount: args.mount.trim() } : {}),
+          mount: mountName,
           ...(typeof args.ref === 'string' && args.ref.trim() ? { ref: args.ref.trim() } : {}),
         };
         const [statusRes, diffRes] = await Promise.all([

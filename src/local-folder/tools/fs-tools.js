@@ -372,16 +372,26 @@ export function createFsTools() {
         const outLines = [];
         let bytes = 0;
         let actualEnd = start > lines.length ? start : start - 1;
+        let truncatedByLineBytes = false;
         for (let i = start - 1; i < cappedEnd; i++) {
-          const lineBytes = Buffer.byteLength(lines[i], 'utf8') + 1;
+          let lineText = lines[i];
+          const lineBytes = Buffer.byteLength(lineText, 'utf8') + 1;
+          if (outLines.length === 0 && lineBytes > READ_FILE_MAX_BYTES) {
+            lineText = Buffer.from(lineText, 'utf8').subarray(0, READ_FILE_MAX_BYTES).toString('utf8');
+            truncatedByLineBytes = true;
+            outLines.push(lineText);
+            actualEnd = i + 1;
+            break;
+          }
           if (outLines.length > 0 && bytes + lineBytes > READ_FILE_MAX_BYTES) {
             break;
           }
-          outLines.push(lines[i]);
+          outLines.push(lineText);
           bytes += lineBytes;
           actualEnd = i + 1;
         }
-        const truncated = actualEnd < lines.length && (!args.endLine || actualEnd < requestedEnd);
+        const truncated =
+          truncatedByLineBytes || (actualEnd < lines.length && (!args.endLine || actualEnd < requestedEnd));
         return {
           mount: mount.name,
           path: relPath,

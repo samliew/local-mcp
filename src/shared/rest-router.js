@@ -1,5 +1,6 @@
 // @ts-check
 import { generateOpenApiSpec } from './openapi-generator.js';
+import { extractClientIp } from './rate-limiter.js';
 
 const MAX_REST_BODY_BYTES = 1024 * 1024; // 1 MB
 const OPENAPI_ROUTE_RE = /^\/([a-z0-9-]+)\/openapi\.json(?:\/([^/]+))?\/?$/;
@@ -296,7 +297,7 @@ export class RestRouter {
       pathToken: auth.pathToken,
     };
 
-    const clientIp = req.socket?.remoteAddress ?? '127.0.0.1';
+    const clientIp = extractClientIp(req);
     const reply = await this._unifiedMcp._invokePluginRpc(
       plugin,
       {
@@ -407,7 +408,7 @@ export class RestRouter {
   _recordRestAudit(req, pathname, toolName, toolArgs, statusCode, durationMs, outcome, note) {
     this._auditLog?.record(
       {
-        clientIp: req.socket?.remoteAddress ?? '127.0.0.1',
+        clientIp: extractClientIp(req),
         httpMethod: req.method || 'POST',
         transport: 'rest',
         path: pathname,

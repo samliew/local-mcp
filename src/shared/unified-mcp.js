@@ -745,6 +745,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
         const sessionId = rpcCtx.sessionKey || authContext.keyId || 'default';
         let set = this._sessionEnabledTools.get(sessionId);
         if (!set) {
+          if (this._sessionEnabledTools.size >= 500) {
+            const oldest = this._sessionEnabledTools.keys().next().value;
+            if (oldest !== undefined) this._sessionEnabledTools.delete(oldest);
+          }
           set = new Set();
           this._sessionEnabledTools.set(sessionId, set);
         }

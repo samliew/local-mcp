@@ -491,8 +491,8 @@ export class LlmProviderRouter {
   async _probeJson(url, headers = {}) {
     const { signal, cleanup } = createTimeoutAbortSignal(this._probeTimeoutMs);
     try {
-      const res = await this._fetch(url, { method: 'GET', headers, signal });
-      const text = await res.text();
+      const res = await this._fetch(url, { method: 'GET', headers, redirect: 'manual', signal });
+      const text = (await res.text()).slice(0, 512 * 1024);
       if (!res.ok) {
         return { ok: false, status: res.status, json: null, error: `HTTP ${res.status}` };
       }
@@ -686,7 +686,6 @@ export class LlmProviderRouter {
      * @returns {ProviderProbeSummary}
      */
     const resolveForService = (base, targetServiceId) => {
-      if (targetServiceId === 'browser') return base;
       const settings = this._getSettings();
       const ta = resolveTaskAgentSettings(settings, targetServiceId);
       const candidates = this._buildCandidatesFromProbe(
@@ -1605,6 +1604,18 @@ export class LlmProviderRouter {
           agentProvider: providerId,
           agentFallbackEnabled: Boolean(cloud),
           agentDisabledProviders: settings.agentDisabledProviders.filter((id) => id !== providerId),
+          services: {
+            ...settings.services,
+            browser: {
+              ...settings.services.browser,
+              taskAgent: {
+                ...resolveTaskAgentSettings(settings, 'browser'),
+                enabled: true,
+                provider: providerId,
+                fallbackEnabled: Boolean(cloud),
+              },
+            },
+          },
         };
         const candidates = this._buildCandidatesFromProbe(dummySettings, local ? [local] : [], cloud ? [cloud] : []);
         if (candidates.length === 0) {

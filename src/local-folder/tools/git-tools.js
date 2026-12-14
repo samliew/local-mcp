@@ -133,6 +133,7 @@ export function createGitTools() {
         properties: {
           mount: { type: 'string' },
           staged: { type: 'boolean' },
+          ref: { type: 'string', description: 'Optional git ref or range to diff against.' },
           path: { type: 'string' },
         },
         required: ['mount'],
@@ -143,6 +144,13 @@ export function createGitTools() {
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const gitArgs = ['diff', '--no-ext-diff', '--relative'];
         if (args.staged) gitArgs.push('--staged');
+        if (typeof args.ref === 'string' && args.ref.trim()) {
+          const ref = args.ref.trim();
+          if (ref.startsWith('-') || !SAFE_GIT_REF_RE.test(ref)) {
+            throw new Error(`Invalid git ref "${ref}".`);
+          }
+          gitArgs.push(ref);
+        }
         if (typeof args.path === 'string' && args.path.trim()) {
           const rawPath = args.path.trim();
           if (rawPath.startsWith(':(')) {

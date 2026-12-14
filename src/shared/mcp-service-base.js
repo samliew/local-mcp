@@ -1,6 +1,10 @@
 // @ts-check
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
+
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
 import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
 import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
@@ -70,18 +74,18 @@ export function selectResponseEncoding(acceptEncoding) {
  * @param {number} statusCode
  * @param {unknown} payload
  */
-export function sendCompressedJson(req, res, statusCode, payload) {
+export async function sendCompressedJson(req, res, statusCode, payload) {
   const raw = Buffer.from(JSON.stringify(payload), 'utf8');
   const encoding = raw.length >= 512 ? selectResponseEncoding(req.headers['accept-encoding']) : null;
   /** @type {Record<string, string>} */
   const headers = { 'content-type': 'application/json; charset=utf-8' };
   let out = raw;
   if (encoding === 'br') {
-    out = zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
+    out = await brotliCompressAsync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
     headers['content-encoding'] = 'br';
     headers.vary = 'Accept-Encoding';
   } else if (encoding === 'gzip') {
-    out = zlib.gzipSync(raw, { level: 6 });
+    out = await gzipAsync(raw, { level: 6 });
     headers['content-encoding'] = 'gzip';
     headers.vary = 'Accept-Encoding';
   }
@@ -1033,10 +1037,10 @@ export class McpServiceBase {
         return;
       } catch {
         if (sseSessionId) this._sseClients.delete(sseSessionId);
-        sendCompressedJson(req, res, 410, { error: 'SSE session closed' });
+        await sendCompressedJson(req, res, 410, { error: 'SSE session closed' });
         return;
       }
     }
-    sendCompressedJson(req, res, 200, reply);
+    await sendCompressedJson(req, res, 200, reply);
   }
 }

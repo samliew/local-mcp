@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { Lang, parse as astParse } from '@ast-grep/napi';
 import { rgPath } from '@vscode/ripgrep';
 import { glob } from 'tinyglobby';
@@ -108,7 +109,7 @@ export async function searchWithRipgrep(opts) {
       '!**/.env',
       '!**/.env.*',
     ]) {
-      args.push('--glob', pat);
+      args.push('--iglob', pat);
     }
   }
   args.push('--', opts.query, '.');
@@ -141,12 +142,13 @@ export async function searchWithRipgrep(opts) {
 
     let stdoutBuf = '';
     let stderrBuf = '';
+    const stdoutDecoder = new StringDecoder('utf8');
     /** @type {Array<{ rel: string, type: 'match' | 'context', line: number, text: string }>} */
     const events = [];
     let matchCount = 0;
 
     child.stdout.on('data', (chunk) => {
-      stdoutBuf += chunk.toString('utf8');
+      stdoutBuf += Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk);
       let nlIdx = stdoutBuf.indexOf('\n');
       while (nlIdx !== -1) {
         const line = stdoutBuf.slice(0, nlIdx).trim();
@@ -560,7 +562,7 @@ export function createAstTools() {
           if (ctx.signal?.aborted) throw new Error('Operation aborted.');
           if (matches.length >= maxResults) break;
           const lst = await lstat(file).catch(() => null);
-          if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+          if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) continue;
           const realFile = await realpath(file).catch(() => null);
           if (!realFile) continue;
           const relCheck = path.relative(realRoot, realFile);
@@ -644,7 +646,7 @@ export function createAstTools() {
         for (const file of files) {
           if (ctx.signal?.aborted) throw new Error('Operation aborted.');
           const lst = await lstat(file).catch(() => null);
-          if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+          if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) continue;
           const realFile = await realpath(file).catch(() => null);
           if (!realFile) continue;
           const relCheck = path.relative(realRoot, realFile);

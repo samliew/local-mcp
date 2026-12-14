@@ -147,7 +147,15 @@ export class AuditStore {
     );
 
     const bucket = timestamp.slice(0, 13) + ':00:00Z';
-    const isErr = statusCode >= 400 || outcome === 'blocked' || outcome === 'error' ? 1 : 0;
+    const isErr =
+      statusCode >= 400 ||
+      outcome === 'policy_blocked' ||
+      outcome === 'approval_denied' ||
+      outcome === 'denied' ||
+      outcome === 'rate_limited' ||
+      outcome === 'error'
+        ? 1
+        : 0;
     this._upsertTelemetryStmt?.run(bucket, service, isErr, durationMs, durationMs);
   }
 
@@ -181,7 +189,9 @@ export class AuditStore {
         clauses.push('status_code = ?');
         params.push(code);
       } else if (filter.status === 'error') {
-        clauses.push("(status_code >= 400 OR outcome IN ('blocked', 'error', 'auth_failed', 'rate_limited'))");
+        clauses.push(
+          "(status_code >= 400 OR outcome IN ('policy_blocked', 'approval_denied', 'denied', 'rate_limited', 'error'))"
+        );
       } else if (filter.status === 'ok') {
         clauses.push("status_code < 400 AND outcome = 'allowed'");
       }

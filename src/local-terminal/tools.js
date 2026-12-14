@@ -146,8 +146,8 @@ export function createTerminalTools() {
       handler: async (args, ctx) => {
         const cols = Number(args.cols);
         const rows = Number(args.rows);
-        ctx.pty.resizeSession(String(args.sessionId || ''), cols, rows);
-        return { ok: true, cols, rows };
+        const applied = ctx.pty.resizeSession(String(args.sessionId || ''), cols, rows);
+        return { ok: true, cols: applied.cols, rows: applied.rows };
       },
     },
     {
