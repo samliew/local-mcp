@@ -422,40 +422,6 @@ export function renderSharedDashboardView(state) {
               <div class="field-desc" style="margin-top:6px;">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
             </div>
           </div>
-          <div class="subpanel" id="sec-tunnel-link">
-            <div class="subpanel-title">Tunnel &amp; Auth</div>
-            <div class="settings-grid">
-              <div class="field">
-                <label for="link-mode-select">Link Mode</label>
-                <select id="link-mode-select" data-action="set-link-mode">
-                  <option value="oauth"${state.linkMode === 'oauth' ? ' selected' : ''}>URL Only (OAuth 2.1)</option>
-                  <option value="token"${state.linkMode === 'token' ? ' selected' : ''}>URL + Token</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="tunnel-select">Tunnel Provider</label>
-                <select id="tunnel-select" data-action="set-tunnel-provider">
-                  <option value="tailscale"${state.tunnel.provider === 'tailscale' ? ' selected' : ''}>Tailscale Funnel (:443 /)</option>
-                  <option value="cloudflare-quick"${state.tunnel.provider === 'cloudflare-quick' ? ' selected' : ''}>Cloudflare Quick Tunnel</option>
-                  <option value="cloudflare-named"${state.tunnel.provider === 'cloudflare-named' ? ' selected' : ''}>Cloudflare Named Tunnel</option>
-                  <option value="none"${state.tunnel.provider === 'none' ? ' selected' : ''}>Off (Local-Only)</option>
-                </select>
-              </div>
-            </div>
-            <div id="cf-named-box" class="mt-10"${state.tunnel.provider === 'cloudflare-named' ? '' : ' hidden'}>
-              <div class="row mt-8">
-                <input type="text" id="cf-hostname" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
-                <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
-              </div>
-            </div>
-            <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
-            <script type="application/json" id="shared-urls-data">${JSON.stringify({
-              publicMcp: state.urls?.sharedPublicMcp ?? null,
-              publicSse: state.urls?.sharedPublicSse ?? null,
-              localMcp: state.urls?.sharedLocalMcp ?? 'http://127.0.0.1:8932/mcp',
-            }).replace(/</g, '\\u003c')}</script>
-            ${state.tunnel.lastError ? `<p class="pill err" style="margin-top:8px;">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
-          </div>
         </div>
       </details>
     </div>
@@ -528,6 +494,40 @@ export function renderSharedDashboardView(state) {
       qrPublicTarget: 'sharedPublicMcp',
       qrLocalTarget: 'sharedLocalMcp',
       collapsedMap: collapsedSections,
+      prependHtml: `<div class="subpanel" id="sec-tunnel-link">
+            <div class="subpanel-title">Tunnel &amp; Auth</div>
+            <div class="settings-grid">
+              <div class="field">
+                <label for="link-mode-select">Link Mode</label>
+                <select id="link-mode-select" data-action="set-link-mode">
+                  <option value="oauth"${state.linkMode === 'oauth' ? ' selected' : ''}>URL Only (OAuth 2.1)</option>
+                  <option value="token"${state.linkMode === 'token' ? ' selected' : ''}>URL + Token</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tunnel-select">Tunnel Provider</label>
+                <select id="tunnel-select" data-action="set-tunnel-provider">
+                  <option value="tailscale"${state.tunnel.provider === 'tailscale' ? ' selected' : ''}>Tailscale Funnel (:443 /)</option>
+                  <option value="cloudflare-quick"${state.tunnel.provider === 'cloudflare-quick' ? ' selected' : ''}>Cloudflare Quick Tunnel</option>
+                  <option value="cloudflare-named"${state.tunnel.provider === 'cloudflare-named' ? ' selected' : ''}>Cloudflare Named Tunnel</option>
+                  <option value="none"${state.tunnel.provider === 'none' ? ' selected' : ''}>Off (Local-Only)</option>
+                </select>
+              </div>
+            </div>
+            <div id="cf-named-box" class="mt-10"${state.tunnel.provider === 'cloudflare-named' ? '' : ' hidden'}>
+              <div class="row mt-8">
+                <input type="text" id="cf-hostname" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
+                <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
+              </div>
+            </div>
+            <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
+            <script type="application/json" id="shared-urls-data">${JSON.stringify({
+              publicMcp: state.urls?.sharedPublicMcp ?? null,
+              publicSse: state.urls?.sharedPublicSse ?? null,
+              localMcp: state.urls?.sharedLocalMcp ?? 'http://127.0.0.1:8932/mcp',
+            }).replace(/</g, '\\u003c')}</script>
+            ${state.tunnel.lastError ? `<p class="pill err" style="margin-top:8px;">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
+          </div>`,
     })}
 
     <div class="card section" id="sec-oauth-clients">
@@ -704,7 +704,7 @@ export function renderSharedDashboardView(state) {
         const locEl = document.getElementById('shared-url-local');
         if (pubEl) {
           if (sharedConnectorUrls.publicMcp) pubEl.textContent = maskSharedUrl(sharedConnectorUrls.publicMcp);
-          else pubEl.innerHTML = 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>';
+          else pubEl.textContent = 'Tunnel inactive (local-only)';
         }
         if (sseEl) sseEl.textContent = sharedConnectorUrls.publicSse ? maskSharedUrl(sharedConnectorUrls.publicSse) : '—';
         if (locEl) locEl.textContent = maskSharedUrl(sharedConnectorUrls.localMcp);

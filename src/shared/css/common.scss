@@ -663,6 +663,18 @@ details.sec-details {
   padding-top: 12px;
 }
 
+.sec-body > .subpanel:first-child {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.subpanel + .split {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
 .subpanel-title {
   font-size: 14px;
   font-weight: 700;

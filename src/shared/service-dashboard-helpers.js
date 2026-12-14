@@ -164,6 +164,7 @@ export function renderTelemetrySection(opts) {
  *   localUrl: string,
  *   qrPublicTarget: string,
  *   qrLocalTarget: string,
+ *   prependHtml?: string,
  * }} opts
  * @returns {string}
  */
@@ -181,11 +182,12 @@ export function renderConnectionSection(opts) {
           <span class="summary-left"><span class="chevron">▾</span>Connection</span>
         </summary>
         <div class="sec-body">
+          ${opts.prependHtml ?? ''}
           <div class="split">
             <div>
               <div class="url-row">
                 <div class="url-label">Public MCP (HTTP)</div>
-                <div class="url-val" id="${idPrefix}-url-public">${opts.publicUrl ? escapeHtml(maskUrl(opts.publicUrl)) : 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>'}</div>
+                <div class="url-val" id="${idPrefix}-url-public">${opts.publicUrl ? escapeHtml(maskUrl(opts.publicUrl)) : 'Tunnel inactive (local-only)'}</div>
                 <button type="button" class="btn btn-icon" aria-label="Copy Public MCP URL" data-action="copy-url" data-url-kind="publicMcp" ${opts.publicUrl ? '' : 'disabled'} data-tooltip="Copy the full Public MCP (HTTP) URL to clipboard.">${COPY_ICON_SVG}</button>
               </div>
               <div class="url-row">
@@ -874,7 +876,7 @@ export function renderServiceClientScript(opts) {
         const locEl = document.getElementById(SERVICE_ID + '-url-local');
         if (pubEl) {
           if (connectorUrls.publicMcp) pubEl.textContent = maskUrl(connectorUrls.publicMcp);
-          else pubEl.innerHTML = 'Tunnel inactive (local-only) — <a href="/#sec-tunnel-link">Configure Tunnel</a>';
+          else pubEl.textContent = 'Tunnel inactive (local-only)';
         }
         if (sseEl) sseEl.textContent = connectorUrls.publicSse ? maskUrl(connectorUrls.publicSse) : '—';
         if (locEl) locEl.textContent = maskUrl(connectorUrls.localMcp);

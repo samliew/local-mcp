@@ -249,12 +249,21 @@ describe('Shared Dashboard View', () => {
     // Service telemetry rendered without Endpoint/Connector URL
     assert.match(html, /data-service-telemetry="browser"[^>]*>Total Requests: 0 • Active Sessions: 0</);
 
-    // Connection section placed between Master Keyring and OAuth Clients
+    // Connection section placed between Master Keyring and OAuth Clients,
+    // with Tunnel & Auth (#sec-tunnel-link) at the start of Connection
     const keyringIdx = html.indexOf('id="sec-keyring"');
     const connectorIdx = html.indexOf('id="sec-shared-connector"');
+    const tunnelIdx = html.indexOf('id="sec-tunnel-link"');
+    const publicMcpIdx = html.indexOf('id="shared-url-public"');
     const oauthIdx = html.indexOf('id="sec-oauth-clients"');
-    assert.ok(keyringIdx !== -1 && connectorIdx !== -1 && oauthIdx !== -1);
-    assert.ok(keyringIdx < connectorIdx && connectorIdx < oauthIdx);
+    assert.ok(keyringIdx !== -1 && connectorIdx !== -1 && tunnelIdx !== -1 && publicMcpIdx !== -1 && oauthIdx !== -1);
+    assert.ok(
+      keyringIdx < connectorIdx && connectorIdx < tunnelIdx && tunnelIdx < publicMcpIdx && publicMcpIdx < oauthIdx
+    );
+    assert.ok(
+      !html.includes('Tunnel inactive (local-only) —'),
+      'Public MCP should not include Configure Tunnel text link'
+    );
 
     // OAuth Clients table shows Last Used column
     assert.match(html, /<th>Last Used<\/th>/);
