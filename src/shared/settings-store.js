@@ -70,6 +70,7 @@ import path from 'node:path';
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {boolean} [enableOpenApi]
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
  */
@@ -79,6 +80,7 @@ import path from 'node:path';
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {boolean} [enableOpenApi]
  * @property {boolean} secretGuardEnabled
  * @property {boolean} shellEnabled
  * @property {FolderMountSetting[]} mounts
@@ -92,6 +94,7 @@ import path from 'node:path';
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {boolean} [enableOpenApi]
  * @property {boolean} approvalRequired
  * @property {number} maxSessions
  * @property {number} idleTimeoutMs
@@ -105,6 +108,7 @@ import path from 'node:path';
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {boolean} [enableOpenApi]
  * @property {boolean} allowScreenCapture
  * @property {boolean} allowClipboardWrite
  * @property {number} maxImageWidth
@@ -279,6 +283,7 @@ export const DEFAULT_USER_SETTINGS = {
       enabled: true,
       trayEnabled: true,
       readOnly: false,
+      enableOpenApi: false,
       disabledTools: [],
       taskAgent: {
         ...DEFAULT_TASK_AGENT_SETTINGS,
@@ -290,6 +295,7 @@ export const DEFAULT_USER_SETTINGS = {
       enabled: true,
       trayEnabled: true,
       readOnly: true,
+      enableOpenApi: false,
       secretGuardEnabled: true,
       shellEnabled: false,
       mounts: [],
@@ -305,6 +311,7 @@ export const DEFAULT_USER_SETTINGS = {
       enabled: true,
       trayEnabled: false,
       readOnly: false,
+      enableOpenApi: false,
       approvalRequired: true,
       maxSessions: 8,
       idleTimeoutMs: 15 * 60_000,
@@ -320,6 +327,7 @@ export const DEFAULT_USER_SETTINGS = {
       enabled: true,
       trayEnabled: false,
       readOnly: false,
+      enableOpenApi: false,
       allowScreenCapture: true,
       allowClipboardWrite: false,
       maxImageWidth: 1280,
@@ -722,6 +730,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof bp.enabled === 'boolean') next.services.browser.enabled = bp.enabled;
       if (typeof bp.trayEnabled === 'boolean') next.services.browser.trayEnabled = bp.trayEnabled;
       if (typeof bp.readOnly === 'boolean') next.services.browser.readOnly = bp.readOnly;
+      if (typeof bp.enableOpenApi === 'boolean') next.services.browser.enableOpenApi = bp.enableOpenApi;
       if (bp.disabledTools !== undefined) {
         next.services.browser.disabledTools = normalizeStringList(
           bp.disabledTools,
@@ -737,6 +746,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof fp.enabled === 'boolean') next.services.folder.enabled = fp.enabled;
       if (typeof fp.trayEnabled === 'boolean') next.services.folder.trayEnabled = fp.trayEnabled;
       if (typeof fp.readOnly === 'boolean') next.services.folder.readOnly = fp.readOnly;
+      if (typeof fp.enableOpenApi === 'boolean') next.services.folder.enableOpenApi = fp.enableOpenApi;
       if (typeof fp.secretGuardEnabled === 'boolean') next.services.folder.secretGuardEnabled = fp.secretGuardEnabled;
       if (typeof fp.shellEnabled === 'boolean') next.services.folder.shellEnabled = fp.shellEnabled;
       if (Array.isArray(fp.mounts)) {
@@ -788,6 +798,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof tp.enabled === 'boolean') next.services.terminal.enabled = tp.enabled;
       if (typeof tp.trayEnabled === 'boolean') next.services.terminal.trayEnabled = tp.trayEnabled;
       if (typeof tp.readOnly === 'boolean') next.services.terminal.readOnly = tp.readOnly;
+      if (typeof tp.enableOpenApi === 'boolean') next.services.terminal.enableOpenApi = tp.enableOpenApi;
       if (typeof tp.approvalRequired === 'boolean') next.services.terminal.approvalRequired = tp.approvalRequired;
       if (typeof tp.maxSessions === 'number' && Number.isFinite(tp.maxSessions)) {
         next.services.terminal.maxSessions = Math.min(32, Math.max(1, Math.round(tp.maxSessions)));
@@ -816,6 +827,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof dp.enabled === 'boolean') next.services.desktop.enabled = dp.enabled;
       if (typeof dp.trayEnabled === 'boolean') next.services.desktop.trayEnabled = dp.trayEnabled;
       if (typeof dp.readOnly === 'boolean') next.services.desktop.readOnly = dp.readOnly;
+      if (typeof dp.enableOpenApi === 'boolean') next.services.desktop.enableOpenApi = dp.enableOpenApi;
       if (typeof dp.allowScreenCapture === 'boolean') next.services.desktop.allowScreenCapture = dp.allowScreenCapture;
       if (typeof dp.allowClipboardWrite === 'boolean')
         next.services.desktop.allowClipboardWrite = dp.allowClipboardWrite;

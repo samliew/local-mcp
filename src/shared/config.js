@@ -33,6 +33,7 @@ import {
  * @property {number} tunnelHealthIntervalMs
  * @property {number} tunnelMaxConsecutiveFailures
  * @property {string | null} tunnelSubcommand
+ * @property {boolean} enableOpenApi
  * @property {import('./settings-store.js').ServicesSettings} services
  * @property {BrowserMode} browserMode
  * @property {string} profileDir
@@ -414,6 +415,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const tunnelMaxConsecutiveFailures = persisted.tunnel?.maxConsecutiveFailures ?? 3;
   /** @type {string | null} */
   let tunnelSubcommand = null;
+  let enableOpenApi = false;
 
   let idx = 0;
   if (mainArgs.length > 0 && !mainArgs[0].startsWith('-')) {
@@ -466,6 +468,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       }
       case '--no-tunnel-health-check':
         tunnelHealthIntervalMs = 0;
+        break;
+      case '--enable-openapi':
+        enableOpenApi = true;
         break;
       case '--playwright-port':
         playwrightPort = parsePort(nextValue(arg), arg);
@@ -692,10 +697,12 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     tunnelHealthIntervalMs,
     tunnelMaxConsecutiveFailures,
     tunnelSubcommand,
+    enableOpenApi,
     services: {
       ...persisted.services,
       browser: {
         ...persisted.services.browser,
+        ...(enableOpenApi ? { enableOpenApi: true } : {}),
         taskAgent: {
           ...persisted.services.browser.taskAgent,
           enabled: agentEnabled,
@@ -708,6 +715,13 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
           cloudFallbackOrder: agentCloudFallbackOrder,
         },
       },
+      ...(enableOpenApi
+        ? {
+            folder: { ...persisted.services.folder, enableOpenApi: true },
+            terminal: { ...persisted.services.terminal, enableOpenApi: true },
+            desktop: { ...persisted.services.desktop, enableOpenApi: true },
+          }
+        : {}),
     },
     browserMode,
     profileDir,
@@ -825,6 +839,7 @@ export function formatHelpText() {
     '  --no-funnel                Run locally without enabling Tailscale Funnel',
     '  --tunnel-health-interval <s> Quick Tunnel probe interval in seconds (default: 30, 0 disables)',
     '  --no-tunnel-health-check   Disable automatic Quick Tunnel health probing',
+    '  --enable-openapi           Enable OpenAPI 3.1 / REST Action endpoints on all services',
     '  --extension                Attach to existing Chrome/Edge via extension (default)',
     '  --isolated                 Use ephemeral clean browser profile',
     '  --profile [dir]            Use dedicated persistent profile (~/.local-mcp/chrome-profile)',

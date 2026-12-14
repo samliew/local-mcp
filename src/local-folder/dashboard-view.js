@@ -1,6 +1,10 @@
 // @ts-check
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
-import { renderTaskAgentClientScript, renderTaskAgentSectionHtml } from '../shared/service-dashboard-helpers.js';
+import {
+  renderOpenApiToggleHtml,
+  renderTaskAgentClientScript,
+  renderTaskAgentSectionHtml,
+} from '../shared/service-dashboard-helpers.js';
 
 /**
  * Renders the `Local Folder` dashboard view (`/folder`).
@@ -14,6 +18,7 @@ import { renderTaskAgentClientScript, renderTaskAgentSectionHtml } from '../shar
  *   globalReadOnly?: boolean,
  *   secretGuardEnabled?: boolean,
  *   shellEnabled: boolean,
+ *   enableOpenApi?: boolean,
  *   disabledTools?: string[],
  *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
@@ -32,7 +37,7 @@ import { renderTaskAgentClientScript, renderTaskAgentSectionHtml } from '../shar
  *     p95Ms?: number,
  *     topTools?: Array<{ tool: string, count: number }>,
  *   },
- *   urls?: { localUrl?: string, publicUrl?: string, localMcp?: string, publicMcp?: string | null, publicSse?: string | null, oauthUrl?: string, tokenUrl?: string },
+ *   urls?: { localUrl?: string, publicUrl?: string, localMcp?: string, publicMcp?: string | null, publicSse?: string | null, oauthUrl?: string, tokenUrl?: string, openApiUrl?: string | null },
  *   linkMode?: 'oauth' | 'token',
  *   proxy?: { paused?: boolean },
  *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
@@ -461,6 +466,12 @@ export function renderFolderDashboardView(state) {
               </div>
             </div>
           </div>
+          ${renderOpenApiToggleHtml({
+            serviceId: 'folder',
+            enableOpenApi: Boolean(state.enableOpenApi),
+            openApiUrl: state.urls?.openApiUrl ?? null,
+            useAutosaveKey: false,
+          })}
           ${toolTogglesHtml}
         </div>
       </details>

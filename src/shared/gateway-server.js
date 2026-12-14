@@ -1,6 +1,7 @@
 // @ts-check
 import http from 'node:http';
 import { extractClientIp } from './rate-limiter.js';
+import { RestRouter } from './rest-router.js';
 import { UnifiedMcpGateway } from './unified-mcp.js';
 
 /**
@@ -27,6 +28,7 @@ export class GatewayServer {
    *   getPublicBaseUrl?: () => string | null,
    *   onActivity?: () => void,
    *   onRateLimitLockout?: (clientIp: string, retryAfterSec: number) => void,
+   *   isOpenApiEnabled?: (serviceId: string) => boolean,
    *   unifiedMcp?: UnifiedMcpGateway,
    * }} options
    */
@@ -48,6 +50,19 @@ export class GatewayServer {
         registry: this.registry,
         auditLog: this._auditLog,
       });
+    this._restRouter = new RestRouter({
+      registry: this.registry,
+      unifiedMcp: this._unifiedMcp,
+      auditLog: this._auditLog,
+      isPaused: this._isPaused,
+      isOpenApiEnabled: options.isOpenApiEnabled ?? (() => false),
+      getPublicBaseUrl: this._getPublicBaseUrl,
+      getProxyPort: () => this.port,
+      authenticate: (req, res, pathname, cleanSubPath, rawPathToken, target) =>
+        this._authenticateGatewayRequest(req, res, pathname, cleanSubPath, rawPathToken, target),
+      getRedactSecrets: () => this.keyring.keys.map((k) => k.secret).filter(Boolean),
+      onActivity: this._onActivity ?? undefined,
+    });
     /** @type {http.Server | null} */
     this._server = null;
   }
@@ -183,6 +198,11 @@ export class GatewayServer {
       if (!authResult) return;
       if (this._onActivity) this._onActivity();
       await this._unifiedMcp.handleMcpRequest(req, res, cleanSubPath, authResult);
+      return;
+    }
+
+    // 3. Per-service OpenAPI 3.1 & REST Action endpoints: /<svc>/openapi.json, /<svc>/call[/:tool]
+    if (await this._restRouter.handleRequest(req, res, url)) {
       return;
     }
 

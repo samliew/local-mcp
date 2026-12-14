@@ -571,6 +571,19 @@ export function renderDashboardShell(options) {
           }
           return;
         }
+        const copyBtn = target.closest ? target.closest('[data-copy-text]') : null;
+        if (copyBtn) {
+          const textToCopy = copyBtn.getAttribute('data-copy-text') || '';
+          if (textToCopy && navigator.clipboard && navigator.clipboard.writeText) {
+            try {
+              await navigator.clipboard.writeText(textToCopy);
+              window.showToast('Copied to clipboard');
+            } catch {
+              window.showToast('Failed to copy to clipboard', { type: 'error' });
+            }
+          }
+          return;
+        }
         const approvalAction = target.getAttribute('data-global-approval');
         if (approvalAction) {
           const approvalId = target.getAttribute('data-approval-id') || '';

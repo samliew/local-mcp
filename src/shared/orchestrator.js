@@ -468,6 +468,12 @@ export class LocalBrowserMcpOrchestrator {
       auditLog: this.auditLog,
       isPaused: () => this.proxy.isPaused(),
       getPublicBaseUrl: () => this._getPublicBaseUrl(),
+      isOpenApiEnabled: (serviceId) => {
+        const services = /** @type {Record<string, { enableOpenApi?: boolean } | undefined>} */ (
+          this.settingsStore.get().services
+        );
+        return Boolean(services?.[serviceId]?.enableOpenApi);
+      },
       onActivity: () => {
         this.idleMonitor.touch();
       },
@@ -615,6 +621,7 @@ export class LocalBrowserMcpOrchestrator {
             globalReadOnly: s.readOnlyMode,
             secretGuardEnabled: this.folderService.secretGuardEnabled,
             shellEnabled: this.folderService.shellEnabled,
+            enableOpenApi: Boolean(this.settingsStore.get().services?.folder?.enableOpenApi),
             disabledTools: Array.from(this.folderService.disabledTools),
             availableTools: this.folderService.listActiveTools(),
             registeredTools: this.folderService.listRegisteredTools(),
@@ -623,6 +630,7 @@ export class LocalBrowserMcpOrchestrator {
             urls: {
               publicBase: allUrls.publicBase,
               dashboard: allUrls.dashboard,
+              openApiUrl: allUrls.folderOpenApiUrl,
             },
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
@@ -648,6 +656,7 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.terminalService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             approvalRequired: this.terminalService.approvalRequired,
+            enableOpenApi: Boolean(s.services?.terminal?.enableOpenApi),
             maxSessions: this.terminalService.pty.maxSessions,
             idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
             disabledTools: Array.from(this.terminalService.disabledTools),
@@ -657,6 +666,7 @@ export class LocalBrowserMcpOrchestrator {
             urls: {
               sharedPublicMcp: allUrls.sharedPublicMcp,
               sharedLocalMcp: allUrls.sharedLocalMcp,
+              openApiUrl: allUrls.terminalOpenApiUrl,
             },
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
@@ -692,6 +702,7 @@ export class LocalBrowserMcpOrchestrator {
                 maxSessions: this.terminalService.pty.maxSessions,
                 idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
                 disabledTools: Array.from(this.terminalService.disabledTools),
+                ...(typeof patch.enableOpenApi === 'boolean' ? { enableOpenApi: patch.enableOpenApi } : {}),
               },
             }),
           });
@@ -712,6 +723,7 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.desktopService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             allowScreenCapture: this.desktopService.allowScreenCapture,
+            enableOpenApi: Boolean(s.services?.desktop?.enableOpenApi),
             maxImageWidth: this.desktopService.maxImageWidth,
             imageQuality: this.desktopService.imageQuality,
             disabledTools: Array.from(this.desktopService.disabledTools),
@@ -721,6 +733,7 @@ export class LocalBrowserMcpOrchestrator {
             urls: {
               sharedPublicMcp: allUrls.sharedPublicMcp,
               sharedLocalMcp: allUrls.sharedLocalMcp,
+              openApiUrl: allUrls.desktopOpenApiUrl,
             },
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
@@ -756,6 +769,7 @@ export class LocalBrowserMcpOrchestrator {
                 maxImageWidth: this.desktopService.maxImageWidth,
                 imageQuality: this.desktopService.imageQuality,
                 disabledTools: Array.from(this.desktopService.disabledTools),
+                ...(typeof patch.enableOpenApi === 'boolean' ? { enableOpenApi: patch.enableOpenApi } : {}),
               },
             }),
           });
@@ -1032,12 +1046,18 @@ export class LocalBrowserMcpOrchestrator {
           if (Array.isArray(patch.disabledTools)) {
             this.folderService.disabledTools = new Set(patch.disabledTools.map(String));
           }
+          if (typeof patch.enableOpenApi === 'boolean') {
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ folder: { enableOpenApi: patch.enableOpenApi } }),
+            });
+          }
           await this._persistFolderSettings();
           this.folderService.notifyToolsListChanged();
           return {
             readOnly: this.folderService.readOnly,
             secretGuardEnabled: this.folderService.secretGuardEnabled,
             shellEnabled: this.folderService.shellEnabled,
+            enableOpenApi: Boolean(this.settingsStore.get().services?.folder?.enableOpenApi),
             disabledTools: Array.from(this.folderService.disabledTools),
           };
         },
@@ -1530,12 +1550,17 @@ export class LocalBrowserMcpOrchestrator {
     const publicBase = this._getPublicBaseUrl();
     const linkMode = this.settingsStore.get().linkMode;
     const tokenSuffix = linkMode === 'token' && activeSecret ? `/${activeSecret}` : '';
+    const openApiOrigin = publicBase || localBase;
     return {
       dashboard: `http://127.0.0.1:${this.dashboard.getPort()}`,
       publicBase,
       sharedPublicMcp: publicBase ? `${publicBase}/mcp${tokenSuffix}` : null,
       sharedPublicSse: publicBase ? `${publicBase}/sse${tokenSuffix}` : null,
       sharedLocalMcp: `${localBase}/mcp${activeSecret ? `/${activeSecret}` : ''}`,
+      browserOpenApiUrl: `${openApiOrigin}/browser/openapi.json${tokenSuffix}`,
+      folderOpenApiUrl: `${openApiOrigin}/folder/openapi.json${tokenSuffix}`,
+      terminalOpenApiUrl: `${openApiOrigin}/terminal/openapi.json${tokenSuffix}`,
+      desktopOpenApiUrl: `${openApiOrigin}/desktop/openapi.json${tokenSuffix}`,
     };
   }
 

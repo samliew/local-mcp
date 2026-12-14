@@ -1,5 +1,5 @@
 // @ts-check
-import { COPY_ICON_SVG, escapeHtml } from './dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
 
 const ALLOWED_OUTCOMES = new Set([
   'allowed',
@@ -217,6 +217,48 @@ export function renderConnectionSection(opts) {
         </div>
       </details>
     </div>`;
+}
+
+/**
+ * Renders the OpenAPI / REST Actions toggle and masked copyable schema URL block.
+ *
+ * @param {{
+ *   serviceId: string,
+ *   enableOpenApi: boolean,
+ *   openApiUrl?: string | null,
+ *   useAutosaveKey?: boolean,
+ *   checkboxId?: string,
+ * }} opts
+ * @returns {string}
+ */
+export function renderOpenApiToggleHtml(opts) {
+  const { serviceId, enableOpenApi, openApiUrl, useAutosaveKey = true, checkboxId } = opts;
+  const inputId = checkboxId || `set-${serviceId}-openapi`;
+  const attr = useAutosaveKey
+    ? 'data-autosave-key="enableOpenApi"'
+    : 'data-action="toggle-security-switch" data-key="enableOpenApi"';
+  const maskedUrl = openApiUrl ? maskConnectorUrl(openApiUrl) : `/${serviceId}/openapi.json`;
+  const urlRow =
+    enableOpenApi && openApiUrl
+      ? `<div class="mt-6 row-inline" style="gap:8px;align-items:center;">
+         <span class="muted">Schema URL:</span>
+         <code class="mono" style="font-size:12px;">${escapeHtml(maskedUrl)}</code>
+         <button type="button" class="btn btn-icon" data-copy-text="${escapeHtml(openApiUrl)}" title="Copy OpenAPI Schema URL" aria-label="Copy OpenAPI Schema URL">${COPY_ICON_SVG}</button>
+       </div>`
+      : '';
+  return `<div class="subpanel mt-10">
+    <div class="subpanel-title">OpenAPI / REST Actions</div>
+    <div class="toggle-list">
+      <div class="toggle-field">
+        <label class="toggle-row" for="${escapeHtml(inputId)}">
+          <span class="toggle-title">Enable OpenAPI / REST Actions</span>
+          <span class="switch"><input id="${escapeHtml(inputId)}" type="checkbox" ${attr} ${enableOpenApi ? 'checked' : ''} /><span class="slider"></span></span>
+        </label>
+        <div class="field-desc">Exposes <code>/${escapeHtml(serviceId)}/openapi.json</code> and <code>/${escapeHtml(serviceId)}/call</code> behind gateway auth, policy, and ApprovalQueue.</div>
+        ${urlRow}
+      </div>
+    </div>
+  </div>`;
 }
 
 /**

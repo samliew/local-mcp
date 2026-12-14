@@ -2,6 +2,7 @@
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderServiceClientScript,
   renderSetupSection,
@@ -21,6 +22,7 @@ import {
  *   readOnly: boolean,
  *   globalReadOnly?: boolean,
  *   approvalRequired: boolean,
+ *   enableOpenApi?: boolean,
  *   maxSessions: number,
  *   idleTimeoutMs?: number,
  *   disabledTools?: string[],
@@ -41,7 +43,7 @@ import {
  *     p95Ms?: number,
  *     topTools?: Array<{ tool: string, count: number }>,
  *   },
- *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null },
+ *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null, openApiUrl?: string | null },
  *   proxy?: { paused?: boolean },
  *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
  *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
@@ -205,6 +207,12 @@ export function renderTerminalDashboardView(state) {
               <div class="field-desc">Upper bound on simultaneous PTY processes (1–32). Auto-saves on change.</div>
             </div>
           </div>
+          ${renderOpenApiToggleHtml({
+            serviceId: 'terminal',
+            enableOpenApi: Boolean(state.enableOpenApi),
+            openApiUrl: state.urls?.openApiUrl ?? null,
+            useAutosaveKey: true,
+          })}
           ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo)}
         </div>
       </details>

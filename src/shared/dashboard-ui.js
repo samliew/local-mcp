@@ -1,5 +1,5 @@
 // @ts-check
-import { renderDashboardShell } from './dashboard-shell.js';
+import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import { renderFallbackOrderListsHtml, TASK_AGENT_FALLBACK_CLIENT_JS } from './service-dashboard-helpers.js';
 
 /**
@@ -180,6 +180,18 @@ export function renderDashboardHtml(navItems) {
                       <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Pauses high-risk tool calls until you manually approve or deny them from this dashboard.</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-browser-openapi">
+                      <span class="toggle-title">Enable OpenAPI / REST Actions</span>
+                      <span class="switch"><input id="set-browser-openapi" type="checkbox" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Exposes <code>/browser/openapi.json</code> and <code>/browser/call</code> behind gateway auth, policy, and ApprovalQueue.</div>
+                    <div id="browser-openapi-url-row" class="mt-6 row-inline" style="gap:8px;align-items:center;" hidden>
+                      <span class="muted">Schema URL:</span>
+                      <code id="browser-openapi-url-masked" class="mono" style="font-size:12px;"></code>
+                      <button type="button" id="btn-copy-browser-openapi" class="btn btn-icon" data-copy-text="" title="Copy OpenAPI Schema URL" aria-label="Copy OpenAPI Schema URL">${COPY_ICON_SVG}</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -777,6 +789,21 @@ export function renderDashboardHtml(navItems) {
         roEl.title = globalRo ? 'Locked ON by Global Read-Only.' : '';
         $('set-ssrf').checked = Boolean(s.blockInternalUrls);
         $('set-approval').checked = Boolean(s.approvalEnabled);
+        const browserOpenApi = Boolean(s.services?.browser?.enableOpenApi);
+        const openApiCb = $('set-browser-openapi');
+        if (openApiCb) openApiCb.checked = browserOpenApi;
+        const openApiUrl = state?.urls?.browserOpenApiUrl || '';
+        const openApiRow = $('browser-openapi-url-row');
+        if (openApiRow) {
+          openApiRow.hidden = !(browserOpenApi && openApiUrl);
+          if (browserOpenApi && openApiUrl) {
+            const masked = openApiUrl.replace(new RegExp('(/(?:mcp|sse|messages|openapi\\\\.json)/)([A-Za-z0-9._~%-]{6})[A-Za-z0-9._~%-]*'), '$1$2...');
+            const maskedEl = $('browser-openapi-url-masked');
+            if (maskedEl) maskedEl.textContent = masked;
+            const copyBtn = $('btn-copy-browser-openapi');
+            if (copyBtn) copyBtn.setAttribute('data-copy-text', openApiUrl);
+          }
+        }
         $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
         $('set-session-rec').checked = Boolean(s.sessionRecovery);
         $('set-shot-opt').checked = Boolean(s.screenshotOptimize);
@@ -845,9 +872,12 @@ export function renderDashboardHtml(navItems) {
           playwrightCaps: $('set-pw-caps').value.trim(),
           playwrightRedactUrlParams: $('set-pw-redact').value.trim(),
         };
-        if (!state?.settings?.readOnlyMode) {
-          patch.services = { browser: { readOnly: $('set-readonly').checked } };
-        }
+        patch.services = {
+          browser: {
+            enableOpenApi: Boolean($('set-browser-openapi')?.checked),
+            ...(!state?.settings?.readOnlyMode ? { readOnly: $('set-readonly').checked } : {}),
+          },
+        };
         return patch;
       }
 
