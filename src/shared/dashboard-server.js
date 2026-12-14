@@ -8,6 +8,7 @@ import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { renderPlaygroundView } from './dashboard-playground.js';
+import { buildServiceNavItems } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
@@ -254,18 +255,7 @@ export class DashboardServer {
    */
   _buildNavItems() {
     if (!this._registry) return undefined;
-    return [
-      { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
-      ...this._registry.list().map((svc) => {
-        const st = svc.getStatus();
-        return {
-          id: st.id,
-          label: st.name,
-          href: st.dashboardPath,
-          badge: st.enabled === false ? 'DISABLED' : st.state.toUpperCase(),
-        };
-      }),
-    ];
+    return buildServiceNavItems(this._registry.list().map((svc) => svc.getStatus()));
   }
 
   /**

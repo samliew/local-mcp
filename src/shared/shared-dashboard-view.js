@@ -1,5 +1,11 @@
 // @ts-check
-import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
+import {
+  buildServiceNavItems,
+  COPY_ICON_SVG,
+  escapeHtml,
+  renderDashboardShell,
+  resolveServiceStatusPill,
+} from './dashboard-shell.js';
 import { renderConnectionSection } from './service-dashboard-helpers.js';
 
 /**
@@ -47,16 +53,7 @@ import { renderConnectionSection } from './service-dashboard-helpers.js';
  */
 export function renderSharedDashboardView(state) {
   const isPaused = Boolean(state.proxy?.paused);
-  /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
-  const navItems = [
-    { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
-    ...state.services.map((s) => ({
-      id: s.id,
-      label: s.name,
-      href: s.dashboardPath,
-      badge: isPaused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
-    })),
-  ];
+  const navItems = buildServiceNavItems(state.services, isPaused);
 
   const totalRequests = state.proxy?.totalRequests ?? 0;
   const readOnlyMode = Boolean(state.settings?.readOnlyMode);
@@ -96,9 +93,7 @@ export function renderSharedDashboardView(state) {
 
   const serviceCardsHtml = state.services
     .map((s) => {
-      const statusText = isPaused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase();
-      const pillClass =
-        !isPaused && s.enabled !== false && s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn';
+      const { text: statusText, pillClass } = resolveServiceStatusPill(s, isPaused);
       return `<div class="card" data-service-card="${escapeHtml(s.id)}">
         <h2>
           <span>${escapeHtml(s.name)}</span>
@@ -792,13 +787,22 @@ export function renderSharedDashboardView(state) {
             if (!card) return;
             const pill = card.querySelector('h2 .pill');
             if (pill) {
+              const rawState = String(s.state || '').toUpperCase();
+              const isReadOnly = Boolean(s.details && s.details.readOnly);
               const statusText = paused
                 ? 'STOPPED'
                 : s.enabled === false
                   ? 'DISABLED'
-                  : String(s.state || '').toUpperCase();
+                  : rawState === 'RUNNING' && isReadOnly
+                    ? 'READ-ONLY'
+                    : rawState;
               pill.className =
-                'pill ' + (!paused && s.enabled !== false && s.state === 'running' ? 'ok' : s.state === 'error' ? 'err' : 'warn');
+                'pill ' +
+                (!paused && s.enabled !== false && rawState === 'RUNNING' && !isReadOnly
+                  ? 'ok'
+                  : s.state === 'error'
+                    ? 'err'
+                    : 'warn');
               pill.textContent = statusText;
             }
             const telEl = card.querySelector('[data-service-telemetry]');

@@ -334,6 +334,8 @@ export class LocalBrowserMcpOrchestrator {
       getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
       enabled: initialSettings.services.browser.enabled,
       trayEnabled: initialSettings.services.browser.trayEnabled,
+      isReadOnly: () =>
+        Boolean(this.settingsStore.get().services?.browser?.readOnly || this.settingsStore.get().readOnlyMode),
       onQuickRestart: () => {
         this.rateLimiter.clearAll();
         this.approvalQueue.rejectAll('Service quick restart.');

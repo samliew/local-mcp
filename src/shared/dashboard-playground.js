@@ -1,5 +1,5 @@
 // @ts-check
-import { escapeHtml, renderDashboardShell } from './dashboard-shell.js';
+import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 
 /**
  * Renders the Interactive MCP Tool Playground (`/playground`).
@@ -14,13 +14,7 @@ import { escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 export function renderPlaygroundView(state) {
   /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
   const navItems = [
-    { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
-    ...state.services.map((s) => ({
-      id: s.id,
-      label: s.name,
-      href: s.dashboardPath,
-      badge: state.proxy?.paused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
-    })),
+    ...buildServiceNavItems(state.services, Boolean(state.proxy?.paused)),
     { id: 'playground', label: 'Tool Playground', href: '/playground' },
   ];
 

@@ -43,8 +43,51 @@ export function maskConnectorUrl(url) {
  * @property {string} id - 'shared' | 'browser' | 'folder' | future service IDs.
  * @property {string} label - Display label (e.g. 'Local MCP Dashboard', 'Local Browser', 'Local Folder').
  * @property {string} href - Route path (e.g. '/', '/browser', '/folder').
- * @property {string} [badge] - Optional status pill text (e.g. 'RUNNING', 'STOPPED').
+ * @property {string} [badge] - Optional status pill text (e.g. 'RUNNING', 'READ-ONLY', 'STOPPED').
+ * @property {string} [badgeClass] - Optional pill variant class (e.g. 'ok', 'warn', 'err').
  */
+
+/**
+ * Resolves the status pill text and CSS variant class for a service.
+ *
+ * @param {import('./service-plugin.js').ServiceHealthStatus} svc
+ * @param {boolean} [paused=false]
+ * @returns {{ text: string, pillClass: 'ok' | 'warn' | 'err' }}
+ */
+export function resolveServiceStatusPill(svc, paused = false) {
+  if (paused) return { text: 'STOPPED', pillClass: 'warn' };
+  if (svc.enabled === false) return { text: 'DISABLED', pillClass: 'warn' };
+  if (svc.state === 'running') {
+    return svc.details?.readOnly ? { text: 'READ-ONLY', pillClass: 'warn' } : { text: 'RUNNING', pillClass: 'ok' };
+  }
+  return {
+    text: String(svc.state || 'stopped').toUpperCase(),
+    pillClass: svc.state === 'error' ? 'err' : 'warn',
+  };
+}
+
+/**
+ * Builds unified dashboard dropdown navigation items from service health snapshots.
+ *
+ * @param {import('./service-plugin.js').ServiceHealthStatus[]} services
+ * @param {boolean} [paused=false]
+ * @returns {DashboardNavItem[]}
+ */
+export function buildServiceNavItems(services, paused = false) {
+  return [
+    { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
+    ...services.map((s) => {
+      const pill = resolveServiceStatusPill(s, paused);
+      return {
+        id: s.id,
+        label: s.name,
+        href: s.dashboardPath,
+        badge: pill.text,
+        badgeClass: pill.pillClass,
+      };
+    }),
+  ];
+}
 
 /**
  * Renders the unified dashboard HTML shell wrapping a view's body content.
@@ -77,8 +120,9 @@ export function renderDashboardShell(options) {
   const menuItemsHtml = navItems
     .map((item) => {
       const isActive = item.id === options.activeId;
+      const badgeClass = item.badgeClass ? ` ${escapeHtml(item.badgeClass)}` : '';
       const badgeHtml = item.badge
-        ? `<span class="pill" data-nav-badge="${escapeHtml(item.id)}">${escapeHtml(item.badge)}</span>`
+        ? `<span class="pill${badgeClass}" data-nav-badge="${escapeHtml(item.id)}">${escapeHtml(item.badge)}</span>`
         : '';
       return `<a class="brand-menu-item${isActive ? ' active' : ''}" href="${escapeHtml(item.href)}" role="menuitem">
         <span>${escapeHtml(item.label)}</span>
@@ -637,7 +681,22 @@ export function renderDashboardShell(options) {
               if (!badgeEl) return;
               const enabled = svc.enabled !== false;
               const rawState = String(svc.state || 'running').toUpperCase();
-              badgeEl.textContent = paused ? 'STOPPED' : !enabled ? 'DISABLED' : rawState;
+              const isReadOnly = Boolean(svc.details && svc.details.readOnly);
+              const statusText = paused
+                ? 'STOPPED'
+                : !enabled
+                  ? 'DISABLED'
+                  : rawState === 'RUNNING' && isReadOnly
+                    ? 'READ-ONLY'
+                    : rawState;
+              const pillClass =
+                !paused && enabled && rawState === 'RUNNING' && !isReadOnly
+                  ? 'ok'
+                  : rawState === 'ERROR'
+                    ? 'err'
+                    : 'warn';
+              badgeEl.textContent = statusText;
+              badgeEl.className = 'pill ' + pillClass;
             });
           }
           window.dispatchEvent(new CustomEvent('lmcp:state', { detail }));

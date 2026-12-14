@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { McpServiceBase } from '../../src/shared/mcp-service-base.js';
-import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
+import { renderDashboardShell, resolveServiceStatusPill } from '../../src/shared/dashboard-shell.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { renderDesktopDashboardView } from '../../src/local-desktop/dashboard-view.js';
 import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
@@ -135,4 +135,63 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
   );
   assert.match(terminalHtml, /<h2>Service Status<\/h2>\s*<div class="metric">RUNNING<\/div>/);
   assert.match(terminalHtml, /data-nav-badge="terminal">RUNNING<\/span>/);
+});
+
+test('resolveServiceStatusPill and Shared dashboard show READ-ONLY (warn) when running in read-only mode', () => {
+  const runningRw = {
+    id: 'folder',
+    name: 'Local Folder',
+    enabled: true,
+    state: /** @type {const} */ ('running'),
+    port: null,
+    routePrefix: '/folder',
+    dashboardPath: '/folder',
+    trayEnabled: true,
+    details: { readOnly: false },
+  };
+  const runningRo = {
+    id: 'terminal',
+    name: 'Local Terminal',
+    enabled: true,
+    state: /** @type {const} */ ('running'),
+    port: null,
+    routePrefix: '/terminal',
+    dashboardPath: '/terminal',
+    trayEnabled: true,
+    details: { readOnly: true },
+  };
+  const disabledRo = {
+    ...runningRo,
+    id: 'desktop',
+    name: 'Local Desktop',
+    enabled: false,
+    state: /** @type {const} */ ('stopped'),
+  };
+
+  assert.deepEqual(resolveServiceStatusPill(runningRw, false), { text: 'RUNNING', pillClass: 'ok' });
+  assert.deepEqual(resolveServiceStatusPill(runningRo, false), { text: 'READ-ONLY', pillClass: 'warn' });
+  assert.deepEqual(resolveServiceStatusPill(runningRo, true), { text: 'STOPPED', pillClass: 'warn' });
+  assert.deepEqual(resolveServiceStatusPill(disabledRo, false), { text: 'DISABLED', pillClass: 'warn' });
+
+  const sharedHtml = renderSharedDashboardView(
+    /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
+      settings: {},
+      services: [runningRw, runningRo],
+      tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+      linkMode: 'oauth',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+      urls: {},
+      startup: { supported: false, enabled: false },
+      proxy: { paused: false, totalRequests: 0 },
+      agent: null,
+      audit: [],
+    })
+  );
+
+  assert.match(sharedHtml, /<span class="pill ok" data-nav-badge="folder">RUNNING<\/span>/);
+  assert.match(sharedHtml, /<span class="pill warn" data-nav-badge="terminal">READ-ONLY<\/span>/);
+  assert.match(sharedHtml, /data-service-card="folder"[\s\S]*?<span class="pill ok">RUNNING<\/span>/);
+  assert.match(sharedHtml, /data-service-card="terminal"[\s\S]*?<span class="pill warn">READ-ONLY<\/span>/);
 });

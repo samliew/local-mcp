@@ -17,6 +17,7 @@ export class LocalBrowserService {
    *   getActiveToken: () => string,
    *   enabled?: boolean,
    *   trayEnabled?: boolean,
+   *   isReadOnly?: () => boolean,
    *   onQuickRestart?: () => Promise<void> | void,
    *   onFullRestart?: () => Promise<void>,
    * }} options
@@ -32,6 +33,7 @@ export class LocalBrowserService {
     this._playwright = options.playwright;
     this._proxy = options.proxy;
     this._getActiveToken = options.getActiveToken;
+    this._isReadOnly = options.isReadOnly ?? (() => false);
     this._onQuickRestart = options.onQuickRestart ?? null;
     this._onFullRestart = options.onFullRestart ?? null;
 
@@ -123,6 +125,7 @@ export class LocalBrowserService {
         browserMode: pw.browserMode,
         playwrightPort: pw.port,
         playwrightRunning: isRunning,
+        readOnly: Boolean(this._isReadOnly()),
       },
     };
   }

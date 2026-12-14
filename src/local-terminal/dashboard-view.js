@@ -1,5 +1,5 @@
 // @ts-check
-import { escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
   renderReopenSetupButton,
@@ -49,16 +49,7 @@ import {
  * @returns {string}
  */
 export function renderTerminalDashboardView(state) {
-  /** @type {import('../shared/dashboard-shell.js').DashboardNavItem[]} */
-  const navItems = [
-    { id: 'shared', label: 'Local MCP Dashboard', href: '/' },
-    ...state.services.map((s) => ({
-      id: s.id,
-      label: s.name,
-      href: s.dashboardPath,
-      badge: state.proxy?.paused ? 'STOPPED' : s.enabled === false ? 'DISABLED' : s.state.toUpperCase(),
-    })),
-  ];
+  const navItems = buildServiceNavItems(state.services, Boolean(state.proxy?.paused));
 
   const collapsed = state.settings?.dashboardCollapsedSections;
   const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
