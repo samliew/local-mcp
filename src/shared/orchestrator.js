@@ -430,6 +430,7 @@ export class LocalBrowserMcpOrchestrator {
       disabledTools: initialSettings.services.desktop.disabledTools,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
+      screenshotGallery: this.screenshotGallery,
       llmRouter: this.llmRouter,
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'desktop'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
@@ -542,8 +543,8 @@ export class LocalBrowserMcpOrchestrator {
           const status = await this.getStatusSnapshot(false);
           return { found, status };
         },
-        clearScreenshots: async () => {
-          this.screenshotGallery.clear();
+        clearScreenshots: async (serviceId) => {
+          this.screenshotGallery.clear(serviceId);
           return this.getStatusSnapshot(false);
         },
         rotateToken: async () => {
@@ -717,6 +718,7 @@ export class LocalBrowserMcpOrchestrator {
             linkMode: s.linkMode,
             proxy: this.proxy.getStats(),
             telemetry: this.desktopService.getTelemetry(),
+            screenshots: this.screenshotGallery.list('desktop'),
             taskAgent: resolveTaskAgentSettings(s, 'desktop'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
             settings: {
@@ -1639,7 +1641,8 @@ export class LocalBrowserMcpOrchestrator {
       oauthClients: this.oauthServer.listClients(),
       keys: this.keyringStore.listPublicKeys(),
       telemetry: this.telemetry.getSnapshot(),
-      screenshots: this.screenshotGallery.list(),
+      screenshots: this.screenshotGallery.list('browser'),
+      desktopScreenshots: this.screenshotGallery.list('desktop'),
       agent: agentSummary,
       browserTools: this.proxy.getRegisteredTools(),
       syntheticTools: this.proxy.getSyntheticToolsStatus(Boolean(agentSummary?.available)),

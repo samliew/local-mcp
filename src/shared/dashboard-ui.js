@@ -138,11 +138,11 @@ export function renderDashboardHtml(navItems) {
       <details class="sec-details" data-section-id="sec-screenshots" open>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Screenshots</span>
-          <div class="controls no-toggle" style="margin:0;">
-            <button type="button" id="btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from the live gallery.">Clear Gallery</button>
-          </div>
         </summary>
         <div class="sec-body">
+          <div class="controls" style="margin-top:0;margin-bottom:10px;">
+            <button type="button" id="btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from the live gallery.">Clear Gallery</button>
+          </div>
           <div id="shots-empty" class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>
           <div id="shots-strip" class="shots-strip"></div>
         </div>
@@ -1212,7 +1212,14 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         window.addEventListener('lmcp:screenshot', (ev) => {
           const meta = ev.detail;
           if (!meta || typeof meta !== 'object') return;
+          if ((meta.serviceId || 'browser') !== 'browser') return;
           screenshots = [meta, ...screenshots.filter((s) => s.id !== meta.id)].slice(0, 10);
+          renderScreenshots();
+        });
+        window.addEventListener('lmcp:screenshots-cleared', (ev) => {
+          const detail = ev.detail || {};
+          if (detail.serviceId && detail.serviceId !== 'browser') return;
+          screenshots = [];
           renderScreenshots();
         });
         window.addEventListener('lmcp:cleared', () => { auditEntries = []; renderAudit(); });
@@ -1326,7 +1333,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       });
 
       $('btn-clear-shots').addEventListener('click', async () => {
-        try { await apiPost('/api/screenshots/clear'); screenshots = []; renderScreenshots(); showToast('Screenshot gallery cleared'); }
+        try { await apiPost('/api/screenshots/clear', { serviceId: 'browser' }); screenshots = []; renderScreenshots(); showToast('Screenshot gallery cleared'); }
         catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
       });
 

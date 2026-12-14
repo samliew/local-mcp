@@ -964,6 +964,10 @@ export function renderDashboardShell(options) {
           const detail = safeParse(ev.data);
           if (detail) window.dispatchEvent(new CustomEvent('lmcp:screenshot', { detail }));
         });
+        es.addEventListener('screenshots_cleared', (ev) => {
+          const detail = safeParse(ev.data) || {};
+          window.dispatchEvent(new CustomEvent('lmcp:screenshots-cleared', { detail }));
+        });
         es.addEventListener('cleared', () => {
           window.dispatchEvent(new CustomEvent('lmcp:cleared'));
         });

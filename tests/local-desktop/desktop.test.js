@@ -293,3 +293,65 @@ test('Wave 2: LocalDesktopService supports screen_ocr and window_list/focus/resi
   await assert.rejects(() => svc.callTool('window_focus', { id: '101' }, { scopes: ['desktop:write'] }), /Read-Only/);
   await svc.stop();
 });
+
+test('LocalDesktopService records screen_capture into isolated ScreenshotGallery and renders Desktop gallery UI', async () => {
+  const { ScreenshotGallery } = await import('../../src/local-browser/mcp-transform.js');
+  const { renderDesktopDashboardView } = await import('../../src/local-desktop/dashboard-view.js');
+  const gallery = new ScreenshotGallery(10);
+  const samplePng = await sharp({
+    create: { width: 640, height: 360, channels: 3, background: { r: 10, g: 30, b: 60 } },
+  })
+    .png()
+    .toBuffer();
+
+  // Seed a browser screenshot to verify per-service isolation
+  gallery.add({
+    serviceId: 'browser',
+    toolName: 'browser_take_screenshot',
+    mimeType: 'image/png',
+    buffer: samplePng,
+    originalBytes: samplePng.length,
+    optimizedBytes: samplePng.length,
+  });
+
+  const svc = new LocalDesktopService({
+    allowScreenCapture: true,
+    screenshotGallery: gallery,
+    providers: {
+      screenshot: {
+        listDisplays: async () => [{ id: '0', name: 'Primary' }],
+        capture: async () => samplePng,
+      },
+    },
+  });
+  await svc.start();
+  await svc.callTool('screen_capture', { maxWidth: 320, format: 'jpeg' }, { scopes: ['desktop:read'] });
+  await svc.stop();
+
+  const deskShots = gallery.list('desktop');
+  const browserShots = gallery.list('browser');
+  assert.equal(deskShots.length, 1);
+  assert.equal(deskShots[0].serviceId, 'desktop');
+  assert.equal(deskShots[0].toolName, 'screen_capture');
+  assert.equal(browserShots.length, 1);
+
+  const html = renderDesktopDashboardView({
+    services: [],
+    readOnly: false,
+    allowScreenCapture: true,
+    allowClipboardWrite: false,
+    maxImageWidth: 1280,
+    imageQuality: 80,
+    screenshots: deskShots,
+  });
+  assert.match(html, /id="sec-desktop-screenshots"/);
+  assert.match(html, /id="desktop-shots-strip"/);
+  assert.match(html, /id="desktop-btn-clear-shots"/);
+  assert.match(html, /id="desktop-lightbox"/);
+  assert.ok(html.includes(deskShots[0].id));
+
+  // Clearing desktop gallery must not clear browser gallery
+  gallery.clear('desktop');
+  assert.equal(gallery.list('desktop').length, 0);
+  assert.equal(gallery.list('browser').length, 1);
+});

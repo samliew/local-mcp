@@ -228,6 +228,7 @@ async function readSavedScreenshotFromText(content, allowedRoots = DEFAULT_ALLOW
 /**
  * @typedef {Object} ScreenshotMetadata
  * @property {string} id
+ * @property {string} serviceId
  * @property {string} timestamp
  * @property {string} toolName
  * @property {string} mimeType
@@ -241,12 +242,12 @@ async function readSavedScreenshotFromText(content, allowedRoots = DEFAULT_ALLOW
  */
 
 /**
- * In-memory ring buffer storing the most recent screenshots returned by Playwright MCP
- * so the local dashboard can display a live "What the AI Sees" preview gallery.
+ * In-memory ring buffer storing the most recent screenshots per service (`browser`, `desktop`)
+ * so local dashboards can display live "What the AI Sees" preview galleries independently.
  */
 export class ScreenshotGallery extends EventEmitter {
   /**
-   * @param {number} [maxItems]
+   * @param {number} [maxItems] Maximum screenshots retained per service.
    */
   constructor(maxItems = 10) {
     super();
@@ -258,14 +259,16 @@ export class ScreenshotGallery extends EventEmitter {
   /**
    * Stores a screenshot and broadcasts a metadata-only `'screenshot'` event for SSE subscribers.
    *
-   * @param {{ toolName: string, mimeType: string, buffer: Buffer, originalBytes: number, optimizedBytes: number }} item
+   * @param {{ serviceId?: string, toolName: string, mimeType: string, buffer: Buffer, originalBytes: number, optimizedBytes: number }} item
    * @returns {ScreenshotMetadata}
    */
   add(item) {
     const id = crypto.randomBytes(6).toString('hex');
+    const serviceId = typeof item.serviceId === 'string' && item.serviceId ? item.serviceId : 'browser';
     /** @type {StoredScreenshot} */
     const stored = {
       id,
+      serviceId,
       timestamp: new Date().toISOString(),
       toolName: item.toolName,
       mimeType: item.mimeType,
@@ -275,8 +278,16 @@ export class ScreenshotGallery extends EventEmitter {
       buffer: item.buffer,
     };
     this._items.push(stored);
-    if (this._items.length > this.maxItems) {
-      this._items.splice(0, this._items.length - this.maxItems);
+    // Enforce maxItems independently per service so Browser and Desktop do not evict each other.
+    let serviceCount = 0;
+    for (const entry of this._items) {
+      if (entry.serviceId === serviceId) serviceCount += 1;
+    }
+    while (serviceCount > this.maxItems) {
+      const oldestIdx = this._items.findIndex((entry) => entry.serviceId === serviceId);
+      if (oldestIdx === -1) break;
+      this._items.splice(oldestIdx, 1);
+      serviceCount -= 1;
     }
     const meta = this._toMeta(stored);
     this.emit('screenshot', meta);
@@ -284,12 +295,14 @@ export class ScreenshotGallery extends EventEmitter {
   }
 
   /**
-   * Returns metadata for recent screenshots (newest first).
+   * Returns metadata for recent screenshots (newest first), optionally filtered by `serviceId`.
    *
+   * @param {string} [serviceId]
    * @returns {ScreenshotMetadata[]}
    */
-  list() {
-    return this._items
+  list(serviceId) {
+    const filtered = serviceId ? this._items.filter((s) => s.serviceId === serviceId) : this._items;
+    return filtered
       .slice()
       .reverse()
       .map((s) => this._toMeta(s));
@@ -306,11 +319,17 @@ export class ScreenshotGallery extends EventEmitter {
   }
 
   /**
-   * Clears all stored screenshots.
+   * Clears stored screenshots (all, or only those matching `serviceId`).
+   *
+   * @param {string} [serviceId]
    */
-  clear() {
-    this._items = [];
-    this.emit('cleared');
+  clear(serviceId) {
+    if (serviceId) {
+      this._items = this._items.filter((s) => s.serviceId !== serviceId);
+    } else {
+      this._items = [];
+    }
+    this.emit('cleared', { serviceId: serviceId ?? null });
   }
 
   /**
@@ -320,6 +339,7 @@ export class ScreenshotGallery extends EventEmitter {
   _toMeta(item) {
     return {
       id: item.id,
+      serviceId: item.serviceId,
       timestamp: item.timestamp,
       toolName: item.toolName,
       mimeType: item.mimeType,

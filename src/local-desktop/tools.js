@@ -432,11 +432,19 @@ export function createDesktopTools(providers = {}) {
         let pipeline = sharp(rawBuf).resize({ width: maxWidth, withoutEnlargement: true });
         pipeline = fmt === 'png' ? pipeline.png() : pipeline.jpeg({ quality, mozjpeg: true });
         const { data: outBuf, info } = await pipeline.toBuffer({ resolveWithObject: true });
+        const mimeType = fmt === 'png' ? 'image/png' : 'image/jpeg';
+        ctx.recordScreenshot?.({
+          toolName: 'screen_capture',
+          mimeType,
+          buffer: outBuf,
+          originalBytes: rawBuf.length,
+          optimizedBytes: outBuf.length,
+        });
 
         return {
           __imageBlock: {
             data: outBuf.toString('base64'),
-            mimeType: fmt === 'png' ? 'image/png' : 'image/jpeg',
+            mimeType,
           },
           width: info.width,
           height: info.height,

@@ -47,7 +47,7 @@
 |   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
 |   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
-|   |   |-- service-dashboard-helpers.js # Shared Telemetry, Connection/QR, Setup Guide, Tool Toggles, Task Agent Fallback UI, Audit UI
+|   |   |-- service-dashboard-helpers.js # Shared Telemetry, Screenshot Gallery, Connection/QR, Setup Guide, Tool Toggles, Task Agent Fallback UI, Audit UI
 |   |   |-- service-plugin.js       # Service registry & health status contract
 |   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
 |   |   |-- shared-dashboard-view.js# Shared Settings, Local/Cloud LLM Providers & Multi-Service Overview (`/`)

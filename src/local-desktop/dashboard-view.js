@@ -4,6 +4,8 @@ import {
   renderAuditSection,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
+  renderScreenshotGalleryClientScript,
+  renderScreenshotGallerySectionHtml,
   renderServiceClientScript,
   renderSetupSection,
   renderTaskAgentClientScript,
@@ -48,6 +50,7 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   },
  *   urls?: { localMcp?: string, publicMcp?: string | null, publicSse?: string | null, openApiUrl?: string | null },
  *   proxy?: { paused?: boolean },
+ *   screenshots?: import('../local-browser/mcp-transform.js').ScreenshotMetadata[],
  *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
  *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
  * }} state
@@ -168,6 +171,15 @@ export function renderDesktopDashboardView(state) {
       topTools: tel.topTools,
     })}
 
+    ${renderScreenshotGallerySectionHtml({
+      serviceId: 'desktop',
+      sectionId: 'sec-desktop-screenshots',
+      emptyText:
+        'No screenshots captured yet. When an AI calls screen_capture, desktop_analyze_screen, or desktop_watch_screen, optimized previews appear here.',
+      collapsedMap: collapsed,
+      screenshots: state.screenshots ?? [],
+    })}
+
     <div id="sec-desktop-security" class="card section">
       <details class="sec-details" data-section-id="sec-desktop-security"${sectionOpenAttr(collapsed, 'sec-desktop-security')}>
         <summary class="section-summary">
@@ -270,6 +282,7 @@ export function renderDesktopDashboardView(state) {
       'sec-setup',
       'sec-overview',
       'sec-desktop-telemetry',
+      'sec-desktop-screenshots',
       'sec-desktop-security',
       'sec-desktop-agent',
       'sec-desktop-audit',
@@ -290,6 +303,10 @@ export function renderDesktopDashboardView(state) {
         sectionId: 'sec-desktop-agent',
         taskAgent: state.taskAgent,
         agentProbe: state.agent,
+      }) +
+      renderScreenshotGalleryClientScript({
+        serviceId: 'desktop',
+        screenshots: state.screenshots ?? [],
       }),
   });
 }

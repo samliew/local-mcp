@@ -23,6 +23,211 @@ export function sectionOpenAttr(collapsedMap, id) {
 }
 
 /**
+ * Renders a shared collapsible Screenshots Gallery section (with Clear Gallery inside `.sec-body`
+ * and a zoomed lightbox overlay) for services that capture screenshots (`browser`, `desktop`).
+ *
+ * @param {{
+ *   serviceId: string,
+ *   sectionId: string,
+ *   emptyText: string,
+ *   collapsedMap?: Record<string, boolean>,
+ *   screenshots?: Array<{ id: string, toolName: string, timestamp?: string, optimizedBytes?: number, originalBytes?: number }>,
+ * }} opts
+ * @returns {string}
+ */
+export function renderScreenshotGallerySectionHtml(opts) {
+  const sid = escapeHtml(opts.serviceId);
+  const secId = escapeHtml(opts.sectionId);
+  const shots = Array.isArray(opts.screenshots) ? opts.screenshots : [];
+  const shotsJson = JSON.stringify(shots).replace(/</g, '\\u003c');
+  return `
+    <div id="${secId}" class="card section">
+      <details class="sec-details" data-section-id="${secId}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Screenshots</span>
+        </summary>
+        <div class="sec-body">
+          <div class="controls" style="margin-top:0;margin-bottom:10px;">
+            <button type="button" id="${sid}-btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from this live gallery.">Clear Gallery</button>
+          </div>
+          <div id="${sid}-shots-empty" class="meta"${shots.length > 0 ? ' style="display:none"' : ''}>${escapeHtml(opts.emptyText)}</div>
+          <div id="${sid}-shots-strip" class="shots-strip"></div>
+          <script type="application/json" id="${sid}-shots-data">${shotsJson}</script>
+        </div>
+      </details>
+    </div>
+    <div id="${sid}-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+      <button type="button" id="${sid}-lightbox-close" class="lightbox-close" aria-label="Close screenshot preview">×</button>
+      <img id="${sid}-lightbox-img" alt="Zoomed screenshot" />
+    </div>`;
+}
+
+/**
+ * Renders the client-side script powering `renderScreenshotGallerySectionHtml()` with live SSE updates,
+ * `lmcp:view-refreshed` hydration, per-service Clear Gallery, and a focus-trapped lightbox modal.
+ *
+ * @param {{
+ *   serviceId: string,
+ *   screenshots?: Array<{ id: string, toolName: string, timestamp?: string, optimizedBytes?: number, originalBytes?: number }>,
+ * }} opts
+ * @returns {string}
+ */
+export function renderScreenshotGalleryClientScript(opts) {
+  const idJson = JSON.stringify(opts.serviceId);
+  const initialJson = JSON.stringify(Array.isArray(opts.screenshots) ? opts.screenshots : []).replace(/</g, '\\u003c');
+  return `<script>
+    (() => {
+      const SERVICE_ID = ${idJson};
+      let screenshots = ${initialJson};
+      let lastShotsKey = '';
+      let lastLightboxTrigger = null;
+
+      function fmtBytes(n) {
+        if (!n || n <= 0) return '0 B';
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / (1024 * 1024)).toFixed(2) + ' MB';
+      }
+
+      function esc(v) {
+        return typeof window.escapeHtml === 'function'
+          ? window.escapeHtml(v)
+          : String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+
+      function openLightbox(shotId, triggerEl) {
+        const lb = document.getElementById(SERVICE_ID + '-lightbox');
+        const img = document.getElementById(SERVICE_ID + '-lightbox-img');
+        const closeBtn = document.getElementById(SERVICE_ID + '-lightbox-close');
+        if (!lb || !img) return;
+        lastLightboxTrigger = triggerEl || document.activeElement;
+        img.src = '/api/screenshots/' + encodeURIComponent(shotId);
+        lb.classList.add('show');
+        if (closeBtn) closeBtn.focus();
+      }
+
+      function closeLightbox() {
+        const lb = document.getElementById(SERVICE_ID + '-lightbox');
+        const img = document.getElementById(SERVICE_ID + '-lightbox-img');
+        if (lb) lb.classList.remove('show');
+        if (img) img.src = '';
+        if (lastLightboxTrigger && typeof lastLightboxTrigger.focus === 'function') {
+          lastLightboxTrigger.focus();
+        }
+        lastLightboxTrigger = null;
+      }
+
+      function renderScreenshots() {
+        const strip = document.getElementById(SERVICE_ID + '-shots-strip');
+        const empty = document.getElementById(SERVICE_ID + '-shots-empty');
+        if (!strip || !empty) return;
+        if (!screenshots.length) {
+          empty.style.display = 'block';
+          strip.innerHTML = '';
+          lastShotsKey = '';
+          return;
+        }
+        empty.style.display = 'none';
+        const nextKey = screenshots.map((s) => s.id).join(',');
+        if (nextKey === lastShotsKey && strip.children.length > 0) return;
+        lastShotsKey = nextKey;
+        strip.innerHTML = screenshots
+          .map((s) => {
+            const pct = s.originalBytes > 0 ? Math.round((1 - s.optimizedBytes / s.originalBytes) * 100) : 0;
+            const time = s.timestamp ? new Date(s.timestamp).toLocaleTimeString() : '';
+            return (
+              '<button type="button" class="shot-card" data-shot-id="' + esc(s.id) + '" aria-label="Preview screenshot from ' + esc(s.toolName) + '">' +
+              '<img src="/api/screenshots/' + encodeURIComponent(s.id) + '" alt="' + esc(s.toolName) + '" loading="lazy" />' +
+              '<div class="shot-meta"><span>' + esc(s.toolName) + '</span><span>' + fmtBytes(s.optimizedBytes) + (pct > 0 ? ' (-' + pct + '%)' : '') + '</span></div>' +
+              '<div class="shot-meta"><span>' + esc(time) + '</span></div>' +
+              '</button>'
+            );
+          })
+          .join('');
+      }
+
+      document.addEventListener('click', async (ev) => {
+        const el = ev.target instanceof Element ? ev.target : null;
+        if (!el) return;
+        const shotBtn = el.closest('#' + SERVICE_ID + '-shots-strip .shot-card[data-shot-id]');
+        if (shotBtn) {
+          const sid = shotBtn.getAttribute('data-shot-id');
+          if (sid) openLightbox(sid, shotBtn);
+          return;
+        }
+        const clearBtn = el.closest('#' + SERVICE_ID + '-btn-clear-shots');
+        if (clearBtn) {
+          try {
+            await window.lmcpPostJson('/api/screenshots/clear', { serviceId: SERVICE_ID });
+            screenshots = [];
+            renderScreenshots();
+            window.showToast('Screenshot gallery cleared');
+          } catch (err) {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+          return;
+        }
+        const lb = document.getElementById(SERVICE_ID + '-lightbox');
+        if (lb && (el === lb || el.id === SERVICE_ID + '-lightbox-close')) {
+          closeLightbox();
+        }
+      });
+
+      document.addEventListener('keydown', (ev) => {
+        const lb = document.getElementById(SERVICE_ID + '-lightbox');
+        if (!lb || !lb.classList.contains('show')) return;
+        if (ev.key === 'Escape') {
+          closeLightbox();
+          return;
+        }
+        if (ev.key === 'Tab') {
+          const focusable = Array.from(lb.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+            .filter((node) => node instanceof HTMLElement && !node.hasAttribute('disabled'));
+          if (focusable.length === 0) return;
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (ev.shiftKey && document.activeElement === first) {
+            ev.preventDefault();
+            last.focus();
+          } else if (!ev.shiftKey && document.activeElement === last) {
+            ev.preventDefault();
+            first.focus();
+          }
+        }
+      });
+
+      window.addEventListener('lmcp:screenshot', (ev) => {
+        const meta = ev.detail;
+        if (!meta || typeof meta !== 'object') return;
+        if ((meta.serviceId || 'browser') !== SERVICE_ID) return;
+        screenshots = [meta, ...screenshots.filter((s) => s.id !== meta.id)].slice(0, 10);
+        renderScreenshots();
+      });
+
+      window.addEventListener('lmcp:screenshots-cleared', (ev) => {
+        const detail = ev.detail || {};
+        if (detail.serviceId && detail.serviceId !== SERVICE_ID) return;
+        screenshots = [];
+        renderScreenshots();
+      });
+
+      window.addEventListener('lmcp:view-refreshed', () => {
+        const dataEl = document.getElementById(SERVICE_ID + '-shots-data');
+        if (dataEl && dataEl.textContent) {
+          try {
+            const parsed = JSON.parse(dataEl.textContent);
+            if (Array.isArray(parsed)) screenshots = parsed;
+          } catch {}
+        }
+        renderScreenshots();
+      });
+
+      renderScreenshots();
+    })();
+  </script>`;
+}
+
+/**
  * Renders the Top Tools `.tool-chips` HTML.
  *
  * @param {Array<{ tool: string, count: number }> | undefined} topTools

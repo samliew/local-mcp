@@ -24,6 +24,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
    *   approvalTimeoutMs?: number,
+   *   screenshotGallery?: import('../local-browser/mcp-transform.js').ScreenshotGallery | null,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
    *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   isGlobalReadOnly?: () => boolean,
@@ -51,6 +52,7 @@ export class LocalDesktopService extends McpServiceBase {
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
+    this._screenshotGallery = options.screenshotGallery ?? null;
     this.maxImageWidth = options.maxImageWidth ?? 1280;
     this.imageQuality = options.imageQuality ?? 80;
     this.disabledTools = new Set(options.disabledTools ?? []);
@@ -118,6 +120,13 @@ export class LocalDesktopService extends McpServiceBase {
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
       }),
+      recordScreenshot: this._screenshotGallery
+        ? (
+            /** @type {{ toolName: string, mimeType: string, buffer: Buffer, originalBytes: number, optimizedBytes: number }} */ item
+          ) => {
+            this._screenshotGallery?.add({ ...item, serviceId: 'desktop' });
+          }
+        : undefined,
       requestApproval: this._approvalQueue
         ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
             if (!this._approvalQueue) return { approved: true };

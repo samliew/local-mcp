@@ -42,7 +42,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateLlmSecrets]
  * @property {(providerId?: import('./settings-store.js').ToggleableProviderId) => Promise<{ ok: boolean, providerId: string | null, model: string | null, latencyMs: number, reply: string | null, error: string | null }>} [testAgent]
  * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
- * @property {() => Promise<Record<string, unknown>>} [clearScreenshots]
+ * @property {(serviceId?: string) => Promise<Record<string, unknown>>} [clearScreenshots]
  * @property {() => Promise<Record<string, unknown>>} [getSharedDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getTerminalDashboardState]
@@ -250,6 +250,9 @@ export class DashboardServer {
     this._onScreenshot = (/** @type {import('../local-browser/mcp-transform.js').ScreenshotMetadata} */ meta) => {
       this._broadcast('screenshot', meta);
     };
+    this._onScreenshotsCleared = (/** @type {{ serviceId?: string | null } | undefined} */ payload) => {
+      this._broadcast('screenshots_cleared', { serviceId: payload?.serviceId ?? null });
+    };
   }
 
   /**
@@ -337,6 +340,7 @@ export class DashboardServer {
     this._approvalQueue?.on('requested', this._onApprovalRequested);
     this._approvalQueue?.on('resolved', this._onApprovalResolved);
     this._screenshotGallery?.on('screenshot', this._onScreenshot);
+    this._screenshotGallery?.on('cleared', this._onScreenshotsCleared);
 
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
@@ -390,6 +394,7 @@ export class DashboardServer {
     this._approvalQueue?.off('requested', this._onApprovalRequested);
     this._approvalQueue?.off('resolved', this._onApprovalResolved);
     this._screenshotGallery?.off('screenshot', this._onScreenshot);
+    this._screenshotGallery?.off('cleared', this._onScreenshotsCleared);
 
     if (this._keepaliveTimer) {
       clearInterval(this._keepaliveTimer);
@@ -972,7 +977,12 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Screenshot gallery is not enabled.' });
           return;
         }
-        const status = await this._controller.clearScreenshots();
+        const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
+        const serviceId =
+          typeof body.serviceId === 'string' && (body.serviceId === 'browser' || body.serviceId === 'desktop')
+            ? body.serviceId
+            : undefined;
+        const status = await this._controller.clearScreenshots(serviceId);
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
         return;
