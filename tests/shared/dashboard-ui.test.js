@@ -144,9 +144,18 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /data-section-id="sec-overview"/);
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
-    assert.match(html, /Setup Tailscale Funnel/);
-    assert.match(html, /data-setup-action="enable-funnel"/);
-    assert.ok(!html.includes('Verify Funnel'), 'Verify Funnel should be replaced by Setup Tailscale Funnel');
+    assert.match(html, /1\. Bridge Extension or Profile/);
+    assert.match(html, /2\. Review Security & Guardrails/);
+    assert.match(html, /3\. Task Agent & Connect Client/);
+    assert.match(html, /\/#sec-shared-providers/);
+    assert.match(html, /\/#sec-shared-connector/);
+    assert.ok(!html.includes('Setup Tailscale Funnel'), 'Obsolete Tailscale :8443 step should be removed');
+    assert.ok(!html.includes('funnelHttpsPort'), 'Obsolete funnelHttpsPort reference should be removed');
+    assert.ok(
+      !html.includes('Launch at Windows Startup'),
+      'Shared startup setting should not be referenced in Browser Setup Guide'
+    );
+    assert.ok(!html.includes('in <strong>API Keys</strong>'), 'Legacy API Keys reference should be removed');
 
     assert.ok(!html.includes('<style>'), 'Expected no redundant inline <style> block');
     assert.match(html, /href="\/assets\/common\.css"/);
@@ -486,13 +495,14 @@ describe('Dashboard UI markup and inline script contract', () => {
         sessionRecovery: true,
         screenshotOptimize: true,
         notifyEnabled: true,
-        funnelHttpsPort: 8443,
-        funnelPath: '/browser',
+        dashboardSetupDismissed: false,
+        dashboardSetupDismissedPages: /** @type {Record<string, boolean>} */ ({}),
+        dashboardSetupSteps: /** @type {Record<string, string>} */ ({}),
         agentEnabled: true,
         agentMaxSteps: 15,
       },
       proxy: { paused: false, running: true, port: 8932 },
-      tailscale: { active: false, available: true, httpsPort: 8443, funnelPath: '/browser' },
+      tailscale: { active: false, available: true, httpsPort: 443, funnelPath: '' },
       playwright: { status: 'running', port: 8931, browserMode: 'profile', logs: [] },
       idle: { enabled: false, armed: false },
       rateLimit: { totalFailedAttempts: 0, lockedIps: [], totalBlockedResponses: 0 },
@@ -622,5 +632,24 @@ describe('Dashboard UI markup and inline script contract', () => {
     vmRun.emitWindow('lmcp:state', toolsStatus);
     assert.equal(vmRun.getEl('tel-tools').innerHTML, 'browser_navigate, browser_click, browser_snapshot');
     assert.equal(renderTopToolsHtml(sampleTopTools), 'browser_navigate, browser_click, browser_snapshot');
+
+    // Per-page Setup Guide dismissal & conservative autoDone on Browser
+    const otherPageStatus = structuredClone(baseStatus);
+    otherPageStatus.settings.dashboardSetupDismissedPages = { shared: true };
+    otherPageStatus.playwright.browserMode = 'extension';
+    otherPageStatus.agent.available = true;
+    vmRun.emitWindow('lmcp:state', otherPageStatus);
+    assert.equal(vmRun.getEl('btn-reopen-setup').style.display, 'none');
+    assert.equal(vmRun.getEl('setup-progress').textContent, '2 / 3');
+
+    const browserDismissedStatus = structuredClone(otherPageStatus);
+    browserDismissedStatus.settings.dashboardSetupDismissedPages = { browser: true };
+    vmRun.emitWindow('lmcp:state', browserDismissedStatus);
+    assert.equal(vmRun.getEl('btn-reopen-setup').style.display, '');
+
+    postedPatches.length = 0;
+    await vmRun.getEl('btn-dismiss-setup').dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(postedPatches[0], { dashboardSetupDismissedPages: { browser: true } });
   });
 });

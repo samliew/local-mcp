@@ -321,13 +321,88 @@ export function renderDashboardShell(options) {
             }).catch(() => {});
           });
         });
+        if (window.location && window.location.hash && typeof window.__lmcpExpandHashTarget === 'function') {
+          window.__lmcpExpandHashTarget(window.location.hash, false);
+        }
       };
 
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => window.lmcpInitCollapsibleSections());
-      } else {
-        window.lmcpInitCollapsibleSections();
-      }
+      // Sticky topbar anchor offset + auto-expand collapsed <details> on jump-link clicks
+      (function initAnchorNavigation() {
+        function updateTopbarOffset() {
+          const topbar = document.querySelector('.topbar');
+          if (!(topbar instanceof HTMLElement)) return;
+          const h = Math.ceil(topbar.getBoundingClientRect().height + 16);
+          if (h > 0 && document.documentElement && document.documentElement.style) {
+            document.documentElement.style.setProperty('--topbar-offset', h + 'px');
+          }
+        }
+
+        function openDetailsElement(details) {
+          if (!(details instanceof HTMLDetailsElement)) return;
+          const secId = details.getAttribute('data-section-id');
+          if (!details.open) {
+            details.open = true;
+            if (secId) {
+              window.__lmcpCollapsedSections = Object.assign({}, window.__lmcpCollapsedSections, {
+                [secId]: false,
+              });
+            }
+          }
+        }
+
+        function expandAndScrollToHash(rawHash, smooth) {
+          const id = String(rawHash || '').replace(/^#/, '');
+          if (!id) return false;
+          const target = document.getElementById(id);
+          if (!target) return false;
+          const ownDetails = target.querySelector(':scope > details.sec-details');
+          openDetailsElement(ownDetails);
+          let cur = target;
+          while (cur && cur !== document.body) {
+            openDetailsElement(cur);
+            cur = cur.parentElement;
+          }
+          updateTopbarOffset();
+          requestAnimationFrame(() => {
+            if (typeof target.scrollIntoView === 'function') {
+              target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+            }
+          });
+          return true;
+        }
+
+        window.__lmcpExpandHashTarget = expandAndScrollToHash;
+        updateTopbarOffset();
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', () => {
+            updateTopbarOffset();
+            window.lmcpInitCollapsibleSections();
+          });
+        } else {
+          window.lmcpInitCollapsibleSections();
+        }
+
+        window.addEventListener('resize', updateTopbarOffset);
+        window.addEventListener('lmcp:view-refreshed', updateTopbarOffset);
+        window.addEventListener('hashchange', () => {
+          if (window.location && window.location.hash) {
+            expandAndScrollToHash(window.location.hash, true);
+          }
+        });
+
+        document.addEventListener('click', (ev) => {
+          const link = ev.target instanceof Element ? ev.target.closest('a[href^="#"]') : null;
+          if (!(link instanceof HTMLAnchorElement)) return;
+          const href = link.getAttribute('href') || '';
+          if (href.length <= 1) return;
+          if (expandAndScrollToHash(href, true)) {
+            ev.preventDefault();
+            if (window.history && typeof window.history.replaceState === 'function') {
+              window.history.replaceState(null, '', href);
+            }
+          }
+        });
+      })();
 
       // Global long-press (~450ms) custom tooltip for all buttons
       (function initLongPressTooltips() {

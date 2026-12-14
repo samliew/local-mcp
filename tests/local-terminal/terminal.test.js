@@ -115,6 +115,14 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
     registeredTools: [{ name: 'terminal_list', category: 'read' }],
     audit: [],
   });
+  assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="terminal"/);
+  assert.match(html, /1\. Review Security &amp; Guardrails/);
+  assert.match(html, /2\. Connect MCP Client/);
+  assert.match(html, /3\. Monitor PTY &amp; Live Terminal/);
+  assert.match(html, /href="\/#sec-shared-connector"/);
+  assert.match(html, /href="#sec-terminal-live"/);
+  assert.match(html, /fetch\('\/api\/settings'/);
+  assert.doesNotMatch(html, /dashboardSetupSteps[\s\S]*\/api\/shared\/settings/);
   assert.match(html, /Security Posture/);
   assert.match(html, /Security Settings/);
   assert.equal(/Security &amp; Terminal Controls/.test(html), false);

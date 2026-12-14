@@ -112,16 +112,26 @@ describe('Shared Dashboard View', () => {
       });
     }
 
-    // Setup Guide (#sec-setup) visible when not dismissed
-    assert.match(html, /id="sec-setup" class="card setup-card"/);
+    // Setup Guide (#sec-setup) visible when not dismissed (6 steps, conservative autoDone)
+    assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="shared"/);
+    assert.match(html, /id="setup-progress"[^>]*>2 \/ 6</);
+    const freshState = makeState(false);
+    freshState.tunnel = { provider: 'tailscale', active: false, publicBaseUrl: null, lastError: null, details: {} };
+    freshState.oauthClients = [];
+    freshState.proxy = { paused: false, totalRequests: 0 };
+    const freshHtml = renderSharedDashboardView(freshState);
+    assert.match(freshHtml, /id="setup-progress"[^>]*>0 \/ 6</);
     assert.match(html, /1\. Tunnel Provider/);
     assert.match(html, /2\. Link Mode &amp; Master Keyring/);
-    assert.match(html, /3\. Enable\/Configure Services/);
+    assert.match(html, /3\. Enable &amp; Configure Services/);
     assert.match(html, /4\. Connect MCP Client/);
-    assert.match(html, /5\. Global Security Defaults/);
+    assert.match(html, /5\. Local &amp; Cloud LLM Providers/);
+    assert.match(html, /6\. Global Security Defaults/);
     assert.match(html, /id="btn-dismiss-setup"/);
     assert.match(html, /id="btn-reopen-setup"/);
-    assert.match(html, /dashboardSetupDismissed/);
+    assert.doesNotMatch(html, /id="btn-reopen-setup"[^>]*\bhidden\b/);
+    assert.match(html, /<div id="sec-shared-connector" class="card section">/);
+    assert.match(html, /dashboardSetupDismissedPages/);
 
     // Overview metrics (#sec-overview)
     assert.match(html, /id="sec-overview"/);
@@ -157,9 +167,16 @@ describe('Shared Dashboard View', () => {
     assert.ok(!html.includes('id="sec-gateway-controls"'), 'Gateway Controls section should be removed');
     assert.match(html, /lmcpInitCollapsibleSections/);
 
-    // Dismissed state hides #sec-setup
+    // Dismissed state hides #sec-setup (per-page isolation)
     const dismissedHtml = renderSharedDashboardView(makeState(true));
     assert.match(dismissedHtml, /id="sec-setup" class="card setup-card hidden"/);
+    const otherPageDismissed = makeState(false);
+    otherPageDismissed.settings = {
+      ...otherPageDismissed.settings,
+      dashboardSetupDismissedPages: { browser: true },
+    };
+    const stillVisibleHtml = renderSharedDashboardView(otherPageDismissed);
+    assert.match(stillVisibleHtml, /id="sec-setup" class="card setup-card" data-setup-page="shared"/);
   });
 
   it('renders Browser, Folder, Terminal, and Desktop cards with URLs, Keyring checkboxes, and zero Save buttons', () => {

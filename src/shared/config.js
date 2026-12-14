@@ -98,6 +98,7 @@ import {
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
  * @property {boolean} dashboardSetupDismissed
+ * @property {Record<string, boolean>} dashboardSetupDismissedPages
  * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
  * @property {boolean} daemon
  * @property {boolean} daemonChild
@@ -393,6 +394,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const playwrightOutputDir = persisted.playwrightOutputDir || path.join(resolvedDataDir, 'output');
   const dashboardCollapsedSections = { ...persisted.dashboardCollapsedSections };
   const dashboardSetupDismissed = persisted.dashboardSetupDismissed;
+  const dashboardSetupDismissedPages = { ...(persisted.dashboardSetupDismissedPages ?? {}) };
   const dashboardSetupSteps = { ...persisted.dashboardSetupSteps };
 
   let daemon = false;
@@ -791,6 +793,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightOutputDir,
     dashboardCollapsedSections,
     dashboardSetupDismissed,
+    dashboardSetupDismissedPages,
     dashboardSetupSteps,
     daemon,
     daemonChild,

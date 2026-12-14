@@ -35,31 +35,47 @@ export function renderTopToolsHtml(topTools) {
 }
 
 /**
- * Renders the header "Show Setup Guide" button for a service dashboard.
+ * Renders the header "Show Setup Guide" button for a dashboard page.
  *
  * @param {boolean} setupDismissed
+ * @param {string} [pageId]
  * @returns {string}
  */
-export function renderReopenSetupButton(setupDismissed) {
-  return `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup" style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
+export function renderReopenSetupButton(setupDismissed, pageId = '') {
+  const pageAttr = pageId ? ` data-setup-page="${escapeHtml(pageId)}"` : '';
+  return `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
 }
 
 /**
- * Renders the collapsible/dismissible Setup Guide section for service dashboards.
+ * @typedef {Object} SetupGuideLink
+ * @property {string} href
+ * @property {string} label
+ * @property {string} [tooltip]
+ */
+
+/**
+ * @typedef {Object} SetupGuideStep
+ * @property {string} id
+ * @property {string} title
+ * @property {string} descriptionHtml
+ * @property {string} [href]
+ * @property {string} [linkLabel]
+ * @property {string} [linkTooltip]
+ * @property {SetupGuideLink[]} [links]
+ * @property {string} [extraActionsHtml]
+ * @property {string} [statusPillHtml]
+ * @property {boolean} [autoDone]
+ */
+
+/**
+ * Renders the dismissible Setup Guide section for dashboard pages.
  *
  * @param {{
+ *   pageId?: string,
  *   subtitle: string,
- *   steps: Array<{
- *     id: string,
- *     title: string,
- *     descriptionHtml: string,
- *     href: string,
- *     linkLabel: string,
- *     linkTooltip: string,
- *     autoDone?: boolean,
- *   }>,
+ *   steps: SetupGuideStep[],
  *   setupDismissed?: boolean,
- *   setupSteps?: Record<string, 'done' | 'pending'>,
+ *   setupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
  * }} opts
  * @returns {string}
  */
@@ -71,30 +87,44 @@ export function renderSetupSection(opts) {
     return { ...step, done };
   });
   const doneCount = resolved.filter((s) => s.done).length;
+  const pageAttr = opts.pageId ? ` data-setup-page="${escapeHtml(opts.pageId)}"` : '';
   const stepsHtml = resolved
-    .map(
-      (s) => `
+    .map((s) => {
+      const links =
+        Array.isArray(s.links) && s.links.length > 0
+          ? s.links
+          : s.href && s.linkLabel
+            ? [{ href: s.href, label: s.linkLabel, tooltip: s.linkTooltip }]
+            : [];
+      const linksHtml = links
+        .map(
+          (l) =>
+            `<a class="btn" href="${escapeHtml(l.href)}"${l.tooltip ? ` data-tooltip="${escapeHtml(l.tooltip)}"` : ''}>${escapeHtml(l.label)}</a>`
+        )
+        .join('');
+      const badgeHtml = s.statusPillHtml ?? (s.done ? '<span class="pill ok">Done</span>' : '');
+      return `
         <div class="setup-step${s.done ? ' done' : ''}" data-step-card="${escapeHtml(s.id)}">
           <div>
-            <div class="setup-step-title"><span>${escapeHtml(s.title)}</span>${s.done ? '<span class="pill ok">Done</span>' : ''}</div>
-            <div class="muted">${s.descriptionHtml}</div>
+            <div class="setup-step-title"><span>${escapeHtml(s.title)}</span>${badgeHtml}</div>
+            <p class="field-desc">${s.descriptionHtml}</p>
           </div>
           <div class="setup-step-actions">
-            <a class="btn" href="${escapeHtml(s.href)}" data-tooltip="${escapeHtml(s.linkTooltip)}">${escapeHtml(s.linkLabel)}</a>
+            ${s.extraActionsHtml ?? ''}${linksHtml}
             <button type="button" class="btn ${s.done ? '' : 'success'}" data-action="setup-step" data-step-id="${escapeHtml(s.id)}" data-step-val="${s.done ? 'pending' : 'done'}" data-tooltip="${s.done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${s.done ? 'Undo' : 'Done'}</button>
           </div>
-        </div>`
-    )
+        </div>`;
+    })
     .join('\n');
 
-  return `<section id="sec-setup" class="card setup-card${opts.setupDismissed ? ' hidden' : ''}">
+  return `<section id="sec-setup" class="card setup-card${opts.setupDismissed ? ' hidden' : ''}"${pageAttr}>
       <div class="row setup-header">
         <div>
           <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill" style="margin-left:8px;">${doneCount} / ${resolved.length}</span>
-          <div class="muted" style="margin-top:2px;">${opts.subtitle}</div>
+          <span id="setup-progress" class="pill setup-progress-pill">${doneCount} / ${resolved.length}</span>
+          <div class="setup-subtitle">${opts.subtitle}</div>
         </div>
-        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
+        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
       </div>
       <div class="setup-steps">${stepsHtml}</div>
     </section>`;
@@ -176,7 +206,7 @@ export function renderConnectionSection(opts) {
   const qrTarget = opts.publicUrl ? opts.qrPublicTarget : opts.qrLocalTarget;
   const idPrefix = escapeHtml(opts.serviceId);
 
-  return `<div id="sec-connector" class="card section">
+  return `<div id="${escapeHtml(opts.sectionId)}" class="card section">
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Connection</span>
@@ -1253,16 +1283,19 @@ export function renderServiceClientScript(opts) {
           const dismissed = action === 'dismiss-setup';
           const secSetup = document.getElementById('sec-setup');
           const reopenBtn = document.getElementById('btn-reopen-setup');
+          const pageId = (secSetup && secSetup.getAttribute('data-setup-page')) || SERVICE_ID;
           if (secSetup) secSetup.classList.toggle('hidden', dismissed);
           if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
           try {
-            const r = await fetch('/api/shared/settings', {
+            const r = await fetch('/api/settings', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ dashboardSetupDismissed: dismissed }),
+              body: JSON.stringify({ dashboardSetupDismissedPages: { [pageId]: dismissed } }),
             });
-            if (!r.ok && typeof window.showToast === 'function') {
-              window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+            if (!r.ok) {
+              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
+            } else if (typeof window.showToast === 'function') {
+              window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
             }
           } catch (err) {
             if (typeof window.showToast === 'function') {
@@ -1276,7 +1309,7 @@ export function renderServiceClientScript(opts) {
           const stepVal = btn.getAttribute('data-step-val') || 'done';
           if (!stepId) return;
           try {
-            const r = await fetch('/api/shared/settings', {
+            const r = await fetch('/api/settings', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ dashboardSetupSteps: { [stepId]: stepVal } }),

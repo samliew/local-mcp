@@ -6,7 +6,8 @@ import {
   renderDashboardShell,
   resolveServiceStatusPill,
 } from './dashboard-shell.js';
-import { renderConnectionSection } from './service-dashboard-helpers.js';
+import { renderConnectionSection, renderReopenSetupButton, renderSetupSection } from './service-dashboard-helpers.js';
+import { resolvePageSetupDismissed } from './settings-store.js';
 
 /**
  * Renders the Shared Settings & Multi-Service Overview view (`/`).
@@ -22,6 +23,8 @@ import { renderConnectionSection } from './service-dashboard-helpers.js';
  *     tunnelSecrets?: { cloudflareTokenConfigured?: boolean },
  *     linkMode?: 'oauth' | 'token',
  *     dashboardSetupDismissed?: boolean,
+ *     dashboardSetupDismissedPages?: Record<string, boolean>,
+ *     dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
  *     dashboardCollapsedSections?: Record<string, boolean>,
  *     agentDisabledProviders?: string[],
  *     agentLocalModels?: Record<string, string>,
@@ -64,16 +67,10 @@ export function renderSharedDashboardView(state) {
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
   const cfHostname = state.settings?.cloudflareHostname ?? '';
-  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
-  const setupStepStates = /** @type {Record<string, string>} */ (
-    /** @type {Record<string, unknown>} */ (state.settings ?? {}).dashboardSetupSteps ?? {}
+  const setupDismissed = resolvePageSetupDismissed(state.settings, 'shared');
+  const setupStepStates = /** @type {Record<string, 'done' | 'pending' | 'skipped'>} */ (
+    state.settings?.dashboardSetupSteps ?? {}
   );
-  /**
-   * @param {string} stepId
-   * @param {boolean} autoDone
-   */
-  const isStepDone = (stepId, autoDone) =>
-    Object.prototype.hasOwnProperty.call(setupStepStates, stepId) ? setupStepStates[stepId] === 'done' : autoDone;
   const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
   /** @param {string} secId */
   const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
@@ -94,13 +91,6 @@ export function renderSharedDashboardView(state) {
           ? 'warn'
           : 'info';
   const isQuickTunnel = state.tunnel.provider === 'cloudflare-quick';
-  const step1Done = isStepDone('shared-tunnel', state.tunnel.provider === 'none' || tunnelOnline);
-  const step2Done = isStepDone('shared-keys', state.keys.length > 0);
-  const step3Done = isStepDone('shared-services', activeServicesCount > 0);
-  const step4Done = isStepDone('shared-client', state.oauthClients.length > 0 || state.keys.length > 0);
-  const step5Done = isStepDone('shared-security', true);
-  const setupDoneCount =
-    (step1Done ? 1 : 0) + (step2Done ? 1 : 0) + (step3Done ? 1 : 0) + (step4Done ? 1 : 0) + (step5Done ? 1 : 0);
 
   const serviceCardsHtml = state.services
     .map((s) => {
@@ -208,86 +198,79 @@ export function renderSharedDashboardView(state) {
         .join('\n')
     : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
 
-  const topbarActionsHtml = `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup"${setupDismissed ? '' : ' hidden'}>Show Setup Guide</button>`;
+  const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'shared');
 
   const bodyHtml = `
-    <section id="sec-setup" class="card setup-card${setupDismissed ? ' hidden' : ''}">
-      <div class="row setup-header">
-        <div>
-          <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 5</span>
-          <div class="muted mt-6">Follow these steps to configure your Local MCP gateway, services, and clients.</div>
-        </div>
-        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
-      </div>
-      <div class="setup-steps">
-        <div class="setup-step${step1Done ? ' done' : ''}" data-step-card="shared-tunnel">
-          <div>
-            <div class="setup-step-title">
-              <span>1. Tunnel Provider</span>
-              <span class="pill ${tunnelStatusPillClass}">${escapeHtml(state.tunnel.provider)}</span>
-            </div>
-            <p class="field-desc">Select Tailscale Funnel, Cloudflare Quick/Named Tunnel, or Local-Only mode.</p>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-tunnel-link" data-tooltip="Jump to Tunnel & Auth settings.">Configure Tunnel</a>
-            <button type="button" class="btn ${step1Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-tunnel" data-step-val="${step1Done ? 'pending' : 'done'}" data-tooltip="${step1Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step1Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-        <div class="setup-step${step2Done ? ' done' : ''}" data-step-card="shared-keys">
-          <div>
-            <div class="setup-step-title">
-              <span>2. Link Mode &amp; Master Keyring</span>
-              <span class="pill info">${escapeHtml(state.linkMode.toUpperCase())} • ${state.keys.length} Keys</span>
-            </div>
-            <p class="field-desc">Choose URL Only (OAuth 2.1) or URL + Token, and manage master keyring keys.</p>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-keyring" data-tooltip="Jump to Master Keyring management.">Manage Keyring</a>
-            <button type="button" class="btn ${step2Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-keys" data-step-val="${step2Done ? 'pending' : 'done'}" data-tooltip="${step2Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step2Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-        <div class="setup-step${step3Done ? ' done' : ''}" data-step-card="shared-services">
-          <div>
-            <div class="setup-step-title">
-              <span>3. Enable/Configure Services</span>
-              <span class="pill ${activeServicesCount > 0 ? 'ok' : 'warn'}">${activeServicesCount} / ${state.services.length} Running</span>
-            </div>
-            <p class="field-desc">Enable Local Browser, Local Folder, Local Terminal, and Local Desktop services and customize their settings or tools.</p>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#shared-services-grid" data-tooltip="Jump to registered MCP services.">View Services</a>
-            <button type="button" class="btn ${step3Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-services" data-step-val="${step3Done ? 'pending' : 'done'}" data-tooltip="${step3Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step3Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-        <div class="setup-step${step4Done ? ' done' : ''}" data-step-card="shared-client">
-          <div>
-            <div class="setup-step-title">
-              <span>4. Connect MCP Client</span>
-              <span class="pill info">${state.oauthClients.length} OAuth Clients</span>
-            </div>
-            <p class="field-desc">Copy a service Connector URL or JSON config into Claude, Cursor, or Antigravity.</p>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-shared-connector" data-tooltip="Jump to the Shared MCP connection URLs and snippets.">Copy Connector</a>
-            <button type="button" class="btn ${step4Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-client" data-step-val="${step4Done ? 'pending' : 'done'}" data-tooltip="${step4Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step4Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-        <div class="setup-step${step5Done ? ' done' : ''}" data-step-card="shared-security">
-          <div>
-            <div class="setup-step-title">
-              <span>5. Global Security Defaults</span>
-              <span class="pill ${readOnlyMode ? 'warn' : 'ok'}">${readOnlyMode ? 'Read-Only ON' : 'Standard'}</span>
-            </div>
-            <p class="field-desc">Review Global Read-Only mode, desktop notifications, and the Gateway Kill-Switch.</p>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-overview" data-tooltip="Jump to Overview security controls.">Security Controls</a>
-            <button type="button" class="btn ${step5Done ? '' : 'success'}" data-action="setup-step" data-step-id="shared-security" data-step-val="${step5Done ? 'pending' : 'done'}" data-tooltip="${step5Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step5Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-      </div>
-    </section>
+    ${renderSetupSection({
+      pageId: 'shared',
+      subtitle: 'Follow these steps to configure your Local MCP gateway, services, LLM providers, and clients.',
+      setupDismissed,
+      setupSteps: setupStepStates,
+      steps: [
+        {
+          id: 'shared-tunnel',
+          title: '1. Tunnel Provider',
+          descriptionHtml:
+            'Select Tailscale Funnel (<span class="mono">:443 /</span>), Cloudflare Quick/Named Tunnel, or Local-Only mode.',
+          href: '#sec-tunnel-link',
+          linkLabel: 'Configure Tunnel',
+          linkTooltip: 'Jump to Tunnel & Auth settings.',
+          autoDone: state.tunnel.provider === 'none' || tunnelOnline,
+        },
+        {
+          id: 'shared-keys',
+          title: '2. Link Mode & Master Keyring',
+          descriptionHtml:
+            'Choose <strong>URL Only (OAuth 2.1)</strong> or <strong>URL + Token</strong> in Tunnel &amp; Auth, and manage scoped bearer keys.',
+          links: [
+            { href: '#sec-tunnel-link', label: 'Link Mode', tooltip: 'Jump to Link Mode in Tunnel & Auth.' },
+            { href: '#sec-keyring', label: 'Manage Keyring', tooltip: 'Jump to Master Keyring management.' },
+          ],
+          autoDone: state.linkMode === 'token' || state.keys.length > 1,
+        },
+        {
+          id: 'shared-services',
+          title: '3. Enable & Configure Services',
+          descriptionHtml:
+            'Review enabled MCP services (Browser, Folder, Terminal, Desktop) and open each dashboard to customize tools.',
+          href: '#shared-services-grid',
+          linkLabel: 'View Services',
+          linkTooltip: 'Jump to registered MCP services.',
+          autoDone: false,
+        },
+        {
+          id: 'shared-client',
+          title: '4. Connect MCP Client',
+          descriptionHtml:
+            'Copy the <span class="mono">/mcp</span> URL or snippet from <strong>Connection</strong>, approve OAuth prompts in the header banner, or test tools in <a href="/playground">Tool Playground</a>.',
+          href: '#sec-shared-connector',
+          linkLabel: 'Open Connection',
+          linkTooltip: 'Jump to Connection URLs, snippets, and QR code.',
+          autoDone: state.oauthClients.length > 0 || totalRequests > 0,
+        },
+        {
+          id: 'shared-providers',
+          title: '5. Local & Cloud LLM Providers',
+          descriptionHtml:
+            'Enable local runners (LM Studio, Ollama) or add cloud API keys to power sub-service Task Agents.',
+          href: '#sec-shared-providers',
+          linkLabel: 'Configure LLMs',
+          linkTooltip: 'Jump to Local & Cloud LLM Providers.',
+          autoDone: Boolean(state.agent?.available),
+        },
+        {
+          id: 'shared-security',
+          title: '6. Global Security Defaults',
+          descriptionHtml:
+            'Review <strong>Global Read-Only</strong> and <strong>Pause Proxy</strong> in Overview, plus <strong>Desktop Toast Notifications</strong> and Windows Startup in Shared Settings.',
+          links: [
+            { href: '#sec-overview', label: 'Overview Controls', tooltip: 'Jump to Overview security controls.' },
+            { href: '#sec-shared-settings', label: 'Shared Settings', tooltip: 'Jump to Shared Settings.' },
+          ],
+          autoDone: false,
+        },
+      ],
+    })}
 
     <div id="sec-overview" class="card section">
       <details class="sec-details" data-section-id="sec-overview"${secOpen('sec-overview')}>
@@ -631,7 +614,7 @@ export function renderSharedDashboardView(state) {
             'sec-setup',
             'sec-overview',
             'sec-services',
-            'sec-connector',
+            'sec-shared-connector',
             'sec-shared-settings',
             'sec-shared-providers',
             'sec-keyring',
@@ -740,6 +723,74 @@ export function renderSharedDashboardView(state) {
         return 'Connector URL (Shared All Services): ' + snippetUrl + '\\nAuth: ' + (/\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(snippetUrl) ? 'None (path-token in URL)' : 'OAuth 2.1 (leave client secret empty)');
       }
 
+      function syncSharedSetupGuide(st) {
+        const s = (st && st.settings) || sharedSettingsState || {};
+        const pages = s.dashboardSetupDismissedPages;
+        const dismissed =
+          pages && typeof pages === 'object' && Object.prototype.hasOwnProperty.call(pages, 'shared')
+            ? Boolean(pages.shared)
+            : Boolean(s.dashboardSetupDismissed);
+        const secSetup = document.getElementById('sec-setup');
+        const reopenBtn = document.getElementById('btn-reopen-setup');
+        if (secSetup) secSetup.classList.toggle('hidden', dismissed);
+        if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+
+        const stepStates = s.dashboardSetupSteps || {};
+        const tOnline = Boolean(st && st.tunnel && (st.tunnel.active || st.tunnel.publicBaseUrl));
+        const tNone = Boolean(st && st.tunnel && st.tunnel.provider === 'none');
+        const hasTotalReq = Boolean(
+          st && st.proxy && typeof st.proxy.totalRequests === 'number' && st.proxy.totalRequests > 0
+        );
+        const hasOauth = Boolean(st && Array.isArray(st.oauthClients) && st.oauthClients.length > 0);
+        const hasExtraKeys = Boolean(st && Array.isArray(st.keys) && st.keys.length > 1);
+        const agentAvail = Boolean(
+          (st && st.agent && st.agent.available) || (sharedAgentState && sharedAgentState.available)
+        );
+        const autoMap = {
+          'shared-tunnel': st && st.tunnel ? tNone || tOnline : undefined,
+          'shared-keys': st && st.keys ? s.linkMode === 'token' || hasExtraKeys : undefined,
+          'shared-services': false,
+          'shared-client': st && (st.oauthClients || st.proxy) ? hasOauth || hasTotalReq : undefined,
+          'shared-providers': (st && st.agent) || sharedAgentState ? agentAvail : undefined,
+          'shared-security': false,
+        };
+        const cards = document.querySelectorAll('#sec-setup .setup-step');
+        let doneCount = 0;
+        cards.forEach((card) => {
+          const id = card.getAttribute('data-step-card') || '';
+          const manual = stepStates[id];
+          let done;
+          if (manual === 'done') done = true;
+          else if (manual === 'pending') done = false;
+          else if (autoMap[id] !== undefined) done = Boolean(autoMap[id]);
+          else done = card.classList.contains('done');
+          card.classList.toggle('done', done);
+          if (done) doneCount += 1;
+          const titleEl = card.querySelector('.setup-step-title');
+          if (titleEl) {
+            let pill = titleEl.querySelector('.pill.ok');
+            if (done && !pill) {
+              pill = document.createElement('span');
+              pill.className = 'pill ok';
+              pill.textContent = 'Done';
+              titleEl.appendChild(pill);
+            } else if (!done && pill) {
+              pill.remove();
+            }
+          }
+          const btn = card.querySelector('button[data-action="setup-step"]');
+          if (btn) {
+            btn.setAttribute('data-step-val', done ? 'pending' : 'done');
+            btn.textContent = done ? 'Undo' : 'Done';
+            btn.className = 'btn ' + (done ? '' : 'success');
+          }
+        });
+        const prog = document.getElementById('setup-progress');
+        if (prog && cards.length > 0) {
+          prog.textContent = doneCount + ' / ' + cards.length;
+        }
+      }
+
       function applySharedState(st) {
         if (!st || typeof st !== 'object') return;
         if (st.urls && typeof st.urls === 'object') {
@@ -754,6 +805,7 @@ export function renderSharedDashboardView(state) {
         if (st.settings && typeof st.settings === 'object') {
           sharedSettingsState = st.settings;
         }
+        syncSharedSetupGuide(st);
         renderSharedProviderGrids();
         const paused = Boolean(st.proxy && st.proxy.paused);
         const statusWrap = document.getElementById('overview-proxy-status');
@@ -886,25 +938,21 @@ export function renderSharedDashboardView(state) {
             const stepId = el.getAttribute('data-step-id') || '';
             const nextVal = el.getAttribute('data-step-val') === 'done' ? 'done' : 'pending';
             await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: nextVal } });
-            const card = document.querySelector('[data-step-card="' + CSS.escape(stepId) + '"]');
-            if (card) card.classList.toggle('done', nextVal === 'done');
-            el.setAttribute('data-step-val', nextVal === 'done' ? 'pending' : 'done');
-            el.textContent = nextVal === 'done' ? 'Undo' : 'Done';
-            el.className = 'btn' + (nextVal === 'done' ? '' : ' success');
-            const prog = document.getElementById('setup-progress');
-            if (prog) {
-              const allCards = document.querySelectorAll('#sec-setup .setup-step');
-              const doneCards = document.querySelectorAll('#sec-setup .setup-step.done');
-              prog.textContent = doneCards.length + ' / ' + allCards.length;
-            }
+            sharedSettingsState = Object.assign({}, sharedSettingsState || {}, {
+              dashboardSetupSteps: Object.assign({}, (sharedSettingsState && sharedSettingsState.dashboardSetupSteps) || {}, { [stepId]: nextVal }),
+            });
+            syncSharedSetupGuide({ settings: sharedSettingsState });
           } else if (action === 'dismiss-setup' || action === 'reopen-setup') {
             const dismissed = action === 'dismiss-setup';
-            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissed: dismissed });
+            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissedPages: { shared: dismissed } });
+            sharedSettingsState = Object.assign({}, sharedSettingsState || {}, {
+              dashboardSetupDismissedPages: Object.assign({}, (sharedSettingsState && sharedSettingsState.dashboardSetupDismissedPages) || {}, { shared: dismissed }),
+            });
             const secSetup = document.getElementById('sec-setup');
             const reopenBtn = document.getElementById('btn-reopen-setup');
             if (secSetup) secSetup.classList.toggle('hidden', dismissed);
             if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
-            window.showToast(dismissed ? 'Setup Guide dismissed' : 'Setup Guide reopened');
+            window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
           } else if (action === 'export-settings') {
             const includeSecrets = Boolean(document.getElementById('export-include-secrets')?.checked ?? true);
             const statusEl = document.getElementById('settings-io-status');

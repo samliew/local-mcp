@@ -194,6 +194,7 @@ import path from 'node:path';
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
  * @property {boolean} dashboardSetupDismissed
+ * @property {Record<string, boolean>} dashboardSetupDismissedPages
  * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
  */
 
@@ -414,8 +415,29 @@ export const DEFAULT_USER_SETTINGS = {
   playwrightOutputDir: '',
   dashboardCollapsedSections: { 'sec-logs': true },
   dashboardSetupDismissed: false,
+  dashboardSetupDismissedPages: {},
   dashboardSetupSteps: {},
 };
+
+/** @type {readonly string[]} */
+export const VALID_SETUP_PAGE_IDS = ['shared', 'browser', 'folder', 'terminal', 'desktop'];
+const VALID_SETUP_PAGE_SET = new Set(VALID_SETUP_PAGE_IDS);
+
+/**
+ * Resolves whether the Setup Guide is dismissed for a specific dashboard page,
+ * checking per-page overrides first and falling back to legacy `dashboardSetupDismissed`.
+ *
+ * @param {{ dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean> } | null | undefined} settings
+ * @param {string} pageId
+ * @returns {boolean}
+ */
+export function resolvePageSetupDismissed(settings, pageId) {
+  const pages = settings?.dashboardSetupDismissedPages;
+  if (pages && typeof pages === 'object' && Object.prototype.hasOwnProperty.call(pages, pageId)) {
+    return Boolean(pages[pageId]);
+  }
+  return Boolean(settings?.dashboardSetupDismissed);
+}
 
 const VALID_LINK_MODES = new Set(['oauth', 'token']);
 const VALID_TUNNEL_PROVIDERS = new Set(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']);
@@ -671,6 +693,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     agentLocalFallbackOrder: [...base.agentLocalFallbackOrder],
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
     dashboardCollapsedSections: { ...base.dashboardCollapsedSections },
+    dashboardSetupDismissedPages: { ...(base.dashboardSetupDismissedPages ?? {}) },
     dashboardSetupSteps: { ...base.dashboardSetupSteps },
   };
 
@@ -1104,6 +1127,19 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.dashboardSetupDismissed === 'boolean') {
     next.dashboardSetupDismissed = patch.dashboardSetupDismissed;
+  }
+  if (
+    patch.dashboardSetupDismissedPages &&
+    typeof patch.dashboardSetupDismissedPages === 'object' &&
+    !Array.isArray(patch.dashboardSetupDismissedPages)
+  ) {
+    const mergedPages = { ...next.dashboardSetupDismissedPages };
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (patch.dashboardSetupDismissedPages))) {
+      if (VALID_SETUP_PAGE_SET.has(k) && typeof v === 'boolean') {
+        mergedPages[k] = v;
+      }
+    }
+    next.dashboardSetupDismissedPages = mergedPages;
   }
   if (
     patch.dashboardSetupSteps &&

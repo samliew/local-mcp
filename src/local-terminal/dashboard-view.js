@@ -12,6 +12,7 @@ import {
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
+import { resolvePageSetupDismissed } from '../shared/settings-store.js';
 
 /**
  * Renders the `Local Terminal` dashboard view (`/terminal`).
@@ -31,7 +32,8 @@ import {
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: {
  *     dashboardSetupDismissed?: boolean,
- *     dashboardSetupSteps?: Record<string, 'done' | 'pending'>,
+ *     dashboardSetupDismissedPages?: Record<string, boolean>,
+ *     dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
  *     dashboardCollapsedSections?: Record<string, boolean>,
  *   },
  *   telemetry?: {
@@ -54,7 +56,7 @@ export function renderTerminalDashboardView(state) {
   const navItems = buildServiceNavItems(state.services, Boolean(state.proxy?.paused));
 
   const collapsed = state.settings?.dashboardCollapsedSections;
-  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupDismissed = resolvePageSetupDismissed(state.settings, 'terminal');
   const setupSteps = state.settings?.dashboardSetupSteps;
   const termSvc = state.services.find((s) => s.id === 'terminal');
   const termEnabled = termSvc ? termSvc.enabled !== false : true;
@@ -87,6 +89,7 @@ export function renderTerminalDashboardView(state) {
 
   const bodyHtml = `
     ${renderSetupSection({
+      pageId: 'terminal',
       subtitle:
         'Configure shell guardrails, connect your AI client via <span class="mono">/mcp</span>, and monitor PTY sessions.',
       setupDismissed,
@@ -96,29 +99,31 @@ export function renderTerminalDashboardView(state) {
           id: 'terminal-security',
           title: '1. Review Security & Guardrails',
           descriptionHtml:
-            'Keep <strong>Approval Queue</strong> or <strong>Read-Only Mode</strong> configured before exposing shell access.',
+            'Keep <strong>Disable Approval Queue</strong> OFF (approval required by default) or toggle <strong>Read-Only Mode</strong> before exposing shell access.',
           href: '#sec-terminal-security',
           linkLabel: 'Guardrails',
-          linkTooltip: 'Jump to Security & Guardrails.',
-          autoDone: Boolean(state.readOnly || state.approvalRequired),
+          linkTooltip: 'Jump to Security Settings.',
+          autoDone: false,
         },
         {
           id: 'terminal-connect',
           title: '2. Connect MCP Client',
           descriptionHtml:
-            'Copy the shared <span class="mono">/mcp</span> connector URL from the Shared Dashboard into Claude, Cursor, or Antigravity.',
+            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
           href: '/#sec-shared-connector',
-          linkLabel: 'Shared Connector',
-          linkTooltip: 'Open the Shared Connector URLs and snippets.',
+          linkLabel: 'Connection',
+          linkTooltip: 'Open Connection URLs and snippets on Shared.',
+          autoDone: (tel.totalRequests ?? 0) > 0,
         },
         {
           id: 'terminal-sessions',
-          title: '3. Monitor PTY Sessions',
+          title: '3. Monitor PTY & Live Terminal',
           descriptionHtml:
-            'Inspect active shells, working directories, and kill idle processes in <strong>Active PTY Sessions</strong>.',
-          href: '#sec-terminal-sessions',
-          linkLabel: 'View Sessions',
-          linkTooltip: 'Jump to Active PTY Sessions.',
+            'Inspect running shells in <strong>Active PTY Sessions</strong> or attach interactively in <strong>Live Terminal</strong>.',
+          links: [
+            { href: '#sec-terminal-sessions', label: 'View Sessions', tooltip: 'Jump to Active PTY Sessions.' },
+            { href: '#sec-terminal-live', label: 'Live Terminal', tooltip: 'Jump to Live Terminal.' },
+          ],
           autoDone: state.sessions.length > 0,
         },
       ],
@@ -312,7 +317,7 @@ export function renderTerminalDashboardView(state) {
     activeId: 'terminal',
     navItems,
     extraStylesheets: ['/assets/xterm.css'],
-    topbarActionsHtml: renderReopenSetupButton(setupDismissed),
+    topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'terminal'),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
     scriptHtml:

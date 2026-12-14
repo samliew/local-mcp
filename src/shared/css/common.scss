@@ -24,6 +24,15 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-padding-top: var(--topbar-offset, 96px);
+  scroll-behavior: smooth;
+}
+
+[id] {
+  scroll-margin-top: var(--topbar-offset, 96px);
+}
+
 html,
 body {
   margin: 0;
@@ -532,6 +541,15 @@ table {
   &.hidden {
     display: none;
   }
+}
+
+.setup-subtitle {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.setup-progress-pill {
+  margin-left: 8px;
 }
 
 .setup-steps {

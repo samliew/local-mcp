@@ -12,6 +12,7 @@ import {
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
+import { resolvePageSetupDismissed } from '../shared/settings-store.js';
 
 /**
  * Renders the `Local Desktop` dashboard view (`/desktop`).
@@ -31,7 +32,8 @@ import {
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: {
  *     dashboardSetupDismissed?: boolean,
- *     dashboardSetupSteps?: Record<string, 'done' | 'pending'>,
+ *     dashboardSetupDismissedPages?: Record<string, boolean>,
+ *     dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
  *     dashboardCollapsedSections?: Record<string, boolean>,
  *   },
  *   telemetry?: {
@@ -55,7 +57,7 @@ export function renderDesktopDashboardView(state) {
   const navItems = buildServiceNavItems(state.services, Boolean(state.proxy?.paused));
 
   const collapsed = state.settings?.dashboardCollapsedSections;
-  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupDismissed = resolvePageSetupDismissed(state.settings, 'desktop');
   const setupSteps = state.settings?.dashboardSetupSteps;
   const deskSvc = state.services.find((s) => s.id === 'desktop');
   const deskEnabled = deskSvc ? deskSvc.enabled !== false : true;
@@ -73,6 +75,7 @@ export function renderDesktopDashboardView(state) {
 
   const bodyHtml = `
     ${renderSetupSection({
+      pageId: 'desktop',
       subtitle:
         'Configure screen capture and clipboard guardrails, tune image quality, and connect your AI client via <span class="mono">/mcp</span>.',
       setupDismissed,
@@ -80,30 +83,38 @@ export function renderDesktopDashboardView(state) {
       steps: [
         {
           id: 'desktop-security',
-          title: '1. Configure Capture & Clipboard Guardrails',
-          descriptionHtml: 'Verify <strong>Screen Capture</strong> and <strong>Read-Only Mode</strong> settings.',
+          title: '1. Configure Capture & Read-Only Guardrails',
+          descriptionHtml:
+            'Verify <strong>Allow Screen Capture</strong> and <strong>Read-Only Mode</strong> (blocks clipboard writes) in Security Settings.',
           href: '#sec-desktop-security',
           linkLabel: 'Guardrails',
-          linkTooltip: 'Jump to Security & Guardrails.',
-          autoDone: Boolean(state.readOnly),
+          linkTooltip: 'Jump to Security Settings.',
+          autoDone: false,
         },
         {
           id: 'desktop-profile',
-          title: '2. Tune Screenshot Profile',
+          title: '2. Tune Screenshot Profile & Task Agent',
           descriptionHtml:
-            'Adjust <strong>Max Screenshot Width</strong> and <strong>JPEG Quality</strong> to balance clarity and token usage.',
-          href: '#sec-desktop-security',
-          linkLabel: 'Capture Settings',
-          linkTooltip: 'Jump to Screenshot Profile settings.',
+            'Adjust <strong>Max Screenshot Width</strong> and <strong>JPEG Quality</strong>, and optionally configure <strong>Task Agent</strong> vision fallback.',
+          links: [
+            {
+              href: '#sec-desktop-security',
+              label: 'Capture Settings',
+              tooltip: 'Jump to Security & Capture Settings.',
+            },
+            { href: '#sec-desktop-agent', label: 'Task Agent', tooltip: 'Jump to Desktop Task Agent.' },
+          ],
+          autoDone: false,
         },
         {
           id: 'desktop-connect',
           title: '3. Connect MCP Client',
           descriptionHtml:
-            'Copy the shared <span class="mono">/mcp</span> connector URL from the Shared Dashboard into Claude, Cursor, or Antigravity.',
+            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
           href: '/#sec-shared-connector',
-          linkLabel: 'Shared Connector',
-          linkTooltip: 'Open the Shared Connector URLs and snippets.',
+          linkLabel: 'Connection',
+          linkTooltip: 'Open Connection URLs and snippets on Shared.',
+          autoDone: (tel.totalRequests ?? 0) > 0,
         },
       ],
     })}
@@ -258,7 +269,7 @@ export function renderDesktopDashboardView(state) {
     title: 'Local Desktop — Local MCP',
     activeId: 'desktop',
     navItems,
-    topbarActionsHtml: renderReopenSetupButton(setupDismissed),
+    topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'desktop'),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
     scriptHtml:

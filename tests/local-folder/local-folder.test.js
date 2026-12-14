@@ -329,7 +329,12 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   }
 
   // Setup, Overview, Telemetry, and Connector sections
-  assert.match(html, /id="sec-setup"/);
+  assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="folder"/);
+  assert.match(html, /1\. Mount a Local Folder/);
+  assert.match(html, /2\. Review Security &amp; Presets/);
+  assert.match(html, /3\. Connect MCP Client/);
+  assert.match(html, /href="\/#sec-shared-connector"/);
+  assert.match(html, /dashboardSetupDismissedPages/);
   assert.match(html, /id="sec-overview"/);
   assert.match(html, /id="folder-svc-status">RUNNING</);
   assert.match(html, /id="folder-mounts-count">1</);

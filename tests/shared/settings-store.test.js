@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
-import { SettingsStore, VALID_VERTEX_LOCATION_RE } from '../../src/shared/settings-store.js';
+import { resolvePageSetupDismissed, SettingsStore, VALID_VERTEX_LOCATION_RE } from '../../src/shared/settings-store.js';
 
 describe('SettingsStore and config.json precedence', () => {
   it('persists settings atomically and applies CLI > env > config.json > defaults precedence', async () => {
@@ -80,11 +80,16 @@ describe('SettingsStore and config.json precedence', () => {
       await store.update({
         dashboardCollapsedSections: { 'sec-logs': false, 'sec-audit': true },
         dashboardSetupDismissed: true,
+        dashboardSetupDismissedPages: { shared: false, terminal: true, invalid_page: true },
         dashboardSetupSteps: { install_extension: 'done', verify_funnel: 'skipped' },
       });
       const reloadedDash = await new SettingsStore(configFile).load();
       assert.deepEqual(reloadedDash.dashboardCollapsedSections, { 'sec-logs': false, 'sec-audit': true });
       assert.equal(reloadedDash.dashboardSetupDismissed, true);
+      assert.deepEqual(reloadedDash.dashboardSetupDismissedPages, { shared: false, terminal: true });
+      assert.equal(resolvePageSetupDismissed(reloadedDash, 'shared'), false);
+      assert.equal(resolvePageSetupDismissed(reloadedDash, 'terminal'), true);
+      assert.equal(resolvePageSetupDismissed(reloadedDash, 'browser'), true);
       assert.deepEqual(reloadedDash.dashboardSetupSteps, {
         install_extension: 'done',
         verify_funnel: 'skipped',
@@ -93,6 +98,7 @@ describe('SettingsStore and config.json precedence', () => {
       const dashConfig = parseConfig(['--data-dir', tmpDir], {});
       assert.deepEqual(dashConfig.dashboardCollapsedSections, { 'sec-logs': false, 'sec-audit': true });
       assert.equal(dashConfig.dashboardSetupDismissed, true);
+      assert.deepEqual(dashConfig.dashboardSetupDismissedPages, { shared: false, terminal: true });
       assert.deepEqual(dashConfig.dashboardSetupSteps, {
         install_extension: 'done',
         verify_funnel: 'skipped',

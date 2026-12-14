@@ -19,16 +19,16 @@ export function renderDashboardHtml(navItems) {
         ];
 
   const topbarActionsHtml = `
-    <button type="button" id="btn-reopen-setup" class="btn" style="display:none;">Show Setup Guide</button>
+    <button type="button" id="btn-reopen-setup" class="btn" data-setup-page="browser" style="display:none;">Show Setup Guide</button>
   `;
 
   const bodyHtml = `
-    <section id="sec-setup" class="card setup-card">
+    <section id="sec-setup" class="card setup-card" data-setup-page="browser">
       <div class="row setup-header">
         <div>
           <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill" style="margin-left:8px;">0 / 5</span>
-          <div class="muted" style="margin-top:2px;">Complete these steps to get the best experience from Local MCP.</div>
+          <span id="setup-progress" class="pill setup-progress-pill">0 / 3</span>
+          <div class="setup-subtitle">Attach your browser or profile, configure guardrails, and connect your AI client via <span class="mono">/mcp</span>.</div>
         </div>
         <button type="button" id="btn-dismiss-setup" class="btn" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
       </div>
@@ -480,84 +480,42 @@ export function renderDashboardHtml(navItems) {
       const BRIDGE_EXT_URL = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
 
       function getSetupSteps() {
-        const ts = state?.tailscale || {};
         const pw = state?.playwright || {};
-        const port = ts.httpsPort || state?.settings?.funnelHttpsPort || 8443;
-        const mountPath = ts.funnelPath ?? state?.settings?.funnelPath ?? '/browser';
-        const proxyPort = state?.proxy?.port || 8932;
-        const funnelCmd = 'tailscale funnel --bg --yes --https=' + port + (mountPath ? ' --set-path=' + mountPath : '') + ' http://127.0.0.1:' + proxyPort;
-
-        let funnelActionHtml = '<button type="button" class="btn primary" data-setup-action="enable-funnel">Enable Funnel Now (One-Click)</button>';
-        if (ts.active) {
-          funnelActionHtml = '<span class="pill allowed">PUBLIC (ON)</span><a class="btn" href="#sec-overview">View Status</a>';
-        } else if (ts.conflict) {
-          funnelActionHtml = '<span class="pill denied">PORT CONFLICT</span><a class="btn" href="#sec-security">Change Port/Path</a>';
-        }
-
-        const pwModePill = pw.browserMode === 'extension'
-          ? '<span class="pill allowed">Extension Active</span>'
-          : '<span class="pill rate_limited">Profile Fallback</span>';
+        const isExtension = pw.browserMode === 'extension';
+        const agentReady = Boolean(state?.agent?.available);
 
         return [
           {
             id: 'install_extension',
-            title: '1. Install Bridge Extension',
-            steps: [
-              'Open the Chrome Web Store and install <strong>Playwright MCP Bridge</strong> (' + pwModePill + ').',
-              'Pin the extension in Chrome/Edge and keep a browser window open to reuse your active logins.',
-              'Click <strong>Restart Playwright</strong> below after installing so it switches to <span class="setup-code">extension</span> mode (or skip to use the managed chrome-profile window).',
-            ],
+            title: '1. Bridge Extension or Profile',
+            descriptionHtml: isExtension
+              ? 'Playwright MCP Bridge is active (<span class="mono">extension</span> mode), reusing your Chrome/Edge logins.'
+              : 'Install <strong>Playwright MCP Bridge</strong> and click <strong>Restart Playwright</strong> to reuse logins, or keep the managed <span class="mono">profile</span> window.',
             actionHtml:
-              (pw.browserMode === 'extension'
-                ? '<span class="pill allowed">Installed</span>'
+              (isExtension
+                ? ''
                 : '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>')
-              + '<button type="button" class="btn" data-setup-action="restart-pw">Restart Playwright</button>',
-          },
-          {
-            id: 'setup_funnel',
-            title: '2. Setup Tailscale Funnel (:' + escapeHtml(port) + ')',
-            steps: [
-              'Install Tailscale and sign in (<span class="setup-code">tailscale up</span>) on this machine.',
-              'In the Tailscale Admin Console, enable <strong>HTTPS Certificates</strong> (DNS tab) and grant <span class="setup-code">funnel</span> in <strong>Access Controls</strong> (<span class="setup-code">nodeAttrs</span>).',
-              'Click <strong>Enable Funnel Now</strong> below for one-click setup, or run: <span class="setup-code">' + escapeHtml(funnelCmd) + '</span>',
-              'Port <span class="setup-code">' + escapeHtml(port) + '</span> keeps OAuth discovery isolated from other services on <span class="setup-code">:443</span>.'
-                + (ts.conflict ? ' <strong>Conflict:</strong> ' + escapeHtml(ts.conflict) : ''),
-            ],
-            actionHtml: funnelActionHtml,
-          },
-          {
-            id: 'copy_connector',
-            title: '3. Connect MCP Client',
-            steps: [
-              'Ensure Tailscale Funnel is <strong>PUBLIC (ON)</strong> (or use the Local MCP URL for local-only clients).',
-              'Click <strong>Copy MCP URL</strong> below, or open <strong>Shared Connector</strong> on the Shared Dashboard for the QR code and client snippets.',
-              'Paste the URL into Claude Web (<em>Settings → Connectors</em>), ChatGPT, Antigravity, or Cursor.',
-            ],
-            actionHtml:
-              '<button type="button" class="btn primary" data-setup-action="copy-mcp-url">Copy MCP URL</button>'
-              + '<a class="btn" href="/#sec-shared-connector">Shared Connector</a>',
+              + '<button type="button" class="btn" data-setup-action="restart-pw" data-tooltip="Restart Playwright MCP to detect the Bridge extension.">Restart Playwright</button>',
+            autoDone: isExtension,
           },
           {
             id: 'configure_guardrails',
-            title: '4. Review Security Guardrails',
-            steps: [
-              'Toggle <strong>Read-Only Mode</strong> ON if AI should only read/inspect without clicking or typing.',
-              'Keep <strong>Block Internal / SSRF URLs</strong> ON and configure <strong>Blocked</strong> or <strong>Allowed Domains</strong>.',
-              'Optionally enable <strong>Interactive Tool Approval</strong> for high-risk actions and <strong>Launch at Windows Startup</strong>.',
-            ],
-            actionHtml: '<a class="btn" href="#sec-security">Open Guardrails</a>',
+            title: '2. Review Security & Guardrails',
+            descriptionHtml:
+              'Verify <strong>Read-Only Mode</strong>, <strong>Block Internal / SSRF URLs</strong>, <strong>Blocked / Allowed Domains Allowlist</strong>, <strong>Interactive Approval Queue</strong>, and <strong>Extension Token</strong>.',
+            actionHtml: '<a class="btn" href="#sec-security" data-tooltip="Jump to Security Settings.">Guardrails</a>',
+            autoDone: false,
           },
           {
-            id: 'configure_agent',
-            title: '5. Optional: Task Agent (LLM)',
-            steps: [
-              'Start a local runner (LM Studio / Ollama on <span class="setup-code">127.0.0.1</span>) or add a cloud key in <strong>API Keys</strong>.',
-              'Click <strong>Re-scan Runners</strong> below and use <strong>Test LLM</strong> to confirm connectivity.',
-              'Drag-and-drop your preferred fallback order in <strong>Task Agent</strong> for autonomous <span class="setup-code">browser_run_task</span>.',
-            ],
+            id: 'browser_connect_agent',
+            title: '3. Task Agent & Connect Client',
+            descriptionHtml:
+              'Tune <strong>Task Agent</strong> fallback order (configure local runners &amp; API keys on Shared) and connect via <span class="mono">/mcp</span> in <strong>Connection</strong>.',
             actionHtml:
-              '<button type="button" class="btn" data-setup-action="probe-agent">Re-scan Runners</button>'
-              + '<a class="btn" href="#sec-agent">Task Agent</a>',
+              '<a class="btn" href="#sec-agent" data-tooltip="Jump to Browser Task Agent settings.">Task Agent</a>'
+              + '<a class="btn" href="/#sec-shared-providers" data-tooltip="Configure local runners and cloud API keys on Shared.">LLM Providers</a>'
+              + '<a class="btn" href="/#sec-shared-connector" data-tooltip="Open Shared Connection URLs and client snippets.">Connection</a>',
+            autoDone: agentReady,
           },
         ];
       }
@@ -581,48 +539,51 @@ export function renderDashboardHtml(navItems) {
         $('agent-test-result').classList.remove('show');
       });
 
+      function isPageSetupDismissed(s) {
+        const pages = s && s.dashboardSetupDismissedPages;
+        if (pages && typeof pages === 'object' && Object.prototype.hasOwnProperty.call(pages, 'browser')) {
+          return Boolean(pages.browser);
+        }
+        return Boolean(s && s.dashboardSetupDismissed);
+      }
+
       function renderSetupGuide() {
         const s = state?.settings || {};
-        const dismissed = Boolean(s.dashboardSetupDismissed);
+        const dismissed = isPageSetupDismissed(s);
         const setupCard = $('sec-setup');
         setupCard.classList.toggle('hidden', dismissed);
         const reopenBtn = $('btn-reopen-setup');
         if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
         const stepStates = s.dashboardSetupSteps || {};
         const steps = getSetupSteps();
-        const doneCount = steps.filter((st) => stepStates[st.id] === 'done').length;
-        $('setup-progress').textContent = doneCount + ' / ' + steps.length;
+        const resolved = steps.map((st) => {
+          const manual = stepStates[st.id];
+          const done = manual === 'done' ? true : manual === 'pending' ? false : Boolean(st.autoDone);
+          return { ...st, done };
+        });
+        const doneCount = resolved.filter((st) => st.done).length;
+        $('setup-progress').textContent = doneCount + ' / ' + resolved.length;
 
-        const ts = state?.tailscale || {};
         const pw = state?.playwright || {};
+        const host = $('setup-steps-list');
         const sig = JSON.stringify({
           dismissed,
           stepStates,
-          tsActive: Boolean(ts.active),
-          tsAvail: Boolean(ts.available),
-          tsConflict: ts.conflict || null,
-          tsPort: ts.httpsPort || s.funnelHttpsPort || 8443,
-          tsPath: ts.funnelPath ?? s.funnelPath ?? '/browser',
-          proxyPort: state?.proxy?.port || 8932,
           pwMode: pw.browserMode || '',
+          agentAvail: Boolean(state?.agent?.available),
         });
-        if (sig === lastSetupKey) return;
+        if (sig === lastSetupKey && host.children.length > 0) return;
         lastSetupKey = sig;
 
-        const host = $('setup-steps-list');
-        host.innerHTML = steps.map((st) => {
-          const status = stepStates[st.id] || 'pending';
-          const badge = status === 'done' ? '✓ Done' : 'Pending';
-          return '<div class="setup-step ' + escapeHtml(status) + '">'
+        host.innerHTML = resolved.map((st) => {
+          return '<div class="setup-step' + (st.done ? ' done' : '') + '" data-step-card="' + escapeHtml(st.id) + '">'
             + '<div>'
-            + '<div class="setup-step-title"><span>' + escapeHtml(st.title) + '</span><span class="meta">' + badge + '</span></div>'
-            + '<ol class="setup-step-list">' + st.steps.map((item) => '<li>' + item + '</li>').join('') + '</ol>'
+            + '<div class="setup-step-title"><span>' + escapeHtml(st.title) + '</span>' + (st.done ? '<span class="pill ok">Done</span>' : '') + '</div>'
+            + '<p class="field-desc">' + st.descriptionHtml + '</p>'
             + '</div>'
             + '<div class="setup-step-actions">'
             + st.actionHtml
-            + (status !== 'done'
-                ? '<button type="button" class="btn success" data-setup-step="' + escapeHtml(st.id) + '" data-setup-val="done">Done</button>'
-                : '<button type="button" class="btn" data-setup-step="' + escapeHtml(st.id) + '" data-setup-val="pending">Undo</button>')
+            + '<button type="button" class="btn ' + (st.done ? '' : 'success') + '" data-setup-step="' + escapeHtml(st.id) + '" data-setup-val="' + (st.done ? 'pending' : 'done') + '" data-tooltip="' + (st.done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.') + '">' + (st.done ? 'Undo' : 'Done') + '</button>'
             + '</div>'
             + '</div>';
         }).join('');
@@ -632,28 +593,14 @@ export function renderDashboardHtml(navItems) {
             const id = btn.getAttribute('data-setup-step');
             const val = btn.getAttribute('data-setup-val');
             if (!id || !val) return;
-            const nextSteps = { ...(state?.settings?.dashboardSetupSteps || {}), [id]: val };
-            void saveSettingPatch({ dashboardSetupSteps: nextSteps }, null);
+            void saveSettingPatch({ dashboardSetupSteps: { [id]: val } }, null);
           });
         });
 
         host.querySelectorAll('button[data-setup-action]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const action = btn.getAttribute('data-setup-action');
-            if (action === 'enable-funnel') {
-              btn.disabled = true;
-              const prevText = btn.textContent;
-              btn.textContent = 'Enabling Funnel…';
-              try {
-                await apiPost('/api/funnel', { enabled: true });
-                showToast('Tailscale Funnel enabled!', { type: 'success' });
-              } catch (err) {
-                showToast('Funnel setup failed: ' + err.message, { type: 'error', durationMs: 12000 });
-              } finally {
-                btn.disabled = false;
-                if (btn.isConnected) btn.textContent = prevText;
-              }
-            } else if (action === 'restart-pw') {
+            if (action === 'restart-pw') {
               btn.disabled = true;
               try {
                 showToast('Restarting Playwright MCP...');
@@ -664,40 +611,17 @@ export function renderDashboardHtml(navItems) {
               } finally {
                 btn.disabled = false;
               }
-            } else if (action === 'copy-mcp-url') {
-              const url = state?.urls?.sharedPublicMcp || state?.urls?.sharedLocalMcp;
-              if (!url) {
-                showToast('MCP URL not available yet', { type: 'error' });
-                return;
-              }
-              try {
-                await navigator.clipboard.writeText(url);
-                showToast('Copied MCP URL to clipboard', { type: 'success' });
-              } catch {
-                showToast('Clipboard blocked; copy from the Shared Dashboard Master Keyring.', { type: 'error' });
-              }
-            } else if (action === 'probe-agent') {
-              btn.disabled = true;
-              try {
-                showToast('Scanning local & cloud LLM runners...');
-                await apiPost('/api/agent/probe');
-                showToast('Runner scan complete', { type: 'success' });
-              } catch (err) {
-                showToast('Probe error: ' + err.message, { type: 'error' });
-              } finally {
-                btn.disabled = false;
-              }
             }
           });
         });
       }
 
       $('btn-dismiss-setup').addEventListener('click', () => {
-        void saveSettingPatch({ dashboardSetupDismissed: true }, 'Setup Guide hidden (re-open anytime from header)');
+        void saveSettingPatch({ dashboardSetupDismissedPages: { browser: true } }, 'Setup Guide hidden (re-open anytime from header)');
       });
 
       $('btn-reopen-setup')?.addEventListener('click', () => {
-        void saveSettingPatch({ dashboardSetupDismissed: false }, 'Setup Guide reopened');
+        void saveSettingPatch({ dashboardSetupDismissedPages: { browser: false } }, 'Setup Guide reopened');
       });
 
       function syncCollapsedSections() {

@@ -2,9 +2,12 @@
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderOpenApiToggleHtml,
+  renderReopenSetupButton,
+  renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
 } from '../shared/service-dashboard-helpers.js';
+import { resolvePageSetupDismissed } from '../shared/settings-store.js';
 
 /**
  * Renders the `Local Folder` dashboard view (`/folder`).
@@ -24,7 +27,7 @@ import {
  *   registeredTools?: Array<{ name: string, category?: string }>,
  *   jobs?: Array<{ id: string, command: string, cwd: string, status: string, startedAt?: string }>,
  *   audit?: Array<Record<string, unknown>>,
- *   settings?: { dashboardSetupDismissed?: boolean, dashboardCollapsedSections?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> },
+ *   settings?: { dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean>, dashboardCollapsedSections?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> },
  *   telemetry?: {
  *     totalRequests?: number,
  *     filesRead?: number,
@@ -91,14 +94,8 @@ export function renderFolderDashboardView(state) {
   const folderEnabled = folderService?.enabled !== false;
   const isPaused = Boolean(state.proxy?.paused);
   const folderStatusText = isPaused ? 'STOPPED' : !folderEnabled ? 'DISABLED' : serviceState.toUpperCase();
-  const setupDismissed = Boolean(state.settings?.dashboardSetupDismissed);
+  const setupDismissed = resolvePageSetupDismissed(state.settings, 'folder');
   const setupStepStates = state.settings?.dashboardSetupSteps ?? {};
-  /**
-   * @param {string} stepId
-   * @param {boolean} autoDone
-   */
-  const isStepDone = (stepId, autoDone) =>
-    Object.prototype.hasOwnProperty.call(setupStepStates, stepId) ? setupStepStates[stepId] === 'done' : autoDone;
   const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
   /** @param {string} secId */
   const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
@@ -275,56 +272,50 @@ export function renderFolderDashboardView(state) {
   const firstMount = state.mounts[0]?.name ?? '';
   const readOnlyMountCount = state.mounts.filter((m) => m.readOnly).length;
   const runningJobsCount = jobs.filter((j) => j.status === 'running').length;
-  const step1Done = isStepDone('folder-mount', state.mounts.length > 0);
-  const step2Done = isStepDone('folder-security', secretGuardEnabled);
-  const step3Done = isStepDone('folder-presets', state.presets.length > 0);
-  const setupDoneCount = (step1Done ? 1 : 0) + (step2Done ? 1 : 0) + (step3Done ? 1 : 0);
 
-  const topbarActionsHtml = `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup" style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
+  const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'folder');
 
   const bodyHtml = `
-    <section id="sec-setup" class="card setup-card${setupDismissed ? ' hidden' : ''}">
-      <div class="row setup-header">
-        <div>
-          <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill" style="margin-left:8px;">${setupDoneCount} / 3</span>
-          <div class="muted" style="margin-top:2px;">Mount a workspace, verify security guardrails, and configure command presets for <span class="mono">/mcp</span>.</div>
-        </div>
-        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
-      </div>
-      <div class="setup-steps">
-        <div class="setup-step${step1Done ? ' done' : ''}" data-step-card="folder-mount">
-          <div>
-            <div class="setup-step-title"><span>1. Mount a Local Folder</span>${step1Done ? '<span class="pill ok">Done</span>' : ''}</div>
-            <div class="muted">Use <strong>Pick Folder…</strong> or enter a path below to expose a workspace to MCP tools.</div>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-folder-mounts" data-tooltip="Jump to Mounted Folders.">Mount Folder</a>
-            <button type="button" class="btn ${step1Done ? '' : 'success'}" data-action="setup-step" data-step-id="folder-mount" data-step-val="${step1Done ? 'pending' : 'done'}" data-tooltip="${step1Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step1Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-        <div class="setup-step${step2Done ? ' done' : ''}" data-step-card="folder-security">
-          <div>
-            <div class="setup-step-title"><span>2. Verify Security Posture</span>${step2Done ? '<span class="pill ok">Done</span>' : ''}</div>
-            <div class="muted">Keep <strong>Secret Guard</strong> ON to block <span class="mono">.env</span>, <span class="mono">.git</span>, and <span class="mono">.ssh</span>, and toggle per-tool access below.</div>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-folder-security" data-tooltip="Jump to Security Settings.">Security Settings</a>
-            <button type="button" class="btn ${step2Done ? '' : 'success'}" data-action="setup-step" data-step-id="folder-security" data-step-val="${step2Done ? 'pending' : 'done'}" data-tooltip="${step2Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step2Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-        <div class="setup-step${step3Done ? ' done' : ''}" data-step-card="folder-presets">
-          <div>
-            <div class="setup-step-title"><span>3. Add Command Presets</span>${step3Done ? '<span class="pill ok">Done</span>' : ''}</div>
-            <div class="muted">Allowlist safe build/test scripts via <strong>Suggest from Mount</strong> instead of enabling unrestricted shell.</div>
-          </div>
-          <div class="setup-step-actions">
-            <a class="btn" href="#sec-folder-presets" data-tooltip="Jump to Command Presets.">Add Presets</a>
-            <button type="button" class="btn ${step3Done ? '' : 'success'}" data-action="setup-step" data-step-id="folder-presets" data-step-val="${step3Done ? 'pending' : 'done'}" data-tooltip="${step3Done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${step3Done ? 'Undo' : 'Done'}</button>
-          </div>
-        </div>
-      </div>
-    </section>
+    ${renderSetupSection({
+      pageId: 'folder',
+      subtitle:
+        'Mount a workspace, review security guardrails &amp; command presets, and connect your AI client via <span class="mono">/mcp</span>.',
+      setupDismissed,
+      setupSteps: setupStepStates,
+      steps: [
+        {
+          id: 'folder-mount',
+          title: '1. Mount a Local Folder',
+          descriptionHtml:
+            'Use <strong>Pick Folder…</strong> or enter a path in <strong>Mounted Folders</strong> to expose a workspace to MCP tools.',
+          href: '#sec-folder-mounts',
+          linkLabel: 'Mount Folder',
+          linkTooltip: 'Jump to Mounted Folders.',
+          autoDone: state.mounts.length > 0,
+        },
+        {
+          id: 'folder-security',
+          title: '2. Review Security & Presets',
+          descriptionHtml:
+            '<strong>Read-Only Mode</strong> starts ON by default; keep <strong>Secret Guard</strong> ON, add <strong>Command Presets</strong> via <strong>Suggest from Mount</strong>, and note 1-Click Undo in <strong>Modified Files</strong>.',
+          links: [
+            { href: '#sec-folder-security', label: 'Security Settings', tooltip: 'Jump to Security Settings.' },
+            { href: '#sec-folder-presets', label: 'Presets', tooltip: 'Jump to Command Presets.' },
+          ],
+          autoDone: state.presets.length > 0,
+        },
+        {
+          id: 'folder-connect',
+          title: '3. Connect MCP Client',
+          descriptionHtml:
+            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
+          href: '/#sec-shared-connector',
+          linkLabel: 'Connection',
+          linkTooltip: 'Open Connection URLs and snippets on Shared.',
+          autoDone: tel.totalRequests > 0,
+        },
+      ],
+    })}
 
     <div id="sec-overview" class="card section">
       <details class="sec-details" data-section-id="sec-folder-overview"${secOpen('sec-folder-overview')}>
@@ -643,10 +634,24 @@ export function renderFolderDashboardView(state) {
             const nextVal = el.getAttribute('data-step-val') === 'done' ? 'done' : 'pending';
             await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: nextVal } });
             const card = document.querySelector('[data-step-card="' + CSS.escape(stepId) + '"]');
-            if (card) card.classList.toggle('done', nextVal === 'done');
+            if (card) {
+              card.classList.toggle('done', nextVal === 'done');
+              const titleEl = card.querySelector('.setup-step-title');
+              if (titleEl) {
+                let pill = titleEl.querySelector('.pill.ok');
+                if (nextVal === 'done' && !pill) {
+                  pill = document.createElement('span');
+                  pill.className = 'pill ok';
+                  pill.textContent = 'Done';
+                  titleEl.appendChild(pill);
+                } else if (nextVal !== 'done' && pill) {
+                  pill.remove();
+                }
+              }
+            }
             el.setAttribute('data-step-val', nextVal === 'done' ? 'pending' : 'done');
             el.textContent = nextVal === 'done' ? 'Undo' : 'Done';
-            el.className = 'btn' + (nextVal === 'done' ? '' : ' success');
+            el.className = 'btn ' + (nextVal === 'done' ? '' : 'success');
             const prog = document.getElementById('setup-progress');
             if (prog) {
               const allCards = document.querySelectorAll('#sec-setup .setup-step');
@@ -655,12 +660,12 @@ export function renderFolderDashboardView(state) {
             }
           } else if (action === 'dismiss-setup' || action === 'reopen-setup') {
             const dismissed = action === 'dismiss-setup';
-            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissed: dismissed });
+            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissedPages: { folder: dismissed } });
             const sec = document.getElementById('sec-setup');
             const reopenBtn = document.getElementById('btn-reopen-setup');
             if (sec) sec.classList.toggle('hidden', dismissed);
             if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
-            window.showToast(dismissed ? 'Setup guide dismissed' : 'Setup guide reopened');
+            window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
           } else if (action === 'copy-text') {
             const text = el.getAttribute('data-copy') || '';
             if (!text) return;

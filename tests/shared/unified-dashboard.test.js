@@ -116,7 +116,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     'Shared Overview must place Security Posture first'
   );
   assert.match(sharedHtml, /id="btn-overview-global-readonly"/);
-  assert.match(sharedHtml, /id="setup-progress" class="pill"/);
+  assert.match(sharedHtml, /id="setup-progress" class="pill\b/);
   assert.match(sharedHtml, />Close Setup Guide</);
   assert.match(sharedHtml, /data-action="setup-step" data-step-id="shared-tunnel"/);
   assert.match(sharedHtml, /class="card overview-card"/);
@@ -130,7 +130,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     'Browser Overview must place Security Posture before Service Status'
   );
   assert.match(browserHtml, /id="browser-svc-status"/);
-  assert.match(browserHtml, /id="setup-progress" class="pill"/);
+  assert.match(browserHtml, /id="setup-progress" class="pill\b/);
   assert.match(browserHtml, />Close Setup Guide</);
   assert.match(browserHtml, /class="card overview-card"/);
   assert.doesNotMatch(browserHtml, /data-setup-val="skipped"/);
@@ -153,7 +153,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     folderHtml.indexOf('<h2>Security Posture</h2>') < folderHtml.indexOf('<h2>Service Status</h2>'),
     'Folder Overview must place Security Posture first'
   );
-  assert.match(folderHtml, /id="setup-progress" class="pill"/);
+  assert.match(folderHtml, /id="setup-progress" class="pill\b/);
   assert.match(folderHtml, />Close Setup Guide</);
   assert.match(folderHtml, /data-action="setup-step" data-step-id="folder-mount"/);
   assert.match(folderHtml, /class="card overview-card"/);

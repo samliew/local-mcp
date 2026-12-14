@@ -137,6 +137,7 @@ export class LocalBrowserMcpOrchestrator {
       playwrightOutputDir: this.config.playwrightOutputDir,
       dashboardCollapsedSections: this.config.dashboardCollapsedSections,
       dashboardSetupDismissed: this.config.dashboardSetupDismissed,
+      dashboardSetupDismissedPages: this.config.dashboardSetupDismissedPages,
       dashboardSetupSteps: this.config.dashboardSetupSteps,
     });
 
@@ -614,6 +615,7 @@ export class LocalBrowserMcpOrchestrator {
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'folder' }).catch(() => null),
             settings: {
               dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardSetupDismissedPages: s.dashboardSetupDismissedPages,
               dashboardCollapsedSections: s.dashboardCollapsedSections,
               dashboardSetupSteps: s.dashboardSetupSteps,
             },
@@ -649,6 +651,7 @@ export class LocalBrowserMcpOrchestrator {
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'terminal' }).catch(() => null),
             settings: {
               dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardSetupDismissedPages: s.dashboardSetupDismissedPages,
               dashboardSetupSteps: s.dashboardSetupSteps,
               dashboardCollapsedSections: s.dashboardCollapsedSections,
             },
@@ -716,6 +719,7 @@ export class LocalBrowserMcpOrchestrator {
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
             settings: {
               dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardSetupDismissedPages: s.dashboardSetupDismissedPages,
               dashboardSetupSteps: s.dashboardSetupSteps,
               dashboardCollapsedSections: s.dashboardCollapsedSections,
             },
