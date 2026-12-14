@@ -36,7 +36,6 @@
 |   |   |-- desktop-tray.js         # System tray controller (`systray2`)
 |   |   |-- doctor.js               # Environment, tunnel, port, Playwright, LLM diagnostics
 |   |   |-- gateway-server.js       # Root OAuth 2.1 + multi-service HTTP/SSE gateway (`127.0.0.1:8932`)
-|   |   |-- idle-monitor.js         # Tunnel inactivity shutoff monitor
 |   |   |-- keyring-store.js        # Master Keyring (`lmcp_…` keys, masking, scopes, services)
 |   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers, per-service fallback chains
 |   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence

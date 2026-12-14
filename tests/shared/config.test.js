@@ -16,7 +16,6 @@ describe('config parsing', () => {
     assert.equal(cfg.dashboardPort, 8933);
     assert.equal(cfg.funnelEnabled, true);
     assert.equal(cfg.browserMode, 'extension');
-    assert.equal(cfg.idleTimeoutMs, 30 * 60_000);
     assert.equal(cfg.rateLimitMaxFailures, 20);
   });
 
@@ -28,8 +27,6 @@ describe('config parsing', () => {
         '--isolated',
         '--headless',
         '--shared-browser-context',
-        '--idle-timeout',
-        '15m',
         '--data-dir',
         './tmp-data',
         '--',
@@ -42,7 +39,6 @@ describe('config parsing', () => {
     assert.equal(cfg.browserMode, 'isolated');
     assert.equal(cfg.headless, true);
     assert.equal(cfg.sharedBrowserContext, true);
-    assert.equal(cfg.idleTimeoutMs, 15 * 60_000);
     assert.equal(cfg.keysFile, path.join(path.resolve('./tmp-data'), 'keys.json'));
     assert.equal(cfg.recipesFile, path.join(path.resolve('./tmp-data'), 'browser-recipes.json'));
     assert.deepEqual(cfg.playwrightExtraArgs, ['--allowed-origins', 'https://example.com']);

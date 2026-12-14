@@ -394,7 +394,7 @@ export function renderSharedDashboardView(state) {
                     <span class="toggle-title">Desktop Toast Notifications</span>
                     <span class="switch"><input id="set-shared-notify" type="checkbox" data-shared-setting="notifyEnabled"${notifyEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Shows OS desktop alerts for pending approvals, rate-limit lockouts, and idle shutoffs.</div>
+                  <div class="field-desc">Shows OS desktop alerts for pending approvals and rate-limit lockouts.</div>
                 </div>
               </div>
             </div>

@@ -41,7 +41,6 @@ import {
  * @property {string} profileDir
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
- * @property {number} idleTimeoutMs
  * @property {boolean} readOnlyMode
  * @property {boolean} blockInternalUrls
  * @property {string[]} blockedDomains
@@ -244,8 +243,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     env.LBM_SHARED_BROWSER_CONTEXT !== undefined
       ? env.LBM_SHARED_BROWSER_CONTEXT === '1' || env.LBM_SHARED_BROWSER_CONTEXT === 'true'
       : persisted.sharedBrowserContext;
-  const rawIdleEnv = env.LOCAL_MCP_IDLE_TIMEOUT ?? env.LBM_IDLE_TIMEOUT;
-  let idleTimeoutMs = rawIdleEnv !== undefined ? parseDurationMs(rawIdleEnv) : persisted.idleTimeoutMs;
 
   const rawReadOnlyEnv = env.LOCAL_MCP_READ_ONLY ?? env.LBM_READ_ONLY;
   let readOnlyMode =
@@ -513,9 +510,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--shared-browser-context':
         sharedBrowserContext = true;
         break;
-      case '--idle-timeout':
-        idleTimeoutMs = parseDurationMs(nextValue(arg));
-        break;
       case '--read-only':
         readOnlyMode = true;
         break;
@@ -740,7 +734,6 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     profileDir,
     headless,
     sharedBrowserContext,
-    idleTimeoutMs,
     readOnlyMode,
     blockInternalUrls,
     blockedDomains,
@@ -861,7 +854,6 @@ export function formatHelpText() {
     '  --profile [dir]            Use dedicated persistent profile (~/.local-mcp/chrome-profile)',
     '  --headless                 Run browser headless (with --isolated or --profile)',
     '  --shared-browser-context   Reuse one browser context across HTTP clients',
-    '  --idle-timeout <dur>       Auto-disable Funnel after idle duration (default: 30m, 0 disables)',
     '  --read-only                Block mutating Playwright tools (allow snapshot/screenshot/navigate)',
     '  --no-ssrf-block            Disable default internal/localhost/file:// URL navigation guard',
     '  --block-domain <pattern>   Block navigation matching domain/wildcard (repeatable)',

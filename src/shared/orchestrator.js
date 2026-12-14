@@ -12,7 +12,6 @@ import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
 import { CloudflareManager } from './cloudflare-manager.js';
 import { DashboardServer } from './dashboard-server.js';
 import { GatewayServer } from './gateway-server.js';
-import { IdleMonitor } from './idle-monitor.js';
 import { KeyringStore } from './keyring-store.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
@@ -81,7 +80,6 @@ export class LocalBrowserMcpOrchestrator {
       browserMode: this.config.browserMode,
       headless: this.config.headless,
       sharedBrowserContext: this.config.sharedBrowserContext,
-      idleTimeoutMs: this.config.idleTimeoutMs,
       readOnlyMode: this.config.readOnlyMode,
       blockInternalUrls: this.config.blockInternalUrls,
       blockedDomains: this.config.blockedDomains,
@@ -343,22 +341,6 @@ export class LocalBrowserMcpOrchestrator {
       );
     });
 
-    this.idleMonitor = new IdleMonitor({
-      timeoutMs: this.config.idleTimeoutMs,
-      onIdleTimeout: async () => {
-        this._log('[idle] Inactivity timeout reached — disabling public tunnel (local server remains running).');
-        this.notifier.notify('idle_off', 'Public Tunnel Auto-Off', 'Disabled public tunnel after inactivity.');
-        try {
-          await this.tunnelManager.disable();
-          this._funnelOwned = false;
-          this._syncTray();
-          this.dashboard.broadcastState(await this.getStatusSnapshot(false));
-        } catch (err) {
-          this._log(`[idle] Failed to disable tunnel cleanly: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      },
-    });
-
     /** @type {AuthProxyServer} */
     this.proxy = new AuthProxyServer({
       host: '127.0.0.1',
@@ -380,9 +362,6 @@ export class LocalBrowserMcpOrchestrator {
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
       getScreenshotOptions,
       isSessionRecoveryEnabled: () => this.settingsStore.get().sessionRecovery,
-      onActivity: () => {
-        this.idleMonitor.touch();
-      },
       onPauseChange: () => {
         this._syncTray();
         this._scheduleStateBroadcast();
@@ -474,9 +453,6 @@ export class LocalBrowserMcpOrchestrator {
         );
         return Boolean(services?.[serviceId]?.enableOpenApi);
       },
-      onActivity: () => {
-        this.idleMonitor.touch();
-      },
       onRateLimitLockout: (ip, retryAfterSec) => {
         this.notifier.notify(
           'rate_limit',
@@ -512,13 +488,11 @@ export class LocalBrowserMcpOrchestrator {
             });
             await this.settingsStore.update({ funnelEnabled: true, tunnelProvider: prov });
             this._funnelOwned = prov === 'tailscale';
-            this.idleMonitor.arm();
             this._log(`[tunnel] Enabled (${prov}).`);
           } else {
             await this.tunnelManager.disable();
             await this.settingsStore.update({ funnelEnabled: false });
             this._funnelOwned = false;
-            this.idleMonitor.disarm();
             this._log('[tunnel] Public tunnel disabled.');
           }
           this._syncTray();
@@ -917,14 +891,11 @@ export class LocalBrowserMcpOrchestrator {
                 ? { tunnelSecrets: { cloudflareToken: '' } }
                 : {}),
           });
-          if (snap.active) this.idleMonitor.arm();
-          else this.idleMonitor.disarm();
           this._syncTray();
           return snap;
         },
         regenerateTunnel: async () => {
           const snap = await this.tunnelManager.regenerateTunnel();
-          if (snap.active) this.idleMonitor.arm();
           this._syncTray();
           return snap;
         },
@@ -1203,12 +1174,6 @@ export class LocalBrowserMcpOrchestrator {
   async applySettings(patch) {
     const updated = await this.settingsStore.update(patch);
 
-    this.idleMonitor.timeoutMs = updated.idleTimeoutMs;
-    if (this._funnelOwned || this.tunnelManager.getStatus().active) {
-      if (updated.idleTimeoutMs > 0) this.idleMonitor.arm();
-      else this.idleMonitor.disarm();
-    }
-
     this.playwright.setAutoRestart(updated.autoRestartPlaywright);
     const pwOptsChanged =
       this.playwright.options.browserMode !== updated.browserMode ||
@@ -1341,15 +1306,12 @@ export class LocalBrowserMcpOrchestrator {
             cloudflareHostname: updated.cloudflareHostname || null,
           });
           this._funnelOwned = updated.tunnelProvider === 'tailscale' && snap.active;
-          if (snap.active && updated.idleTimeoutMs > 0) this.idleMonitor.arm();
-          else this.idleMonitor.disarm();
         } catch {
           // Keep settings persisted even if tunnel binary is unavailable.
         }
       } else {
         await this.tunnelManager.disable().catch(() => {});
         this._funnelOwned = false;
-        this.idleMonitor.disarm();
       }
     }
 
@@ -1473,7 +1435,6 @@ export class LocalBrowserMcpOrchestrator {
           if (this.tunnelManager.getStatus().active) {
             await this.tunnelManager.disable();
             this._funnelOwned = false;
-            this.idleMonitor.disarm();
             await this.settingsStore.update({ funnelEnabled: false });
           } else {
             const prov = cur.tunnelProvider === 'none' ? 'tailscale' : cur.tunnelProvider;
@@ -1482,9 +1443,6 @@ export class LocalBrowserMcpOrchestrator {
               cloudflareHostname: cur.cloudflareHostname || null,
             });
             this._funnelOwned = prov === 'tailscale' && snap.active;
-            if (snap.active) {
-              this.idleMonitor.arm();
-            }
             await this.settingsStore.update({ funnelEnabled: snap.active, tunnelProvider: prov });
           }
           this._syncTray();
@@ -1659,7 +1617,6 @@ export class LocalBrowserMcpOrchestrator {
       proxy: { ...this.proxy.getStats(), port: gatewayPort },
       tailscale: tsSnapshot,
       startup: getWindowsStartupStatus(),
-      idle: this.idleMonitor.getSnapshot(),
       rateLimit: this.rateLimiter.getSummary(),
       approvals: this.approvalQueue.getPending(),
       pendingOAuth: this.oauthServer.listPendingAuthorizations(),
@@ -1770,7 +1727,6 @@ export class LocalBrowserMcpOrchestrator {
         });
         this._funnelOwned = prov === 'tailscale' && tSnap.active;
         assertNotStopping();
-        this.idleMonitor.arm();
         this._log(
           `[tunnel] ${prov} active at ${tSnap.publicBaseUrl ?? '<pending>'} -> http://127.0.0.1:${gatewayPort}`
         );
@@ -1871,7 +1827,6 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<void>}
    */
   async _performStop() {
-    this.idleMonitor.disarm();
     this.approvalQueue.rejectAll('Server shutting down.');
     if (this._stateBroadcastTimer) {
       clearTimeout(this._stateBroadcastTimer);

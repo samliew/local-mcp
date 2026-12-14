@@ -101,7 +101,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {import('../shared/llm-providers.js').LlmProviderRouter | null} [llmRouter]
  * @property {import('./browser-agent.js').BrowserTaskAgent | null} [browserAgent]
  * @property {() => boolean} [isAgentEnabled]
- * @property {() => void} [onActivity] - Callback invoked on authenticated activity (resets idle timer).
+ * @property {() => void} [onActivity] - Callback invoked on authenticated activity.
  * @property {(paused: boolean) => void} [onPauseChange] - Callback invoked when pause state changes.
  * @property {(ip: string, retryAfterSec: number) => void} [onRateLimitLockout]
  */

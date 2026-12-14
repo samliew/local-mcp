@@ -137,7 +137,6 @@ import path from 'node:path';
  * @property {'extension' | 'isolated' | 'profile'} browserMode
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
- * @property {number} idleTimeoutMs
  * @property {boolean} readOnlyMode
  * @property {boolean} blockInternalUrls
  * @property {string[]} blockedDomains
@@ -343,7 +342,6 @@ export const DEFAULT_USER_SETTINGS = {
   browserMode: 'extension',
   headless: false,
   sharedBrowserContext: true,
-  idleTimeoutMs: 30 * 60_000,
   readOnlyMode: false,
   blockInternalUrls: true,
   blockedDomains: [],
@@ -853,9 +851,6 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.headless === 'boolean') next.headless = patch.headless;
   if (typeof patch.sharedBrowserContext === 'boolean') next.sharedBrowserContext = patch.sharedBrowserContext;
-  if (typeof patch.idleTimeoutMs === 'number' && Number.isFinite(patch.idleTimeoutMs) && patch.idleTimeoutMs >= 0) {
-    next.idleTimeoutMs = Math.round(patch.idleTimeoutMs);
-  }
   if (typeof patch.readOnlyMode === 'boolean') next.readOnlyMode = patch.readOnlyMode;
   if (typeof patch.blockInternalUrls === 'boolean') next.blockInternalUrls = patch.blockInternalUrls;
   if (patch.blockedDomains !== undefined) {

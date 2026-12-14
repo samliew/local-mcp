@@ -38,7 +38,6 @@ server.listen(port, '127.0.0.1', () => {
     );
 
     let funnelOn = false;
-    let disableCalls = 0;
 
     /** @type {import('../../src/shared/tailscale-manager.js').ExecFileRunner} */
     const fakeTailscaleExec = async (_file, args) => {
@@ -64,7 +63,6 @@ server.listen(port, '127.0.0.1', () => {
       }
       if (args.includes('off')) {
         funnelOn = false;
-        disableCalls++;
         return { stdout: '', stderr: '' };
       }
       funnelOn = true;
@@ -82,8 +80,6 @@ server.listen(port, '127.0.0.1', () => {
         '18932',
         '--dashboard-port',
         '18933',
-        '--idle-timeout',
-        '120ms',
         '--data-dir',
         tmpDir,
         '--playwright-cmd',
@@ -158,11 +154,6 @@ server.listen(port, '127.0.0.1', () => {
       assert.doesNotMatch(folderHtml, /id="sec-connector"/);
       const cssRes = await fetch('http://127.0.0.1:18933/assets/common.css');
       assert.equal(cssRes.status, 200);
-
-      // Wait for idle auto-off (120ms) to disable Funnel while keeping local proxy alive
-      await new Promise((r) => setTimeout(r, 220));
-      assert.equal(funnelOn, false);
-      assert.ok(disableCalls >= 1);
 
       const stillAlive = await fetch(urls.sharedLocalMcp, {
         method: 'POST',
@@ -246,8 +237,6 @@ server.listen(port, '127.0.0.1', () => {
         '18942',
         '--dashboard-port',
         '18943',
-        '--idle-timeout',
-        '60000',
         '--data-dir',
         tmpDir,
         '--playwright-cmd',

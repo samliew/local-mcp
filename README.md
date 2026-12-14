@@ -30,7 +30,7 @@ Expose private local capabilities — **browser**, **files**, **terminal**, and 
 
 Cross-cutting:
 
-- **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip; idle Funnel auto-off.
+- **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
 - **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
 
@@ -189,7 +189,6 @@ Common `start` options:
 | `--read-only` | Block mutating browser tools. |
 | `--require-approval` | Hold high-risk tools in the Approval Queue. |
 | `--allow-domain` / `--block-domain <pattern>` | Restrict or block navigation (repeatable). |
-| `--idle-timeout <dur>` | Auto-disable Funnel when idle (default `30m`, `0` disables). |
 | `--extension` / `--isolated` / `--profile [dir]` / `--headless` | Browser mode. |
 | `--proxy-port`, `--dashboard-port`, `--playwright-port` | Override ports (8932 / 8933 / 8931). |
 | `--data-dir <dir>` | Custom runtime directory. |

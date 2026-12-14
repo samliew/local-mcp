@@ -28,7 +28,6 @@ export const SettingsPatchSchema = z
     blockedDomains: z.array(z.string()).optional(),
     approvalEnabled: z.boolean().optional(),
     approvalTimeoutMs: z.number().int().min(1_000).max(600_000).optional(),
-    idleTimeoutMs: z.number().int().min(0).max(86_400_000).optional(),
     tunnelProvider: z.enum(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']).optional(),
     linkMode: z.enum(['oauth', 'token']).optional(),
     services: z.record(z.string(), z.unknown()).optional(),
