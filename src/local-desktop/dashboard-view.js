@@ -180,7 +180,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-desk-readonly" type="checkbox" data-autosave-key="readOnly" ${state.readOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks mutating clipboard writes and hides write tools from tools/list.</div>
                 </div>
@@ -194,6 +194,17 @@ export function renderDesktopDashboardView(state) {
                     <span class="switch"><input id="set-desk-screen" type="checkbox" data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Allows screen_displays and screen_capture to snapshot displays.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-clip-write">
+                    <span class="toggle-title">Allow Clipboard Write</span>
+                    <span class="switch"><input id="set-desk-clip-write" type="checkbox" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Allows clipboard_write and clipboard_transform(writeBack=true) to modify the system clipboard.</div>
                 </div>
               </div>
             </div>
@@ -266,7 +277,7 @@ export function renderDesktopDashboardView(state) {
   });
 
   return renderDashboardShell({
-    title: 'Local Desktop — Local MCP',
+    title: 'Local Desktop',
     activeId: 'desktop',
     navItems,
     topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'desktop'),

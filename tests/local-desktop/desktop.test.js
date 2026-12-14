@@ -135,7 +135,7 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
   assert.match(html, /data-autosave-key="allowScreenCapture"/);
   assert.match(html, /sec-desktop-security/);
   assert.equal(/sec-desktop-settings/.test(html), false);
-  assert.equal(/Allow Clipboard Write/.test(html), false);
+  assert.match(html, /data-autosave-key="allowClipboardWrite"/);
   assert.match(html, /data-tool="screen_capture"\s+disabled/);
   assert.match(html, /data-tool="screen_displays"\s+disabled/);
   assert.match(html, /class="pill disabled"/);

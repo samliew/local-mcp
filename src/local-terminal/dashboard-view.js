@@ -189,7 +189,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-term-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-term-readonly" type="checkbox" data-autosave-key="readOnly" ${state.readOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-term-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks terminal_create, terminal_write, terminal_resize, terminal_kill, and terminal_exec.</div>
                 </div>
@@ -233,7 +233,7 @@ export function renderTerminalDashboardView(state) {
     </div>
 
     <div id="sec-terminal-live" class="card section">
-      <details class="sec-details" open data-section-id="sec-terminal-live">
+      <details class="sec-details" data-section-id="sec-terminal-live"${sectionOpenAttr(collapsed, 'sec-terminal-live')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Live Terminal</span>
         </summary>
@@ -313,7 +313,7 @@ export function renderTerminalDashboardView(state) {
   });
 
   return renderDashboardShell({
-    title: 'Local Terminal — Local MCP',
+    title: 'Local Terminal',
     activeId: 'terminal',
     navItems,
     extraStylesheets: ['/assets/xterm.css'],
@@ -393,12 +393,44 @@ export function renderTerminalDashboardView(state) {
     };
   }
 
+  function syncSessionDropdown() {
+    const sel = document.getElementById('xterm-session-select');
+    if (!(sel instanceof HTMLSelectElement)) return;
+    const rows = Array.from(document.querySelectorAll('#sec-terminal-sessions [data-action="kill-session"][data-sid]'));
+    const nextIds = rows.map((b) => b.getAttribute('data-sid') || '').filter(Boolean);
+    const prevVal = sel.value || activeSid;
+    const existingIds = Array.from(sel.options).map((o) => o.value).filter(Boolean);
+    if (nextIds.join(',') !== existingIds.join(',')) {
+      sel.innerHTML = '';
+      if (nextIds.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No active sessions';
+        sel.appendChild(opt);
+      } else {
+        for (const sid of nextIds) {
+          const opt = document.createElement('option');
+          opt.value = sid;
+          opt.textContent = sid;
+          sel.appendChild(opt);
+        }
+      }
+      if (prevVal && nextIds.includes(prevVal)) sel.value = prevVal;
+    }
+  }
+
   function initXtermPanel() {
     const sel = document.getElementById('xterm-session-select');
     if (!sel) return;
-    sel.addEventListener('change', () => connectSession(sel.value));
+    syncSessionDropdown();
+    if (!sel.dataset.bound) {
+      sel.dataset.bound = '1';
+      sel.addEventListener('change', () => connectSession(sel.value));
+    }
     if (sel.value && sel.value !== activeSid) {
       connectSession(sel.value);
+    } else if (!sel.value && activeSid) {
+      connectSession('');
     }
   }
 

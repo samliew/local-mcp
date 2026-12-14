@@ -35,7 +35,7 @@ export const COPY_ICON_SVG =
  */
 export function maskConnectorUrl(url) {
   if (!url) return '';
-  return String(url).replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+  return String(url).replace(/(\/(?:mcp|sse|messages|openapi\.json)\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
 }
 
 /**
@@ -398,6 +398,21 @@ export function renderDashboardShell(options) {
               ev.preventDefault();
               ev.stopPropagation();
               cancel();
+            } else if (ev.key === 'Tab') {
+              const focusables = Array.from(
+                dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')
+              );
+              if (focusables.length > 0) {
+                const first = focusables[0];
+                const last = focusables[focusables.length - 1];
+                if (ev.shiftKey && document.activeElement === first) {
+                  ev.preventDefault();
+                  last.focus();
+                } else if (!ev.shiftKey && document.activeElement === last) {
+                  ev.preventDefault();
+                  first.focus();
+                }
+              }
             } else if (ev.key === 'Enter' && opts.isPrompt && ev.target === inputEl) {
               ev.preventDefault();
               submit();
@@ -773,7 +788,7 @@ export function renderDashboardShell(options) {
       }
 
       document.addEventListener('click', async (ev) => {
-        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval]') : null;
+        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-copy-text]') : null;
         if (!target) return;
         const oauthAction = target.getAttribute('data-global-oauth');
         if (oauthAction) {

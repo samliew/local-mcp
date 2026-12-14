@@ -96,7 +96,10 @@ export function renderPlaygroundView(state) {
     for (const tool of filtered) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'playground-tool-item' + (selected && selected.name === tool.name ? ' active' : '');
+      const isSelected = Boolean(selected && selected.name === tool.name);
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      btn.className = 'playground-tool-item' + (isSelected ? ' active' : '');
       btn.innerHTML = '<span class="mono">' + escapeUi(tool.name) + '</span><span class="pill">' + escapeUi(tool.service) + '</span>';
       btn.addEventListener('click', () => selectTool(tool));
       listEl.appendChild(btn);
@@ -104,7 +107,9 @@ export function renderPlaygroundView(state) {
   }
 
   function escapeUi(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return typeof window.escapeHtml === 'function'
+      ? window.escapeHtml(s)
+      : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
   function selectTool(tool) {

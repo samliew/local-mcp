@@ -428,7 +428,7 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-folder-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-folder-readonly" type="checkbox" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-folder-readonly" type="checkbox" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly || state.globalReadOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks mutating file writes, command presets, and shell tools and hides them from tools/list.</div>
                 </div>
@@ -960,7 +960,10 @@ export function renderFolderDashboardView(state) {
         else currentDisabledTools.add(toolName);
         try {
           await window.lmcpPostJson('/api/folder/security', { disabledTools: Array.from(currentDisabledTools) });
+          const pill = el.closest('.pill');
+          if (pill) pill.classList.toggle('disabled', !enabled);
           window.showToast((enabled ? 'Enabled ' : 'Disabled ') + toolName);
+          await refreshFolderView();
         } catch (err) {
           if (el instanceof HTMLInputElement) el.checked = !enabled;
           if (enabled) currentDisabledTools.add(toolName);
@@ -988,10 +991,10 @@ export function renderFolderDashboardView(state) {
         }
         const postureEl = document.getElementById('folder-sec-posture');
         if (postureEl && st.settings) {
-          const ro = Boolean(st.settings.readOnlyMode || (svc && svc.readOnly));
-          const sg = svc ? svc.secretGuardEnabled !== false : true;
-          const sh = svc ? Boolean(svc.shellEnabled) : false;
-          postureEl.textContent = ro ? 'READ-ONLY' : sg && !sh ? 'PROTECTED' : 'CUSTOM';
+          const det = svc && svc.details && typeof svc.details === 'object' ? svc.details : {};
+          const ro = Boolean(st.settings.readOnlyMode || det.readOnly);
+          const sg = det.secretGuardEnabled !== false;
+          postureEl.textContent = ro ? 'READ-ONLY' : sg ? 'PROTECTED' : 'CUSTOM';
         }
         void refreshFolderView();
       });

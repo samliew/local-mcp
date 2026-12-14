@@ -721,7 +721,7 @@ export function renderDashboardHtml(navItems) {
         if (openApiRow) {
           openApiRow.hidden = !(browserOpenApi && openApiUrl);
           if (browserOpenApi && openApiUrl) {
-            const masked = openApiUrl.replace(new RegExp('(/(?:mcp|sse|messages|openapi\\\\.json)/)([A-Za-z0-9._~%-]{6})[A-Za-z0-9._~%-]*'), '$1$2...');
+            const masked = openApiUrl.replace(new RegExp('(/(?:mcp|sse|messages|openapi\\\\.json)/)([A-Za-z0-9_-]+)'), '$1••••••••••••••••');
             const maskedEl = $('browser-openapi-url-masked');
             if (maskedEl) maskedEl.textContent = masked;
             const copyBtn = $('btn-copy-browser-openapi');
@@ -1197,6 +1197,8 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         window.addEventListener('lmcp:entry', (ev) => {
           const entry = ev.detail;
           if (!entry || typeof entry !== 'object') return;
+          const tr = String(entry.transport || '');
+          if (tr === 'folder' || tr === 'terminal' || tr === 'desktop') return;
           auditEntries.unshift(entry);
           if (auditEntries.length > 500) auditEntries.length = 500;
           renderAudit();

@@ -889,15 +889,10 @@ export function renderServiceClientScript(opts) {
       let saveTimer = null;
       let refreshInFlight = false;
       let refreshPending = false;
-      const lastDetailsOpen = Object.create(null);
-      document.querySelectorAll('details.sec-details[data-section-id]').forEach((det) => {
-        const sid = det.getAttribute('data-section-id');
-        if (sid && det instanceof HTMLDetailsElement) lastDetailsOpen[sid] = det.open;
-      });
 
       function maskUrl(u) {
         if (!u) return '';
-        return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+        return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages|openapi\\.json)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
       }
 
       function renderConnector() {
@@ -1033,13 +1028,26 @@ export function renderServiceClientScript(opts) {
             const nextEl = doc.getElementById(id);
             const curEl = document.getElementById(id);
             if (nextEl && curEl) {
+              const auditDataEl = nextEl.querySelector('#' + SERVICE_ID + '-audit-data');
+              if (auditDataEl && auditDataEl.textContent) {
+                try {
+                  auditEntries = JSON.parse(auditDataEl.textContent);
+                } catch {}
+              }
+              if (id === 'sec-' + SERVICE_ID + '-audit') {
+                continue;
+              }
               const active = document.activeElement;
               if (
-                active instanceof HTMLInputElement &&
-                active.type !== 'checkbox' &&
+                active &&
+                (active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement) &&
+                (!(active instanceof HTMLInputElement) || active.type !== 'checkbox') &&
                 curEl.contains(active)
               ) {
                 continue;
+              }
+              if (id === 'sec-setup') {
+                curEl.className = nextEl.className;
               }
               const curDet = curEl.querySelector('details');
               const wasOpen = curDet instanceof HTMLDetailsElement ? curDet.open : undefined;
@@ -1050,12 +1058,6 @@ export function renderServiceClientScript(opts) {
               }
               if (curEl.innerHTML !== nextEl.innerHTML) {
                 curEl.innerHTML = nextEl.innerHTML;
-              }
-              const auditDataEl = nextEl.querySelector('#' + SERVICE_ID + '-audit-data');
-              if (auditDataEl && auditDataEl.textContent) {
-                try {
-                  auditEntries = JSON.parse(auditDataEl.textContent);
-                } catch {}
               }
               const urlsDataEl = nextEl.querySelector('#' + SERVICE_ID + '-urls-data');
               if (urlsDataEl && urlsDataEl.textContent) {
@@ -1070,6 +1072,21 @@ export function renderServiceClientScript(opts) {
                 } catch {}
               }
             }
+          }
+          // Re-sync currentDisabledTools from freshly rendered per-tool checkboxes
+          const toolCbs = document.querySelectorAll('input[data-action="toggle-tool"][data-tool]');
+          if (toolCbs.length > 0) {
+            const nextDisabled = new Set();
+            toolCbs.forEach((cb) => {
+              if (cb instanceof HTMLInputElement && !cb.checked) {
+                const tn = cb.getAttribute('data-tool');
+                if (tn) nextDisabled.add(tn);
+              }
+            });
+            currentDisabledTools = nextDisabled;
+          }
+          if (typeof window.lmcpInitCollapsibleSections === 'function') {
+            window.lmcpInitCollapsibleSections();
           }
           renderConnector();
           renderAuditTable();
@@ -1339,6 +1356,17 @@ export function renderServiceClientScript(opts) {
 
       window.addEventListener('lmcp:state', () => {
         void refreshView();
+      });
+      window.addEventListener('lmcp:entry', (ev) => {
+        const e = ev.detail;
+        if (!e || String(e.transport || '') !== SERVICE_ID) return;
+        auditEntries.unshift(e);
+        if (auditEntries.length > 150) auditEntries.length = 150;
+        renderAuditTable();
+      });
+      window.addEventListener('lmcp:cleared', () => {
+        auditEntries = [];
+        renderAuditTable();
       });
     })();
   </script>`;

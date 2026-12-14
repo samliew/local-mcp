@@ -504,11 +504,6 @@ export function renderSharedDashboardView(state) {
               </div>
             </div>
             <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
-            <script type="application/json" id="shared-urls-data">${JSON.stringify({
-              publicMcp: state.urls?.sharedPublicMcp ?? null,
-              publicSse: state.urls?.sharedPublicSse ?? null,
-              localMcp: state.urls?.sharedLocalMcp ?? 'http://127.0.0.1:8932/mcp',
-            }).replace(/</g, '\\u003c')}</script>
             ${state.tunnel.lastError ? `<p class="pill err" style="margin-top:8px;">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
           </div>`,
     })}
@@ -655,6 +650,7 @@ export function renderSharedDashboardView(state) {
           if (typeof window.lmcpInitCollapsibleSections === 'function') {
             window.lmcpInitCollapsibleSections();
           }
+          window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
           lastLocalGridKey = '';
           lastCloudGridKey = '';
           renderSharedProviderGrids();
@@ -823,11 +819,12 @@ export function renderSharedDashboardView(state) {
           pauseBtn.className = 'btn ' + (paused ? 'primary' : 'danger');
         }
         if (st.tunnel) {
-          const tOnline = Boolean(st.tunnel.active);
+          const tOnline = Boolean(st.tunnel.active && st.tunnel.publicBaseUrl);
           const tStatus = document.getElementById('overview-tunnel-status');
           if (tStatus) {
-            const tClass = tOnline ? 'ok' : st.tunnel.lastError ? 'err' : 'warn';
-            const tLabel = tOnline ? 'ONLINE' : st.tunnel.provider === 'none' ? 'OFF' : 'OFFLINE';
+            const isNone = st.tunnel.provider === 'none';
+            const tClass = tOnline ? 'ok' : st.tunnel.lastError ? 'err' : isNone ? 'info' : 'warn';
+            const tLabel = tOnline ? 'ONLINE' : isNone ? 'LOCAL-ONLY' : 'OFFLINE';
             tStatus.innerHTML = '<span class="pill ' + tClass + '">' + tLabel + '</span>';
           }
           const tUrl = document.getElementById('overview-tunnel-url');
@@ -898,6 +895,7 @@ export function renderSharedDashboardView(state) {
             const toggleBtn = card.querySelector('[data-action="toggle-service"]');
             if (toggleBtn) {
               toggleBtn.textContent = s.enabled ? 'Disable' : 'Enable';
+              toggleBtn.classList.toggle('danger', Boolean(s.enabled));
               toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
             }
           });
@@ -1027,7 +1025,10 @@ export function renderSharedDashboardView(state) {
               } else if (action === 'toggle-funnel') {
                 const enabled = el.getAttribute('data-enabled') === 'true';
                 await window.lmcpPostJson('/api/funnel', { enabled });
-                window.showToast(enabled ? 'Tailscale Funnel enabled' : 'Tailscale Funnel disabled');
+                window.showToast(enabled ? 'Public Access enabled' : 'Public Access disabled');
+              } else if (action === 'regenerate-tunnel') {
+                await window.lmcpPostJson('/api/tunnel/regenerate', {});
+                window.showToast('Quick Tunnel regenerated');
               } else if (action === 'toggle-global-setting') {
                 const key = el.getAttribute('data-key') || '';
                 const value = el.getAttribute('data-value') === 'true';
@@ -1171,15 +1172,6 @@ export function renderSharedDashboardView(state) {
             await window.lmcpPostJson('/api/shared/settings', { linkMode: el.value });
             window.showToast('Link mode updated to ' + el.value);
             await refreshSharedView();
-          } else if (action === 'regenerate-tunnel') {
-            el.disabled = true;
-            try {
-              await window.lmcpPostJson('/api/tunnel/regenerate', {});
-              window.showToast('Quick Tunnel regenerated');
-              await refreshSharedView();
-            } finally {
-              el.disabled = false;
-            }
           } else if (action === 'set-tunnel-provider' && el instanceof HTMLSelectElement) {
             const cfBox = document.getElementById('cf-named-box');
             if (el.value === 'cloudflare-named') {
@@ -1303,15 +1295,19 @@ export function renderSharedDashboardView(state) {
 
       let cfSaveTimer = null;
       async function saveCfNamed() {
-        const cloudflareHostname = (document.getElementById('cf-hostname') || {}).value || '';
-        const cloudflareToken = (document.getElementById('cf-token') || {}).value || '';
-        await window.lmcpPostJson('/api/tunnel/provider', {
-          provider: 'cloudflare-named',
-          cloudflareHostname,
-          cloudflareToken: cloudflareToken || undefined,
-        });
-        window.showToast('Saved Cloudflare Named Tunnel');
-        await refreshSharedView();
+        try {
+          const cloudflareHostname = (document.getElementById('cf-hostname') || {}).value || '';
+          const cloudflareToken = (document.getElementById('cf-token') || {}).value || '';
+          await window.lmcpPostJson('/api/tunnel/provider', {
+            provider: 'cloudflare-named',
+            cloudflareHostname,
+            cloudflareToken: cloudflareToken || undefined,
+          });
+          window.showToast('Saved Cloudflare Named Tunnel');
+          await refreshSharedView();
+        } catch (err) {
+          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
       }
       document.addEventListener('change', (ev) => {
         const t = ev.target;
@@ -1526,10 +1522,10 @@ export function renderSharedDashboardView(state) {
                 },
           });
           if (isLocal) {
-            if (sig === lastLocalGridKey) return;
+            if (sig === lastLocalGridKey && el.children.length > 0) return;
             lastLocalGridKey = sig;
           } else {
-            if (sig === lastCloudGridKey) return;
+            if (sig === lastCloudGridKey && el.children.length > 0) return;
             lastCloudGridKey = sig;
           }
 
