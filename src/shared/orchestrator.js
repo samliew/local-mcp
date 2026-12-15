@@ -19,7 +19,7 @@ import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
 import { syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
 import { installLocalMeshAgent, uninstallLocalMeshAgent } from '../local-desktop/meshagent-installer.js';
-import { MeshCentralManager } from '../local-desktop/meshcentral-manager.js';
+import { MeshCentralManager, redactMeshCentralLog } from '../local-desktop/meshcentral-manager.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
@@ -737,6 +737,7 @@ export class LocalBrowserMcpOrchestrator {
             screenshots: this.screenshotGallery.list('desktop'),
             meshcentral: this.meshcentral.getSnapshot(),
             meshcentralSettings: s.services.desktop.meshcentral,
+            meshcentralLogs: this.meshcentral.getLogs().slice(-100),
             taskAgent: resolveTaskAgentSettings(s, 'desktop'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
             settings: {
@@ -907,6 +908,109 @@ export class LocalBrowserMcpOrchestrator {
               error: err instanceof Error ? err.message : String(err),
             };
           }
+        },
+        listRemoteDesktopShares: async () => {
+          const snap = this.meshcentral.getSnapshot();
+          if (!snap.enabled || snap.state !== 'running' || !this.desktopService.meshctrl) {
+            return {
+              ok: true,
+              shares: [],
+              nodeId: snap.localNodeId,
+              meshcentralState: snap.state,
+            };
+          }
+          try {
+            const res = await this.desktopService.meshctrl.listShares();
+            return {
+              ok: true,
+              nodeId: res.nodeId,
+              meshcentralState: snap.state,
+              shares: res.shares.map((s) => ({
+                shareId: s.shareId,
+                name: s.name,
+                type: s.type,
+                viewOnly: s.viewOnly,
+                consent: s.consent,
+                startTime: s.startTime,
+                expiresAt: s.expiresAt,
+                durationMinutes: s.durationMinutes,
+              })),
+            };
+          } catch (err) {
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            if (/not enrolled/i.test(rawMsg)) {
+              return {
+                ok: true,
+                shares: [],
+                nodeId: null,
+                meshcentralState: snap.state,
+              };
+            }
+            return {
+              ok: false,
+              shares: [],
+              nodeId: snap.localNodeId,
+              meshcentralState: snap.state,
+              error: redactMeshCentralLog(rawMsg, [this.meshcentral.getPaths().loginKeyFile]),
+            };
+          }
+        },
+        revokeRemoteDesktopShare: async ({ shareId, clientIp }) => {
+          const cleaned = String(shareId ?? '').trim();
+          if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleaned)) {
+            return {
+              ok: false,
+              statusCode: 400,
+              error: 'Invalid shareId. Must be 4–64 alphanumeric, hyphen, or underscore characters.',
+            };
+          }
+          const snap = this.meshcentral.getSnapshot();
+          if (!snap.enabled || snap.state !== 'running' || !this.desktopService.meshctrl) {
+            return {
+              ok: false,
+              statusCode: 503,
+              error: `MeshCentral is not running (state: ${snap.state}).`,
+            };
+          }
+          const startedAt = Date.now();
+          try {
+            const res = await this.desktopService.meshctrl.revokeShare(cleaned);
+            this.auditLog.record({
+              clientIp: clientIp || '127.0.0.1',
+              httpMethod: 'POST',
+              transport: 'desktop',
+              path: '/api/desktop/remote/revoke',
+              rpcMethod: 'dashboard/remote_revoke',
+              toolName: 'remote_desktop_share_revoke',
+              argsSummary: JSON.stringify({ nodeId: res.nodeId, shareId: res.shareId }),
+              statusCode: 200,
+              durationMs: Date.now() - startedAt,
+              outcome: 'allowed',
+              note: `Revoked active share link ${res.shareId}`,
+            });
+            return { ok: true, statusCode: 200, shareId: res.shareId, nodeId: res.nodeId };
+          } catch (err) {
+            const msg = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
+              this.meshcentral.getPaths().loginKeyFile,
+            ]);
+            return { ok: false, statusCode: 503, error: msg };
+          }
+        },
+        getMeshCentralLogs: async ({ limit = 100 } = {}) => {
+          const snap = this.meshcentral.getSnapshot();
+          const keyFile = this.meshcentral.getPaths().loginKeyFile;
+          const allLogs = this.meshcentral.getLogs();
+          const sliced = allLogs.slice(-limit).map((entry) => ({
+            timestamp: entry.timestamp,
+            stream: entry.stream,
+            text: redactMeshCentralLog(entry.text, [keyFile]),
+          }));
+          return {
+            ok: true,
+            state: snap.state,
+            total: allLogs.length,
+            logs: sliced,
+          };
         },
         installRemoteDesktopAgent: async ({ isLoopback }) => {
           return installLocalMeshAgent({

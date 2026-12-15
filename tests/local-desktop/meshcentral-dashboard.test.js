@@ -425,6 +425,56 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         assert.equal(roRevokeJson.ok, true);
         assert.equal(roRevokeJson.revoked, 1);
         assert.equal(sharesRevoked, 1);
+
+        // 3b. GET /api/desktop/remote/shares returns metadata only (no bearer URL/token)
+        const sharesRes = await rawReq(dashPort, 'GET', '/api/desktop/remote/shares', {
+          host: `127.0.0.1:${dashPort}`,
+        });
+        assert.equal(sharesRes.statusCode, 200);
+        const sharesJson = JSON.parse(sharesRes.body);
+        assert.equal(sharesJson.ok, true);
+        assert.equal(sharesJson.shares.length, 1);
+        assert.equal(sharesJson.shares[0].shareId, 'sh_api01');
+        assert.equal('url' in sharesJson.shares[0], false);
+        assert.doesNotMatch(sharesRes.body, /topSecretToken555/);
+
+        // 3c. POST /api/desktop/remote/revoke validates shareId (400) and succeeds even while Read-Only is ON
+        const badRevokeRes = await rawReq(
+          dashPort,
+          'POST',
+          '/api/desktop/remote/revoke',
+          postHeaders,
+          JSON.stringify({ shareId: 'bad id!' })
+        );
+        assert.equal(badRevokeRes.statusCode, 400);
+
+        const singleRevokeRes = await rawReq(
+          dashPort,
+          'POST',
+          '/api/desktop/remote/revoke',
+          postHeaders,
+          JSON.stringify({ shareId: 'sh_api01' })
+        );
+        assert.equal(singleRevokeRes.statusCode, 200);
+        const singleRevokeJson = JSON.parse(singleRevokeRes.body);
+        assert.equal(singleRevokeJson.ok, true);
+        assert.equal(singleRevokeJson.shareId, 'sh_api01');
+        assert.equal(sharesRevoked, 2);
+        assert.ok(orchestrator.auditLog.getRecent(10).some((e) => e.toolName === 'remote_desktop_share_revoke'));
+
+        // 3d. GET /api/desktop/remote/logs returns redacted process logs and respects ?limit=
+        mcMgr._appendLog('stdout', `MeshCentral HTTPS listening on 4430 ${rawShareUrl}`);
+        mcMgr._appendLog('stderr', `warning --loginkeyfile ${mcMgr.getPaths().loginKeyFile}`);
+        const logsRes = await rawReq(dashPort, 'GET', '/api/desktop/remote/logs?limit=2', {
+          host: `127.0.0.1:${dashPort}`,
+        });
+        assert.equal(logsRes.statusCode, 200);
+        const logsJson = JSON.parse(logsRes.body);
+        assert.equal(logsJson.ok, true);
+        assert.equal(logsJson.logs.length, 2);
+        assert.doesNotMatch(logsRes.body, /topSecretToken555/);
+        assert.doesNotMatch(logsRes.body, /mcp-loginkey\.txt/);
+
         orchestrator.desktopService.readOnly = false;
 
         // 4. POST /api/desktop/settings: session-only update writes config.json without restarting MeshCentral
@@ -520,6 +570,10 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         loginKeyFile: '/tmp/mc/meshcentral-data/mcp-loginkey.txt',
       },
       meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS },
+      meshcentralLogs: [
+        { timestamp: '2026-12-15T13:30:00.000Z', stream: 'stdout', text: 'MeshCentral HTTP/HTTPS ready on :4430' },
+        { timestamp: '2026-12-15T13:30:05.000Z', stream: 'system', text: 'MeshCentral started.' },
+      ],
     };
 
     const html = renderDesktopDashboardView(baseState);
@@ -570,6 +624,19 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.match(html, /title: 'Reinstall Local MeshAgent'/);
     assert.match(html, /title: 'Uninstall Local MeshAgent'/);
     assert.match(html, /title: 'Revoke All Active Sessions'/);
+    assert.match(html, /title: 'Revoke Remote Session'/);
+    assert.match(mcChunk, /id="mc-shares-panel"/);
+    assert.match(mcChunk, /id="mc-shares-count"/);
+    assert.match(mcChunk, /id="mc-shares-tbody"/);
+    assert.match(mcChunk, /data-action="refresh-remote-shares"/);
+    assert.match(html, /data-action="revoke-remote-share"/);
+    assert.match(mcChunk, /id="mc-logs-panel"/);
+    assert.match(mcChunk, /id="mc-logs-count">2<\/span>/);
+    assert.match(mcChunk, /id="mc-logs-stream"/);
+    assert.match(mcChunk, /id="mc-logs-box"/);
+    assert.match(mcChunk, /MeshCentral HTTP\/HTTPS ready on :4430/);
+    assert.match(mcChunk, /data-action="refresh-mc-logs"/);
+    assert.match(mcChunk, /data-action="copy-mc-logs"/);
     assert.match(html, /dashboardSetupSteps:\s*\{\s*'desktop-meshagent':\s*'done'\s*\}/);
     assert.match(html, /location\.reload\(\)/);
 

@@ -21,8 +21,40 @@ import {
 } from '../shared/settings-store.js';
 
 /**
+ * Formats a MeshCentral log entry timestamp (`HH:MM:SS`) safely for SSR.
+ *
+ * @param {string | undefined} iso
+ * @returns {string}
+ */
+function formatLogTime(iso) {
+  const s = String(iso ?? '');
+  const tIdx = s.indexOf('T');
+  return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+}
+
+/**
+ * Renders SSR HTML lines for redacted MeshCentral process logs.
+ *
+ * @param {Array<{ timestamp?: string, stream?: string, text?: string }>} logs
+ * @returns {string}
+ */
+function renderMeshCentralLogLinesHtml(logs) {
+  if (!Array.isArray(logs) || logs.length === 0) {
+    return '<div class="mc-log-empty">No MeshCentral log entries captured yet.</div>';
+  }
+  return logs
+    .map((entry) => {
+      const stream = entry.stream === 'stderr' ? 'stderr' : entry.stream === 'system' ? 'system' : 'stdout';
+      const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
+      return `<div class="mc-log-line"><span class="mc-log-ts nowrap">${escapeHtml(formatLogTime(entry.timestamp))}</span><span class="mc-log-stream stream-${stream}">${badge}</span><span>${escapeHtml(String(entry.text ?? ''))}</span></div>`;
+    })
+    .join('\n');
+}
+
+/**
  * Renders the client-side MeshCentral remote desktop controller script:
  * popup-safe Launch button, loopback-checked Install/Uninstall MeshAgent with modal fallback,
+ * Active Remote Sessions live table with per-session revoke, redacted MeshCentral log viewer,
  * Revoke All kill switch, Restart MeshCentral, explicit-save Server Settings with port-change
  * confirmation modal, and live Target Device dropdown hydration across `lmcp:view-refreshed`.
  *
@@ -30,6 +62,7 @@ import {
  *   port: number,
  *   agentEnrolled: boolean,
  *   defaultNodeId: string,
+ *   initialLogs?: Array<{ timestamp: string, stream: string, text: string }>,
  * }} opts
  * @returns {string}
  */
@@ -39,11 +72,29 @@ function renderMeshCentralClientScript(opts) {
     agentEnrolled: opts.agentEnrolled,
     defaultNodeId: opts.defaultNodeId,
   }).replace(/</g, '\\u003c');
+  const initialLogsJson = JSON.stringify(Array.isArray(opts.initialLogs) ? opts.initialLogs : []).replace(
+    /</g,
+    '\\u003c'
+  );
 
   return `<script>
     (function () {
       let mcMeta = ${initialJson};
       let lastDevicesSig = '';
+      let cachedShares = null;
+      let cachedLogs = ${initialLogsJson};
+      let selectedLogStream = 'all';
+
+      function esc(v) {
+        return typeof window.escapeHtml === 'function'
+          ? window.escapeHtml(v)
+          : String(v ?? '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
+      }
 
       function syncMcMetaFromDom() {
         const el = document.getElementById('desktop-mc-meta');
@@ -51,6 +102,125 @@ function renderMeshCentralClientScript(opts) {
         try {
           const parsed = JSON.parse(el.textContent);
           if (parsed && typeof parsed === 'object') mcMeta = parsed;
+        } catch {}
+      }
+
+      function renderSharesTable(shares, emptyMessage) {
+        const tbody = document.getElementById('mc-shares-tbody');
+        const countEl = document.getElementById('mc-shares-count');
+        const list = Array.isArray(shares) ? shares : [];
+        if (countEl) countEl.textContent = String(list.length);
+        if (!tbody) return;
+        if (list.length === 0) {
+          tbody.innerHTML =
+            '<tr><td colspan="6" class="muted">' +
+            esc(emptyMessage || 'No active remote desktop share sessions.') +
+            '</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list
+          .map((s) => {
+            const shareId = String(s.shareId || '');
+            const guest = String(s.name || 'Guest');
+            const access = String(s.type || 'Desktop');
+            const consent = String(s.consent || 'notify');
+            const expires = s.expiresAt
+              ? String(s.expiresAt)
+              : typeof s.durationMinutes === 'number'
+                ? s.durationMinutes + ' min'
+                : '—';
+            return (
+              '<tr>' +
+              '<td>' + esc(guest) + '</td>' +
+              '<td class="mono nowrap">' + esc(shareId) + '</td>' +
+              '<td>' + esc(access) + '</td>' +
+              '<td>' + esc(consent) + '</td>' +
+              '<td class="mono nowrap">' + esc(expires) + '</td>' +
+              '<td class="nowrap"><button type="button" class="btn danger" data-action="revoke-remote-share" data-share-id="' +
+              esc(shareId) +
+              '" data-tooltip="Immediately revoke this remote desktop share link (allowed even in Read-Only mode).">Revoke</button></td>' +
+              '</tr>'
+            );
+          })
+          .join('');
+      }
+
+      async function loadRemoteShares() {
+        try {
+          const r = await fetch('/api/desktop/remote/shares', { cache: 'no-store' });
+          if (!r.ok) return;
+          const data = await r.json().catch(() => null);
+          if (!data || typeof data !== 'object') return;
+          cachedShares = Array.isArray(data.shares) ? data.shares : [];
+          const msg =
+            data.ok === false && data.error
+              ? 'Unable to load active sessions: ' + String(data.error)
+              : data.meshcentralState && data.meshcentralState !== 'running'
+                ? 'MeshCentral is not running.'
+                : 'No active remote desktop share sessions.';
+          renderSharesTable(cachedShares, msg);
+        } catch {}
+      }
+
+      function formatLogTs(iso) {
+        const s = String(iso || '');
+        const tIdx = s.indexOf('T');
+        return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+      }
+
+      function getFilteredLogs() {
+        const list = Array.isArray(cachedLogs) ? cachedLogs : [];
+        if (selectedLogStream === 'all') return list;
+        return list.filter((e) => e && e.stream === selectedLogStream);
+      }
+
+      function renderMeshCentralLogs() {
+        const box = document.getElementById('mc-logs-box');
+        const countEl = document.getElementById('mc-logs-count');
+        const sel = document.getElementById('mc-logs-stream');
+        if (sel instanceof HTMLSelectElement && sel.value !== selectedLogStream) {
+          sel.value = selectedLogStream;
+        }
+        const filtered = getFilteredLogs();
+        if (countEl) countEl.textContent = String(filtered.length);
+        if (!box) return;
+        const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+        if (filtered.length === 0) {
+          box.innerHTML =
+            '<div class="mc-log-empty">' +
+            (selectedLogStream === 'all'
+              ? 'No MeshCentral log entries captured yet.'
+              : 'No ' + esc(selectedLogStream) + ' log entries captured yet.') +
+            '</div>';
+          return;
+        }
+        box.innerHTML = filtered
+          .map((e) => {
+            const stream = e.stream === 'stderr' ? 'stderr' : e.stream === 'system' ? 'system' : 'stdout';
+            const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
+            return (
+              '<div class="mc-log-line">' +
+              '<span class="mc-log-ts nowrap">' + esc(formatLogTs(e.timestamp)) + '</span>' +
+              '<span class="mc-log-stream stream-' + stream + '">' + badge + '</span>' +
+              '<span>' + esc(String(e.text || '')) + '</span>' +
+              '</div>'
+            );
+          })
+          .join('');
+        if (wasAtBottom) {
+          box.scrollTop = box.scrollHeight;
+        }
+      }
+
+      async function loadMeshCentralLogs() {
+        try {
+          const r = await fetch('/api/desktop/remote/logs?limit=100', { cache: 'no-store' });
+          if (!r.ok) return;
+          const data = await r.json().catch(() => null);
+          if (data && Array.isArray(data.logs)) {
+            cachedLogs = data.logs;
+            renderMeshCentralLogs();
+          }
         } catch {}
       }
 
@@ -172,6 +342,8 @@ function renderMeshCentralClientScript(opts) {
               window.showToast('Remote Desktop session opened in a new window', { type: 'success' });
             }
             await triggerRefresh();
+            await loadRemoteShares();
+            await loadMeshCentralLogs();
           } catch (err) {
             if (win && !win.closed) win.close();
             if (typeof window.showToast === 'function') {
@@ -251,12 +423,96 @@ function renderMeshCentralClientScript(opts) {
             }
             await triggerRefresh();
             await loadRemoteDevices();
+            await loadRemoteShares();
+            await loadMeshCentralLogs();
           } catch (err) {
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return;
+        }
+
+        if (action === 'refresh-remote-shares') {
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            await loadRemoteShares();
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return;
+        }
+
+        if (action === 'revoke-remote-share') {
+          const shareId = btn.getAttribute('data-share-id') || '';
+          if (!shareId) return;
+          const confirmed = await window.lmcpConfirm({
+            title: 'Revoke Remote Session',
+            message: 'Immediately revoke remote desktop share "' + shareId + '"?',
+            details: 'Any guest connected through this share link will lose access immediately.',
+            confirmLabel: 'Revoke Session',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const r = await fetch('/api/desktop/remote/revoke', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ shareId }),
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok || !data.ok) {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              }
+              return;
+            }
+            if (typeof window.showToast === 'function') {
+              window.showToast('Revoked remote desktop session ' + shareId, { type: 'success' });
+            }
+            await loadRemoteShares();
+            await triggerRefresh();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return;
+        }
+
+        if (action === 'refresh-mc-logs') {
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            await loadMeshCentralLogs();
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return;
+        }
+
+        if (action === 'copy-mc-logs') {
+          const lines = getFilteredLogs().map(
+            (e) => (e.timestamp || '') + ' [' + String(e.stream || 'stdout').toUpperCase() + '] ' + (e.text || '')
+          );
+          if (lines.length === 0) {
+            if (typeof window.showToast === 'function') window.showToast('No MeshCentral logs to copy');
+            return;
+          }
+          try {
+            await navigator.clipboard.writeText(lines.join('\\n'));
+            if (typeof window.showToast === 'function') {
+              window.showToast('Copied ' + lines.length + ' redacted log line(s)', { type: 'success' });
+            }
+          } catch {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Clipboard blocked; select and copy logs directly.', { type: 'error' });
+            }
           }
           return;
         }
@@ -290,6 +546,7 @@ function renderMeshCentralClientScript(opts) {
                 type: 'success',
               });
             }
+            await loadRemoteShares();
             await triggerRefresh();
           } catch (err) {
             if (typeof window.showToast === 'function') {
@@ -325,6 +582,8 @@ function renderMeshCentralClientScript(opts) {
             }
             await triggerRefresh();
             await loadRemoteDevices();
+            await loadRemoteShares();
+            await loadMeshCentralLogs();
           } catch (err) {
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -396,6 +655,8 @@ function renderMeshCentralClientScript(opts) {
             }
             await triggerRefresh();
             await loadRemoteDevices();
+            await loadRemoteShares();
+            await loadMeshCentralLogs();
           } catch (err) {
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -408,6 +669,11 @@ function renderMeshCentralClientScript(opts) {
 
       document.addEventListener('change', (ev) => {
         const el = ev.target;
+        if (el instanceof HTMLSelectElement && el.id === 'mc-logs-stream') {
+          selectedLogStream = el.value || 'all';
+          renderMeshCentralLogs();
+          return;
+        }
         if (!(el instanceof HTMLInputElement) || el.type !== 'checkbox') return;
         if (el.id === 'set-mc-enabled') {
           const field = el.closest('.toggle-field');
@@ -421,10 +687,17 @@ function renderMeshCentralClientScript(opts) {
       window.addEventListener('lmcp:view-refreshed', () => {
         lastDevicesSig = '';
         syncMcMetaFromDom();
+        if (Array.isArray(cachedShares)) renderSharesTable(cachedShares);
+        renderMeshCentralLogs();
         void loadRemoteDevices();
+        void loadRemoteShares();
+        void loadMeshCentralLogs();
       });
 
+      renderMeshCentralLogs();
       void loadRemoteDevices();
+      void loadRemoteShares();
+      void loadMeshCentralLogs();
     })();
   </script>`;
 }
@@ -468,6 +741,7 @@ function renderMeshCentralClientScript(opts) {
  *   screenshots?: import('../local-browser/mcp-transform.js').ScreenshotMetadata[],
  *   meshcentral?: import('./meshcentral-manager.js').MeshCentralSnapshot | null,
  *   meshcentralSettings?: Partial<import('../shared/settings-store.js').MeshCentralSettings> | null,
+ *   meshcentralLogs?: Array<{ timestamp: string, stream: string, text: string }>,
  *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
  *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
  * }} state
@@ -762,6 +1036,34 @@ export function renderDesktopDashboardView(state) {
             <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled ? ' disabled title="Enable MeshCentral Service first."' : ' data-tooltip="Restart only the MeshCentral child process (revokes active shares first)."'}>Restart MeshCentral</button>
           </div>
 
+          <div id="mc-shares-panel" class="subpanel mt-10">
+            <div class="mc-subpanel-header">
+              <div class="mc-subpanel-title-wrap">
+                <div class="subpanel-title">Active Remote Sessions</div>
+                <span class="pill" id="mc-shares-count">0</span>
+              </div>
+              <button type="button" class="btn" data-action="refresh-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Refresh active remote desktop share links for this host."'}>Refresh</button>
+            </div>
+            <div class="field-desc">Active guest sharing links on this host (metadata only — bearer URLs are never exposed). Revocation remains enabled even in Read-Only mode.</div>
+            <div class="table-wrap mc-shares-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Guest</th>
+                    <th>Share ID</th>
+                    <th>Access</th>
+                    <th>Consent</th>
+                    <th>Expires</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="mc-shares-tbody">
+                  <tr><td colspan="6" class="muted">${mcRunning ? 'Loading active sessions…' : 'MeshCentral is not running.'}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="subpanel mt-10">
             <div class="subpanel-title">Session Defaults (Auto-Saved)</div>
             <div class="field-desc">Changes take effect immediately for new sessions without restarting MeshCentral.</div>
@@ -859,6 +1161,27 @@ export function renderDesktopDashboardView(state) {
             </div>
           </div>
 
+          <div id="mc-logs-panel" class="subpanel mt-10">
+            <div class="mc-subpanel-header">
+              <div class="mc-subpanel-title-wrap">
+                <div class="subpanel-title">MeshCentral Logs (Redacted)</div>
+                <span class="pill" id="mc-logs-count">${Array.isArray(state.meshcentralLogs) ? state.meshcentralLogs.length : 0}</span>
+              </div>
+              <div class="controls">
+                <select id="mc-logs-stream" class="w-auto" aria-label="Filter MeshCentral log stream" data-no-autosave="true">
+                  <option value="all">All streams</option>
+                  <option value="stdout">stdout</option>
+                  <option value="stderr">stderr</option>
+                  <option value="system">system</option>
+                </select>
+                <button type="button" class="btn" data-action="refresh-mc-logs" data-tooltip="Reload recent redacted MeshCentral process logs.">Refresh</button>
+                <button type="button" class="btn" data-action="copy-mc-logs" data-tooltip="Copy visible redacted MeshCentral log lines to clipboard.">Copy</button>
+              </div>
+            </div>
+            <div class="field-desc">Recent MeshCentral stdout, stderr, and lifecycle events with login keys, tokens, and share URLs redacted.</div>
+            <div id="mc-logs-box" class="mc-log-viewer mono" role="log" aria-live="off">${renderMeshCentralLogLinesHtml(state.meshcentralLogs ?? [])}</div>
+          </div>
+
           ${remoteDesktopTools.length > 0 ? renderToolTogglesHtml(remoteDesktopTools, state.disabledTools ?? [], effectiveRo) : ''}
           <script type="application/json" id="desktop-mc-meta">${mcMetaJson}</script>
         </div>
@@ -917,6 +1240,7 @@ export function renderDesktopDashboardView(state) {
         port: mcPort,
         agentEnrolled: mcAgentEnrolled,
         defaultNodeId: mcSettings.defaultNodeId,
+        initialLogs: state.meshcentralLogs ?? [],
       }) +
       renderTaskAgentClientScript({
         serviceId: 'desktop',

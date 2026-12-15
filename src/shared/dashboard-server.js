@@ -54,6 +54,9 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDesktopSettings]
  * @property {(opts: { requestHost?: string | null, clientIp?: string }) => Promise<Record<string, unknown>>} [launchRemoteDesktop]
  * @property {() => Promise<Record<string, unknown>>} [listRemoteDesktopDevices]
+ * @property {() => Promise<Record<string, unknown>>} [listRemoteDesktopShares]
+ * @property {(opts: { shareId: string, clientIp?: string }) => Promise<Record<string, unknown>>} [revokeRemoteDesktopShare]
+ * @property {(opts?: { limit?: number }) => Promise<Record<string, unknown>> | Record<string, unknown>} [getMeshCentralLogs]
  * @property {(opts: { isLoopback: boolean }) => Promise<Record<string, unknown>>} [installRemoteDesktopAgent]
  * @property {(opts: { isLoopback: boolean }) => Promise<Record<string, unknown>>} [uninstallRemoteDesktopAgent]
  * @property {(opts?: { clientIp?: string }) => Promise<Record<string, unknown>>} [revokeAllRemoteDesktopShares]
@@ -1744,6 +1747,44 @@ export class DashboardServer {
           return;
         }
         const result = await this._controller.listRemoteDesktopDevices();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/desktop/remote/shares') {
+        if (!this._controller.listRemoteDesktopShares) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        const result = await this._controller.listRemoteDesktopShares();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/remote/revoke') {
+        if (!this._controller.revokeRemoteDesktopShare) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const shareId = typeof body.shareId === 'string' ? body.shareId.trim() : '';
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.revokeRemoteDesktopShare({ shareId, clientIp });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/desktop/remote/logs') {
+        if (!this._controller.getMeshCentralLogs) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        const rawLimit = Number(parsedUrl.searchParams.get('limit') || 100);
+        const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.round(rawLimit))) : 100;
+        const result = await this._controller.getMeshCentralLogs({ limit });
         sendJson(res, 200, result);
         return;
       }
