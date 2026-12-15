@@ -77,8 +77,8 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Group | Tools |
 | --- | --- |
 | System | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize` |
-| Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` (allowed in Read-Only mode), `remote_desktop_toast` |
-| 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform` |
+| Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_inspect_host`, `remote_desktop_events`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` & `remote_desktop_revoke_all` (allowed in Read-Only mode), `remote_desktop_handoff` (ApprovalQueue gated), `remote_desktop_toast`, `remote_desktop_message`, `remote_desktop_open_url` (SSRF + ApprovalQueue gated), `remote_desktop_power` (opt-in OFF by default, ApprovalQueue gated) |
+| 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
 
 ### Local Download (`/download/mcp`) — all ⭐ native
 

@@ -724,5 +724,48 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     });
     assert.match(selfCertHtml, /id="mc-tls-pill">TLS: Self-Signed<\/span>/);
     assert.match(selfCertHtml, /auto-provision a trusted TLS certificate on setup and MeshAgent reinstall/);
+
+    // 9. Remote power toggles (#set-mc-allow-power, #set-mc-allow-destructive-power) & remote_desktop_power blocking
+    const toolsWithPower = [
+      ...allTools,
+      { name: 'remote_desktop_revoke_all', category: 'write', readOnlyAllowed: true },
+      { name: 'remote_desktop_power', category: 'write' },
+    ];
+    const powerOffHtml = renderDesktopDashboardView({
+      ...baseState,
+      registeredTools: toolsWithPower,
+      meshcentralSettings: {
+        ...DEFAULT_MESHCENTRAL_SETTINGS,
+        allowPowerActions: false,
+        allowDestructivePower: false,
+      },
+    });
+    assert.match(powerOffHtml, /id="set-mc-allow-power" type="checkbox" data-no-autosave="true"\s*\/>/);
+    assert.match(
+      powerOffHtml,
+      /id="set-mc-allow-destructive-power" type="checkbox" data-no-autosave="true"\s+disabled/
+    );
+    assert.match(powerOffHtml, /data-tool="remote_desktop_power"\s+disabled/);
+    assert.match(powerOffHtml, /Enable Remote Power Actions \(Sleep\)\?/);
+    assert.match(powerOffHtml, /Enable Remote Reboot \/ Shutdown\?/);
+
+    const powerOnHtml = renderDesktopDashboardView({
+      ...baseState,
+      registeredTools: toolsWithPower,
+      meshcentralSettings: {
+        ...DEFAULT_MESHCENTRAL_SETTINGS,
+        allowPowerActions: true,
+        allowDestructivePower: true,
+      },
+    });
+    assert.match(
+      powerOnHtml,
+      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-allow-power">/
+    );
+    assert.match(
+      powerOnHtml,
+      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-allow-destructive-power">/
+    );
+    assert.match(powerOnHtml, /data-tool="remote_desktop_power"\s+checked\s*\/>/);
   });
 });

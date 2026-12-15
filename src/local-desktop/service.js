@@ -83,6 +83,10 @@ export class LocalDesktopService extends McpServiceBase {
       screenshotsCaptured: 0,
       remoteSessionsCreated: 0,
       remoteToastsSent: 0,
+      remoteHandoffsCreated: 0,
+      remoteMessagesSent: 0,
+      remoteUrlsOpened: 0,
+      remotePowerActions: 0,
     };
 
     for (const t of [
@@ -91,6 +95,9 @@ export class LocalDesktopService extends McpServiceBase {
         getManager: () => this._meshcentral,
         getClient: () => this.meshctrl,
         getSettings: () => this._getMeshCentralSettings(),
+        getToolsMap: () => this._tools,
+        getDisabledTools: () => this.disabledTools,
+        buildContext: (signal) => this._buildToolContext({ signal }),
       }),
       ...createDesktopTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
@@ -99,6 +106,9 @@ export class LocalDesktopService extends McpServiceBase {
         getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
         buildContext: (signal) => this._buildToolContext({ signal }),
+        getMeshCentralManager: () => this._meshcentral,
+        getMeshCtrlClient: () => this.meshctrl,
+        getMeshCentralSettings: () => this._getMeshCentralSettings(),
       }),
     ]) {
       this.registerTool(t);
@@ -190,7 +200,7 @@ export class LocalDesktopService extends McpServiceBase {
     };
   }
 
-  /** @returns {{ totalRequests: number, clipboardReads: number, clipboardWrites: number, screenshotsCaptured: number, remoteSessionsCreated: number, remoteToastsSent: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }} */
+  /** @returns {{ totalRequests: number, clipboardReads: number, clipboardWrites: number, screenshotsCaptured: number, remoteSessionsCreated: number, remoteToastsSent: number, remoteHandoffsCreated: number, remoteMessagesSent: number, remoteUrlsOpened: number, remotePowerActions: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }} */
   getTelemetry() {
     const snap = this._telemetryTracker.getSnapshot();
     return {
@@ -239,15 +249,62 @@ export class LocalDesktopService extends McpServiceBase {
   }
 
   /**
+   * Hides opt-in `remote_desktop_power` from `tools/list` and OpenAPI whenever `allowPowerActions` is OFF.
+   *
    * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {string[] | undefined} grantedScopes
+   * @returns {boolean}
    */
-  _onToolExecuted(tool) {
+  _isToolVisible(tool, grantedScopes) {
+    if (!super._isToolVisible(tool, grantedScopes)) return false;
+    if (tool.name === 'remote_desktop_power' && !this._getMeshCentralSettings().allowPowerActions) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Strips query strings and embedded credentials from `remote_desktop_open_url` arguments
+   * before recording into `AuditLog`, SQLite `args_payload`, or live SSE feeds.
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  _sanitizeAuditArgs(toolName, args) {
+    if (toolName === 'remote_desktop_open_url' && args && typeof args.url === 'string') {
+      try {
+        const parsed = new URL(args.url.trim());
+        const suffix = parsed.search ? '?[REDACTED]' : '';
+        return { ...args, url: `${parsed.origin}${parsed.pathname}${suffix}` };
+      } catch {
+        return { ...args, url: '[INVALID_URL]' };
+      }
+    }
+    return args;
+  }
+
+  /**
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {unknown} [result]
+   */
+  _onToolExecuted(tool, result) {
     this._telemetry.totalRequests += 1;
     if (tool.name === 'clipboard_read') this._telemetry.clipboardReads += 1;
     if (tool.name === 'clipboard_write') this._telemetry.clipboardWrites += 1;
     if (tool.name === 'screen_capture') this._telemetry.screenshotsCaptured += 1;
     if (tool.name === 'remote_desktop_share_create') this._telemetry.remoteSessionsCreated += 1;
     if (tool.name === 'remote_desktop_toast') this._telemetry.remoteToastsSent += 1;
+    if (tool.name === 'remote_desktop_handoff' || tool.name === 'remote_desktop_guided_handoff') {
+      this._telemetry.remoteSessionsCreated += 1;
+      this._telemetry.remoteHandoffsCreated += 1;
+      if (result && typeof result === 'object' && /** @type {{ toastSent?: unknown }} */ (result).toastSent === true) {
+        this._telemetry.remoteToastsSent += 1;
+      }
+    }
+    if (tool.name === 'remote_desktop_message') this._telemetry.remoteMessagesSent += 1;
+    if (tool.name === 'remote_desktop_open_url') this._telemetry.remoteUrlsOpened += 1;
+    if (tool.name === 'remote_desktop_power') this._telemetry.remotePowerActions += 1;
   }
 
   /**

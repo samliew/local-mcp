@@ -99,9 +99,9 @@
 |   |   |-- meshagent-installer.js  # Loopback-only one-click MeshAgent `-fullinstall`/`-fulluninstall` & manual guidance
 |   |   |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
 |   |   |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, LAN URL rewriting, redaction)
-|   |   |-- remote-desktop-tools.js # 6 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` revoke)
-|   |   |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
-|   |   |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`
+|   |   |-- remote-desktop-tools.js # 13 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` kill switches, SSRF/power gates)
+|   |   |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`, power visibility & URL audit redaction)
+|   |   |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff`, `remote_desktop_diagnose`
 |   |   `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
 |   `-- local-download/
 |       |-- archive.js              # Cross-platform pure-JS ZIP + verbose `tar -tvf` safe archive inspection & extraction
@@ -118,7 +118,7 @@
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
     |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
     |-- local-terminal/             # `terminal.test.js`
-    |-- local-desktop/              # `desktop.test.js`, `meshcentral-setup.test.js`, `meshcentral-manager.test.js`, `remote-desktop-tools.test.js`, `meshcentral-dashboard.test.js`, `meshcentral.test.js`
+    |-- local-desktop/              # 7 desktop, MeshCentral setup/manager/dashboard, synthetic tools & E2E suites
     |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`, `download-tools.test.js`, `download-dashboard.test.js`
     |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
     `-- integration/                # `playwright-mcp.test.js`, `local-download.test.js` (`npm run test:integration`)

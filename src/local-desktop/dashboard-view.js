@@ -671,7 +671,7 @@ function renderMeshCentralClientScript(opts) {
         }
       });
 
-      document.addEventListener('change', (ev) => {
+      document.addEventListener('change', async (ev) => {
         const el = ev.target;
         if (el instanceof HTMLSelectElement && el.id === 'mc-logs-stream') {
           selectedLogStream = el.value || 'all';
@@ -685,6 +685,93 @@ function renderMeshCentralClientScript(opts) {
         } else if (el.id === 'set-mc-lan-only') {
           const field = el.closest('.toggle-field');
           if (field) field.classList.toggle('danger-state', !el.checked);
+        } else if (el.id === 'set-mc-allow-power' || el.id === 'set-mc-allow-destructive-power') {
+          const isSleepToggle = el.id === 'set-mc-allow-power';
+          const enabling = Boolean(el.checked);
+          const field = el.closest('.toggle-field');
+          if (enabling) {
+            const confirmed = await window.lmcpConfirm({
+              title: isSleepToggle ? 'Enable Remote Power Actions (Sleep)?' : 'Enable Remote Reboot / Shutdown?',
+              message: isSleepToggle
+                ? 'Allow approved MCP clients to put this computer to sleep via remote_desktop_power?'
+                : 'Allow approved MCP clients to reboot or shut down this computer via remote_desktop_power?',
+              details: isSleepToggle
+                ? 'Every remote_desktop_power call still requires explicit operator approval via ApprovalQueue and a matching confirmAction.'
+                : 'Rebooting or shutting down this computer will disconnect active sessions and background services. ApprovalQueue is still required.',
+              confirmLabel: isSleepToggle ? 'Enable Sleep Actions' : 'Enable Reboot / Shutdown',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) {
+              el.checked = false;
+              if (field) field.classList.remove('danger-state');
+              return;
+            }
+          }
+          if (field) field.classList.toggle('danger-state', enabling);
+          const destEl = document.getElementById('set-mc-allow-destructive-power');
+          const destField = destEl instanceof HTMLInputElement ? destEl.closest('.toggle-field') : null;
+          const prevDestChecked = destEl instanceof HTMLInputElement ? destEl.checked : false;
+          const prevDestDisabled = destEl instanceof HTMLInputElement ? destEl.disabled : false;
+          const mcPatch = isSleepToggle
+            ? enabling
+              ? { allowPowerActions: true }
+              : { allowPowerActions: false, allowDestructivePower: false }
+            : { allowDestructivePower: enabling };
+          if (isSleepToggle && destEl instanceof HTMLInputElement) {
+            destEl.disabled = !enabling;
+            destEl.title = enabling ? '' : 'Enable Allow Remote Power Actions (Sleep) first.';
+            if (!enabling) {
+              destEl.checked = false;
+              if (destField) destField.classList.remove('danger-state');
+            }
+          }
+          const rollbackPowerToggles = () => {
+            el.checked = !enabling;
+            if (field) field.classList.toggle('danger-state', el.checked);
+            if (isSleepToggle && destEl instanceof HTMLInputElement) {
+              destEl.checked = prevDestChecked;
+              destEl.disabled = prevDestDisabled;
+              destEl.title = prevDestDisabled ? 'Enable Allow Remote Power Actions (Sleep) first.' : '';
+              if (destField) destField.classList.toggle('danger-state', prevDestChecked && !prevDestDisabled);
+            }
+          };
+          el.disabled = true;
+          try {
+            const r = await fetch('/api/desktop/settings', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ meshcentral: mcPatch }),
+            });
+            if (!r.ok) {
+              const data = await r.json().catch(() => ({}));
+              rollbackPowerToggles();
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              }
+              return;
+            }
+            if (typeof window.showToast === 'function') {
+              window.showToast(
+                isSleepToggle
+                  ? enabling
+                    ? 'Remote power actions (sleep) enabled'
+                    : 'Remote power actions disabled'
+                  : enabling
+                    ? 'Remote reboot / shutdown enabled'
+                    : 'Remote reboot / shutdown disabled',
+                { type: 'success' }
+              );
+            }
+            await triggerRefresh();
+          } catch (err) {
+            rollbackPowerToggles();
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          } finally {
+            el.disabled = false;
+          }
         }
       });
 
@@ -1138,6 +1225,30 @@ export function renderDesktopDashboardView(state) {
                 </div>
               </div>
             </div>
+            <div class="row" style="margin-top:10px;">
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field${mcSettings.allowPowerActions ? ' danger-state' : ''}">
+                    <label class="toggle-row" for="set-mc-allow-power">
+                      <span class="toggle-title">Allow Remote Power Actions (Sleep)</span>
+                      <span class="switch"><input id="set-mc-allow-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''} /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Opt-in gate for <span class="mono">remote_desktop_power</span> (<span class="mono">sleep</span>). Still requires ApprovalQueue and matching confirmation.</div>
+                  </div>
+                </div>
+              </div>
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? ' danger-state' : ''}">
+                    <label class="toggle-row" for="set-mc-allow-destructive-power">
+                      <span class="toggle-title">Allow Reboot / Shutdown</span>
+                      <span class="switch"><input id="set-mc-allow-destructive-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''}${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''} /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Allows <span class="mono">reset</span> (reboot) and <span class="mono">off</span> (shutdown) in <span class="mono">remote_desktop_power</span>. Requires Sleep power actions enabled first.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="subpanel mt-10">
@@ -1205,7 +1316,16 @@ export function renderDesktopDashboardView(state) {
             <div id="mc-logs-box" class="mc-log-viewer mono" role="log" aria-live="off">${renderMeshCentralLogLinesHtml(state.meshcentralLogs ?? [])}</div>
           </div>
 
-          ${remoteDesktopTools.length > 0 ? renderToolTogglesHtml(remoteDesktopTools, state.disabledTools ?? [], effectiveRo) : ''}
+          ${
+            remoteDesktopTools.length > 0
+              ? renderToolTogglesHtml(
+                  remoteDesktopTools,
+                  state.disabledTools ?? [],
+                  effectiveRo,
+                  mcSettings.allowPowerActions ? [] : ['remote_desktop_power']
+                )
+              : ''
+          }
           <script type="application/json" id="desktop-mc-meta">${mcMetaJson}</script>
         </div>
       </details>
@@ -1216,7 +1336,7 @@ export function renderDesktopDashboardView(state) {
       sectionId: 'sec-desktop-agent',
       enabledLabel: 'Enable Desktop Task Agent Tools',
       enabledDesc:
-        'Exposes desktop_analyze_screen, desktop_watch_screen, and clipboard_transform when an LLM provider is ready.',
+        'Exposes desktop_analyze_screen, desktop_watch_screen, clipboard_transform, remote_desktop_guided_handoff, and remote_desktop_diagnose when an LLM provider is ready.',
       showVisionToggle: true,
       taskAgent: state.taskAgent,
       agentProbe: state.agent,

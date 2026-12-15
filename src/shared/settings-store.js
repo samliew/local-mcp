@@ -120,6 +120,8 @@ import { validateMountPathSafety } from './path-safety.js';
  * @property {boolean} allowFileSharing
  * @property {MeshCentralConsentMode} consentMode
  * @property {string} loginUser
+ * @property {boolean} allowPowerActions
+ * @property {boolean} allowDestructivePower
  */
 
 /**
@@ -326,6 +328,8 @@ export const DEFAULT_MESHCENTRAL_SETTINGS = {
   allowFileSharing: true,
   consentMode: 'notify',
   loginUser: 'admin',
+  allowPowerActions: false,
+  allowDestructivePower: false,
 };
 
 /** @type {DownloadServiceSettings} */
@@ -747,7 +751,18 @@ export function mergeMeshCentralSettings(patch, base = DEFAULT_MESHCENTRAL_SETTI
       typeof base.loginUser === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(base.loginUser)
         ? base.loginUser
         : DEFAULT_MESHCENTRAL_SETTINGS.loginUser,
+    allowPowerActions:
+      typeof base.allowPowerActions === 'boolean'
+        ? base.allowPowerActions
+        : DEFAULT_MESHCENTRAL_SETTINGS.allowPowerActions,
+    allowDestructivePower:
+      typeof base.allowDestructivePower === 'boolean'
+        ? base.allowDestructivePower
+        : DEFAULT_MESHCENTRAL_SETTINGS.allowDestructivePower,
   };
+  if (!next.allowPowerActions) {
+    next.allowDestructivePower = false;
+  }
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return next;
   }
@@ -788,6 +803,15 @@ export function mergeMeshCentralSettings(patch, base = DEFAULT_MESHCENTRAL_SETTI
     if (/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
       next.loginUser = user;
     }
+  }
+  if (typeof p.allowPowerActions === 'boolean') {
+    next.allowPowerActions = p.allowPowerActions;
+  }
+  if (typeof p.allowDestructivePower === 'boolean') {
+    next.allowDestructivePower = p.allowDestructivePower;
+  }
+  if (!next.allowPowerActions) {
+    next.allowDestructivePower = false;
   }
   return next;
 }

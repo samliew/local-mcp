@@ -42,6 +42,8 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
       allowFileSharing: true,
       consentMode: 'notify',
       loginUser: 'admin',
+      allowPowerActions: false,
+      allowDestructivePower: false,
     });
 
     const merged = mergeMeshCentralSettings({
@@ -80,6 +82,21 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
     assert.equal(invalid.externalHost, '');
     assert.equal(invalid.consentMode, 'notify');
     assert.equal(invalid.loginUser, 'admin');
+    assert.equal(invalid.allowPowerActions, false);
+    assert.equal(invalid.allowDestructivePower, false);
+
+    // allowDestructivePower is forced false whenever allowPowerActions is false
+    const powerLocked = mergeMeshCentralSettings({ allowDestructivePower: true });
+    assert.equal(powerLocked.allowPowerActions, false);
+    assert.equal(powerLocked.allowDestructivePower, false);
+
+    const powerEnabled = mergeMeshCentralSettings({ allowPowerActions: true, allowDestructivePower: true });
+    assert.equal(powerEnabled.allowPowerActions, true);
+    assert.equal(powerEnabled.allowDestructivePower, true);
+
+    const powerDisabled = mergeMeshCentralSettings({ allowPowerActions: false }, powerEnabled);
+    assert.equal(powerDisabled.allowPowerActions, false);
+    assert.equal(powerDisabled.allowDestructivePower, false);
 
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-settings-'));
     try {

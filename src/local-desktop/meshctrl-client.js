@@ -20,6 +20,7 @@ const execFileAsync = promisify(execFile);
 
 const ALLOWED_SHARE_TYPES = new Set(['desktop', 'desktop,files']);
 const ALLOWED_CONSENT_MODES = new Set(['notify', 'prompt']);
+const ALLOWED_POWER_ACTIONS = new Set(['sleep', 'reset', 'off']);
 const VALID_SHARE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
 /**
@@ -58,6 +59,15 @@ const VALID_SHARE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
  * @property {'desktop' | 'desktop,files'} type
  * @property {boolean} interactive
  * @property {'notify' | 'prompt'} consent
+ */
+
+/**
+ * @typedef {Object} MeshCtrlDeviceEvent
+ * @property {string | null} time
+ * @property {string} etype
+ * @property {string} action
+ * @property {string | null} userid
+ * @property {string} msg
  */
 
 /**
@@ -641,6 +651,7 @@ export class MeshCtrlClient {
    * Rejects `terminal`, `http`, `https`, and `consent='none'`.
    *
    * @param {{
+   *   nodeId?: string,
    *   guestName?: string,
    *   durationMinutes?: number,
    *   interactive?: boolean,
@@ -684,15 +695,16 @@ export class MeshCtrlClient {
     const interactive = options.interactive !== undefined ? Boolean(options.interactive) : settings.interactiveControl;
     const guestName =
       String(options.guestName ?? 'Local MCP User')
-        .replace(/[\r\n\0]/g, ' ')
+        .replace(/[\x00-\x1F\x7F]+/g, ' ')
         .trim()
         .slice(0, 64) || 'Local MCP User';
 
-    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    const nodeId =
+      options.nodeId || (await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal })).nodeId;
 
     const cliArgs = [
       '--id',
-      localNode.nodeId,
+      nodeId,
       '--add',
       guestName,
       '--type',
@@ -719,7 +731,7 @@ export class MeshCtrlClient {
     return {
       shareId: created.shareId,
       url: rewrittenUrl,
-      nodeId: localNode.nodeId,
+      nodeId,
       guestName,
       durationMinutes: durationRaw,
       expiresAt,
@@ -781,27 +793,198 @@ export class MeshCtrlClient {
   /**
    * Sends a desktop toast notification to this host via `DeviceToast`.
    *
-   * @param {{ message: string, title?: string, signal?: AbortSignal }} options
+   * @param {{ message: string, title?: string, nodeId?: string, signal?: AbortSignal }} options
    * @returns {Promise<{ ok: boolean, nodeId: string, title: string }>}
    */
   async sendToast(options) {
     const message = String(options.message ?? '')
-      .replace(/[\r\n\0]+/g, ' ')
+      .replace(/[\x00-\x1F\x7F]+/g, ' ')
       .trim();
     if (!message || message.length > 500) {
       throw new Error('Toast message must be between 1 and 500 characters.');
     }
     const title =
       String(options.title ?? 'Local MCP')
-        .replace(/[\r\n\0]+/g, ' ')
+        .replace(/[\x00-\x1F\x7F]+/g, ' ')
         .trim()
         .slice(0, 120) || 'Local MCP';
 
-    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
-    await this.run('DeviceToast', ['--id', localNode.nodeId, '--msg', message, '--title', title], {
+    const nodeId =
+      options.nodeId || (await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal })).nodeId;
+    await this.run('DeviceToast', ['--id', nodeId, '--msg', message, '--title', title], {
       signal: options.signal,
     });
-    return { ok: true, nodeId: localNode.nodeId, title };
+    return { ok: true, nodeId, title };
+  }
+
+  /**
+   * Fetches structured hardware, OS, and network details for this host via `DeviceInfo --json`.
+   *
+   * @param {{ nodeId?: string, signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ nodeId: string, info: Record<string, unknown> }>}
+   */
+  async getDeviceInfo(opts = {}) {
+    const nodeId =
+      opts.nodeId || (await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal })).nodeId;
+    const { stdout } = await this.run('DeviceInfo', ['--id', nodeId, '--json'], {
+      signal: opts.signal,
+    });
+    const trimmed = stdout.trim();
+    if (!trimmed || /^invalid device id/i.test(trimmed)) {
+      return { nodeId, info: {} };
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { nodeId, info: /** @type {Record<string, unknown>} */ (parsed) };
+      }
+      return { nodeId, info: {} };
+    } catch {
+      return {
+        nodeId,
+        info: { raw: redactMeshCentralLog(trimmed, [this._paths.loginKeyFile]).slice(0, 500) },
+      };
+    }
+  }
+
+  /**
+   * Lists recent MeshCentral events for this host via `ListEvents --id <nodeId> --limit <N> --json`
+   * with secret redaction on every event message.
+   *
+   * @param {{ nodeId?: string, limit?: number, signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ nodeId: string, events: MeshCtrlDeviceEvent[] }>}
+   */
+  async listEvents(opts = {}) {
+    const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.round(opts.limit) : 25;
+    const limit = Math.min(100, Math.max(1, rawLimit));
+    const nodeId =
+      opts.nodeId || (await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal })).nodeId;
+    const { stdout } = await this.run('ListEvents', ['--id', nodeId, '--limit', String(limit), '--json'], {
+      signal: opts.signal,
+    });
+    const trimmed = stdout.trim();
+    if (!trimmed || /^none$/i.test(trimmed) || /^invalid device id/i.test(trimmed)) {
+      return { nodeId, events: [] };
+    }
+    /** @type {unknown} */
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { nodeId, events: [] };
+    }
+    if (!Array.isArray(parsed)) {
+      return { nodeId, events: [] };
+    }
+    /** @type {MeshCtrlDeviceEvent[]} */
+    const events = [];
+    for (const item of parsed.slice(0, limit)) {
+      if (!item || typeof item !== 'object') continue;
+      const e = /** @type {Record<string, unknown>} */ (item);
+      let timeStr = null;
+      if (typeof e.time === 'string' && e.time.trim()) {
+        timeStr = e.time.trim();
+      } else if (typeof e.time === 'number' && Number.isFinite(e.time)) {
+        timeStr = new Date(e.time).toISOString();
+      }
+      events.push({
+        time: timeStr,
+        etype: String(e.etype ?? ''),
+        action: String(e.action ?? ''),
+        userid: typeof e.userid === 'string' && e.userid.trim() ? e.userid.trim() : null,
+        msg: redactMeshCentralLog(String(e.msg ?? ''), [this._paths.loginKeyFile]).slice(0, 500),
+      });
+    }
+    return { nodeId, events };
+  }
+
+  /**
+   * Displays an on-screen message box on this host via `DeviceMessage`.
+   * Restricts `timeoutMs` strictly to `5_000–300_000` ms (MeshCtrl v1.3.1 treats `0` as falsy).
+   *
+   * @param {{ message: string, title?: string, timeoutMs?: number, signal?: AbortSignal }} options
+   * @returns {Promise<{ ok: boolean, nodeId: string, title: string, timeoutMs: number }>}
+   */
+  async sendMessage(options) {
+    // Strip NUL and all ASCII control characters so CLI arguments stay clean and single-line.
+    const message = String(options.message ?? '')
+      .replace(/[\x00-\x1F\x7F]+/g, ' ')
+      .trim();
+    if (!message || message.length > 1000) {
+      throw new Error('Message must be between 1 and 1000 characters.');
+    }
+    const title =
+      String(options.title ?? 'Local MCP')
+        .replace(/[\x00-\x1F\x7F]+/g, ' ')
+        .trim()
+        .slice(0, 120) || 'Local MCP';
+
+    const rawTimeout = options.timeoutMs !== undefined ? Number(options.timeoutMs) : 120_000;
+    if (!Number.isInteger(rawTimeout) || rawTimeout < 5_000 || rawTimeout > 300_000) {
+      throw new Error('timeoutMs must be an integer between 5000 and 300000.');
+    }
+
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    await this.run(
+      'DeviceMessage',
+      ['--id', localNode.nodeId, '--msg', message, '--title', title, '--timeout', String(rawTimeout)],
+      { signal: options.signal }
+    );
+    return { ok: true, nodeId: localNode.nodeId, title, timeoutMs: rawTimeout };
+  }
+
+  /**
+   * Opens a validated HTTP(S) URL in this host's default browser via `DeviceOpenUrl`.
+   *
+   * @param {{ url: string, signal?: AbortSignal }} options
+   * @returns {Promise<{ ok: boolean, nodeId: string, origin: string }>}
+   */
+  async openUrl(options) {
+    const rawUrl = String(options.url ?? '').trim();
+    if (!rawUrl || rawUrl.length > 2048 || /[\r\n\0]/.test(rawUrl)) {
+      throw new Error('URL must be a valid single-line HTTP(S) URL (max 2048 chars).');
+    }
+    /** @type {URL} */
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error('Invalid URL format.');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Disallowed URL scheme "${parsed.protocol}". Only http: and https: are allowed.`);
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('URLs with embedded credentials are not allowed.');
+    }
+
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    await this.run('DeviceOpenUrl', ['--id', localNode.nodeId, '--openurl', parsed.toString()], {
+      signal: options.signal,
+    });
+    return { ok: true, nodeId: localNode.nodeId, origin: parsed.origin };
+  }
+
+  /**
+   * Executes a host-pinned power action (`sleep`, `reset`, or `off`) via `DevicePower`.
+   *
+   * @param {{ action: 'sleep' | 'reset' | 'off', signal?: AbortSignal }} options
+   * @returns {Promise<{ ok: boolean, nodeId: string, action: 'sleep' | 'reset' | 'off' }>}
+   */
+  async sendPowerAction(options) {
+    const action = String(options.action ?? '')
+      .trim()
+      .toLowerCase();
+    if (!ALLOWED_POWER_ACTIONS.has(action)) {
+      throw new Error(`Invalid power action "${action}". Allowed actions: sleep, reset, off.`);
+    }
+    const safeAction = /** @type {'sleep' | 'reset' | 'off'} */ (action);
+    const flagMap = { sleep: '--sleep', reset: '--reset', off: '--off' };
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    await this.run('DevicePower', ['--id', localNode.nodeId, flagMap[safeAction]], {
+      signal: options.signal,
+    });
+    return { ok: true, nodeId: localNode.nodeId, action: safeAction };
   }
 
   /**

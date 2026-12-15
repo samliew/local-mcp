@@ -1,8 +1,52 @@
 // @ts-check
+import { z } from 'zod';
+import { inspectMeshCentralWebCert } from '../../scripts/setup-meshcentral.mjs';
 import { FrameDeduplicator } from '../shared/perf.js';
+import { zodToToolInputSchema } from '../shared/schemas.js';
+import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../shared/settings-store.js';
 import { parseJsonFromLlmText, runSingleLlmTurn, sanitizeToolOutputForLlm } from '../shared/task-agent-runner.js';
+import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const WATCH_FRAME_DEDUP = new FrameDeduplicator(16);
+
+const GuidedHandoffArgsSchema = z
+  .object({
+    context: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .describe('Optional hint about what the agent was attempting when blocked.')
+      .optional(),
+    screen: z.string().trim().min(1).max(64).describe('Optional display ID from screen_displays.').optional(),
+    durationMinutes: z
+      .number()
+      .int()
+      .min(5)
+      .max(60)
+      .describe('Short-lived handoff duration in minutes (5–60, default: 15).')
+      .optional(),
+    interactive: z.boolean().describe('Allow mouse/keyboard control (default: true; false = view-only).').optional(),
+    fileSharing: z
+      .boolean()
+      .describe('Allow file transfer alongside desktop (default: false for least privilege).')
+      .optional(),
+  })
+  .strict();
+
+const DiagnoseArgsSchema = z
+  .object({
+    question: z
+      .string()
+      .trim()
+      .min(1)
+      .max(300)
+      .describe(
+        'Optional focus question (default: "Diagnose MeshCentral health, agent connectivity, and TLS status.").'
+      )
+      .optional(),
+  })
+  .strict();
 
 /**
  * Sleeps for `ms` milliseconds, rejecting early if `signal` aborts.
@@ -27,7 +71,8 @@ function sleepAbortable(ms, signal) {
 }
 
 /**
- * Creates `desktop_analyze_screen`, `desktop_watch_screen`, and `clipboard_transform` tools.
+ * Creates `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`,
+ * `remote_desktop_guided_handoff`, and `remote_desktop_diagnose` Task Agent tools.
  *
  * @param {{
  *   getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null,
@@ -36,6 +81,9 @@ function sleepAbortable(ms, signal) {
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ *   getMeshCentralManager?: () => import('./meshcentral-manager.js').MeshCentralManager | null,
+ *   getMeshCtrlClient?: () => import('./meshctrl-client.js').MeshCtrlClient | null,
+ *   getMeshCentralSettings?: () => import('../shared/settings-store.js').MeshCentralSettings,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
@@ -302,6 +350,295 @@ export function createDesktopTaskAgentTools(deps) {
         return {
           result: resultText,
           wroteBack,
+          providerId: resp.providerId,
+          model: resp.model,
+        };
+      },
+    },
+    {
+      name: 'remote_desktop_guided_handoff',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      isTaskAgentTool: true,
+      description:
+        'Captures the desktop screen, uses a vision-capable Task Agent LLM to summarize the visible blocker, requests operator approval with that summary, displays a desktop toast, and mints a short-lived remote desktop share link (requires an active Task Agent LLM provider).',
+      zodSchema: GuidedHandoffArgsSchema,
+      inputSchema: zodToToolInputSchema(GuidedHandoffArgsSchema),
+      handler: async (args, ctx) => {
+        if (deps.getReadOnly()) {
+          throw new Error('Tool "remote_desktop_guided_handoff" is blocked in Read-Only mode.');
+        }
+        const callerScopes = Array.isArray(/** @type {{ scopes?: string[] }} */ (ctx)?.scopes)
+          ? /** @type {{ scopes?: string[] }} */ (ctx).scopes
+          : null;
+        if (callerScopes && !callerScopes.includes('desktop:write')) {
+          throw new Error('Insufficient scope: "remote_desktop_guided_handoff" requires "desktop:write".');
+        }
+        const requestApproval =
+          /** @type {{ requestApproval?: (t: string, a: Record<string, unknown>) => Promise<{ approved: boolean, reason?: string }> }} */ (
+            ctx
+          )?.requestApproval;
+        if (!requestApproval) {
+          throw new Error(
+            'Operator approval queue is required for "remote_desktop_guided_handoff" but is unavailable.'
+          );
+        }
+        const llmRouter = deps.getLlmRouter();
+        if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
+
+        const disabled = deps.getDisabledTools?.();
+        if (disabled?.has('screen_capture')) {
+          throw new Error('Tool "screen_capture" is disabled in Desktop settings.');
+        }
+        const toolsMap = deps.getToolsMap();
+        const captureTool = toolsMap.get('screen_capture');
+        const activeWinTool = disabled?.has('active_window') ? null : toolsMap.get('active_window');
+        if (!captureTool) throw new Error('screen_capture tool is not registered.');
+
+        const manager = deps.getMeshCentralManager?.() ?? null;
+        if (manager) {
+          const snap = manager.getSnapshot();
+          if (!snap.enabled) {
+            throw new Error('MeshCentral Remote Desktop is disabled in Local Desktop settings.');
+          }
+          if (snap.state !== 'running') {
+            const detail = snap.lastError ? ` (${snap.lastError})` : '';
+            throw new Error(`MeshCentral Remote Desktop is not running (state: ${snap.state})${detail}.`);
+          }
+        }
+        const client = deps.getMeshCtrlClient?.() ?? null;
+        if (!client) {
+          throw new Error('MeshCentral client is not configured on Local Desktop.');
+        }
+        // Verify this host's MeshAgent is online before capturing screen / invoking LLM
+        const localNode = await client.resolveLocalHostNode({ requireOnline: true, signal: ctx?.signal });
+
+        const toolCtx = deps.buildContext(ctx?.signal);
+        const sec = /** @type {{ getDesktopSecurity?: () => { allowScreenCapture?: boolean } }} */ (
+          toolCtx
+        ).getDesktopSecurity?.();
+        if (sec && sec.allowScreenCapture === false) {
+          throw new Error('Screen capture is disabled in Local Desktop settings.');
+        }
+
+        const rawDuration = args.durationMinutes !== undefined ? Number(args.durationMinutes) : 15;
+        if (!Number.isInteger(rawDuration) || rawDuration < 5 || rawDuration > 60) {
+          throw new Error('durationMinutes must be an integer between 5 and 60.');
+        }
+        const interactive = typeof args.interactive === 'boolean' ? args.interactive : true;
+        const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : false;
+        const userContext = typeof args.context === 'string' ? args.context.trim().slice(0, 300) : '';
+
+        const [captureRes, activeWinRes] = await Promise.all([
+          captureTool.handler(
+            { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
+            toolCtx
+          ),
+          activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+        ]);
+
+        const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
+          /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
+        );
+        if (!img?.data) throw new Error('screen_capture did not return image data.');
+
+        const ta = deps.getTaskAgentSettings();
+        const activeWindowText = activeWinRes ? `\nActive window: ${sanitizeToolOutputForLlm(activeWinRes, 1000)}` : '';
+        const resp = await runSingleLlmTurn({
+          llmRouter,
+          serviceId: 'desktop',
+          systemPrompt:
+            'You analyze desktop screenshots to prepare a concise human handoff. Respond with JSON only: {"blocker": string, "suggestedAction": string}. Keep each field to 1-2 short factual sentences.',
+          userPrompt: `${userContext ? `Agent context: ${userContext}\n` : ''}Identify what is currently blocking progress on screen and what action the human operator should take.${activeWindowText}`,
+          imageBase64: img.data,
+          imageMimeType: img.mimeType || 'image/jpeg',
+          preferVision: true,
+          timeoutMs: ta.timeoutMs,
+          signal: ctx?.signal,
+        });
+
+        const parsed = parseJsonFromLlmText(resp.text);
+        const summary = String(parsed?.blocker || resp.text || 'Human intervention requested on desktop.')
+          .trim()
+          .slice(0, 260);
+        const suggestedAction = String(
+          parsed?.suggestedAction || 'Review the active window and complete the required prompt.'
+        )
+          .trim()
+          .slice(0, 260);
+
+        const decision = await requestApproval('remote_desktop_guided_handoff', {
+          durationMinutes: rawDuration,
+          interactive,
+          fileSharing,
+          summary: summary.slice(0, 70),
+          suggestedAction: suggestedAction.slice(0, 60),
+        });
+        if (!decision.approved) {
+          throw new Error(decision.reason || 'Approval denied by operator.');
+        }
+
+        let toastSent = false;
+        await client
+          .sendToast({
+            nodeId: localNode.nodeId,
+            title: 'Guided Handoff Requested',
+            message: `${summary}${suggestedAction ? ` — ${suggestedAction}` : ''}`.slice(0, 500),
+            signal: ctx?.signal,
+          })
+          .then(() => {
+            toastSent = true;
+          })
+          .catch(() => {
+            toastSent = false;
+          });
+
+        const mcSettings = mergeMeshCentralSettings(deps.getMeshCentralSettings?.(), DEFAULT_MESHCENTRAL_SETTINGS);
+        const share = await client.createShare({
+          nodeId: localNode.nodeId,
+          guestName: 'Local MCP Guided Handoff',
+          durationMinutes: rawDuration,
+          interactive,
+          fileSharing,
+          type: fileSharing ? 'desktop,files' : 'desktop',
+          consent: mcSettings.consentMode,
+          signal: ctx?.signal,
+        });
+
+        return {
+          summary,
+          suggestedAction,
+          shareId: share.shareId,
+          url: share.url,
+          expiresAt: share.expiresAt,
+          nodeId: share.nodeId,
+          toastSent,
+          activeWindow: activeWinRes,
+          providerId: resp.providerId,
+          model: resp.model,
+        };
+      },
+    },
+    {
+      name: 'remote_desktop_diagnose',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      isTaskAgentTool: true,
+      description:
+        'Gathers MeshCentral status, TLS certificate info, device enrollment, recent events, and redacted process logs, then uses the Task Agent LLM to diagnose issues and recommend fixes (requires an active Task Agent LLM provider).',
+      zodSchema: DiagnoseArgsSchema,
+      inputSchema: zodToToolInputSchema(DiagnoseArgsSchema),
+      handler: async (args, ctx) => {
+        const llmRouter = deps.getLlmRouter();
+        if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
+
+        const question =
+          typeof args.question === 'string' && args.question.trim()
+            ? args.question.trim().slice(0, 300)
+            : 'Diagnose MeshCentral health, agent connectivity, and TLS status.';
+
+        const manager = deps.getMeshCentralManager?.() ?? null;
+        const client = deps.getMeshCtrlClient?.() ?? null;
+        const snap = manager?.getSnapshot() ?? null;
+        const keyFile = manager ? manager.getPaths().loginKeyFile : '';
+        const tls = manager ? inspectMeshCentralWebCert(manager.getPaths()) : null;
+        const recentLogs = manager
+          ? manager
+              .getLogs()
+              .slice(-40)
+              .map((e) => ({
+                timestamp: e.timestamp,
+                stream: e.stream,
+                text: redactMeshCentralLog(e.text, keyFile ? [keyFile] : []),
+              }))
+          : [];
+
+        const state = snap ? snap.state : client ? 'running' : 'stopped';
+        /** @type {Array<Record<string, unknown>>} */
+        let localDevicesSummary = [];
+        let foreignDeviceCount = 0;
+        /** @type {Array<Record<string, unknown>>} */
+        let events = [];
+
+        if (client && state === 'running') {
+          const devList = await client.listDevices({ signal: ctx?.signal }).catch(() => []);
+          const localList = devList.filter((d) => d.isLocalHost);
+          foreignDeviceCount = devList.length - localList.length;
+          localDevicesSummary = localList.map((d) => ({
+            nodeId: d.nodeId,
+            name: d.name,
+            host: d.host,
+            os: d.os,
+            online: d.online,
+            isLocalHost: true,
+          }));
+          const preferredLocal = localList.find((d) => d.online) ?? localList[0];
+          if (preferredLocal) {
+            const evtRes = await client
+              .listEvents({ nodeId: preferredLocal.nodeId, limit: 15, signal: ctx?.signal })
+              .catch(() => ({ nodeId: preferredLocal.nodeId, events: [] }));
+            events = evtRes.events;
+          }
+        }
+
+        const agentOnline =
+          localDevicesSummary.length > 0
+            ? localDevicesSummary.some((d) => Boolean(d.online))
+            : Boolean(snap?.agentOnline);
+        const tlsTrusted = Boolean(tls?.trusted);
+
+        const diagnosticBundle = {
+          snapshot: snap
+            ? {
+                state: snap.state,
+                enabled: snap.enabled,
+                port: snap.port,
+                lanOnly: snap.lanOnly,
+                externalHost: snap.externalHost,
+                restartCount: snap.restartCount,
+                localNodeId: snap.localNodeId,
+                agentEnrolled: snap.agentEnrolled,
+                agentOnline: snap.agentOnline,
+                lastError: snap.lastError ? redactMeshCentralLog(snap.lastError, keyFile ? [keyFile] : []) : null,
+              }
+            : { state },
+          tls,
+          devices: localDevicesSummary,
+          foreignDeviceCount,
+          events,
+          recentLogs,
+        };
+
+        const scrubbedJson = redactMeshCentralLog(JSON.stringify(diagnosticBundle), keyFile ? [keyFile] : []);
+        const ta = deps.getTaskAgentSettings();
+        const resp = await runSingleLlmTurn({
+          llmRouter,
+          serviceId: 'desktop',
+          systemPrompt:
+            'You diagnose local MeshCentral remote desktop issues for an operator. Respond with JSON only: {"healthy": boolean, "summary": string, "probableCause": string | null, "recommendedSteps": string[]}. Base conclusions strictly on the provided diagnostics.',
+          userPrompt: `Question: ${question}\n\nDiagnostics:\n${sanitizeToolOutputForLlm(scrubbedJson, 12_000)}`,
+          timeoutMs: ta.timeoutMs,
+          signal: ctx?.signal,
+        });
+
+        const parsed = parseJsonFromLlmText(resp.text);
+        const healthy = typeof parsed?.healthy === 'boolean' ? parsed.healthy : state === 'running' && agentOnline;
+        const summary =
+          typeof parsed?.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : resp.text.trim();
+        const probableCause =
+          typeof parsed?.probableCause === 'string' && parsed.probableCause.trim() ? parsed.probableCause.trim() : null;
+        const recommendedSteps = Array.isArray(parsed?.recommendedSteps)
+          ? parsed.recommendedSteps.map((s) => String(s)).filter(Boolean)
+          : [];
+
+        return {
+          healthy,
+          summary,
+          probableCause,
+          recommendedSteps,
+          state,
+          agentOnline,
+          tlsTrusted,
           providerId: resp.providerId,
           model: resp.model,
         };
