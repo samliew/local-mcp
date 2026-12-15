@@ -30,6 +30,10 @@ sidecar manager, task agent, or dashboard controller.
 - **Complete Audit Redaction:** Strip both `?query` and `#hash` fragments in
   audit URL sanitizers, redact embedded URLs inside `task` strings, and sanitize
   URLs echoed in validation error messages.
+- **Runtime `zodSchema` on Every MCP Tool:** Attach `zodSchema` (via
+  `zodToToolInputSchema(...)`) to all MCP tools, including Task Agent tools in
+  `task-agent.js`; `McpServiceBase.callTool()` only validates arguments at runtime
+  when `tool.zodSchema` is present (`inputSchema` alone is not enforced).
 
 ## 2. Task-Agent Inner Tool Guardrails
 
@@ -40,6 +44,19 @@ sidecar manager, task agent, or dashboard controller.
   `ctx.requestApproval` and `entry.handler(validatedArgs, innerCtx)` with the
   inner loop's `deadline.signal` (`Promise.race` + `signal.aborted` check) so
   timeouts abort pending approvals and stalled handlers promptly.
+- **ApprovalQueue Single-Prompt, 200-Char Summary & Early Fail-Closed:** Check
+  `if (!ctx.requestApproval)` fail-closed _before_ expensive screen capture or
+  LLM calls; place short/critical fields (`durationMinutes`, `interactive`) first
+  and cap long strings so `LocalDesktopService._buildToolContext()`'s 200-char
+  `argsSummary` truncation does not clip them; and pass
+  `{ ...ctx, requestApproval: undefined }` when invoking an approval-gated inner
+  tool (e.g., `window_focus`) after the outer tool was already approved.
+- **Verify Inner-Tool Results, Host Scope & `nodeId` Reuse:** Check explicit
+  success flags returned by inner tools (e.g., `focusRes?.focused === true`)
+  rather than assuming non-throwing equals success; exclude non-local
+  (`!isLocalHost`) device metadata from LLM diagnostic bundles; and reuse a
+  pre-resolved `nodeId` across sequential `MeshCtrlClient` calls to avoid
+  redundant `ListDevices` subprocess spawns.
 
 ## 3. Orchestrator, Sidecar & Dashboard Wiring
 
@@ -55,6 +72,12 @@ sidecar manager, task agent, or dashboard controller.
 - **Dashboard `fetch()` Error Toasts:** Give every dashboard `fetch()` handler a
   `catch` block that surfaces network/JSON errors via `window.showToast(..., { type: 'error' })`,
   and guard percentage math with `Number.isFinite(...)`.
+- **Confirm-Gated Toggles (`data-no-autosave` + Dependent Rollback):** Checkboxes
+  requiring `window.lmcpConfirm` before enabling must use
+  `data-no-autosave="true"` (never `data-autosave-key`, which persists before the
+  async modal resolves), prompt only on `false -> true`, revert `.checked` on
+  cancel, and snapshot/roll back dependent controls (`disabled`, `checked`,
+  `title`, `.danger-state`) if the manual `POST` fails.
 
 ## 4. Windows Stream, Installer & Child-Tree Hygiene
 
@@ -76,3 +99,6 @@ After applying changes to any service or sidecar:
 
 1. Run `npm run format` (and `npm run build` if `src/shared/css/common.scss` changed).
 2. Run `npm run ci` (`build:check`, `lint`, `format:check`, `typecheck`, `npm test`) and confirm exit code `0`.
+3. When unit-testing tools via `svc.callTool(...)`, assert on the raw handler
+   return object directly (`.structuredContent` is only added by
+   `_formatToolResult()` during JSON-RPC dispatch).
