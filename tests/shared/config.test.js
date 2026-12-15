@@ -1,5 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -175,5 +176,24 @@ describe('config parsing', () => {
     assert.deepEqual(buildPlaywrightEnv('', { FOO: 'bar', PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'old' }), {
       FOO: 'bar',
     });
+  });
+
+  it('restores persisted dashboardLanEnabled and dashboardLanAllowlist from config.json', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cfg-lan-'));
+    try {
+      await writeFile(
+        path.join(tmpDir, 'config.json'),
+        JSON.stringify({
+          dashboardLanEnabled: true,
+          dashboardLanAllowlist: '192.168.4.0/24, 10.0.0.5',
+        }),
+        'utf8'
+      );
+      const cfg = parseConfig(['--data-dir', tmpDir], {});
+      assert.equal(cfg.dashboardLanEnabled, true);
+      assert.equal(cfg.dashboardLanAllowlist, '192.168.4.0/24, 10.0.0.5');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

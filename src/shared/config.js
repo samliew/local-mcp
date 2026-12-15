@@ -58,6 +58,8 @@ import {
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
  * @property {boolean} autoOpenDashboard
+ * @property {boolean} dashboardLanEnabled
+ * @property {string} dashboardLanAllowlist
  * @property {boolean} agentEnabled
  * @property {import('./settings-store.js').AgentProviderId} agentProvider
  * @property {string} agentModel
@@ -108,6 +110,8 @@ import {
  * @property {number} playwrightStartupTimeoutMs
  * @property {string} dataDir
  * @property {string} meshcentralDir
+ * @property {string} downloadDir
+ * @property {string} mdmBinDir
  * @property {string} configFile
  * @property {string} keysFile
  * @property {string} oauthFile
@@ -210,9 +214,16 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     }
   }
   const resolvedDataDir = path.resolve(dataDir);
+  const resolvedBinDir = path.join(resolvedDataDir, 'bin');
   const meshcentralDir = env.LOCAL_MCP_MESHCENTRAL_DIR
     ? path.resolve(env.LOCAL_MCP_MESHCENTRAL_DIR)
     : path.join(resolvedDataDir, 'meshcentral');
+  const downloadDir = env.LOCAL_MCP_DOWNLOAD_DIR
+    ? path.resolve(env.LOCAL_MCP_DOWNLOAD_DIR)
+    : path.join(resolvedDataDir, 'download');
+  const mdmBinDir = env.LOCAL_MCP_MDM_BIN_DIR
+    ? path.resolve(env.LOCAL_MCP_MDM_BIN_DIR)
+    : path.join(resolvedBinDir, 'mdm');
   const configFile = path.join(resolvedDataDir, 'config.json');
   const persisted = mergeUserSettings(readSettingsFileSync(configFile), DEFAULT_USER_SETTINGS);
 
@@ -285,6 +296,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const rawOpenEnv = env.LOCAL_MCP_OPEN ?? env.LBM_OPEN;
   let autoOpenDashboard =
     rawOpenEnv !== undefined ? rawOpenEnv === '1' || rawOpenEnv === 'true' : persisted.autoOpenDashboard;
+  const dashboardLanEnabled = persisted.dashboardLanEnabled;
+  const dashboardLanAllowlist = persisted.dashboardLanAllowlist;
 
   let agentEnabled =
     env.LBM_AGENT_ENABLED !== undefined
@@ -733,6 +746,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
             folder: { ...persisted.services.folder, enableOpenApi: true },
             terminal: { ...persisted.services.terminal, enableOpenApi: true },
             desktop: { ...persisted.services.desktop, enableOpenApi: true },
+            download: { ...persisted.services.download, enableOpenApi: true },
           }
         : {}),
     },
@@ -757,6 +771,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     trayEnabled,
     notifyEnabled,
     autoOpenDashboard,
+    dashboardLanEnabled,
+    dashboardLanAllowlist,
     agentEnabled,
     agentProvider,
     agentModel,
@@ -807,10 +823,12 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightStartupTimeoutMs,
     dataDir: resolvedDataDir,
     meshcentralDir,
+    downloadDir,
+    mdmBinDir,
     configFile,
     keysFile: path.join(resolvedDataDir, 'keys.json'),
     oauthFile: path.join(resolvedDataDir, 'oauth.json'),
-    binDir: path.join(resolvedDataDir, 'bin'),
+    binDir: resolvedBinDir,
     recipesFile: path.join(resolvedDataDir, 'browser-recipes.json'),
     stateFile: path.join(resolvedDataDir, 'state.json'),
     logsDir: path.join(resolvedDataDir, 'logs'),
