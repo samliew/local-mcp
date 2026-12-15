@@ -22,12 +22,13 @@ import { createAstTools } from '../../src/local-folder/tools/code-intel.js';
 import { createDocTools } from '../../src/local-folder/tools/doc-tools.js';
 import { createFsTools } from '../../src/local-folder/tools/fs-tools.js';
 import { createGitTools } from '../../src/local-folder/tools/git-tools.js';
-import { createPresetShellTools } from '../../src/local-folder/tools/preset-shell-tools.js';
+import { createPresetAndShellTools } from '../../src/local-folder/tools/preset-shell-tools.js';
 import { createWebTools } from '../../src/local-folder/tools/web-tools.js';
 import { createTerminalTaskAgentTools } from '../../src/local-terminal/task-agent.js';
 import { createTerminalTools } from '../../src/local-terminal/tools.js';
 import { McpServiceBase } from '../../src/shared/mcp-service-base.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
+import { DEFAULT_DOWNLOAD_SETTINGS, DEFAULT_MESHCENTRAL_SETTINGS } from '../../src/shared/settings-store.js';
 import { UnifiedMcpGateway } from '../../src/shared/unified-mcp.js';
 
 const HINT_KEYS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
@@ -85,7 +86,7 @@ describe('MCP tool annotations', () => {
       ...createAstTools(),
       ...createDocTools(),
       ...createGitTools(),
-      ...createPresetShellTools({ getPresets: () => [] }).tools,
+      ...createPresetAndShellTools({ getPresets: () => [] }).tools,
       ...createWebTools(),
       ...createFolderTaskAgentTools(noopTaskDeps),
 
@@ -98,18 +99,16 @@ describe('MCP tool annotations', () => {
       ...createRemoteDesktopTools({
         getManager: () => null,
         getClient: () => null,
-        getSettings: () => ({}),
+        getSettings: () => ({ ...DEFAULT_MESHCENTRAL_SETTINGS }),
       }),
       ...createDesktopTaskAgentTools(noopTaskDeps),
 
       // Local Download tools
       ...createDownloadTools({
         getManager: () => null,
-        getIpcClient: () => null,
-        getCliClient: () => ({}),
-        getSettings: () => ({}),
-        getDownloadDir: () => '',
-        getReadOnly: () => false,
+        getIpcClient: () => /** @type {any} */ (null),
+        getCliClient: () => /** @type {any} */ ({}),
+        getSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS }),
       }),
       ...createDownloadTaskAgentTools(noopTaskDeps),
     ];
@@ -138,27 +137,25 @@ describe('MCP tool annotations', () => {
       handler: async () => ({ ok: true }),
     });
 
-    const rpcReply = await svc.handleRpc(
-      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
-      { scopes: ['sample:read'] }
-    );
-    const listedTools = /** @type {{ result?: { tools?: Array<{ name?: string, annotations?: Record<string, unknown> }> } }} */ (
-      rpcReply
-    )?.result?.tools;
-    assert.ok(Array.isArray(listedTools) && listedTools.length === 1);
-    assertAllFourHints(listedTools[0]);
+    const activeTools = svc.listActiveTools(['sample:read']);
+    assert.equal(activeTools.length, 1);
+    assertAllFourHints(activeTools[0]);
 
     const registry = new ServiceRegistry();
     registry.register(svc);
     const gateway = new UnifiedMcpGateway({ registry });
-    const unifiedReply = await gateway.handleRpc(
+    const unifiedReply = await gateway._dispatchRpc(
       { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
       { method: 'token', scopes: ['sample:read'], dynamicTools: true },
-      '127.0.0.1'
+      '127.0.0.1',
+      'POST',
+      '/mcp',
+      {}
     );
-    const unifiedTools = /** @type {{ result?: { tools?: Array<{ name?: string, annotations?: Record<string, unknown> }> } }} */ (
-      unifiedReply
-    )?.result?.tools;
+    const unifiedTools =
+      /** @type {{ result?: { tools?: Array<{ name?: string, annotations?: Record<string, unknown> }> } }} */ (
+        unifiedReply
+      )?.result?.tools;
     assert.ok(Array.isArray(unifiedTools));
     const searchTool = unifiedTools.find((t) => t.name === 'tools_search');
     const enableTool = unifiedTools.find((t) => t.name === 'tools_enable');

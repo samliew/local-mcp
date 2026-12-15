@@ -37,6 +37,7 @@ import { fileIntelCache } from '../perf.js';
  * @property {'read' | 'write' | 'git' | 'preset' | 'shell' | 'web'} category
  * @property {string} requiredScope
  * @property {string} description
+ * @property {{ readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean }} [annotations]
  * @property {Record<string, unknown>} inputSchema
  * @property {(args: Record<string, unknown>, ctx: FolderToolContext) => Promise<unknown>} handler
  */
