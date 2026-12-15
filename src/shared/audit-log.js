@@ -65,6 +65,14 @@ const INLINE_CREDENTIAL_PATTERNS = [
     re: /\b((?:sk|rk|pk|AIza|ya29|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|github_pat|lmcp_at|lmcp_rt|lmcp_code)[-_A-Za-z0-9]{12,})\b/g,
     replace: '[REDACTED]',
   },
+  {
+    re: /([?&](?:share|c|login|loginkey|token|key)=)([^&\s"'<>]+)/gi,
+    replace: '$1[REDACTED]',
+  },
+  {
+    re: /(--loginkeyfile(?:=|\s+))(?:"[^"]+"|'[^']+'|\S+)/gi,
+    replace: '$1[REDACTED]',
+  },
 ];
 const MAX_ARGS_SUMMARY_LEN = 220;
 const MAX_ARGS_PAYLOAD_LEN = 16_384;

@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
-import { formatAuditArgs } from './audit-log.js';
+import { formatAuditArgs, redactInlineCredentials } from './audit-log.js';
 import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
 import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
@@ -181,6 +181,7 @@ export function raceAbort(promise, signal) {
  * @property {import('zod').ZodTypeAny} [zodSchema]
  * @property {Record<string, unknown>} [outputSchema]
  * @property {boolean} [isTaskAgentTool]
+ * @property {boolean} [readOnlyAllowed]
  * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
  */
 
@@ -427,12 +428,16 @@ export class McpServiceBase {
   }
 
   /**
-   * Lists all registered tools with their categories.
+   * Lists all registered tools with their categories and optional Read-Only override flags.
    *
-   * @returns {Array<{ name: string, category: string }>}
+   * @returns {Array<{ name: string, category: string, readOnlyAllowed?: boolean }>}
    */
   listRegisteredTools() {
-    return Array.from(this._tools.values()).map((t) => ({ name: t.name, category: t.category }));
+    return Array.from(this._tools.values()).map((t) => ({
+      name: t.name,
+      category: t.category,
+      ...(t.readOnlyAllowed ? { readOnlyAllowed: true } : {}),
+    }));
   }
 
   /**
@@ -459,7 +464,9 @@ export class McpServiceBase {
     if (this.disabledTools.has(tool.name)) return false;
     if (tool.isTaskAgentTool && !this._taskAgentAvailable) return false;
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
-    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') return false;
+    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web' && !tool.readOnlyAllowed) {
+      return false;
+    }
     if (grantedScopes && !grantedScopes.includes(tool.requiredScope)) return false;
     return true;
   }
@@ -594,7 +601,7 @@ export class McpServiceBase {
       throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
     }
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
-    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web') {
+    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web' && !tool.readOnlyAllowed) {
       throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
     }
     let validatedArgs = args;
@@ -755,7 +762,7 @@ export class McpServiceBase {
           result: this._formatToolResult(result),
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
         const blocked =

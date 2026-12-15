@@ -153,7 +153,7 @@ export function parseShareIdsFromOutput(rawOutput) {
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const kv = /(?:^|[\s,])(?:publicid|shareid|id)\s*[:=]\s*([A-Za-z0-9_-]{6,64})\b/i.exec(trimmed);
+    const kv = /(?:^|[\s,])(?:identifier|publicid|shareid|id)\s*[:=]\s*([A-Za-z0-9_-]{6,64})\b/i.exec(trimmed);
     if (kv) {
       ids.add(kv[1]);
       continue;

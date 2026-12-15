@@ -1,5 +1,7 @@
 // @ts-check
 import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { MeshCtrlClient } from './meshctrl-client.js';
+import { createRemoteDesktopTools } from './remote-desktop-tools.js';
 import { createDesktopTaskAgentTools } from './task-agent.js';
 import { createDesktopTools } from './tools.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
@@ -27,6 +29,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   screenshotGallery?: import('../local-browser/mcp-transform.js').ScreenshotGallery | null,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
    *   meshcentralManager?: import('./meshcentral-manager.js').MeshCentralManager | null,
+   *   meshctrlClient?: MeshCtrlClient | null,
    *   getMeshCentralSettings?: () => import('../shared/settings-store.js').MeshCentralSettings,
    *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   isGlobalReadOnly?: () => boolean,
@@ -53,6 +56,14 @@ export class LocalDesktopService extends McpServiceBase {
     this._meshcentral = options.meshcentralManager ?? null;
     this._getMeshCentralSettings =
       options.getMeshCentralSettings ?? (() => this._meshcentral?.getSettings() ?? DEFAULT_MESHCENTRAL_SETTINGS);
+    this.meshctrl =
+      options.meshctrlClient ??
+      (this._meshcentral
+        ? new MeshCtrlClient({
+            manager: this._meshcentral,
+            getSettings: () => this._getMeshCentralSettings(),
+          })
+        : null);
     /** @type {Promise<void> | null} */
     this._meshcentralStartPromise = null;
 
@@ -70,10 +81,17 @@ export class LocalDesktopService extends McpServiceBase {
       clipboardReads: 0,
       clipboardWrites: 0,
       screenshotsCaptured: 0,
+      remoteSessionsCreated: 0,
+      remoteToastsSent: 0,
     };
 
     for (const t of [
       ...createDesktopTools(options.providers),
+      ...createRemoteDesktopTools({
+        getManager: () => this._meshcentral,
+        getClient: () => this.meshctrl,
+        getSettings: () => this._getMeshCentralSettings(),
+      }),
       ...createDesktopTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
@@ -172,7 +190,7 @@ export class LocalDesktopService extends McpServiceBase {
     };
   }
 
-  /** @returns {{ totalRequests: number, clipboardReads: number, clipboardWrites: number, screenshotsCaptured: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }} */
+  /** @returns {{ totalRequests: number, clipboardReads: number, clipboardWrites: number, screenshotsCaptured: number, remoteSessionsCreated: number, remoteToastsSent: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }} */
   getTelemetry() {
     const snap = this._telemetryTracker.getSnapshot();
     return {
@@ -228,6 +246,8 @@ export class LocalDesktopService extends McpServiceBase {
     if (tool.name === 'clipboard_read') this._telemetry.clipboardReads += 1;
     if (tool.name === 'clipboard_write') this._telemetry.clipboardWrites += 1;
     if (tool.name === 'screen_capture') this._telemetry.screenshotsCaptured += 1;
+    if (tool.name === 'remote_desktop_share_create') this._telemetry.remoteSessionsCreated += 1;
+    if (tool.name === 'remote_desktop_toast') this._telemetry.remoteToastsSent += 1;
   }
 
   /**

@@ -1,0 +1,912 @@
+// @ts-check
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, unlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  DEFAULT_DEVICE_GROUP_CONSENT,
+  DEFAULT_DEVICE_GROUP_DESC,
+  DEFAULT_DEVICE_GROUP_NAME,
+  resolveDefaultMeshCentralBaseDir,
+  resolveMeshCentralPaths,
+  resolveMeshCtrlEntry,
+} from '../../scripts/setup-meshcentral.mjs';
+import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../shared/settings-store.js';
+import { redactMeshCentralLog } from './meshcentral-manager.js';
+
+const execFileAsync = promisify(execFile);
+
+const ALLOWED_SHARE_TYPES = new Set(['desktop', 'desktop,files']);
+const ALLOWED_CONSENT_MODES = new Set(['notify', 'prompt']);
+const VALID_SHARE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+
+/**
+ * @typedef {Object} MeshCtrlDevice
+ * @property {string} nodeId
+ * @property {string} name
+ * @property {string} host
+ * @property {string} os
+ * @property {boolean} online
+ * @property {number} conn
+ * @property {string} groupId
+ * @property {string} groupName
+ * @property {boolean} isLocalHost
+ */
+
+/**
+ * @typedef {Object} MeshCtrlShareMetadata
+ * @property {string} shareId
+ * @property {string} name
+ * @property {string} type
+ * @property {boolean} viewOnly
+ * @property {string} consent
+ * @property {string | null} startTime
+ * @property {string | null} expiresAt
+ * @property {number | null} durationMinutes
+ */
+
+/**
+ * @typedef {Object} MeshCtrlCreatedShare
+ * @property {string} shareId
+ * @property {string} url
+ * @property {string} nodeId
+ * @property {string} guestName
+ * @property {number} durationMinutes
+ * @property {string} expiresAt
+ * @property {'desktop' | 'desktop,files'} type
+ * @property {boolean} interactive
+ * @property {'notify' | 'prompt'} consent
+ */
+
+/**
+ * @typedef {Object} MeshCtrlClientOptions
+ * @property {import('./meshcentral-manager.js').MeshCentralManager | null} [manager]
+ * @property {string} [baseDir]
+ * @property {() => import('../shared/settings-store.js').MeshCentralSettings} [getSettings]
+ * @property {string} [meshctrlEntry]
+ * @property {string} [nodeExecPath]
+ * @property {number} [timeoutMs]
+ * @property {() => string} [getHostname]
+ * @property {() => string | null} [getFirstLanIpv4]
+ * @property {import('../../scripts/setup-meshcentral.mjs').ExecFileRunner} [execFileFn]
+ */
+
+/**
+ * Checks whether a MeshCentral device's `name` or `host` matches this machine's hostname
+ * (case-insensitive exact match or short-name match before the first dot).
+ *
+ * @param {string} deviceName
+ * @param {string} deviceHost
+ * @param {string} localHostname
+ * @returns {boolean}
+ */
+export function isLocalHostDevice(deviceName, deviceHost, localHostname) {
+  const hostLower = String(localHostname ?? '')
+    .trim()
+    .toLowerCase();
+  if (!hostLower) return false;
+  const localShort = hostLower.split('.')[0];
+  const nameLower = String(deviceName ?? '')
+    .trim()
+    .toLowerCase();
+  const devHostLower = String(deviceHost ?? '')
+    .trim()
+    .toLowerCase();
+  const shortName = nameLower.split('.')[0];
+  const shortHost = devHostLower.split('.')[0];
+  return (
+    nameLower === hostLower ||
+    devHostLower === hostLower ||
+    Boolean(localShort && (shortName === localShort || shortHost === localShort))
+  );
+}
+
+/**
+ * Returns the preferred non-internal IPv4 LAN address on this host, prioritizing RFC 1918
+ * private subnets (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) over CGNAT/other interfaces,
+ * or `null` if none exists.
+ *
+ * @returns {string | null}
+ */
+export function getFirstLanIpv4() {
+  /** @type {string[]} */
+  const rfc1918 = [];
+  /** @type {string[]} */
+  const other = [];
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (!info.internal && info.family === 'IPv4' && info.address) {
+        if (
+          info.address.startsWith('192.168.') ||
+          info.address.startsWith('10.') ||
+          /^172\.(?:1[6-9]|2\d|3[01])\./.test(info.address)
+        ) {
+          rfc1918.push(info.address);
+        } else {
+          other.push(info.address);
+        }
+      }
+    }
+  }
+  if (rfc1918.length > 0) {
+    rfc1918.sort();
+    return rfc1918[0];
+  }
+  if (other.length > 0) {
+    other.sort();
+    return other[0];
+  }
+  return null;
+}
+
+/**
+ * Extracts a bare hostname from an HTTP `Host` header (handling IPv6 `[::1]:8933` and `host:port`).
+ *
+ * @param {string | null | undefined} hostHeader
+ * @returns {string | null}
+ */
+export function extractHostnameFromHeader(hostHeader) {
+  const raw = String(hostHeader ?? '').trim();
+  if (!raw || /[\s/\\@\r\n\0]/.test(raw)) return null;
+  if (raw.startsWith('[')) {
+    const closeIdx = raw.indexOf(']');
+    if (closeIdx <= 1) return null;
+    return raw.slice(0, closeIdx + 1);
+  }
+  const colonIdx = raw.indexOf(':');
+  const host = colonIdx === -1 ? raw : raw.slice(0, colonIdx);
+  return host || null;
+}
+
+/**
+ * Normalizes a configured `externalHost` by stripping any leading `http(s)://` scheme and trailing slashes.
+ *
+ * @param {string | null | undefined} externalHost
+ * @returns {string}
+ */
+function normalizeExternalHost(externalHost) {
+  return String(externalHost ?? '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+}
+
+/**
+ * Computes the advertised MeshCentral HTTPS base URL using `externalHost` or this host's LAN IPv4.
+ *
+ * @param {string | null | undefined} externalHost
+ * @param {number} port
+ * @param {string | null | undefined} [lanIpv4]
+ * @returns {string}
+ */
+export function buildLanBaseUrl(externalHost, port, lanIpv4) {
+  const ext = normalizeExternalHost(externalHost);
+  if (ext) {
+    const hasPort = (ext.startsWith('[') && /\]:\d+$/.test(ext)) || (!ext.startsWith('[') && /:\d+$/.test(ext));
+    return hasPort ? `https://${ext}` : `https://${ext}${port === 443 ? '' : `:${port}`}`;
+  }
+  const host = lanIpv4 || '127.0.0.1';
+  return `https://${host}${port === 443 ? '' : `:${port}`}`;
+}
+
+/**
+ * Rewrites a MeshCentral share URL so browsers on loopback or LAN reach the right host and port.
+ *
+ * Priority:
+ * 1. `externalHost` if explicitly configured
+ * 2. `requestHost` (from Dashboard HTTP `Host` header, keeping loopback as loopback and LAN IP as LAN IP)
+ * 3. `lanIpv4` (for MCP tool calls) or `'127.0.0.1'`
+ *
+ * @param {string} rawUrl
+ * @param {{
+ *   externalHost?: string,
+ *   requestHost?: string | null,
+ *   port: number,
+ *   lanIpv4?: string | null,
+ * }} options
+ * @returns {string}
+ */
+export function rewriteShareUrl(rawUrl, options) {
+  const parsed = new URL(String(rawUrl ?? '').trim());
+  parsed.protocol = 'https:';
+
+  const ext = normalizeExternalHost(options.externalHost);
+
+  if (ext) {
+    // Allow explicit host:port override in externalHost; otherwise apply MeshCentral port.
+    const hasBracketedPort = ext.startsWith('[') && /\]:\d+$/.test(ext);
+    const hasStandardPort = !ext.startsWith('[') && /:\d+$/.test(ext);
+    if (hasBracketedPort || hasStandardPort) {
+      const dummy = new URL(`https://${ext}`);
+      parsed.hostname = dummy.hostname;
+      parsed.port = dummy.port;
+    } else {
+      parsed.hostname = ext;
+      parsed.port = options.port === 443 ? '' : String(options.port);
+    }
+    return parsed.toString();
+  }
+
+  const reqHostname = extractHostnameFromHeader(options.requestHost);
+  if (reqHostname) {
+    parsed.hostname = reqHostname;
+    parsed.port = options.port === 443 ? '' : String(options.port);
+    return parsed.toString();
+  }
+
+  const fallbackHost = options.lanIpv4 || '127.0.0.1';
+  parsed.hostname = fallbackHost;
+  parsed.port = options.port === 443 ? '' : String(options.port);
+  return parsed.toString();
+}
+
+/**
+ * Maps `process.platform` + `process.arch` to MeshCentral v1.3.1 agent architecture numbers.
+ *
+ * @param {NodeJS.Platform} [platform]
+ * @param {string} [arch]
+ * @returns {number}
+ */
+export function resolveOsAgentType(platform = process.platform, arch = process.arch) {
+  if (platform === 'win32') {
+    if (arch === 'arm64') return 43;
+    if (arch === 'ia32') return 3;
+    return 4; // Windows x86-64 service
+  }
+  if (platform === 'darwin') {
+    return arch === 'arm64' ? 29 : 16;
+  }
+  if (platform === 'linux') {
+    return arch === 'arm64' ? 26 : 6;
+  }
+  throw new Error(`Unsupported platform "${platform}" for automatic MeshAgent download.`);
+}
+
+/**
+ * Parses `meshctrl.js DeviceSharing --id <nodeId>` output into sanitized share metadata.
+ * Deliberately strips all bearer URLs and tokens so `remote_desktop_share_list` never leaks access.
+ *
+ * @param {string} rawOutput
+ * @returns {MeshCtrlShareMetadata[]}
+ */
+export function parseDeviceSharesList(rawOutput) {
+  const text = String(rawOutput ?? '').trim();
+  if (!text || /no device sharing links/i.test(text)) return [];
+
+  // Support valid JSON array if a future MeshCtrl version emits JSON.
+  if (text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        /** @type {MeshCtrlShareMetadata[]} */
+        const out = [];
+        for (const item of parsed) {
+          if (!item || typeof item !== 'object') continue;
+          const s = /** @type {Record<string, unknown>} */ (item);
+          const shareId = String(s.publicid ?? s.shareid ?? s.id ?? '').trim();
+          if (!shareId) continue;
+          const pBits = Number(s.p ?? 2);
+          const types = [];
+          if ((pBits & 2) !== 0) types.push(s.viewOnly ? 'View Only Desktop' : 'Desktop');
+          if ((pBits & 4) !== 0) types.push('Files');
+          if ((pBits & 1) !== 0) types.push('Terminal');
+          out.push({
+            shareId,
+            name: String(s.guestName ?? s.name ?? 'Guest'),
+            type: types.join(' + ') || 'Desktop',
+            viewOnly: Boolean(s.viewOnly),
+            consent: typeof s.consent === 'string' ? s.consent : String(s.consent ?? 'notify'),
+            startTime: s.startTime ? new Date(Number(s.startTime)).toISOString() : null,
+            expiresAt: s.expireTime ? new Date(Number(s.expireTime)).toISOString() : null,
+            durationMinutes: typeof s.duration === 'number' ? s.duration : null,
+          });
+        }
+        return out;
+      }
+    } catch {
+      // Fall through to structured text parsing.
+    }
+  }
+
+  /** @type {MeshCtrlShareMetadata[]} */
+  const shares = [];
+  const blocks = text.split(/^-{4,}\s*$/m);
+  for (const block of blocks) {
+    const trimmedBlock = block.trim();
+    if (!trimmedBlock) continue;
+    /** @type {Record<string, string>} */
+    const fields = {};
+    for (const line of trimmedBlock.split(/\r?\n/)) {
+      const m = /^([A-Za-z ]+?):\s*(.*)$/.exec(line.trim());
+      if (!m) continue;
+      const key = m[1].trim().toLowerCase();
+      // Never capture bearer URL field
+      if (key === 'url') continue;
+      fields[key] = m[2].trim();
+    }
+    const shareId = fields.identifier || fields.publicid || fields.id || '';
+    if (!shareId || !VALID_SHARE_ID_RE.test(shareId)) continue;
+    const typeStr = fields.type || 'Desktop';
+    const durMatch = /^(\d+)\s*minute/i.exec(fields.duration || '');
+    shares.push({
+      shareId,
+      name: fields['guest name'] || fields.name || 'Guest',
+      type: typeStr,
+      viewOnly: /view\s*only/i.test(typeStr),
+      consent: fields['user consent'] || fields.consent || 'notify',
+      startTime: fields['start time'] || null,
+      expiresAt: fields['expire time'] || null,
+      durationMinutes: durMatch ? Number(durMatch[1]) : null,
+    });
+  }
+  return shares;
+}
+
+/**
+ * Parses `ID:` and `URL:` lines emitted by `meshctrl.js DeviceSharing --add`.
+ *
+ * @param {string} rawOutput
+ * @returns {{ shareId: string, url: string }}
+ */
+export function parseCreateShareOutput(rawOutput) {
+  const text = String(rawOutput ?? '').trim();
+  let shareId = '';
+  let url = '';
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const idMatch = /^(?:ID|Identifier)\s*:\s*([A-Za-z0-9_-]{4,64})$/i.exec(trimmed);
+    if (idMatch) {
+      shareId = idMatch[1];
+      continue;
+    }
+    const urlMatch = /^URL\s*:\s*(https?:\/\/\S+)$/i.exec(trimmed);
+    if (urlMatch) {
+      url = urlMatch[1];
+    }
+  }
+  if (!url) {
+    const fallbackUrl = /(https?:\/\/\S+)/i.exec(text);
+    if (fallbackUrl) url = fallbackUrl[1];
+  }
+  if (!url) {
+    throw new Error(`MeshCtrl DeviceSharing did not return a share URL: ${redactMeshCentralLog(text).slice(0, 200)}`);
+  }
+  if (!shareId) {
+    try {
+      const parsed = new URL(url);
+      shareId = parsed.searchParams.get('share') || parsed.searchParams.get('c') || '';
+    } catch {
+      shareId = '';
+    }
+  }
+  if (!shareId) {
+    shareId = 'unknown';
+  }
+  return { shareId, url };
+}
+
+/**
+ * Normalizes a MeshCentral device group ID (`mesh//<64-char>` or `<64-char>`) to its 64-char ID
+ * required by `meshctrl.js AgentDownload`.
+ *
+ * @param {string} rawMeshId
+ * @returns {string}
+ */
+export function normalizeGroupMeshId(rawMeshId) {
+  const trimmed = String(rawMeshId ?? '').trim();
+  const parts = trimmed.split('/');
+  const last = parts[parts.length - 1] || '';
+  return last.trim();
+}
+
+/**
+ * Default safe subprocess runner (`shell: false`).
+ *
+ * @type {import('../../scripts/setup-meshcentral.mjs').ExecFileRunner}
+ */
+async function defaultExecFile(file, args, options) {
+  const { stdout, stderr } = await execFileAsync(file, args, {
+    ...options,
+    shell: false,
+    encoding: 'utf8',
+  });
+  return { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') };
+}
+
+/**
+ * Safe out-of-process wrapper around `node_modules/meshcentral/meshctrl.js`.
+ *
+ * Enforces `shell: false`, isolated `cwd`, secret redaction on all errors,
+ * strict host-pinned node resolution (never falling back to foreign machines),
+ * and request-aware LAN URL rewriting.
+ */
+export class MeshCtrlClient {
+  /**
+   * @param {MeshCtrlClientOptions} [options]
+   */
+  constructor(options = {}) {
+    this._manager = options.manager ?? null;
+    this._baseDir = options.baseDir
+      ? path.resolve(options.baseDir)
+      : (this._manager?.getPaths().baseDir ?? resolveDefaultMeshCentralBaseDir());
+    this._paths = resolveMeshCentralPaths(this._baseDir);
+    this._getSettings =
+      options.getSettings ??
+      (() => this._manager?.getSettings() ?? mergeMeshCentralSettings({}, DEFAULT_MESHCENTRAL_SETTINGS));
+    this._meshctrlEntry = options.meshctrlEntry ? path.resolve(options.meshctrlEntry) : resolveMeshCtrlEntry();
+    this._nodeExecPath = options.nodeExecPath || process.execPath;
+    this._timeoutMs = options.timeoutMs ?? 15_000;
+    this._getHostname = options.getHostname ?? (() => os.hostname());
+    this._getFirstLanIpv4 = options.getFirstLanIpv4 ?? getFirstLanIpv4;
+    this._execFile = options.execFileFn ?? defaultExecFile;
+    this._hasCustomExecFile = Boolean(options.execFileFn);
+  }
+
+  /**
+   * Resolves active connection details (preferring the live running port from `MeshCentralManager`).
+   *
+   * @returns {{ port: number, loginUser: string, settings: import('../shared/settings-store.js').MeshCentralSettings }}
+   */
+  _getConnectionConfig() {
+    const settings = mergeMeshCentralSettings(this._getSettings(), DEFAULT_MESHCENTRAL_SETTINGS);
+    const snap = this._manager?.getSnapshot() ?? null;
+    const port = snap && snap.state === 'running' ? snap.port : settings.port;
+    return { port, loginUser: settings.loginUser, settings };
+  }
+
+  /**
+   * Computes the advertised MeshCentral HTTPS base URL using `externalHost` or this host's LAN IPv4.
+   *
+   * @returns {string}
+   */
+  getLanBaseUrl() {
+    const { port, settings } = this._getConnectionConfig();
+    return buildLanBaseUrl(settings.externalHost, port, this._getFirstLanIpv4());
+  }
+
+  /**
+   * Invokes `meshctrl.js` safely (`shell: false`) with login-key authentication and secret redaction.
+   *
+   * @param {string} action
+   * @param {string[]} [args]
+   * @param {{ cwd?: string, timeoutMs?: number, signal?: AbortSignal, allowNonZeroExit?: boolean }} [opts]
+   * @returns {Promise<{ stdout: string, stderr: string }>}
+   */
+  async run(action, args = [], opts = {}) {
+    if (!this._hasCustomExecFile) {
+      if (!existsSync(this._meshctrlEntry)) {
+        throw new Error('MeshCentral CLI (meshctrl.js) is not installed.');
+      }
+      if (!existsSync(this._paths.loginKeyFile)) {
+        throw new Error('MeshCentral login key is missing. Start MeshCentral or run "npm run setup:meshcentral".');
+      }
+    }
+
+    const { port, loginUser } = this._getConnectionConfig();
+    const authArgs = [
+      '--url',
+      `wss://127.0.0.1:${port}`,
+      '--loginuser',
+      loginUser,
+      '--loginkeyfile',
+      this._paths.loginKeyFile,
+    ];
+
+    try {
+      return await this._execFile(this._nodeExecPath, [this._meshctrlEntry, action, ...args, ...authArgs], {
+        cwd: opts.cwd ?? this._paths.baseDir,
+        timeout: opts.timeoutMs ?? this._timeoutMs,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+    } catch (err) {
+      const e = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
+      if (opts.allowNonZeroExit && (typeof e?.stdout === 'string' || typeof e?.stderr === 'string')) {
+        return { stdout: String(e.stdout ?? ''), stderr: String(e.stderr ?? '') };
+      }
+      const rawMsg = [e?.message, e?.stderr, e?.stdout].filter(Boolean).join(' ').trim();
+      const safeMsg = redactMeshCentralLog(rawMsg || `MeshCtrl ${action} failed.`, [this._paths.loginKeyFile]);
+      throw new Error(`MeshCtrl ${action} failed: ${safeMsg.slice(0, 300)}`);
+    }
+  }
+
+  /**
+   * Fetches server metadata via `ServerInfo --json`.
+   *
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async getServerInfo(opts = {}) {
+    const { stdout } = await this.run('ServerInfo', ['--json'], opts);
+    const trimmed = stdout.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? /** @type {Record<string, unknown>} */ (parsed)
+        : {};
+    } catch {
+      return { raw: redactMeshCentralLog(trimmed).slice(0, 200) };
+    }
+  }
+
+  /**
+   * Lists all enrolled devices via `ListDevices --json` and updates cached local node info.
+   *
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<MeshCtrlDevice[]>}
+   */
+  async listDevices(opts = {}) {
+    const { stdout } = await this.run('ListDevices', ['--json'], opts);
+    const trimmed = stdout.trim();
+    if (!trimmed || /^none$/i.test(trimmed)) {
+      this._manager?.setLocalNodeInfo({ localNodeId: null, agentEnrolled: false, agentOnline: false });
+      return [];
+    }
+    /** @type {unknown} */
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error(`Unable to parse ListDevices output: ${redactMeshCentralLog(trimmed).slice(0, 200)}`);
+    }
+    if (!Array.isArray(parsed)) return [];
+
+    const localHostname = this._getHostname();
+    /** @type {MeshCtrlDevice[]} */
+    const devices = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const d = /** @type {Record<string, unknown>} */ (item);
+      const nodeId = typeof d._id === 'string' ? d._id : '';
+      if (!nodeId) continue;
+      const name = String(d.name ?? '');
+      const host = String(d.host ?? '');
+      const conn = Number(d.conn ?? 0);
+      const online = Number.isFinite(conn) && conn > 0;
+      const isLocal = isLocalHostDevice(name, host, localHostname);
+      devices.push({
+        nodeId,
+        name,
+        host,
+        os: String(d.osdesc ?? d.os ?? ''),
+        online,
+        conn: Number.isFinite(conn) ? conn : 0,
+        groupId: String(d.meshid ?? ''),
+        groupName: String(d.groupname ?? ''),
+        isLocalHost: isLocal,
+      });
+    }
+
+    const localDevices = devices.filter((d) => d.isLocalHost);
+    const onlineLocal = localDevices.find((d) => d.online);
+    this._manager?.setLocalNodeInfo({
+      localNodeId: (onlineLocal ?? localDevices[0])?.nodeId ?? null,
+      agentEnrolled: localDevices.length > 0,
+      agentOnline: Boolean(onlineLocal),
+    });
+
+    return devices;
+  }
+
+  /**
+   * Resolves the target MeshAgent node strictly pinned to this host (`os.hostname()`).
+   *
+   * - If `defaultNodeId` is configured, verifies it belongs to this host.
+   * - If `defaultNodeId` points to a stale offline duplicate left over from an agent reinstall
+   *   while a newer online local agent exists, prefers the online local node.
+   * - Never falls back to another machine's node ID.
+   *
+   * @param {{ requireOnline?: boolean, signal?: AbortSignal }} [opts]
+   * @returns {Promise<MeshCtrlDevice>}
+   */
+  async resolveLocalHostNode(opts = {}) {
+    const requireOnline = opts.requireOnline !== false;
+    const { settings } = this._getConnectionConfig();
+    const devices = await this.listDevices({ signal: opts.signal });
+    const localDevices = devices.filter((d) => d.isLocalHost);
+
+    if (localDevices.length === 0) {
+      throw new Error(
+        `Local host "${this._getHostname()}" is not enrolled in MeshCentral. Install the local MeshAgent first.`
+      );
+    }
+
+    const preferredId = settings.defaultNodeId.trim();
+    const preferredLocal = preferredId ? localDevices.find((d) => d.nodeId === preferredId) : undefined;
+    const onlineLocal = localDevices.find((d) => d.online);
+
+    if (preferredLocal && preferredLocal.online) {
+      return preferredLocal;
+    }
+    if (onlineLocal) {
+      return onlineLocal;
+    }
+    if (!requireOnline) {
+      return preferredLocal ?? localDevices[0];
+    }
+
+    throw new Error(
+      `Local MeshAgent on "${this._getHostname()}" is enrolled but currently offline. Verify the MeshAgent service is running.`
+    );
+  }
+
+  /**
+   * Creates an auto-login MeshCentral browser sharing link pinned strictly to this host.
+   * Rejects `terminal`, `http`, `https`, and `consent='none'`.
+   *
+   * @param {{
+   *   guestName?: string,
+   *   durationMinutes?: number,
+   *   interactive?: boolean,
+   *   fileSharing?: boolean,
+   *   type?: string,
+   *   consent?: string,
+   *   requestHost?: string | null,
+   *   signal?: AbortSignal,
+   * }} [options]
+   * @returns {Promise<MeshCtrlCreatedShare>}
+   */
+  async createShare(options = {}) {
+    const { port, settings } = this._getConnectionConfig();
+
+    const rawType =
+      options.type !== undefined
+        ? String(options.type).trim().toLowerCase()
+        : (options.fileSharing ?? settings.allowFileSharing)
+          ? 'desktop,files'
+          : 'desktop';
+    if (!ALLOWED_SHARE_TYPES.has(rawType)) {
+      throw new Error(
+        `Invalid share type "${rawType}". Only "desktop" and "desktop,files" are allowed (shell/terminal/http/https are disabled).`
+      );
+    }
+    const shareType = /** @type {'desktop' | 'desktop,files'} */ (rawType);
+
+    const rawConsent =
+      options.consent !== undefined ? String(options.consent).trim().toLowerCase() : settings.consentMode;
+    if (!ALLOWED_CONSENT_MODES.has(rawConsent)) {
+      throw new Error(`Invalid consent mode "${rawConsent}". Only "notify" and "prompt" are allowed.`);
+    }
+    const consent = /** @type {'notify' | 'prompt'} */ (rawConsent);
+
+    const durationRaw =
+      options.durationMinutes !== undefined ? Number(options.durationMinutes) : settings.defaultDurationMinutes;
+    if (!Number.isInteger(durationRaw) || durationRaw < 5 || durationRaw > 480) {
+      throw new Error('durationMinutes must be an integer between 5 and 480.');
+    }
+
+    const interactive = options.interactive !== undefined ? Boolean(options.interactive) : settings.interactiveControl;
+    const guestName =
+      String(options.guestName ?? 'Local MCP User')
+        .replace(/[\r\n\0]/g, ' ')
+        .trim()
+        .slice(0, 64) || 'Local MCP User';
+
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+
+    const cliArgs = [
+      '--id',
+      localNode.nodeId,
+      '--add',
+      guestName,
+      '--type',
+      shareType,
+      '--consent',
+      consent,
+      '--duration',
+      String(durationRaw),
+    ];
+    if (!interactive) {
+      cliArgs.push('--viewonly');
+    }
+
+    const { stdout } = await this.run('DeviceSharing', cliArgs, { signal: options.signal });
+    const created = parseCreateShareOutput(stdout);
+    const rewrittenUrl = rewriteShareUrl(created.url, {
+      externalHost: settings.externalHost,
+      requestHost: options.requestHost,
+      port,
+      lanIpv4: this._getFirstLanIpv4(),
+    });
+    const expiresAt = new Date(Date.now() + durationRaw * 60_000).toISOString();
+
+    return {
+      shareId: created.shareId,
+      url: rewrittenUrl,
+      nodeId: localNode.nodeId,
+      guestName,
+      durationMinutes: durationRaw,
+      expiresAt,
+      type: shareType,
+      interactive,
+      consent,
+    };
+  }
+
+  /**
+   * Lists active remote desktop shares for this host, returning metadata only (no bearer URLs/tokens).
+   *
+   * @param {{ nodeId?: string, signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ nodeId: string, shares: MeshCtrlShareMetadata[] }>}
+   */
+  async listShares(opts = {}) {
+    const nodeId =
+      opts.nodeId || (await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal })).nodeId;
+    const { stdout } = await this.run('DeviceSharing', ['--id', nodeId], { signal: opts.signal });
+    return {
+      nodeId,
+      shares: parseDeviceSharesList(stdout),
+    };
+  }
+
+  /**
+   * Revokes a single sharing link by `shareId` on this host's local node.
+   *
+   * @param {string} shareId
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ ok: boolean, nodeId: string, shareId: string }>}
+   */
+  async revokeShare(shareId, opts = {}) {
+    const cleaned = String(shareId ?? '').trim();
+    if (!VALID_SHARE_ID_RE.test(cleaned)) {
+      throw new Error('Invalid shareId. Must be 4–64 alphanumeric, hyphen, or underscore characters.');
+    }
+    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
+    await this.run('DeviceSharing', ['--id', localNode.nodeId, '--remove', cleaned], { signal: opts.signal });
+    return { ok: true, nodeId: localNode.nodeId, shareId: cleaned };
+  }
+
+  /**
+   * Revokes all active sharing links on this host's local node.
+   *
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ ok: boolean, nodeId: string | null, revoked: number }>}
+   */
+  async revokeAllShares(opts = {}) {
+    const { nodeId, shares } = await this.listShares(opts);
+    let revoked = 0;
+    for (const share of shares) {
+      await this.run('DeviceSharing', ['--id', nodeId, '--remove', share.shareId], { signal: opts.signal });
+      revoked += 1;
+    }
+    return { ok: true, nodeId, revoked };
+  }
+
+  /**
+   * Sends a desktop toast notification to this host via `DeviceToast`.
+   *
+   * @param {{ message: string, title?: string, signal?: AbortSignal }} options
+   * @returns {Promise<{ ok: boolean, nodeId: string, title: string }>}
+   */
+  async sendToast(options) {
+    const message = String(options.message ?? '')
+      .replace(/[\r\n\0]+/g, ' ')
+      .trim();
+    if (!message || message.length > 500) {
+      throw new Error('Toast message must be between 1 and 500 characters.');
+    }
+    const title =
+      String(options.title ?? 'Local MCP')
+        .replace(/[\r\n\0]+/g, ' ')
+        .trim()
+        .slice(0, 120) || 'Local MCP';
+
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    await this.run('DeviceToast', ['--id', localNode.nodeId, '--msg', message, '--title', title], {
+      signal: options.signal,
+    });
+    return { ok: true, nodeId: localNode.nodeId, title };
+  }
+
+  /**
+   * Lists MeshCentral device groups via `ListDeviceGroups --json`.
+   *
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<Array<{ id: string, rawId: string, name: string }>>}
+   */
+  async listDeviceGroups(opts = {}) {
+    const { stdout } = await this.run('ListDeviceGroups', ['--json'], opts);
+    const trimmed = stdout.trim();
+    if (!trimmed) return [];
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((g) => g && typeof g === 'object' && typeof g._id === 'string')
+      .map((g) => ({
+        id: normalizeGroupMeshId(String(g._id)),
+        rawId: String(g._id),
+        name: String(g.name ?? ''),
+      }));
+  }
+
+  /**
+   * Ensures the default `"Local MCP"` device group exists and returns its 64-character group ID.
+   *
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ groupId: string, name: string, created: boolean }>}
+   */
+  async ensureLocalMcpGroup(opts = {}) {
+    const groups = await this.listDeviceGroups(opts);
+    const hit = groups.find((g) => g.name.toLowerCase() === DEFAULT_DEVICE_GROUP_NAME.toLowerCase());
+    if (hit && hit.id) {
+      return { groupId: hit.id, name: hit.name, created: false };
+    }
+    await this.run(
+      'AddDeviceGroup',
+      [
+        '--name',
+        DEFAULT_DEVICE_GROUP_NAME,
+        '--desc',
+        DEFAULT_DEVICE_GROUP_DESC,
+        '--consent',
+        String(DEFAULT_DEVICE_GROUP_CONSENT),
+      ],
+      opts
+    );
+    const after = await this.listDeviceGroups(opts);
+    const createdHit = after.find((g) => g.name.toLowerCase() === DEFAULT_DEVICE_GROUP_NAME.toLowerCase());
+    if (!createdHit || !createdHit.id) {
+      throw new Error(`Failed to resolve "${DEFAULT_DEVICE_GROUP_NAME}" device group after creation.`);
+    }
+    return { groupId: createdHit.id, name: createdHit.name, created: true };
+  }
+
+  /**
+   * Downloads the OS-specific MeshAgent binary into `<meshcentralDir>/installers/` via `AgentDownload`.
+   * Handles MeshCtrl v1.3.1's exit-code-1 quirk after printing `Downloaded <N> byte(s) to "<filename>"`.
+   *
+   * @param {{ groupId?: string, agentType?: number, installFlags?: number, signal?: AbortSignal }} [options]
+   * @returns {Promise<{ filePath: string, fileName: string, groupId: string, agentType: number }>}
+   */
+  async downloadAgent(options = {}) {
+    const groupId = options.groupId
+      ? normalizeGroupMeshId(options.groupId)
+      : (await this.ensureLocalMcpGroup({ signal: options.signal })).groupId;
+    if (groupId.length !== 64) {
+      throw new Error('Invalid MeshCentral device group ID (expected 64 characters).');
+    }
+    const agentType = options.agentType ?? resolveOsAgentType();
+    const installersDir = this._paths.installersDir;
+    await mkdir(installersDir, { recursive: true, mode: 0o700 });
+
+    // Remove previously downloaded agent binaries in installersDir so meshctrl does not abort on "already exists".
+    try {
+      const existing = await readdir(installersDir);
+      for (const name of existing) {
+        if (/^meshagent/i.test(name)) {
+          await unlink(path.join(installersDir, name)).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore cleanup failures.
+    }
+
+    const cliArgs = ['--id', groupId, '--type', String(agentType)];
+    if (options.installFlags !== undefined) {
+      cliArgs.push('--installflags', String(options.installFlags));
+    }
+
+    const { stdout, stderr } = await this.run('AgentDownload', cliArgs, {
+      cwd: installersDir,
+      timeoutMs: 30_000,
+      signal: options.signal,
+      allowNonZeroExit: true,
+    });
+    const combined = `${stdout}\n${stderr}`;
+    const match = /Downloaded\s+(\d+)\s+byte\(s\)\s+to\s+"([^"]+)"/i.exec(combined);
+    if (!match) {
+      throw new Error(
+        `AgentDownload failed: ${redactMeshCentralLog(combined.trim() || 'no output', [this._paths.loginKeyFile]).slice(0, 250)}`
+      );
+    }
+    const fileName = path.basename(match[2]);
+    const filePath = path.join(installersDir, fileName);
+    return { filePath, fileName, groupId, agentType };
+  }
+}

@@ -95,6 +95,8 @@
 |   `-- local-desktop/
 |       |-- dashboard-view.js       # `/desktop` dashboard view
 |       |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
+|       |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, LAN URL rewriting, redaction)
+|       |-- remote-desktop-tools.js # 6 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` revoke)
 |       |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
 |       |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`
 |       `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`

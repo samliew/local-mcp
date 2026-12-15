@@ -492,7 +492,7 @@ export function renderOpenApiToggleHtml(opts) {
 /**
  * Renders the Per-Tool Toggles grid grouped by category (`read` / `write`).
  *
- * @param {Array<{ name: string, category?: string }>} registeredTools
+ * @param {Array<{ name: string, category?: string, readOnlyAllowed?: boolean }>} registeredTools
  * @param {string[]} disabledTools
  * @param {boolean} readOnly
  * @param {string[]} [blockedTools]
@@ -511,7 +511,7 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
       if (items.length === 0) return '';
       const chips = items
         .map((t) => {
-          const blocked = (readOnly && g.key !== 'read') || blockedSet.has(t.name);
+          const blocked = (readOnly && g.key !== 'read' && !t.readOnlyAllowed) || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
           return `<label class="pill${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
             <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
