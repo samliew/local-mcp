@@ -90,10 +90,14 @@ test('common.css exists and maintains >=12px font sizes for readability', async 
   assert.match(css, /\.lmcp-tooltip/);
   assert.match(css, /\.url-val\{[^}]*text-overflow:ellipsis/);
   assert.match(css, /table th,table td\{[^}]*vertical-align:middle/);
-  assert.match(
-    css,
-    /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td,#sec-desktop-audit table td,#sec-terminal-audit table td,\.audit-table td\{[^}]*vertical-align:top/
-  );
+  assert.match(css, /\.audit-table td\{[^}]*vertical-align:top/);
+  assert.match(css, /\.audit-detail-cell\{[^}]*min-width:220px/);
+  assert.match(css, /\.col-sm\{min-width:120px\}/);
+  assert.match(css, /\.col-md\{min-width:160px\}/);
+  assert.match(css, /\.col-lg\{min-width:220px\}/);
+  assert.match(css, /\.col-xl\{min-width:280px\}/);
+  assert.match(css, /\.panel\{background:var\(--surface\)/);
+  assert.match(css, /\.btn-label-hide-sm\{display:none\}/);
   assert.match(css, /\.audit-table\{[^}]*font-size:12px/);
   assert.match(css, /\.nowrap\{[^}]*white-space:nowrap/);
   assert.match(css, /dialog\.lmcp-payload-dialog/);
@@ -120,7 +124,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   );
   assert.match(sharedHtml, /id="btn-overview-global-readonly"/);
   assert.match(sharedHtml, /id="setup-progress" class="pill\b/);
-  assert.match(sharedHtml, />Close Setup Guide</);
+  assert.match(sharedHtml, />Hide</);
   assert.match(sharedHtml, /data-action="setup-step" data-step-id="shared-tunnel"/);
   assert.match(sharedHtml, /class="card overview-card"/);
   assert.match(sharedHtml, /id="lmcp-longpress-tooltip"/);
@@ -134,7 +138,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   );
   assert.match(browserHtml, /id="browser-svc-status"/);
   assert.match(browserHtml, /id="setup-progress" class="pill\b/);
-  assert.match(browserHtml, />Close Setup Guide</);
+  assert.match(browserHtml, />Hide</);
   assert.match(browserHtml, /class="card overview-card"/);
   assert.doesNotMatch(browserHtml, /data-setup-val="skipped"/);
   assert.doesNotMatch(browserHtml, /' \/ ' \+ steps\.length \+ ' done'/);
@@ -157,7 +161,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     'Folder Overview must place Security Posture first'
   );
   assert.match(folderHtml, /id="setup-progress" class="pill\b/);
-  assert.match(folderHtml, />Close Setup Guide</);
+  assert.match(folderHtml, />Hide</);
   assert.match(folderHtml, /data-action="setup-step" data-step-id="folder-mount"/);
   assert.match(folderHtml, /class="card overview-card"/);
   assert.doesNotMatch(folderHtml, /\.url-val\s*\{/);
@@ -175,7 +179,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(sharedHtml, /id="btn-clear-shared-audit"/);
   assert.match(
     sharedHtml,
-    /<th>RPC Method \/ Tool<\/th>\s*<th>Args \/ Note<\/th>\s*<th class="nowrap text-right">Latency<\/th>/
+    /<th class="col-md">RPC Method \/ Tool<\/th>\s*<th class="col-lg">Args \/ Note<\/th>\s*<th class="nowrap text-right">Latency<\/th>/
   );
   assert.doesNotMatch(sharedHtml, /<th>Outcome<\/th>/);
   assert.match(sharedHtml, /Pause Proxy/);

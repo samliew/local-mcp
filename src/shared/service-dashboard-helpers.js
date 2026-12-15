@@ -23,14 +23,21 @@ export function sectionOpenAttr(collapsedMap, id) {
  *   emptyText: string,
  *   collapsedMap?: Record<string, boolean>,
  *   screenshots?: Array<{ id: string, toolName: string, timestamp?: string, optimizedBytes?: number, originalBytes?: number }>,
+ *   prefixIds?: boolean,
+ *   includeDataScript?: boolean,
  * }} opts
  * @returns {string}
  */
 export function renderScreenshotGallerySectionHtml(opts) {
   const sid = escapeHtml(opts.serviceId);
+  const idPrefix = opts.prefixIds === false ? '' : `${sid}-`;
   const secId = escapeHtml(opts.sectionId);
   const shots = Array.isArray(opts.screenshots) ? opts.screenshots : [];
   const shotsJson = JSON.stringify(shots).replace(/</g, '\\u003c');
+  const dataScriptHtml =
+    opts.includeDataScript === false
+      ? ''
+      : `\n          <script type="application/json" id="${idPrefix}shots-data">${shotsJson}</script>`;
   return `
     <div id="${secId}" class="card section">
       <details class="sec-details" data-section-id="${secId}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
@@ -39,17 +46,16 @@ export function renderScreenshotGallerySectionHtml(opts) {
         </summary>
         <div class="sec-body">
           <div class="controls" style="margin-top:0;margin-bottom:10px;">
-            <button type="button" id="${sid}-btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from this live gallery.">Clear Gallery</button>
+            <button type="button" id="${idPrefix}btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from this live gallery.">Clear Gallery</button>
           </div>
-          <div id="${sid}-shots-empty" class="meta"${shots.length > 0 ? ' style="display:none"' : ''}>${escapeHtml(opts.emptyText)}</div>
-          <div id="${sid}-shots-strip" class="shots-strip"></div>
-          <script type="application/json" id="${sid}-shots-data">${shotsJson}</script>
+          <div id="${idPrefix}shots-empty" class="meta"${shots.length > 0 ? ' style="display:none"' : ''}>${escapeHtml(opts.emptyText)}</div>
+          <div id="${idPrefix}shots-strip" class="shots-strip"></div>${dataScriptHtml}
         </div>
       </details>
     </div>
-    <div id="${sid}-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
-      <button type="button" id="${sid}-lightbox-close" class="lightbox-close" aria-label="Close screenshot preview">×</button>
-      <img id="${sid}-lightbox-img" alt="Zoomed screenshot" />
+    <div id="${idPrefix}lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+      <button type="button" id="${idPrefix}lightbox-close" class="lightbox-close" aria-label="Close screenshot preview">×</button>
+      <img id="${idPrefix}lightbox-img" alt="Zoomed screenshot" />
     </div>`;
 }
 
@@ -239,7 +245,7 @@ export function renderTopToolsHtml(topTools) {
  */
 export function renderReopenSetupButton(setupDismissed, pageId = '') {
   const pageAttr = pageId ? ` data-setup-page="${escapeHtml(pageId)}"` : '';
-  return `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} style="${setupDismissed ? '' : 'display:none;'}">Show Setup Guide</button>`;
+  return `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} data-tooltip="Show the Setup Guide." style="${setupDismissed ? '' : 'display:none;'}">Setup Guide</button>`;
 }
 
 /**
@@ -272,18 +278,23 @@ export function renderReopenSetupButton(setupDismissed, pageId = '') {
  *   steps: SetupGuideStep[],
  *   setupDismissed?: boolean,
  *   setupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
+ *   stepsListId?: string,
+ *   progressTotal?: number,
  * }} opts
  * @returns {string}
  */
 export function renderSetupSection(opts) {
   const stepMap = opts.setupSteps ?? {};
-  const resolved = opts.steps.map((step) => {
+  const steps = Array.isArray(opts.steps) ? opts.steps : [];
+  const resolved = steps.map((step) => {
     const manual = stepMap[step.id];
     const done = manual === 'done' ? true : manual === 'pending' ? false : Boolean(step.autoDone);
     return { ...step, done };
   });
   const doneCount = resolved.filter((s) => s.done).length;
+  const totalCount = typeof opts.progressTotal === 'number' ? opts.progressTotal : resolved.length;
   const pageAttr = opts.pageId ? ` data-setup-page="${escapeHtml(opts.pageId)}"` : '';
+  const listIdAttr = opts.stepsListId ? ` id="${escapeHtml(opts.stepsListId)}"` : '';
   const stepsHtml = resolved
     .map((s) => {
       const links =
@@ -317,12 +328,12 @@ export function renderSetupSection(opts) {
       <div class="row setup-header">
         <div>
           <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill setup-progress-pill">${doneCount} / ${resolved.length}</span>
+          <span id="setup-progress" class="pill setup-progress-pill">${doneCount} / ${totalCount}</span>
           <div class="setup-subtitle">${opts.subtitle}</div>
         </div>
-        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
+        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Hide</button>
       </div>
-      <div class="setup-steps">${stepsHtml}</div>
+      <div${listIdAttr} class="setup-steps">${stepsHtml}</div>
     </section>`;
 }
 
@@ -514,7 +525,7 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
           const blocked = (readOnly && g.key !== 'read' && !t.readOnlyAllowed) || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
           return `<label class="pill${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
-            <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
+            <span class="switch switch-sm"><input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
@@ -542,12 +553,24 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
  *   sectionId: string,
  *   collapsedMap?: Record<string, boolean>,
  *   auditEntries: Array<Record<string, unknown>>,
+ *   searchId?: string,
+ *   filterId?: string,
+ *   tbodyId?: string,
+ *   clearBtnId?: string,
+ *   omitDataScript?: boolean,
  * }} opts
  * @returns {string}
  */
 export function renderAuditSection(opts) {
   const idPrefix = escapeHtml(opts.serviceId);
+  const searchId = escapeHtml(opts.searchId || `search-${opts.serviceId}-audit`);
+  const filterId = escapeHtml(opts.filterId || `filter-${opts.serviceId}-outcome`);
+  const tbodyId = escapeHtml(opts.tbodyId || `${opts.serviceId}-audit-tbody`);
+  const clearBtnIdAttr = opts.clearBtnId ? ` id="${escapeHtml(opts.clearBtnId)}"` : '';
   const rowsHtml = renderAuditRowsHtml(opts.auditEntries, 'No requests recorded yet.');
+  const dataScriptHtml = opts.omitDataScript
+    ? ''
+    : `\n            <script type="application/json" id="${idPrefix}-audit-data">${JSON.stringify(opts.auditEntries ?? []).replace(/</g, '\\u003c')}</script>`;
 
   return `<div id="${escapeHtml(opts.sectionId)}" class="card section">
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
@@ -556,8 +579,8 @@ export function renderAuditSection(opts) {
         </summary>
         <div class="sec-body">
           <div class="controls audit-controls">
-            <input id="search-${idPrefix}-audit" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
-            <select id="filter-${idPrefix}-outcome" aria-label="Filter outcome" class="w-auto">
+            <input id="${searchId}" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <select id="${filterId}" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
               <option value="denied">Denied (403)</option>
@@ -569,14 +592,13 @@ export function renderAuditSection(opts) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button"${clearBtnIdAttr} class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
             <table class="audit-table">
               ${renderAuditTableHeadHtml()}
-              <tbody id="${idPrefix}-audit-tbody">${rowsHtml}</tbody>
-            </table>
-            <script type="application/json" id="${idPrefix}-audit-data">${JSON.stringify(opts.auditEntries ?? []).replace(/</g, '\\u003c')}</script>
+              <tbody id="${tbodyId}">${rowsHtml}</tbody>
+            </table>${dataScriptHtml}
           </div>
         </div>
       </details>

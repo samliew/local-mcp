@@ -1,7 +1,7 @@
 // @ts-check
-import { renderAuditRowsHtml, renderAuditTableHeadHtml } from '../shared/audit-formatter.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
+  renderAuditSection,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderSetupSection,
@@ -121,7 +121,7 @@ export function renderFolderDashboardView(state) {
     state.mounts.length === 0
       ? '<p class="muted">No folders mounted yet. Click <strong>Pick Folder…</strong> or enter a path below.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Workspace Alias</th><th>Local Path</th><th>Mode</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th class="col-md">Workspace Alias</th><th class="col-xl">Local Path</th><th class="nowrap">Mode</th><th class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.mounts
               .map(
@@ -140,7 +140,7 @@ export function renderFolderDashboardView(state) {
     state.presets.length === 0
       ? '<p class="muted">No command presets configured. Add a safe preset or click <strong>Suggest from Mount</strong>.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Command</th><th>CWD</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th class="col-md">Name</th><th class="col-lg">Command</th><th class="col-md">CWD</th><th class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.presets
               .map(
@@ -159,7 +159,7 @@ export function renderFolderDashboardView(state) {
     jobs.length === 0
       ? '<p class="muted">No active or recent background jobs.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Job ID</th><th>Command</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th class="col-md">Job ID</th><th class="col-lg">Command</th><th class="nowrap">Status</th><th class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${jobs
               .map(
@@ -182,7 +182,7 @@ export function renderFolderDashboardView(state) {
     state.snapshots.length === 0
       ? '<p class="muted">No file edits recorded yet.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Time</th><th>Tool</th><th>File</th><th>Undo</th></tr></thead>
+          <thead><tr><th class="nowrap">Time</th><th class="col-md">Tool</th><th class="col-lg">File</th><th class="nowrap">Undo</th></tr></thead>
           <tbody>
             ${state.snapshots
               .map(
@@ -194,7 +194,7 @@ export function renderFolderDashboardView(state) {
                     ${
                       s.reverted
                         ? '<span class="pill">Reverted</span>'
-                        : `<button type="button" class="btn" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}">1-Click Undo</button>`
+                        : `<button type="button" class="btn" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
                     }
                   </td>
                 </tr>`
@@ -222,7 +222,7 @@ export function renderFolderDashboardView(state) {
                         Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
                         Boolean(!state.shellEnabled && t.category === 'shell');
                       return `<label class="pill${blocked || !enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
-                        <input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''} />
+                        <span class="switch switch-sm"><input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
                         <span class="mono">${escapeHtml(t.name)}</span>
                       </label>`;
                     })
@@ -234,7 +234,6 @@ export function renderFolderDashboardView(state) {
         </div>`;
 
   const initialAuditEntries = (state.audit ?? []).slice(0, 150);
-  const auditRowsHtml = renderAuditRowsHtml(initialAuditEntries, 'No requests recorded yet.');
 
   const firstMount = state.mounts[0]?.name ?? '';
   const readOnlyMountCount = state.mounts.filter((m) => m.readOnly).length;
@@ -305,7 +304,7 @@ export function renderFolderDashboardView(state) {
               <div class="controls">
                 <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -375,7 +374,7 @@ export function renderFolderDashboardView(state) {
           ${mountsHtml}
           <div class="row mt-10">
             <input type="text" id="manual-mount-path" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" style="flex:1;min-width:220px;" />
-            <label class="pill cursor-pointer"><input type="checkbox" id="manual-mount-ro" class="w-auto" /> Read-Only</label>
+            <label class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount Path</button>
             <button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Pick Folder…</button>
           </div>
@@ -486,37 +485,14 @@ export function renderFolderDashboardView(state) {
       collapsed: collapsedSections,
     })}
 
-    <div id="sec-folder-audit" class="card section">
-      <details class="sec-details" data-section-id="sec-folder-audit"${secOpen('sec-folder-audit')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
-        </summary>
-        <div class="sec-body">
-          <div class="controls audit-controls">
-            <input id="search-folder-audit" type="text" aria-label="Search folder audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
-            <select id="filter-folder-outcome" aria-label="Filter outcome" class="w-auto">
-              <option value="all">All outcomes</option>
-              <option value="allowed">Allowed</option>
-              <option value="denied">Denied (403)</option>
-              <option value="policy_blocked">Policy Blocked</option>
-              <option value="approval_denied">Approval Denied</option>
-              <option value="rate_limited">Rate-limited (429)</option>
-              <option value="paused">Paused (503)</option>
-              <option value="error">Errors</option>
-            </select>
-            <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
-            <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-folder-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
-          </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
-            <table class="audit-table">
-              ${renderAuditTableHeadHtml()}
-              <tbody id="folder-audit-tbody">${auditRowsHtml}</tbody>
-            </table>
-          </div>
-        </div>
-      </details>
-    </div>
+    ${renderAuditSection({
+      serviceId: 'folder',
+      sectionId: 'sec-folder-audit',
+      collapsedMap: collapsedSections,
+      auditEntries: initialAuditEntries,
+      clearBtnId: 'btn-clear-folder-audit',
+      omitDataScript: true,
+    })}
   `;
 
   const presetsJson = JSON.stringify(state.presets).replace(/</g, '\\u003c');

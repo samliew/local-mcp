@@ -8,7 +8,13 @@
  * - Double-escaped regexes inside template-literal `<script>` blocks.
  * - Client-hydrated download table & log viewer re-hydrate cleanly on `lmcp:view-refreshed`.
  */
-import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import {
+  buildServiceNavItems,
+  COPY_ICON_SVG,
+  escapeHtml,
+  REFRESH_ICON_SVG,
+  renderDashboardShell,
+} from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
   renderOpenApiToggleHtml,
@@ -134,7 +140,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmRunning) {
             ${isDownloading ? `<button type="button" class="btn" data-action="dl-item-action" data-dl-act="pause" data-dl-id="${id}" data-tooltip="Pause this download (allowed even in Read-Only mode).">Pause</button>` : ''}
             ${!isDownloading && !isComplete ? `<button type="button" class="btn" data-action="dl-item-action" data-dl-act="start" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Start or resume this download.">Resume</button>` : ''}
             <button type="button" class="btn" data-action="dl-item-action" data-dl-act="remove" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry from MDM list (keeps file on disk).">Remove</button>
-            <button type="button" class="btn danger" data-action="dl-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete File</button>
+            <button type="button" class="btn danger" data-action="dl-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete</button>
           </div>
         </td>
       </tr>`;
@@ -1008,8 +1014,8 @@ export function renderDownloadDashboardView(state) {
           <div class="dl-add-bar">
             <input id="dl-add-url" type="text" placeholder="https://example.com/archive.zip or magnet:?xt=..." aria-label="Download URL" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
             <input id="dl-add-name" type="text" placeholder="Optional filename" aria-label="Optional filename" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
-            <label class="pill cursor-pointer">
-              <input id="dl-add-later" type="checkbox" class="w-auto" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
+            <label class="inline-toggle">
+              <span class="switch switch-sm"><input id="dl-add-later" type="checkbox" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} /><span class="slider"></span></span>
               <span>Queue Later</span>
             </label>
             <button type="button" class="btn primary" data-action="dl-add-submit"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Validate URL and add download to MDM.">Download</button>
@@ -1023,7 +1029,7 @@ export function renderDownloadDashboardView(state) {
             <div class="controls mt-0">
               <button type="button" class="btn" data-action="dl-queue-control" data-queue-act="start_queue"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Start processing the main download queue.">Start Main Queue</button>
               <button type="button" class="btn danger" data-action="dl-queue-control" data-queue-act="stop_queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the main download queue immediately (always allowed even in Read-Only mode).">Stop Main Queue</button>
-              <button type="button" class="btn" data-action="refresh-dl-queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Refresh download queue status.">Refresh</button>
+              <button type="button" class="btn" aria-label="Refresh download queue" data-action="refresh-dl-queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Refresh download queue status.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
           </div>
 
@@ -1031,12 +1037,12 @@ export function renderDownloadDashboardView(state) {
             <table>
               <thead>
                 <tr>
-                  <th>File</th>
-                  <th>Status</th>
-                  <th>Progress</th>
-                  <th>Speed</th>
-                  <th>Category / Queue</th>
-                  <th>Actions</th>
+                  <th class="col-xl">File</th>
+                  <th class="nowrap">Status</th>
+                  <th class="col-md">Progress</th>
+                  <th class="nowrap">Speed</th>
+                  <th class="col-md">Category / Queue</th>
+                  <th class="nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody id="dl-queue-tbody">
@@ -1124,8 +1130,8 @@ export function renderDownloadDashboardView(state) {
                   <option value="stderr">stderr</option>
                   <option value="system">system</option>
                 </select>
-                <button type="button" class="btn" data-action="refresh-dl-logs" data-tooltip="Reload recent redacted MDM sidecar logs.">Refresh</button>
-                <button type="button" class="btn" data-action="copy-dl-logs" data-tooltip="Copy visible redacted MDM log lines to clipboard.">Copy</button>
+                <button type="button" class="btn" aria-label="Refresh MDM logs" data-action="refresh-dl-logs" data-tooltip="Reload recent redacted MDM sidecar logs.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+                <button type="button" class="btn btn-icon" aria-label="Copy MDM logs" data-action="copy-dl-logs" data-tooltip="Copy visible redacted MDM log lines to clipboard.">${COPY_ICON_SVG}</button>
               </div>
             </div>
             <div class="field-desc">Recent MDM stdout, stderr, and lifecycle events with IPC tokens, cookies, and query signatures redacted.</div>

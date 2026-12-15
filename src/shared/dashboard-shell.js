@@ -17,6 +17,12 @@ export const COPY_ICON_SVG =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
 
 /**
+ * Compact refresh SVG icon for Refresh buttons.
+ */
+export const REFRESH_ICON_SVG =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>';
+
+/**
  * Masks the path token segment in an MCP/SSE connector URL for safe display.
  *
  * @param {string | null | undefined} url
@@ -319,12 +325,18 @@ export function renderDashboardShell(options) {
           if (opts.checkboxLabel) {
             const checkLabel = document.createElement('label');
             checkLabel.className = 'lmcp-modal-check';
+            const switchSpan = document.createElement('span');
+            switchSpan.className = 'switch switch-sm';
             checkboxEl = document.createElement('input');
             checkboxEl.type = 'checkbox';
             checkboxEl.checked = Boolean(opts.checkboxChecked);
+            const sliderSpan = document.createElement('span');
+            sliderSpan.className = 'slider';
+            switchSpan.appendChild(checkboxEl);
+            switchSpan.appendChild(sliderSpan);
             const span = document.createElement('span');
             span.textContent = String(opts.checkboxLabel);
-            checkLabel.appendChild(checkboxEl);
+            checkLabel.appendChild(switchSpan);
             checkLabel.appendChild(span);
             dialog.appendChild(checkLabel);
           }
@@ -712,11 +724,11 @@ ${getAuditClientScript()}
               const scopes = (p.requestedScopes || [])
                 .map(
                   (s) =>
-                    '<label class="pill cursor-pointer"><input type="checkbox" class="oauth-scope-cb w-auto" data-request-id="' +
+                    '<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="oauth-scope-cb w-auto" data-request-id="' +
                     reqId +
                     '" value="' +
                     window.escapeHtml(s) +
-                    '" checked /> ' +
+                    '" checked /><span class="slider"></span></span> ' +
                     window.escapeHtml(s) +
                     '</label>'
                 )

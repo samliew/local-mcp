@@ -1,5 +1,11 @@
 // @ts-check
-import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import {
+  buildServiceNavItems,
+  COPY_ICON_SVG,
+  escapeHtml,
+  REFRESH_ICON_SVG,
+  renderDashboardShell,
+} from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
   renderOpenApiToggleHtml,
@@ -993,8 +999,8 @@ export function renderDesktopDashboardView(state) {
               <div class="metric">${escapeHtml(deskStatusText)}</div>
               <div class="controls">
                 <button type="button" class="btn${deskEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full">Full Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick" data-tooltip="Reload Local Desktop handler without restarting the daemon.">Quick Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full" data-tooltip="Fully stop and restart the Local Desktop service.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -1142,7 +1148,7 @@ export function renderDesktopDashboardView(state) {
 
           <div class="mc-action-bar">
             <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Launch Remote Desktop</button>
-            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Immediately revoke all active remote desktop share links (always allowed even in Read-Only mode)."'}>Revoke All Active Sessions</button>
+            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Immediately revoke all active remote desktop share links (always allowed even in Read-Only mode)."'}>Revoke All</button>
             <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled ? ' disabled title="Enable MeshCentral Service first."' : ' data-tooltip="Restart only the MeshCentral child process (revokes active shares first)."'}>Restart MeshCentral</button>
           </div>
 
@@ -1152,19 +1158,19 @@ export function renderDesktopDashboardView(state) {
                 <div class="subpanel-title">Active Remote Sessions</div>
                 <span class="pill" id="mc-shares-count">0</span>
               </div>
-              <button type="button" class="btn" data-action="refresh-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Refresh active remote desktop share links for this host."'}>Refresh</button>
+              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Refresh active remote desktop share links for this host."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
             <div class="field-desc">Active guest sharing links on this host (metadata only — bearer URLs are never exposed). Revocation remains enabled even in Read-Only mode.</div>
             <div class="table-wrap mc-shares-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
               <table>
                 <thead>
                   <tr>
-                    <th>Guest</th>
-                    <th>Share ID</th>
-                    <th>Access</th>
-                    <th>Consent</th>
-                    <th>Expires</th>
-                    <th>Actions</th>
+                    <th class="col-md">Guest</th>
+                    <th class="nowrap">Share ID</th>
+                    <th class="col-md">Access</th>
+                    <th class="col-sm">Consent</th>
+                    <th class="col-md">Expires</th>
+                    <th class="nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="mc-shares-tbody">
@@ -1308,8 +1314,8 @@ export function renderDesktopDashboardView(state) {
                   <option value="stderr">stderr</option>
                   <option value="system">system</option>
                 </select>
-                <button type="button" class="btn" data-action="refresh-mc-logs" data-tooltip="Reload recent redacted MeshCentral process logs.">Refresh</button>
-                <button type="button" class="btn" data-action="copy-mc-logs" data-tooltip="Copy visible redacted MeshCentral log lines to clipboard.">Copy</button>
+                <button type="button" class="btn" aria-label="Refresh MeshCentral logs" data-action="refresh-mc-logs" data-tooltip="Reload recent redacted MeshCentral process logs.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+                <button type="button" class="btn btn-icon" aria-label="Copy MeshCentral logs" data-action="copy-mc-logs" data-tooltip="Copy visible redacted MeshCentral log lines to clipboard.">${COPY_ICON_SVG}</button>
               </div>
             </div>
             <div class="field-desc">Recent MeshCentral stdout, stderr, and lifecycle events with login keys, tokens, and share URLs redacted.</div>

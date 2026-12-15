@@ -1,7 +1,13 @@
 // @ts-check
-import { renderAuditTableHeadHtml } from './audit-formatter.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
-import { renderFallbackOrderListsHtml, TASK_AGENT_FALLBACK_CLIENT_JS } from './service-dashboard-helpers.js';
+import {
+  renderAuditSection,
+  renderFallbackOrderListsHtml,
+  renderReopenSetupButton,
+  renderScreenshotGallerySectionHtml,
+  renderSetupSection,
+  TASK_AGENT_FALLBACK_CLIENT_JS,
+} from './service-dashboard-helpers.js';
 
 /**
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
@@ -19,22 +25,18 @@ export function renderDashboardHtml(navItems) {
           { id: 'folder', label: 'Local Folder', href: '/folder' },
         ];
 
-  const topbarActionsHtml = `
-    <button type="button" id="btn-reopen-setup" class="btn" data-setup-page="browser" style="display:none;">Show Setup Guide</button>
-  `;
+  const topbarActionsHtml = renderReopenSetupButton(false, 'browser');
 
   const bodyHtml = `
-    <section id="sec-setup" class="card setup-card" data-setup-page="browser">
-      <div class="row setup-header">
-        <div>
-          <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill setup-progress-pill">0 / 3</span>
-          <div class="setup-subtitle">Attach your browser or profile, configure guardrails, and connect your AI client via <span class="mono">/mcp</span>.</div>
-        </div>
-        <button type="button" id="btn-dismiss-setup" class="btn" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Close Setup Guide</button>
-      </div>
-      <div id="setup-steps-list" class="setup-steps"></div>
-    </section>
+    ${renderSetupSection({
+      pageId: 'browser',
+      subtitle:
+        'Attach your browser or profile, configure guardrails, and connect your AI client via <span class="mono">/mcp</span>.',
+      setupDismissed: false,
+      steps: [],
+      stepsListId: 'setup-steps-list',
+      progressTotal: 3,
+    })}
 
     <div id="sec-overview" class="card section">
       <details class="sec-details" data-section-id="sec-overview" open>
@@ -57,7 +59,7 @@ export function renderDashboardHtml(navItems) {
               <div class="controls">
                 <button type="button" id="btn-browser-toggle" class="btn danger" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
                 <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" id="btn-browser-full-restart" class="btn" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
+                <button type="button" id="btn-browser-full-restart" class="btn danger" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -135,20 +137,14 @@ export function renderDashboardHtml(navItems) {
       </details>
     </div>
 
-    <div id="sec-screenshots" class="card section">
-      <details class="sec-details" data-section-id="sec-screenshots" open>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Screenshots</span>
-        </summary>
-        <div class="sec-body">
-          <div class="controls" style="margin-top:0;margin-bottom:10px;">
-            <button type="button" id="btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from the live gallery.">Clear Gallery</button>
-          </div>
-          <div id="shots-empty" class="meta">No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.</div>
-          <div id="shots-strip" class="shots-strip"></div>
-        </div>
-      </details>
-    </div>
+    ${renderScreenshotGallerySectionHtml({
+      serviceId: 'browser',
+      sectionId: 'sec-screenshots',
+      emptyText:
+        'No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.',
+      prefixIds: false,
+      includeDataScript: false,
+    })}
 
     <div id="sec-security" class="card section">
       <details class="sec-details" data-section-id="sec-security" open>
@@ -412,43 +408,16 @@ export function renderDashboardHtml(navItems) {
       </details>
     </div>
 
-    <div id="sec-audit" class="card section">
-      <details class="sec-details" data-section-id="sec-audit" open>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
-        </summary>
-        <div class="sec-body">
-          <div class="controls audit-controls">
-            <input id="search-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
-            <select id="filter-outcome" aria-label="Filter outcome" class="w-auto">
-              <option value="all">All outcomes</option>
-              <option value="allowed">Allowed</option>
-              <option value="denied">Denied (403)</option>
-              <option value="policy_blocked">Policy Blocked</option>
-              <option value="approval_denied">Approval Denied</option>
-              <option value="rate_limited">Rate-limited (429)</option>
-              <option value="paused">Paused (503)</option>
-              <option value="error">Errors</option>
-            </select>
-            <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
-            <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-audit" class="btn danger" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
-          </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
-            <table class="audit-table">
-              ${renderAuditTableHeadHtml()}
-              <tbody id="audit-tbody">
-                <tr><td colspan="7" class="audit-empty-cell">No requests recorded yet.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </details>
-    </div>
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
-    <button type="button" id="lightbox-close" class="lightbox-close" aria-label="Close screenshot preview">×</button>
-    <img id="lightbox-img" alt="Zoomed screenshot" />
-  </div>
+    ${renderAuditSection({
+      serviceId: 'browser',
+      sectionId: 'sec-audit',
+      auditEntries: [],
+      searchId: 'search-audit',
+      filterId: 'filter-outcome',
+      tbodyId: 'audit-tbody',
+      clearBtnId: 'btn-clear-audit',
+      omitDataScript: true,
+    })}
   `;
 
   const scriptHtml = `<script>

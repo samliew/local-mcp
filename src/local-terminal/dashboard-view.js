@@ -78,7 +78,7 @@ export function renderTerminalDashboardView(state) {
     state.sessions.length === 0
       ? '<p class="muted">No active PTY sessions.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>ID</th><th>Shell</th><th>CWD</th><th>Backend (PID)</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+          <thead><tr><th class="nowrap">ID</th><th class="col-sm">Shell</th><th class="col-lg">CWD</th><th class="col-md">Backend (PID)</th><th class="nowrap">Status</th><th class="text-right nowrap">Action</th></tr></thead>
           <tbody>${state.sessions
             .map(
               (s) =>
@@ -149,8 +149,8 @@ export function renderTerminalDashboardView(state) {
               <div class="metric">${escapeHtml(termStatusText)}</div>
               <div class="controls">
                 <button type="button" class="btn${termEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick">Quick Restart</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="full">Full Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick" data-tooltip="Reload Local Terminal handler without restarting the daemon.">Quick Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="terminal" data-mode="full" data-tooltip="Fully stop and restart the Local Terminal service.">Full Restart</button>
               </div>
             </div>
             <div class="card overview-card">

@@ -119,7 +119,7 @@ export function renderSharedDashboardView(state) {
             ${s.enabled ? 'Disable' : 'Enable'}
           </button>
           <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
-          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
+          <button type="button" class="btn danger" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
         </div>
       </div>`;
     })
@@ -152,7 +152,7 @@ export function renderSharedDashboardView(state) {
     state.oauthClients.length === 0
       ? '<p class="muted">No OAuth 2.1 clients registered yet.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th>Client</th><th>Client ID</th><th>Active Tokens</th><th>Last Used</th><th>Actions</th></tr></thead>
+          <thead><tr><th class="col-md">Client</th><th class="col-md">Client ID</th><th class="nowrap">Active Tokens</th><th class="nowrap">Last Used</th><th class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
               .map(
@@ -303,7 +303,7 @@ export function renderSharedDashboardView(state) {
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
               <div class="controls">
                 <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
-                <button type="button" class="btn" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
+                <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -429,7 +429,7 @@ export function renderSharedDashboardView(state) {
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
           <div class="table-wrap"><table>
             <thead>
-              <tr><th>Key Name</th><th>Key</th><th>Allowed Services</th><th>Actions</th></tr>
+              <tr><th class="col-md">Key Name</th><th class="col-md">Key</th><th class="col-lg">Allowed Services</th><th class="nowrap">Actions</th></tr>
             </thead>
             <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
             <tfoot>
@@ -441,7 +441,7 @@ export function renderSharedDashboardView(state) {
                     ${state.services
                       .map(
                         (svc) =>
-                          `<label class="pill cursor-pointer"><input type="checkbox" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /> ${escapeHtml(svc.id)}</label>`
+                          `<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
                       )
                       .join('')}
                   </div>

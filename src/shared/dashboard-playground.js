@@ -138,47 +138,71 @@ export function renderPlaygroundView(state) {
       const prop = props[key] || {};
       const row = document.createElement('div');
       row.className = 'playground-field';
-      const label = document.createElement('label');
-      label.textContent = key + (required.has(key) ? ' *' : '');
-      label.setAttribute('for', 'pgf-' + key);
-      row.appendChild(label);
 
       let input;
-      if (Array.isArray(prop.enum)) {
-        input = document.createElement('select');
-        const emptyOpt = document.createElement('option');
-        emptyOpt.value = '';
-        emptyOpt.textContent = '-- optional --';
-        input.appendChild(emptyOpt);
-        for (const v of prop.enum) {
-          const opt = document.createElement('option');
-          opt.value = String(v);
-          opt.textContent = String(v);
-          input.appendChild(opt);
-        }
-      } else if (prop.type === 'boolean') {
+      if (prop.type === 'boolean') {
+        const toggleRow = document.createElement('label');
+        toggleRow.className = 'toggle-row playground-toggle';
+        toggleRow.setAttribute('for', 'pgf-' + key);
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'toggle-title';
+        titleSpan.textContent = key + (required.has(key) ? ' *' : '');
+        const switchSpan = document.createElement('span');
+        switchSpan.className = 'switch';
         input = document.createElement('input');
         input.type = 'checkbox';
-      } else if (prop.type === 'integer' || prop.type === 'number') {
-        input = document.createElement('input');
-        input.type = 'number';
-        if (prop.type === 'number') input.step = 'any';
-      } else if (prop.type === 'object' || prop.type === 'array') {
-        input = document.createElement('textarea');
-        input.rows = 2;
-        input.className = 'mono';
-        input.placeholder = prop.type === 'array' ? '[]' : '{}';
+        const sliderSpan = document.createElement('span');
+        sliderSpan.className = 'slider';
+        switchSpan.appendChild(input);
+        switchSpan.appendChild(sliderSpan);
+        toggleRow.appendChild(titleSpan);
+        toggleRow.appendChild(switchSpan);
+        input.id = 'pgf-' + key;
+        input.dataset.key = key;
+        input.dataset.ptype = 'boolean';
+        if (prop.description) input.title = prop.description;
+        input.addEventListener('input', syncRawFromForm);
+        input.addEventListener('change', syncRawFromForm);
+        row.appendChild(toggleRow);
       } else {
-        input = document.createElement('input');
-        input.type = 'text';
+        const label = document.createElement('label');
+        label.textContent = key + (required.has(key) ? ' *' : '');
+        label.setAttribute('for', 'pgf-' + key);
+        row.appendChild(label);
+
+        if (Array.isArray(prop.enum)) {
+          input = document.createElement('select');
+          const emptyOpt = document.createElement('option');
+          emptyOpt.value = '';
+          emptyOpt.textContent = '-- optional --';
+          input.appendChild(emptyOpt);
+          for (const v of prop.enum) {
+            const opt = document.createElement('option');
+            opt.value = String(v);
+            opt.textContent = String(v);
+            input.appendChild(opt);
+          }
+        } else if (prop.type === 'integer' || prop.type === 'number') {
+          input = document.createElement('input');
+          input.type = 'number';
+          if (prop.type === 'number') input.step = 'any';
+        } else if (prop.type === 'object' || prop.type === 'array') {
+          input = document.createElement('textarea');
+          input.rows = 2;
+          input.className = 'mono';
+          input.placeholder = prop.type === 'array' ? '[]' : '{}';
+        } else {
+          input = document.createElement('input');
+          input.type = 'text';
+        }
+        input.id = 'pgf-' + key;
+        input.dataset.key = key;
+        input.dataset.ptype = String(prop.type || 'string');
+        if (prop.description) input.title = prop.description;
+        input.addEventListener('input', syncRawFromForm);
+        input.addEventListener('change', syncRawFromForm);
+        row.appendChild(input);
       }
-      input.id = 'pgf-' + key;
-      input.dataset.key = key;
-      input.dataset.ptype = String(prop.type || 'string');
-      if (prop.description) input.title = prop.description;
-      input.addEventListener('input', syncRawFromForm);
-      input.addEventListener('change', syncRawFromForm);
-      row.appendChild(input);
       if (prop.description) {
         const hint = document.createElement('div');
         hint.className = 'muted playground-hint';

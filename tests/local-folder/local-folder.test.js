@@ -395,7 +395,10 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(roHtml, /id="filter-folder-outcome"/);
   assert.match(roHtml, /\/api\/audit\/export\?format=jsonl/);
   assert.match(roHtml, /id="btn-clear-folder-audit"/);
-  assert.match(roHtml, /<th>RPC Method \/ Tool<\/th>[\s\S]*?<th class="nowrap text-right">Latency<\/th>/);
+  assert.match(
+    roHtml,
+    /<th class="col-md">RPC Method \/ Tool<\/th>[\s\S]*?<th class="nowrap text-right">Latency<\/th>/
+  );
 });
 
 test('LocalFolderService getTelemetry tracks latency percentiles and topTools', async (t) => {

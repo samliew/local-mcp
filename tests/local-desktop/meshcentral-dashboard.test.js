@@ -667,7 +667,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     // 6. Read-Only mode disables Launch buttons and share_create/toast toggles, but keeps Revoke All and share_revoke enabled
     const roHtml = renderDesktopDashboardView({ ...baseState, readOnly: true });
     assert.match(roHtml, /data-action="launch-remote-desktop"\s+disabled/);
-    assert.match(roHtml, /data-action="revoke-all-remote-shares"[^>]*>Revoke All Active Sessions/);
+    assert.match(roHtml, /data-action="revoke-all-remote-shares"[^>]*>Revoke All/);
     assert.doesNotMatch(roHtml, /data-action="revoke-all-remote-shares"\s+disabled/);
     assert.match(roHtml, /data-tool="remote_desktop_share_create"\s+disabled/);
     assert.match(roHtml, /data-tool="remote_desktop_toast"\s+disabled/);

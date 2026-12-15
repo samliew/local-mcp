@@ -320,8 +320,8 @@ export function renderAuditTableHeadHtml() {
                   <th class="nowrap">Status</th>
                   <th class="nowrap">Client IP</th>
                   <th class="nowrap">Transport</th>
-                  <th>RPC Method / Tool</th>
-                  <th>Args / Note</th>
+                  <th class="col-md">RPC Method / Tool</th>
+                  <th class="col-lg">Args / Note</th>
                   <th class="nowrap text-right">Latency</th>
                 </tr>
               </thead>`;

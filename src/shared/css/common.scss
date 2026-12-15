@@ -395,7 +395,7 @@ textarea {
 
 .row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   flex-wrap: wrap;
 }
@@ -424,13 +424,24 @@ table {
   }
 }
 
-#sec-shared-audit table td,
-#sec-audit table td,
-#sec-folder-audit table td,
-#sec-desktop-audit table td,
-#sec-terminal-audit table td,
 .audit-table td {
   vertical-align: top;
+}
+
+.col-sm {
+  min-width: 120px;
+}
+
+.col-md {
+  min-width: 160px;
+}
+
+.col-lg {
+  min-width: 220px;
+}
+
+.col-xl {
+  min-width: 280px;
 }
 
 .nowrap {
@@ -681,7 +692,7 @@ dialog.lmcp-payload-dialog {
 }
 
 .panel {
-  background: var(--card);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
@@ -980,6 +991,44 @@ details.sec-details {
       }
     }
   }
+
+  &.switch-sm {
+    width: 28px;
+    height: 16px;
+
+    .slider::before {
+      width: 12px;
+      height: 12px;
+      left: 2px;
+      top: 2px;
+    }
+
+    input:checked + .slider::before {
+      transform: translateX(12px);
+    }
+  }
+}
+
+.inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.playground-toggle {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
 }
 
 .switch:has(input:focus-visible) .slider {
@@ -1563,7 +1612,8 @@ pre.snippet {
 }
 
 .audit-detail-cell {
-  max-width: 340px;
+  min-width: 220px;
+  max-width: 420px;
   overflow-wrap: anywhere;
 }
 
@@ -1731,6 +1781,10 @@ select.w-auto,
 @media (max-width: 860px) {
   .playground-layout {
     grid-template-columns: 1fr;
+  }
+
+  .playground-tool-list {
+    max-height: 36vh;
   }
 }
 
@@ -2004,4 +2058,69 @@ select.w-auto,
   height: 100%;
   background: var(--accent);
   transition: width 0.2s ease;
+}
+
+@media (max-width: 640px) {
+  .container {
+    padding: 0 12px 32px;
+  }
+
+  .topbar {
+    padding: 12px 0;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .brand-h1 {
+    font-size: 17px;
+  }
+
+  .brand-h1-btn {
+    font-size: 17px;
+    padding: 7px 10px;
+    gap: 6px;
+  }
+
+  .brand-menu {
+    min-width: 240px;
+    max-width: calc(100vw - 24px);
+  }
+
+  .card {
+    padding: 14px;
+  }
+
+  .sec-body {
+    padding: 0 14px 14px;
+  }
+
+  .banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .audit-controls {
+    .search-input,
+    select.w-auto {
+      width: 100%;
+      min-width: 0;
+    }
+  }
+
+  .mc-status-bar,
+  .mc-subpanel-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  dialog.lmcp-payload-dialog,
+  .lmcp-modal {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 14px;
+  }
+
+  .btn-label-hide-sm {
+    display: none;
+  }
 }
