@@ -73,11 +73,12 @@ export function createDownloadTaskAgentTools(deps) {
           throw new Error('task is required.');
         }
 
-        if (ctx?.requestApproval) {
-          const approval = await ctx.requestApproval('download_run_task', { task });
-          if (!approval?.approved) {
-            throw new Error(`Approval denied for download_run_task${approval?.reason ? `: ${approval.reason}` : '.'}`);
-          }
+        if (!ctx?.requestApproval) {
+          throw new Error('Operator approval queue is required for download_run_task.');
+        }
+        const approval = await ctx.requestApproval('download_run_task', { task });
+        if (!approval?.approved) {
+          throw new Error(`Approval denied for download_run_task${approval?.reason ? `: ${approval.reason}` : '.'}`);
         }
 
         const ta = deps.getTaskAgentSettings();
@@ -112,12 +113,16 @@ export function createDownloadTaskAgentTools(deps) {
           timeoutMs: ta.timeoutMs,
           signal: ctx?.signal,
           executeTool: async (name, rawArgs, signal) => {
-            if (
-              deps.getReadOnly() &&
-              name !== 'download_status' &&
-              name !== 'download_list' &&
-              name !== 'download_pause'
-            ) {
+            const READ_ONLY_ALLOWED_INNER = new Set([
+              'download_status',
+              'download_list',
+              'download_pause',
+              'download_probe_url',
+              'download_inspect_video',
+              'download_inspect_torrent',
+              'download_inspect_archive',
+            ]);
+            if (deps.getReadOnly() && !READ_ONLY_ALLOWED_INNER.has(name)) {
               throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
             }
             if (!INNER_DOWNLOAD_TOOLS.includes(name)) {
@@ -139,39 +144,29 @@ export function createDownloadTaskAgentTools(deps) {
               validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
             }
             const baseCtx = deps.buildContext(signal);
-            const innerRequestApproval = ctx?.requestApproval
-              ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ approvalArgs) => {
-                  if (signal?.aborted) {
-                    return { approved: false, reason: 'Task cancelled or timed out.' };
-                  }
-                  return Promise.race([
-                    ctx.requestApproval(toolName, approvalArgs),
-                    new Promise((resolve) => {
-                      signal?.addEventListener(
-                        'abort',
-                        () => resolve({ approved: false, reason: 'Task cancelled or timed out.' }),
-                        { once: true }
-                      );
-                    }),
-                  ]);
-                }
-              : baseCtx.requestApproval;
             const innerCtx = {
               ...baseCtx,
-              ...(innerRequestApproval ? { requestApproval: innerRequestApproval } : {}),
+              requestApproval: undefined,
               ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
             };
             if (signal?.aborted) {
               throw new Error('Task cancelled or timed out.');
             }
-            return Promise.race([
-              entry.handler(validatedArgs, innerCtx),
-              new Promise((_, reject) => {
-                signal?.addEventListener('abort', () => reject(new Error('Task cancelled or timed out.')), {
-                  once: true,
-                });
-              }),
-            ]);
+            /** @type {(() => void) | undefined} */
+            let onAbort;
+            try {
+              return await Promise.race([
+                entry.handler(validatedArgs, innerCtx),
+                new Promise((_, reject) => {
+                  onAbort = () => reject(new Error('Task cancelled or timed out.'));
+                  signal?.addEventListener('abort', onAbort, { once: true });
+                }),
+              ]);
+            } finally {
+              if (onAbort) {
+                signal?.removeEventListener('abort', onAbort);
+              }
+            }
           },
         });
 

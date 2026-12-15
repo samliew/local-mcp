@@ -707,6 +707,9 @@ async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes) {
         const emptyHandle = await open(targetPath, 'w', 0o644);
         await emptyHandle.close();
       } else {
+        if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+          throw new Error(`Unsupported ZIP compression method (${entry.compressionMethod}) on "${entry.rawName}".`);
+        }
         const readStream = createReadStream(archivePath, { start: dataStart, end: dataEnd - 1 });
         const writeStream = createWriteStream(targetPath, { mode: 0o644 });
         let entryBytes = 0;
@@ -730,13 +733,22 @@ async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes) {
           },
         });
 
-        if (entry.compressionMethod === 0) {
-          await pipeline(readStream, guardTransform, writeStream);
-        } else if (entry.compressionMethod === 8) {
-          const inflate = zlib.createInflateRaw();
-          await pipeline(readStream, inflate, guardTransform, writeStream);
-        } else {
-          throw new Error(`Unsupported ZIP compression method (${entry.compressionMethod}) on "${entry.rawName}".`);
+        try {
+          if (entry.compressionMethod === 0) {
+            await pipeline(readStream, guardTransform, writeStream);
+          } else {
+            const inflate = zlib.createInflateRaw();
+            await pipeline(readStream, inflate, guardTransform, writeStream);
+          }
+        } catch (err) {
+          if (!writeStream.closed) {
+            writeStream.destroy();
+            await new Promise((resolve) => {
+              writeStream.once('close', () => resolve(undefined));
+              setTimeout(() => resolve(undefined), 500).unref?.();
+            });
+          }
+          throw err;
         }
 
         if (entryBytes !== entry.uncompressedSize) {

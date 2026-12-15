@@ -12,10 +12,12 @@ const execFileAsync = promisify(execFile);
 /**
  * Default OS active-window query (returns `{ supported: false }` if unavailable).
  *
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ supported: boolean, title?: string, processName?: string }>}
  */
-export async function queryActiveWindow() {
+export async function queryActiveWindow(signal) {
   try {
+    if (signal?.aborted) return { supported: false };
     if (process.platform === 'win32') {
       const ps = [
         'Add-Type -TypeDefinition @"',
@@ -36,6 +38,7 @@ export async function queryActiveWindow() {
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
         timeout: 4_000,
         windowsHide: true,
+        ...(signal ? { signal } : {}),
       });
       const parsed = JSON.parse(stdout.trim() || '{}');
       return {
@@ -47,7 +50,10 @@ export async function queryActiveWindow() {
     if (process.platform === 'darwin') {
       const script =
         'tell application "System Events" to get {name, title} of (first application process whose frontmost is true)';
-      const { stdout } = await execFileAsync('osascript', ['-e', script], { timeout: 3_000 });
+      const { stdout } = await execFileAsync('osascript', ['-e', script], {
+        timeout: 3_000,
+        ...(signal ? { signal } : {}),
+      });
       const parts = stdout.trim().split(',');
       return {
         supported: true,
@@ -55,7 +61,10 @@ export async function queryActiveWindow() {
         title: (parts[1] ?? '').trim(),
       };
     }
-    const { stdout } = await execFileAsync('xdotool', ['getactivewindow', 'getwindowname'], { timeout: 3_000 });
+    const { stdout } = await execFileAsync('xdotool', ['getactivewindow', 'getwindowname'], {
+      timeout: 3_000,
+      ...(signal ? { signal } : {}),
+    });
     return { supported: true, title: stdout.trim(), processName: '' };
   } catch {
     return { supported: false };
@@ -153,7 +162,7 @@ export async function listDesktopWindows() {
 /**
  * Focuses a window by numeric/hex ID or title substring.
  *
- * @param {{ id?: string, title?: string }} target
+ * @param {{ id?: string, title?: string, signal?: AbortSignal }} target
  * @returns {Promise<{ focused: boolean, title?: string }>}
  */
 export async function focusDesktopWindow(target) {
@@ -188,6 +197,7 @@ export async function focusDesktopWindow(target) {
       timeout: 4_000,
       windowsHide: true,
       env: { ...process.env, LMCP_WIN_TITLE: String(target.title || '') },
+      ...(target.signal ? { signal: target.signal } : {}),
     });
     const parsed = JSON.parse(stdout.trim() || '{}');
     return { focused: Boolean(parsed.focused), ...(target.title ? { title: target.title } : {}) };
@@ -215,7 +225,7 @@ export async function focusDesktopWindow(target) {
 /**
  * Moves/resizes a window by ID or title substring.
  *
- * @param {{ id?: string, title?: string, x: number, y: number, width: number, height: number }} target
+ * @param {{ id?: string, title?: string, x: number, y: number, width: number, height: number, signal?: AbortSignal }} target
  * @returns {Promise<{ resized: boolean }>}
  */
 export async function resizeDesktopWindow(target) {
@@ -248,6 +258,7 @@ export async function resizeDesktopWindow(target) {
       timeout: 4_000,
       windowsHide: true,
       env: { ...process.env, LMCP_WIN_TITLE: String(target.title || '') },
+      ...(target.signal ? { signal: target.signal } : {}),
     });
     const parsed = JSON.parse(stdout.trim() || '{}');
     return { resized: Boolean(parsed.resized) };
@@ -325,6 +336,9 @@ export function createDesktopTools(providers = {}) {
         type: 'object',
         properties: { maxChars: { type: 'number' } },
       },
+      zodSchema: z.object({
+        maxChars: z.number().finite().positive().optional(),
+      }),
       outputSchema: {
         type: 'object',
         properties: {
@@ -355,6 +369,9 @@ export function createDesktopTools(providers = {}) {
         properties: { text: { type: 'string' } },
         required: ['text'],
       },
+      zodSchema: z.object({
+        text: z.string().max(256_000),
+      }),
       outputSchema: {
         type: 'object',
         properties: { ok: { type: 'boolean' }, length: { type: 'integer' } },
@@ -380,6 +397,7 @@ export function createDesktopTools(providers = {}) {
       description: 'List connected displays available for screen capture.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
+      zodSchema: z.object({}),
       outputSchema: {
         type: 'object',
         properties: { displays: { type: 'array' } },
@@ -410,6 +428,12 @@ export function createDesktopTools(providers = {}) {
           quality: { type: 'number' },
         },
       },
+      zodSchema: z.object({
+        screen: z.string().min(1).max(64).optional(),
+        format: z.enum(['jpeg', 'png']).optional(),
+        maxWidth: z.number().finite().min(320).max(3840).optional(),
+        quality: z.number().finite().min(20).max(100).optional(),
+      }),
       outputSchema: {
         type: 'object',
         properties: {
@@ -464,6 +488,7 @@ export function createDesktopTools(providers = {}) {
       description: 'Inspect the currently focused desktop window title and process name.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
+      zodSchema: z.object({}),
       outputSchema: {
         type: 'object',
         properties: {
@@ -522,6 +547,7 @@ export function createDesktopTools(providers = {}) {
       description: 'List visible top-level desktop windows (id, title, processName).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
+      zodSchema: z.object({}),
       handler: async () => winProvider.list(),
     },
     {
@@ -553,6 +579,7 @@ export function createDesktopTools(providers = {}) {
         return winProvider.focus({
           ...(args.id ? { id: String(args.id) } : {}),
           ...(args.title ? { title: String(args.title) } : {}),
+          ...(ctx?.signal ? { signal: ctx.signal } : {}),
         });
       },
     },

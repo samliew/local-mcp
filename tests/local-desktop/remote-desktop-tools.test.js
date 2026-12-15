@@ -487,6 +487,27 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       assert.doesNotMatch(JSON.stringify(recentAudit), /sh_live001/);
 
       await svc.stop();
+
+      // Fail-closed approval check when approvalQueue is absent
+      const svcNoApproval = new LocalDesktopService({
+        meshcentralManager: fakeMgr,
+        meshctrlClient: client,
+        auditLog,
+      });
+      await assert.rejects(
+        () =>
+          svcNoApproval.callTool(
+            'remote_desktop_share_create',
+            { guestName: 'Guest' },
+            { scopes: ['desktop:read', 'desktop:write'] }
+          ),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () => svcNoApproval.callTool('clipboard_write', { text: 123 }, { scopes: ['desktop:write'] }),
+        /Invalid tool arguments|Expected string/i
+      );
+      await svcNoApproval.stop();
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

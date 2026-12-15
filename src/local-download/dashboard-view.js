@@ -140,7 +140,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmRunning) {
             ${isDownloading ? `<button type="button" class="btn" data-action="dl-item-action" data-dl-act="pause" data-dl-id="${id}" data-tooltip="Pause this download (allowed even in Read-Only mode).">Pause</button>` : ''}
             ${!isDownloading && !isComplete ? `<button type="button" class="btn" data-action="dl-item-action" data-dl-act="start" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Start or resume this download.">Resume</button>` : ''}
             <button type="button" class="btn" data-action="dl-item-action" data-dl-act="remove" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry from MDM list (keeps file on disk).">Remove</button>
-            <button type="button" class="btn danger" data-action="dl-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete</button>
+            <button type="button" class="btn danger" data-action="dl-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete File</button>
           </div>
         </td>
       </tr>`;
@@ -800,7 +800,11 @@ function renderDownloadClientScript(opts) {
                 window.showToast('Updated allowed download folders', { type: 'success' });
               }
             })
-            .catch(() => {});
+            .catch((err) => {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+              }
+            });
           return;
         }
         if (el instanceof HTMLInputElement && el.id === 'set-dl-min-free-mib') {
@@ -819,7 +823,11 @@ function renderDownloadClientScript(opts) {
                 window.showToast('Updated minimum free disk floor', { type: 'success' });
               }
             })
-            .catch(() => {});
+            .catch((err) => {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+              }
+            });
           return;
         }
         if (el instanceof HTMLInputElement && el.id === 'set-dl-ssrf') {

@@ -45,12 +45,31 @@ describe('Wave 1: SQLite AuditStore & AuditLog.query()', () => {
     assert.equal(folderOnly.total, 1);
     assert.equal(folderOnly.entries[0].toolName, 'folder_read_file');
 
+    store.insert({
+      id: 3,
+      timestamp: new Date().toISOString(),
+      clientIp: '127.0.0.1',
+      httpMethod: 'POST',
+      transport: 'mcp',
+      path: '/mcp',
+      rpcMethod: 'tools/call',
+      toolName: 'remote_desktop_share_create',
+      argsSummary: 'guestName=Guest',
+      statusCode: 200,
+      durationMs: 15,
+      outcome: 'allowed',
+      note: null,
+    });
+    const desktopOnly = store.query({ service: 'desktop' });
+    assert.equal(desktopOnly.total, 1);
+    assert.equal(desktopOnly.entries[0].toolName, 'remote_desktop_share_create');
+
     const errOnly = store.query({ status: 'error' });
     assert.equal(errOnly.total, 1);
     assert.equal(errOnly.entries[0].toolName, 'terminal_exec');
 
     const history = store.queryTelemetryHistory(24);
-    assert.equal(history.length, 2);
+    assert.equal(history.length, 3);
     store.close();
   });
 

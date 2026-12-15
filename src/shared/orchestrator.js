@@ -36,6 +36,7 @@ import { OAuthServer } from './oauth-server.js';
 import { PlaywrightManager } from '../local-browser/playwright-manager.js';
 import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
+import { validateMountPathSafety } from './path-safety.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
 import { ServiceRegistry } from './service-plugin.js';
 import { resolveTaskAgentSettings, SettingsStore } from './settings-store.js';
@@ -465,6 +466,8 @@ export class LocalBrowserMcpOrchestrator {
         log: (line) => this._log(`[download] ${line}`),
       });
     this._mdmInstallPromise = null;
+    /** @type {Promise<unknown> | null} */
+    this._desktopOpPromise = null;
     this.downloadService = new LocalDownloadService({
       enabled: initialSettings.services.download.enabled,
       trayEnabled: initialSettings.services.download.trayEnabled,
@@ -815,6 +818,11 @@ export class LocalBrowserMcpOrchestrator {
           /** @type {string | undefined} */
           let warning;
           if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
+            if (this._desktopOpPromise) {
+              const err = new Error('A Remote Desktop operation is already in progress. Please wait and retry.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+              throw err;
+            }
             const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
             await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral).catch(
               () => {}
@@ -827,10 +835,14 @@ export class LocalBrowserMcpOrchestrator {
                 await this.meshcentral.stop().catch(() => {});
               } else {
                 this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
+                const op = this.meshcentral.restart();
+                this._desktopOpPromise = op;
                 try {
-                  await this.meshcentral.restart();
+                  await op;
                 } catch (err) {
                   warning = err instanceof Error ? err.message : String(err);
+                } finally {
+                  if (this._desktopOpPromise === op) this._desktopOpPromise = null;
                 }
               }
             }
@@ -1044,21 +1056,47 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         installRemoteDesktopAgent: async ({ isLoopback }) => {
-          return installLocalMeshAgent({
+          if (this._desktopOpPromise) {
+            return {
+              ok: false,
+              statusCode: 409,
+              error: 'Another Remote Desktop operation is already in progress. Please wait and retry.',
+            };
+          }
+          const op = installLocalMeshAgent({
             manager: this.meshcentral,
             client: this.desktopService.meshctrl,
             isLoopback,
             dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
             tailscaleBin: this.config.tailscaleBin,
           });
+          this._desktopOpPromise = op;
+          try {
+            return await op;
+          } finally {
+            if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+          }
         },
         uninstallRemoteDesktopAgent: async ({ isLoopback }) => {
-          return uninstallLocalMeshAgent({
+          if (this._desktopOpPromise) {
+            return {
+              ok: false,
+              statusCode: 409,
+              error: 'Another Remote Desktop operation is already in progress. Please wait and retry.',
+            };
+          }
+          const op = uninstallLocalMeshAgent({
             manager: this.meshcentral,
             client: this.desktopService.meshctrl,
             isLoopback,
             dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
           });
+          this._desktopOpPromise = op;
+          try {
+            return await op;
+          } finally {
+            if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+          }
         },
         revokeAllRemoteDesktopShares: async ({ clientIp } = {}) => {
           const snap = this.meshcentral.getSnapshot();
@@ -1103,7 +1141,18 @@ export class LocalBrowserMcpOrchestrator {
           return { ok: true, statusCode: 200, revoked, nodeId };
         },
         restartMeshCentral: async () => {
-          await this.meshcentral.restart();
+          if (this._desktopOpPromise) {
+            const err = new Error('Another Remote Desktop operation is already in progress.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+            throw err;
+          }
+          const op = this.meshcentral.restart();
+          this._desktopOpPromise = op;
+          try {
+            await op;
+          } finally {
+            if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+          }
           return { status: this.meshcentral.getSnapshot() };
         },
         getDownloadDashboardState: async () => {
@@ -1156,6 +1205,42 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         updateDownloadSettings: async (patch) => {
+          if (typeof patch.defaultDownloadDir === 'string') {
+            const rawDir = patch.defaultDownloadDir.trim();
+            if (rawDir) {
+              if (/[\r\n\0]/.test(rawDir)) {
+                const err = new Error('Invalid defaultDownloadDir: control characters are not permitted.');
+                /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+                throw err;
+              }
+              const safety = validateMountPathSafety(rawDir);
+              if (!safety.safe) {
+                const err = new Error(`Unsafe defaultDownloadDir: ${safety.reason || 'path is not permitted.'}`);
+                /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+                throw err;
+              }
+            }
+          }
+          if (Array.isArray(patch.allowedDownloadDirs)) {
+            for (const item of patch.allowedDownloadDirs) {
+              if (typeof item !== 'string') continue;
+              const rawDir = item.trim();
+              if (!rawDir) continue;
+              if (/[\r\n\0]/.test(rawDir)) {
+                const err = new Error('Invalid allowedDownloadDirs entry: control characters are not permitted.');
+                /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+                throw err;
+              }
+              const safety = validateMountPathSafety(rawDir);
+              if (!safety.safe) {
+                const err = new Error(
+                  `Unsafe allowedDownloadDirs entry "${rawDir}": ${safety.reason || 'path is not permitted.'}`
+                );
+                /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+                throw err;
+              }
+            }
+          }
           const prevEnabled = Boolean(this.settingsStore.get().services.download?.enabled);
           const updated = await this.settingsStore.update({
             services: /** @type {any} */ ({ download: patch }),
@@ -1165,12 +1250,12 @@ export class LocalBrowserMcpOrchestrator {
           this.downloadService.trayEnabled = dl.trayEnabled;
           this.downloadService.readOnly = dl.readOnly;
           this.downloadService.disabledTools = new Set(dl.disabledTools);
+          const { runtimeSettingsChanged } = this.mdmManager.updateSettings(dl);
           if (dl.enabled && !prevEnabled) {
             await this.downloadService.start().catch(() => {});
           } else if (!dl.enabled && prevEnabled) {
             await this.downloadService.stop().catch(() => {});
           }
-          const { runtimeSettingsChanged } = this.mdmManager.updateSettings(dl);
           /** @type {string | undefined} */
           let warning;
           if (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing') {
@@ -1497,8 +1582,26 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
+          if (
+            serviceId === 'download' &&
+            (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing')
+          ) {
+            const err = new Error('MDM installation is currently in progress; try again once install completes.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+            throw err;
+          }
           const prevEnabled = Boolean(/** @type {{ enabled?: boolean }} */ (svc).enabled);
           /** @type {{ enabled?: boolean }} */ (svc).enabled = enabled;
+          await this._updateServicesSettings((cur) => {
+            if (serviceId === 'browser') cur.browser.enabled = enabled;
+            if (serviceId === 'folder') cur.folder.enabled = enabled;
+            if (serviceId === 'terminal') cur.terminal.enabled = enabled;
+            if (serviceId === 'desktop') cur.desktop.enabled = enabled;
+            if (serviceId === 'download') cur.download.enabled = enabled;
+          });
+          if (serviceId === 'download') {
+            this.mdmManager.updateSettings(this.settingsStore.get().services.download);
+          }
           try {
             if (enabled) {
               if (serviceId === 'browser' && this.playwright.getSnapshot().status === 'stopped') {
@@ -1510,15 +1613,18 @@ export class LocalBrowserMcpOrchestrator {
             }
           } catch (err) {
             /** @type {{ enabled?: boolean }} */ (svc).enabled = prevEnabled;
+            await this._updateServicesSettings((cur) => {
+              if (serviceId === 'browser') cur.browser.enabled = prevEnabled;
+              if (serviceId === 'folder') cur.folder.enabled = prevEnabled;
+              if (serviceId === 'terminal') cur.terminal.enabled = prevEnabled;
+              if (serviceId === 'desktop') cur.desktop.enabled = prevEnabled;
+              if (serviceId === 'download') cur.download.enabled = prevEnabled;
+            }).catch(() => null);
+            if (serviceId === 'download') {
+              this.mdmManager.updateSettings(this.settingsStore.get().services.download);
+            }
             throw err;
           }
-          await this._updateServicesSettings((cur) => {
-            if (serviceId === 'browser') cur.browser.enabled = enabled;
-            if (serviceId === 'folder') cur.folder.enabled = enabled;
-            if (serviceId === 'terminal') cur.terminal.enabled = enabled;
-            if (serviceId === 'desktop') cur.desktop.enabled = enabled;
-            if (serviceId === 'download') cur.download.enabled = enabled;
-          });
           this.gateway.getUnifiedMcp().clearBridgeSessions();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { id: serviceId, enabled, status: svc.getStatus() };
@@ -1528,6 +1634,14 @@ export class LocalBrowserMcpOrchestrator {
           if (!svc) {
             const err = new Error(`Unknown service "${serviceId}".`);
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
+          if (
+            serviceId === 'download' &&
+            (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing')
+          ) {
+            const err = new Error('MDM installation is currently in progress; try again once install completes.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
             throw err;
           }
           if (mode === 'full') {
@@ -1857,6 +1971,9 @@ export class LocalBrowserMcpOrchestrator {
     });
     this.meshcentral.on('state', () => {
       this._scheduleStateBroadcast();
+      if (this._startedAt && !this._stopping) {
+        void this._writeStateFile().catch(() => {});
+      }
     });
     this.meshcentral.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
       this.notifier.notify('mc_restart', 'MeshCentral Crashed', `Auto-restarting (attempt #${info.attempt})...`);
@@ -2013,6 +2130,8 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.readOnly = updated.services.desktop.readOnly;
       this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
       this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
+      this.desktopService.maxImageWidth = updated.services.desktop.maxImageWidth;
+      this.desktopService.imageQuality = updated.services.desktop.imageQuality;
       this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
       const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
       const desktopWasRunning = this.desktopService.getStatus().state === 'running';

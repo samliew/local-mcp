@@ -430,17 +430,18 @@ export function createRemoteDesktopTools(deps) {
         const guestName = typeof args.guestName === 'string' ? args.guestName : 'Local MCP User';
 
         // Always require operator approval via ApprovalQueue when called by an MCP/OpenAPI client.
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('remote_desktop_share_create', {
-            guestName,
-            durationMinutes,
-            type: shareType,
-            interactive,
-            consent,
-          });
-          if (!decision.approved) {
-            throw new Error(decision.reason || 'Approval denied by operator.');
-          }
+        if (!ctx.requestApproval) {
+          throw new Error('Operator approval queue is required for remote_desktop_share_create.');
+        }
+        const decision = await ctx.requestApproval('remote_desktop_share_create', {
+          guestName,
+          durationMinutes,
+          type: shareType,
+          interactive,
+          consent,
+        });
+        if (!decision.approved) {
+          throw new Error(decision.reason || 'Approval denied by operator.');
         }
 
         return client.createShare({

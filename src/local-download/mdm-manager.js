@@ -18,6 +18,7 @@ import { EventEmitter } from 'node:events';
 import { mkdir, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import { validateMountPathSafety } from '../shared/path-safety.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, mergeDownloadSettings } from '../shared/settings-store.js';
@@ -727,11 +728,41 @@ export class MdmManager extends EventEmitter {
       let exited = false;
       let reachedRunning = false;
 
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      const flushStreamLines = (
+        /** @type {'stdout' | 'stderr'} */ stream,
+        /** @type {string} */ text,
+        /** @type {boolean} */ flushAll
+      ) => {
+        const combined = (stream === 'stdout' ? stdoutBuf : stderrBuf) + text;
+        const lines = combined.split(/\r?\n/);
+        const remainder = flushAll ? '' : (lines.pop() ?? '');
+        if (stream === 'stdout') {
+          stdoutBuf = remainder;
+        } else {
+          stderrBuf = remainder;
+        }
+        if (lines.length > 0) {
+          this._appendLog(stream, lines.join('\n'));
+        }
+        if (flushAll && remainder) {
+          this._appendLog(stream, remainder);
+        }
+      };
       child.stdout?.on('data', (chunk) => {
-        this._appendLog('stdout', Buffer.from(chunk).toString('utf8'));
+        flushStreamLines('stdout', stdoutDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)), false);
+      });
+      child.stdout?.on('close', () => {
+        flushStreamLines('stdout', stdoutDecoder.end(), true);
       });
       child.stderr?.on('data', (chunk) => {
-        this._appendLog('stderr', Buffer.from(chunk).toString('utf8'));
+        flushStreamLines('stderr', stderrDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)), false);
+      });
+      child.stderr?.on('close', () => {
+        flushStreamLines('stderr', stderrDecoder.end(), true);
       });
 
       child.on('error', (err) => {

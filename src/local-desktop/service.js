@@ -272,16 +272,30 @@ export class LocalDesktopService extends McpServiceBase {
    * @returns {Record<string, unknown>}
    */
   _sanitizeAuditArgs(toolName, args) {
-    if (toolName === 'remote_desktop_open_url' && args && typeof args.url === 'string') {
+    if (!args || typeof args !== 'object') return args;
+    const scrubUrl = (/** @type {string} */ raw) => {
       try {
-        const parsed = new URL(args.url.trim());
-        const suffix = parsed.search ? '?[REDACTED]' : '';
-        return { ...args, url: `${parsed.origin}${parsed.pathname}${suffix}` };
+        const parsed = new URL(raw.trim());
+        const suffix = `${parsed.search ? '?[REDACTED]' : ''}${parsed.hash ? '#[REDACTED_HASH]' : ''}`;
+        return `${parsed.origin}${parsed.pathname}${suffix}`;
       } catch {
-        return { ...args, url: '[INVALID_URL]' };
+        return '[INVALID_URL]';
+      }
+    };
+    const scrubTextUrls = (/** @type {string} */ text) =>
+      text.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => scrubUrl(match));
+
+    /** @type {Record<string, unknown>} */
+    const next = { ...args };
+    if (toolName === 'remote_desktop_open_url' && typeof next.url === 'string') {
+      next.url = scrubUrl(next.url);
+    }
+    for (const key of ['reason', 'context', 'question', 'instruction', 'condition', 'message']) {
+      if (typeof next[key] === 'string') {
+        next[key] = scrubTextUrls(/** @type {string} */ (next[key]));
       }
     }
-    return args;
+    return next;
   }
 
   /**
@@ -292,10 +306,23 @@ export class LocalDesktopService extends McpServiceBase {
     this._telemetry.totalRequests += 1;
     if (tool.name === 'clipboard_read') this._telemetry.clipboardReads += 1;
     if (tool.name === 'clipboard_write') this._telemetry.clipboardWrites += 1;
-    if (tool.name === 'screen_capture') this._telemetry.screenshotsCaptured += 1;
+    if (
+      tool.name === 'clipboard_transform' &&
+      result &&
+      typeof result === 'object' &&
+      /** @type {{ wroteBack?: unknown }} */ (result).wroteBack === true
+    ) {
+      this._telemetry.clipboardWrites += 1;
+    }
+    if (tool.name === 'screen_capture' || tool.name === 'desktop_analyze_screen') {
+      this._telemetry.screenshotsCaptured += 1;
+    }
     if (tool.name === 'remote_desktop_share_create') this._telemetry.remoteSessionsCreated += 1;
     if (tool.name === 'remote_desktop_toast') this._telemetry.remoteToastsSent += 1;
     if (tool.name === 'remote_desktop_handoff' || tool.name === 'remote_desktop_guided_handoff') {
+      if (tool.name === 'remote_desktop_guided_handoff') {
+        this._telemetry.screenshotsCaptured += 1;
+      }
       this._telemetry.remoteSessionsCreated += 1;
       this._telemetry.remoteHandoffsCreated += 1;
       if (result && typeof result === 'object' && /** @type {{ toastSent?: unknown }} */ (result).toastSent === true) {

@@ -990,7 +990,9 @@ export class MdmCliClient {
       args.push(`--dir=${opts.dir}`);
     }
     if (opts.name) {
-      assertSafeCliArg('name', opts.name);
+      if (typeof opts.name !== 'string' || /[\r\n\0]/.test(opts.name)) {
+        throw new Error('Invalid name: control characters are not allowed.');
+      }
       args.push(`--name=${opts.name}`);
     }
     if (opts.subs) {
@@ -1118,6 +1120,7 @@ export class MdmCliClient {
       };
 
       const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
       child.stdout?.on('data', (chunk) => {
         stdoutBuf += stdoutDecoder.write(Buffer.from(chunk));
         if (stdoutBuf.length > MAX_STDOUT_LINE_BYTES) {
@@ -1136,7 +1139,9 @@ export class MdmCliClient {
       });
 
       child.stderr?.on('data', (chunk) => {
-        stderrTail = (stderrTail + Buffer.from(chunk).toString('utf8')).slice(-4096);
+        stderrTail = (stderrTail + stderrDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))).slice(
+          -4096
+        );
       });
 
       child.once('error', (err) => {
@@ -1145,6 +1150,7 @@ export class MdmCliClient {
 
       child.once('close', (code, signal) => {
         stdoutBuf += stdoutDecoder.end();
+        stderrTail = (stderrTail + stderrDecoder.end()).slice(-4096);
         if (stdoutBuf.trim()) {
           handleLine(stdoutBuf);
           stdoutBuf = '';

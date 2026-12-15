@@ -296,7 +296,7 @@ export async function installLocalMeshAgent(opts) {
       };
     }
 
-    const psCmd = buildWindowsElevatedCommand(downloaded.filePath, '-fullinstall');
+    const psCmd = `$p = ${buildWindowsElevatedCommand(downloaded.filePath, '-fullinstall')} -PassThru; if ($p.ExitCode -ne 0) { exit $p.ExitCode }`;
     await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
       timeout: 120_000,
       windowsHide: true,
@@ -426,7 +426,7 @@ export async function uninstallLocalMeshAgent(opts) {
 
   const runExec = opts.execFileFn ?? defaultExecFile;
   try {
-    const psCmd = buildWindowsElevatedCommand(binaryPath, '-fulluninstall');
+    const psCmd = `$p = ${buildWindowsElevatedCommand(binaryPath, '-fulluninstall')} -PassThru; if ($p.ExitCode -ne 0) { exit $p.ExitCode }`;
     await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
       timeout: 120_000,
       windowsHide: true,
@@ -444,6 +444,19 @@ export async function uninstallLocalMeshAgent(opts) {
       opts.manager.setLocalNodeInfo(polled);
     } else {
       opts.manager?.setLocalNodeInfo(polled);
+    }
+
+    if (polled.agentOnline) {
+      return {
+        ok: false,
+        statusCode: 500,
+        uninstalled: false,
+        error: 'MeshAgent appears to still be online after uninstall.',
+        filePath: binaryPath,
+        localNodeId: polled.localNodeId,
+        agentEnrolled: polled.agentEnrolled,
+        agentOnline: polled.agentOnline,
+      };
     }
 
     return {

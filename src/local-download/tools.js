@@ -887,11 +887,14 @@ export function createDownloadTools(deps) {
 
         /** @type {number | null} */
         let freeDiskBytes = null;
-        try {
-          const listRes = await deps.getIpcClient().list();
-          freeDiskBytes = listRes.free;
-        } catch {
-          // Optional when MDM is not running yet.
+        const probeMgr = deps.getManager?.();
+        if (!probeMgr || probeMgr.getSnapshot().state === 'running') {
+          try {
+            const listRes = await deps.getIpcClient().list();
+            freeDiskBytes = listRes.free;
+          } catch {
+            // Optional when MDM is not running yet.
+          }
         }
 
         const minFloor = typeof settings.minFreeDiskBytes === 'number' ? settings.minFreeDiskBytes : 0;
@@ -1363,13 +1366,16 @@ export function createDownloadTools(deps) {
         // Check free disk space via MDM IPC, falling back to fs.statfs if IPC is unavailable.
         /** @type {number | null} */
         let freeBytes = null;
-        try {
-          const listRes = await deps.getIpcClient().list();
-          if (typeof listRes.free === 'number' && Number.isFinite(listRes.free)) {
-            freeBytes = listRes.free;
+        const vidMgr = deps.getManager?.();
+        if (!vidMgr || vidMgr.getSnapshot().state === 'running') {
+          try {
+            const listRes = await deps.getIpcClient().list();
+            if (typeof listRes.free === 'number' && Number.isFinite(listRes.free)) {
+              freeBytes = listRes.free;
+            }
+          } catch {
+            // IPC may be offline for CLI-only video downloads; fall back to statfs below.
           }
-        } catch {
-          // IPC may be offline for CLI-only video downloads; fall back to statfs below.
         }
         if (freeBytes === null) {
           try {

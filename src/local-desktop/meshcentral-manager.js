@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { StringDecoder } from 'node:string_decoder';
 import treeKill from 'tree-kill';
 import {
   ensureDefaultDeviceGroup,
@@ -396,7 +397,7 @@ export class MeshCentralManager extends EventEmitter {
     this.autoRestart = options.autoRestart ?? true;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 30_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
-    this.revokeTimeoutMs = options.revokeTimeoutMs ?? 3_000;
+    this.revokeTimeoutMs = options.revokeTimeoutMs ?? 6_000;
     this._crashBackoffBaseMs = options.crashBackoffBaseMs ?? 1_000;
     this._meshcentralEntry = options.meshcentralEntry
       ? path.resolve(options.meshcentralEntry)
@@ -908,11 +909,41 @@ export class MeshCentralManager extends EventEmitter {
       let exited = false;
       let reachedRunning = false;
 
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      const flushStreamLines = (
+        /** @type {'stdout' | 'stderr'} */ stream,
+        /** @type {string} */ text,
+        /** @type {boolean} */ flushAll
+      ) => {
+        const combined = (stream === 'stdout' ? stdoutBuf : stderrBuf) + text;
+        const lines = combined.split(/\r?\n/);
+        const remainder = flushAll ? '' : (lines.pop() ?? '');
+        if (stream === 'stdout') {
+          stdoutBuf = remainder;
+        } else {
+          stderrBuf = remainder;
+        }
+        if (lines.length > 0) {
+          this._appendLog(stream, lines.join('\n'));
+        }
+        if (flushAll && remainder) {
+          this._appendLog(stream, remainder);
+        }
+      };
       child.stdout?.on('data', (chunk) => {
-        this._appendLog('stdout', Buffer.from(chunk).toString('utf8'));
+        flushStreamLines('stdout', stdoutDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)), false);
+      });
+      child.stdout?.on('close', () => {
+        flushStreamLines('stdout', stdoutDecoder.end(), true);
       });
       child.stderr?.on('data', (chunk) => {
-        this._appendLog('stderr', Buffer.from(chunk).toString('utf8'));
+        flushStreamLines('stderr', stderrDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)), false);
+      });
+      child.stderr?.on('close', () => {
+        flushStreamLines('stderr', stderrDecoder.end(), true);
       });
 
       child.on('error', (err) => {
@@ -970,6 +1001,9 @@ export class MeshCentralManager extends EventEmitter {
               `Reloading MeshCentral to activate Tailscale TLS certificate (${tsCertRes.dnsName || 'ts.net'})...`
             );
             await this._stopUnlocked(null, true, false);
+            if (this._startAbortRequested || ac.signal.aborted) {
+              throw new Error('MeshCentral startup aborted due to stop request.');
+            }
             this._startAbortRequested = false;
             this._stopping = false;
             return await this._startUnlocked();
@@ -1173,14 +1207,29 @@ export class MeshCentralManager extends EventEmitter {
         child.once('exit', () => resolve(undefined));
       });
 
-      // Closing stdin signals `--launch` MeshCentral to exit cleanly; follow with tree-kill.
+      // Closing stdin signals `--launch` MeshCentral to exit cleanly; allow brief grace before tree-kill.
       try {
         child.stdin?.end();
       } catch {
         // Ignore already-closed stdin.
       }
 
-      await this._killTree(pid);
+      if (child.exitCode === null && !child.killed) {
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let graceTimer;
+        await Promise.race([
+          exitPromise,
+          new Promise((resolve) => {
+            graceTimer = setTimeout(resolve, Math.min(1_500, this.stopTimeoutMs));
+          }),
+        ]).finally(() => {
+          if (graceTimer) clearTimeout(graceTimer);
+        });
+      }
+
+      if (child.exitCode === null) {
+        await this._killTree(pid);
+      }
 
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let exitTimer;

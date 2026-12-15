@@ -37,7 +37,13 @@ function inferService(toolName, reqPath) {
   const t = String(toolName || '');
   if (t.startsWith('folder_')) return 'folder';
   if (t.startsWith('terminal_')) return 'terminal';
-  if (t.startsWith('desktop_') || t.startsWith('clipboard_') || t.startsWith('screen_') || t.startsWith('window_')) {
+  if (
+    t.startsWith('desktop_') ||
+    t.startsWith('clipboard_') ||
+    t.startsWith('screen_') ||
+    t.startsWith('window_') ||
+    t.startsWith('remote_desktop_')
+  ) {
     return 'desktop';
   }
   if (t.startsWith('download_')) return 'download';

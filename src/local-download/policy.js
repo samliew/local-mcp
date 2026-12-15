@@ -644,8 +644,15 @@ export function sanitizeUrlForAudit(rawUrl) {
     if (hadHash) return `${base}#[REDACTED_HASH]`;
     return base;
   } catch {
-    const qIdx = trimmed.indexOf('?');
-    return qIdx !== -1 ? `${trimmed.slice(0, qIdx)}?[REDACTED_QUERY]` : trimmed;
+    let cleaned = trimmed.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+@)/, '$1[REDACTED]@');
+    const qIdx = cleaned.indexOf('?');
+    const hIdx = cleaned.indexOf('#');
+    if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
+      cleaned = `${cleaned.slice(0, qIdx)}?[REDACTED_QUERY]${hIdx !== -1 ? '#[REDACTED_HASH]' : ''}`;
+    } else if (hIdx !== -1) {
+      cleaned = `${cleaned.slice(0, hIdx)}#[REDACTED_HASH]`;
+    }
+    return cleaned;
   }
 }
 

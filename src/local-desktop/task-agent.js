@@ -9,6 +9,57 @@ import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const WATCH_FRAME_DEDUP = new FrameDeduplicator(16);
 
+const AnalyzeScreenArgsSchema = z.object({
+  question: z.string().trim().min(1).describe('What to inspect, read, or verify on the screen.'),
+  screen: z.string().trim().min(1).max(64).describe('Optional display ID from screen_displays.').optional(),
+  maxWidth: z.number().finite().min(320).max(3840).describe('Optional screenshot max width (320-3840).').optional(),
+  quality: z.number().finite().min(20).max(100).describe('Optional JPEG quality (20-100).').optional(),
+});
+
+const WatchScreenArgsSchema = z.object({
+  condition: z.string().trim().min(1).describe('Visual condition to wait for (e.g. "installer finished").'),
+  screen: z.string().trim().min(1).max(64).describe('Optional display ID.').optional(),
+  timeoutMs: z.number().int().min(1500).max(600_000).describe('Watch timeout in ms.').optional(),
+  intervalMs: z.number().int().min(1500).max(30_000).describe('Capture interval in ms.').optional(),
+});
+
+const ClipboardTransformArgsSchema = z.object({
+  instruction: z.string().trim().min(1).describe('Transformation instruction (e.g. "Convert CSV to JSON").'),
+  writeBack: z
+    .boolean()
+    .describe('Write the transformed result back to the clipboard when not Read-Only (default: false).')
+    .optional(),
+});
+
+/**
+ * Races a promise against an optional AbortSignal, cleaning up the listener on settle.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<T>}
+ */
+function raceAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new Error('Operation aborted.'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error('Operation aborted.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 const GuidedHandoffArgsSchema = z
   .object({
     context: z
@@ -97,16 +148,8 @@ export function createDesktopTaskAgentTools(deps) {
       description:
         'Captures a compressed display screenshot and uses a vision-capable Task Agent LLM to answer a question or extract text/UI state without returning raw image bytes.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          question: { type: 'string', description: 'What to inspect, read, or verify on the screen.' },
-          screen: { type: 'string', description: 'Optional display ID from screen_displays.' },
-          maxWidth: { type: 'number', description: 'Optional screenshot max width (320-3840).' },
-          quality: { type: 'number', description: 'Optional JPEG quality (20-100).' },
-        },
-        required: ['question'],
-      },
+      inputSchema: zodToToolInputSchema(AnalyzeScreenArgsSchema),
+      zodSchema: AnalyzeScreenArgsSchema,
       handler: async (args, ctx) => {
         const llmRouter = deps.getLlmRouter();
         if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
@@ -124,18 +167,21 @@ export function createDesktopTaskAgentTools(deps) {
         if (!captureTool) throw new Error('screen_capture tool is not registered.');
 
         const toolCtx = deps.buildContext(ctx?.signal);
-        const [captureRes, activeWinRes] = await Promise.all([
-          captureTool.handler(
-            {
-              ...(args.screen !== undefined ? { screen: args.screen } : {}),
-              format: 'jpeg',
-              ...(args.maxWidth !== undefined ? { maxWidth: args.maxWidth } : {}),
-              ...(args.quality !== undefined ? { quality: args.quality } : {}),
-            },
-            toolCtx
-          ),
-          activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
-        ]);
+        const [captureRes, activeWinRes] = await raceAbort(
+          Promise.all([
+            captureTool.handler(
+              {
+                ...(args.screen !== undefined ? { screen: args.screen } : {}),
+                format: 'jpeg',
+                ...(args.maxWidth !== undefined ? { maxWidth: args.maxWidth } : {}),
+                ...(args.quality !== undefined ? { quality: args.quality } : {}),
+              },
+              toolCtx
+            ),
+            activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+          ]),
+          ctx?.signal
+        );
 
         const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
           /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
@@ -172,16 +218,8 @@ export function createDesktopTaskAgentTools(deps) {
       description:
         'Periodically captures the screen and uses a vision-capable Task Agent LLM to wait until a visual condition occurs or timeout expires.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          condition: { type: 'string', description: 'Visual condition to wait for (e.g. "installer finished").' },
-          screen: { type: 'string', description: 'Optional display ID.' },
-          timeoutMs: { type: 'integer', minimum: 1500, maximum: 600000, description: 'Watch timeout in ms.' },
-          intervalMs: { type: 'integer', minimum: 1500, maximum: 30000, description: 'Capture interval in ms.' },
-        },
-        required: ['condition'],
-      },
+      inputSchema: zodToToolInputSchema(WatchScreenArgsSchema),
+      zodSchema: WatchScreenArgsSchema,
       handler: async (args, ctx) => {
         const llmRouter = deps.getLlmRouter();
         if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
@@ -209,13 +247,16 @@ export function createDesktopTaskAgentTools(deps) {
 
         while (Date.now() - startedAt < maxWait) {
           const toolCtx = deps.buildContext(ctx?.signal);
-          const [captureRes, activeWinRes] = await Promise.all([
-            captureTool.handler(
-              { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
-              toolCtx
-            ),
-            activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
-          ]);
+          const [captureRes, activeWinRes] = await raceAbort(
+            Promise.all([
+              captureTool.handler(
+                { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
+                toolCtx
+              ),
+              activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+            ]),
+            ctx?.signal
+          );
           lastActiveWin = activeWinRes;
           const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
             /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
@@ -277,17 +318,8 @@ export function createDesktopTaskAgentTools(deps) {
       description:
         'Reads the system clipboard, transforms/formats/redacts it using the Task Agent LLM, and optionally writes the result back (when writeBack=true and not Read-Only).',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          instruction: { type: 'string', description: 'Transformation instruction (e.g. "Convert CSV to JSON").' },
-          writeBack: {
-            type: 'boolean',
-            description: 'Write the transformed result back to the clipboard when not Read-Only (default: false).',
-          },
-        },
-        required: ['instruction'],
-      },
+      inputSchema: zodToToolInputSchema(ClipboardTransformArgsSchema),
+      zodSchema: ClipboardTransformArgsSchema,
       handler: async (args, ctx) => {
         const llmRouter = deps.getLlmRouter();
         if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
@@ -345,6 +377,18 @@ export function createDesktopTaskAgentTools(deps) {
         const resultText = resp.text;
         let wroteBack = false;
         if (writeBack) {
+          if (deps.getReadOnly()) {
+            throw new Error('clipboard_transform with writeBack=true is blocked: Read-Only mode was enabled.');
+          }
+          if (deps.getDisabledTools?.().has('clipboard_write')) {
+            throw new Error('Tool "clipboard_write" was disabled in Desktop settings.');
+          }
+          const latestSec = /** @type {{ getDesktopSecurity?: () => { allowClipboardWrite?: boolean } }} */ (
+            toolCtx
+          ).getDesktopSecurity?.();
+          if (latestSec && latestSec.allowClipboardWrite === false) {
+            throw new Error('Clipboard writes were disabled in Local Desktop settings.');
+          }
           if (!writeTool) throw new Error('clipboard_write tool is not registered.');
           await writeTool.handler({ text: resultText }, toolCtx);
           wroteBack = true;
@@ -414,9 +458,6 @@ export function createDesktopTaskAgentTools(deps) {
         if (!client) {
           throw new Error('MeshCentral client is not configured on Local Desktop.');
         }
-        // Verify this host's MeshAgent is online before capturing screen / invoking LLM
-        const localNode = await client.resolveLocalHostNode({ requireOnline: true, signal: ctx?.signal });
-
         const toolCtx = deps.buildContext(ctx?.signal);
         const sec = /** @type {{ getDesktopSecurity?: () => { allowScreenCapture?: boolean } }} */ (
           toolCtx
@@ -424,6 +465,9 @@ export function createDesktopTaskAgentTools(deps) {
         if (sec && sec.allowScreenCapture === false) {
           throw new Error('Screen capture is disabled in Local Desktop settings.');
         }
+
+        // Verify this host's MeshAgent is online before capturing screen / invoking LLM
+        const localNode = await client.resolveLocalHostNode({ requireOnline: true, signal: ctx?.signal });
 
         const rawDuration = args.durationMinutes !== undefined ? Number(args.durationMinutes) : 15;
         if (!Number.isInteger(rawDuration) || rawDuration < 5 || rawDuration > 60) {
@@ -433,13 +477,16 @@ export function createDesktopTaskAgentTools(deps) {
         const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : false;
         const userContext = typeof args.context === 'string' ? args.context.trim().slice(0, 300) : '';
 
-        const [captureRes, activeWinRes] = await Promise.all([
-          captureTool.handler(
-            { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
-            toolCtx
-          ),
-          activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
-        ]);
+        const [captureRes, activeWinRes] = await raceAbort(
+          Promise.all([
+            captureTool.handler(
+              { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
+              toolCtx
+            ),
+            activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+          ]),
+          ctx?.signal
+        );
 
         const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
           /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock

@@ -1900,9 +1900,17 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const result = await this._controller.restartMeshCentral();
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, ...result });
+        try {
+          const result = await this._controller.restartMeshCentral();
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          const statusCode =
+            err && typeof err === 'object' && 'statusCode' in err && typeof err.statusCode === 'number'
+              ? err.statusCode
+              : 503;
+          sendJson(res, statusCode, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
         return;
       }
 

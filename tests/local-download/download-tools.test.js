@@ -644,5 +644,35 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
     );
     assert.equal(String(sanitizedTask.task).includes('deadbeef'), false);
     assert.equal(String(sanitizedTask.task).includes('[REDACTED_QUERY]'), true);
+
+    const malformedRedacted = sanitizeUrlForAudit('http://alice:s3cret@bad host/path?tok=1#frag');
+    assert.equal(malformedRedacted.includes('s3cret'), false);
+    assert.equal(malformedRedacted.includes('tok=1'), false);
+    assert.equal(malformedRedacted.includes('frag'), false);
+    assert.equal(malformedRedacted.includes('[REDACTED_HASH]'), true);
+  });
+
+  it('fails closed on download_run_task without approvalQueue and avoids double-prompting', async () => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-ta-'));
+    const dlDir = path.join(tmpRoot, 'dl');
+    await mkdir(dlDir, { recursive: true });
+    const harness = createMockMdmHarness();
+    const svcNoApproval = new LocalDownloadService({
+      mdmManager: harness.mdmManager,
+      ipcClient: harness.ipcClient,
+      llmRouter: /** @type {any} */ ({ hasAvailableProvider: async () => true }),
+      getDownloadSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS, defaultDownloadDir: dlDir }),
+    });
+    await assert.rejects(
+      () =>
+        svcNoApproval.callTool(
+          'download_run_task',
+          { task: 'List downloads' },
+          { scopes: ['download:read', 'download:write'] }
+        ),
+      /approval queue is required/i
+    );
+    await svcNoApproval.stop();
+    await rm(tmpRoot, { recursive: true, force: true });
   });
 });

@@ -154,8 +154,13 @@ function renderMeshCentralClientScript(opts) {
       async function loadRemoteShares() {
         try {
           const r = await fetch('/api/desktop/remote/shares', { cache: 'no-store' });
-          if (!r.ok) return;
           const data = await r.json().catch(() => null);
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Failed to load remote sessions: ' + ((data && data.error) || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
           if (!data || typeof data !== 'object') return;
           cachedShares = Array.isArray(data.shares) ? data.shares : [];
           const msg =
@@ -165,7 +170,11 @@ function renderMeshCentralClientScript(opts) {
                 ? 'MeshCentral is not running.'
                 : 'No active remote desktop share sessions.';
           renderSharesTable(cachedShares, msg);
-        } catch {}
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Failed to load remote sessions: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+          }
+        }
       }
 
       function formatLogTs(iso) {
@@ -221,13 +230,22 @@ function renderMeshCentralClientScript(opts) {
       async function loadMeshCentralLogs() {
         try {
           const r = await fetch('/api/desktop/remote/logs?limit=100', { cache: 'no-store' });
-          if (!r.ok) return;
           const data = await r.json().catch(() => null);
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Failed to load MeshCentral logs: ' + ((data && data.error) || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
           if (data && Array.isArray(data.logs)) {
             cachedLogs = data.logs;
             renderMeshCentralLogs();
           }
-        } catch {}
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Failed to load MeshCentral logs: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+          }
+        }
       }
 
       function renderTargetDeviceSelect(devices) {
@@ -269,12 +287,21 @@ function renderMeshCentralClientScript(opts) {
         syncMcMetaFromDom();
         try {
           const r = await fetch('/api/desktop/remote/devices', { cache: 'no-store' });
-          if (!r.ok) return;
           const data = await r.json().catch(() => null);
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Failed to load remote devices: ' + ((data && data.error) || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
           if (data && Array.isArray(data.devices)) {
             renderTargetDeviceSelect(data.devices);
           }
-        } catch {}
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Failed to load remote devices: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+          }
+        }
       }
 
       async function showAgentGuidanceModal(title, data) {
@@ -1105,14 +1132,12 @@ export function renderDesktopDashboardView(state) {
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
-          ${renderToolTogglesHtml(
-            standardTools,
-            state.disabledTools ?? [],
-            effectiveRo,
-            state.allowScreenCapture
+          ${renderToolTogglesHtml(standardTools, state.disabledTools ?? [], effectiveRo, [
+            ...(state.allowScreenCapture
               ? []
-              : ['screen_capture', 'screen_displays', 'desktop_analyze_screen', 'desktop_watch_screen']
-          )}
+              : ['screen_capture', 'screen_displays', 'screen_ocr', 'desktop_analyze_screen', 'desktop_watch_screen']),
+            ...(state.allowClipboardWrite ? [] : ['clipboard_write']),
+          ])}
         </div>
       </details>
     </div>

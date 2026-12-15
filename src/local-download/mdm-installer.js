@@ -442,8 +442,16 @@ async function streamResponseToFileWithSha256(res, destFile, maxBytes) {
         hash.update(buf);
         if (!ws.write(buf)) {
           await new Promise((resolve, reject) => {
-            ws.once('drain', () => resolve(undefined));
-            ws.once('error', reject);
+            const onDrain = () => {
+              ws.off('error', onError);
+              resolve(undefined);
+            };
+            const onError = (/** @type {unknown} */ err) => {
+              ws.off('drain', onDrain);
+              reject(err);
+            };
+            ws.once('drain', onDrain);
+            ws.once('error', onError);
           });
         }
       }
