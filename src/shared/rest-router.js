@@ -1,4 +1,5 @@
 // @ts-check
+import { formatAuditArgs } from './audit-log.js';
 import { generateOpenApiSpec } from './openapi-generator.js';
 import { extractClientIp } from './rate-limiter.js';
 
@@ -406,6 +407,8 @@ export class RestRouter {
    * @param {string | null} note
    */
   _recordRestAudit(req, pathname, toolName, toolArgs, statusCode, durationMs, outcome, note) {
+    const secrets = this._getRedactSecrets();
+    const formattedArgs = formatAuditArgs(toolArgs, secrets);
     this._auditLog?.record(
       {
         clientIp: extractClientIp(req),
@@ -414,13 +417,14 @@ export class RestRouter {
         path: pathname,
         rpcMethod: 'tools/call',
         toolName,
-        argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+        argsSummary: formattedArgs.argsSummary,
+        argsPayload: formattedArgs.argsPayload,
         statusCode,
         durationMs,
         outcome,
         note,
       },
-      this._getRedactSecrets()
+      secrets
     );
   }
 }

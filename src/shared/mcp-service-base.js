@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
+import { formatAuditArgs } from './audit-log.js';
 import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
 import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
@@ -732,6 +733,7 @@ export class McpServiceBase {
         const result = await this.callTool(toolName, toolArgs, authContext, { signal: abort.signal, progress });
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
+        const formattedArgs = formatAuditArgs(toolArgs);
         this._auditLog?.record({
           clientIp,
           httpMethod,
@@ -739,7 +741,8 @@ export class McpServiceBase {
           path: rawPath,
           rpcMethod: 'tools/call',
           toolName,
-          argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+          argsSummary: formattedArgs.argsSummary,
+          argsPayload: formattedArgs.argsPayload,
           statusCode: 200,
           durationMs,
           outcome: 'allowed',
@@ -761,6 +764,7 @@ export class McpServiceBase {
           msg.includes('Insufficient scope') ||
           msg.includes('denied') ||
           msg.includes('Approval');
+        const formattedArgs = formatAuditArgs(toolArgs);
         this._auditLog?.record({
           clientIp,
           httpMethod,
@@ -768,7 +772,8 @@ export class McpServiceBase {
           path: rawPath,
           rpcMethod: 'tools/call',
           toolName,
-          argsSummary: JSON.stringify(toolArgs).slice(0, 200),
+          argsSummary: formattedArgs.argsSummary,
+          argsPayload: formattedArgs.argsPayload,
           statusCode: 200,
           durationMs,
           outcome: blocked ? 'policy_blocked' : 'error',

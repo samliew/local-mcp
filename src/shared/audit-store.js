@@ -80,6 +80,7 @@ export class AuditStore {
         rpc_method TEXT,
         tool_name TEXT,
         args_summary TEXT,
+        args_payload TEXT,
         status_code INTEGER NOT NULL DEFAULT 200,
         duration_ms REAL NOT NULL DEFAULT 0,
         outcome TEXT NOT NULL DEFAULT 'allowed',
@@ -100,11 +101,16 @@ export class AuditStore {
       );
     `);
 
+    const cols = /** @type {Array<{ name: string }>} */ (this._db.prepare('PRAGMA table_info(audit_entries)').all());
+    if (!cols.some((c) => c.name === 'args_payload')) {
+      this._db.exec('ALTER TABLE audit_entries ADD COLUMN args_payload TEXT');
+    }
+
     this._insertAuditStmt = this._db.prepare(`
       INSERT INTO audit_entries (
         timestamp, service, client_ip, http_method, transport, path,
-        rpc_method, tool_name, args_summary, status_code, duration_ms, outcome, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        rpc_method, tool_name, args_summary, args_payload, status_code, duration_ms, outcome, note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     this._upsertTelemetryStmt = this._db.prepare(`
@@ -140,6 +146,7 @@ export class AuditStore {
       entry.rpcMethod ?? null,
       entry.toolName ?? null,
       entry.argsSummary ?? null,
+      entry.argsPayload ?? null,
       statusCode,
       durationMs,
       outcome,
@@ -205,9 +212,9 @@ export class AuditStore {
       params.push(filter.to);
     }
     if (filter.q) {
-      clauses.push('(tool_name LIKE ? OR args_summary LIKE ? OR note LIKE ? OR path LIKE ?)');
+      clauses.push('(tool_name LIKE ? OR args_summary LIKE ? OR args_payload LIKE ? OR note LIKE ? OR path LIKE ?)');
       const like = `%${filter.q}%`;
-      params.push(like, like, like, like);
+      params.push(like, like, like, like, like);
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -222,7 +229,7 @@ export class AuditStore {
         .prepare(
           `SELECT id, timestamp, service, client_ip AS clientIp, http_method AS httpMethod,
                   transport, path, rpc_method AS rpcMethod, tool_name AS toolName,
-                  args_summary AS argsSummary, status_code AS statusCode,
+                  args_summary AS argsSummary, args_payload AS argsPayload, status_code AS statusCode,
                   duration_ms AS durationMs, outcome, note
            FROM audit_entries ${where}
            ORDER BY id DESC

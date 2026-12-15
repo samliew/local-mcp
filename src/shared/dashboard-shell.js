@@ -1,25 +1,14 @@
 // @ts-check
+import { escapeHtml, getAuditClientScript } from './audit-formatter.js';
+
+export { escapeHtml };
+
 /**
  * Shared HTML shell for the unified `local-mcp` loopback dashboard.
  * Renders the top-left clickable `<h1>` service-selector dropdown that navigates
  * between Shared Settings (`/`), Local Browser (`/browser`), and Local Folder (`/folder`),
  * connects `/api/events` SSE for live updates, and displays global OAuth & tool approval banners.
  */
-
-/**
- * Escapes HTML special characters.
- *
- * @param {string} str
- * @returns {string}
- */
-export function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 /**
  * Compact clipboard copy SVG icon for icon-only Copy buttons.
@@ -453,6 +442,7 @@ export function renderDashboardShell(options) {
         const res = await openLmcpModal(Object.assign({}, normalized, { isPrompt: true }));
         return res && res.confirmed ? String(res.value ?? '') : null;
       };
+${getAuditClientScript()}
 
       window.__lmcpCollapsedSections = window.__lmcpCollapsedSections || {};
 

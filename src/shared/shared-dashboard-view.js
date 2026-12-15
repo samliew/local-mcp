@@ -1,4 +1,5 @@
 // @ts-check
+import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -159,7 +160,7 @@ export function renderSharedDashboardView(state) {
                   <td>${escapeHtml(c.clientName || 'MCP Client')}</td>
                   <td class="mono">${escapeHtml(c.clientId)}</td>
                   <td>${c.activeTokens ?? 0}</td>
-                  <td class="mono" title="${escapeHtml(c.lastUsedAt || 'Never used')}">${c.lastUsedAt ? escapeHtml(String(c.lastUsedAt).slice(0, 16).replace('T', ' ')) : 'Never'}</td>
+                  <td class="mono nowrap" title="${escapeHtml(c.lastUsedAt || 'Never used')}">${c.lastUsedAt ? escapeHtml(String(c.lastUsedAt).slice(0, 16).replace('T', ' ')) : 'Never'}</td>
                   <td><button type="button" class="btn danger" data-action="revoke-oauth-client" data-client-id="${escapeHtml(c.clientId)}">Revoke</button></td>
                 </tr>`
               )
@@ -167,42 +168,8 @@ export function renderSharedDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const allowedOutcomes = new Set([
-    'allowed',
-    'denied',
-    'policy_blocked',
-    'approval_denied',
-    'rate_limited',
-    'paused',
-    'error',
-  ]);
   const initialAuditEntries = (state.audit ?? []).slice(0, 150);
-  const auditRowsHtml = initialAuditEntries.length
-    ? initialAuditEntries
-        .map((e) => {
-          const outcome = String(e.outcome ?? e.decision ?? 'error');
-          const outcomeClass = allowedOutcomes.has(outcome) ? outcome : 'error';
-          const toolName = e.toolName ? String(e.toolName) : '';
-          const rpcMethod = String(e.rpcMethod ?? e.method ?? '');
-          const httpMethod = String(e.httpMethod ?? '');
-          const reqPath = String(e.path ?? '');
-          const methodCell = toolName
-            ? `<strong>${escapeHtml(toolName)}</strong> <span class="text-muted">(${escapeHtml(rpcMethod)})</span>`
-            : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
-          const detail = String(e.argsSummary || e.note || '—');
-          return `<tr>
-        <td class="mono">${escapeHtml(String(e.timestamp ?? '').slice(11, 19))}</td>
-        <td><span class="pill ${outcomeClass}">${escapeHtml(outcome)}</span></td>
-        <td class="mono">${escapeHtml(String(e.statusCode ?? ''))}</td>
-        <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
-        <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
-        <td class="mono">${methodCell}</td>
-        <td class="mono audit-detail-cell">${escapeHtml(detail)}</td>
-        <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
-      </tr>`;
-        })
-        .join('\n')
-    : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
+  const auditRowsHtml = renderAuditRowsHtml(initialAuditEntries, 'No requests recorded yet.');
 
   const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'shared');
 
@@ -564,20 +531,9 @@ export function renderSharedDashboardView(state) {
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-shared-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Outcome</th>
-                  <th>Status</th>
-                  <th>Client IP</th>
-                  <th>Transport</th>
-                  <th>RPC Method / Tool</th>
-                  <th>Args / Note</th>
-                  <th>Latency</th>
-                </tr>
-              </thead>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
+            <table class="audit-table">
+              ${renderAuditTableHeadHtml()}
               <tbody id="shared-audit-tbody">${auditRowsHtml}</tbody>
             </table>
           </div>
@@ -1285,7 +1241,6 @@ export function renderSharedDashboardView(state) {
         }
       });
 
-      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
       let sharedAuditEntries = ${JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c')};
 
       function renderSharedAudit() {
@@ -1299,32 +1254,15 @@ export function renderSharedDashboardView(state) {
           const outcome = String(e.outcome || e.decision || 'error');
           if (filter !== 'all' && outcome !== filter) return false;
           if (!q) return true;
-          const hay = [e.toolName, e.rpcMethod || e.method, e.argsSummary, e.note, e.clientIp, e.path].join(' ').toLowerCase();
+          const hay = [e.toolName, e.rpcMethod || e.method, e.argsSummary, e.argsPayload, e.note, e.clientIp, e.path].join(' ').toLowerCase();
           return hay.includes(q);
         });
-        if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching audit entries.</td></tr>';
-          return;
+        if (typeof window.lmcpRenderAuditRows === 'function') {
+          window.lmcpRenderAuditRows(tbody, rows, 'No matching audit entries.');
         }
-        tbody.innerHTML = rows.slice(0, 150).map((e) => {
-          const outcome = String(e.outcome || e.decision || 'error');
-          const outcomeClass = ALLOWED_OUTCOMES.has(outcome) ? outcome : 'error';
-          const rpcMethod = String(e.rpcMethod || e.method || '');
-          const methodCell = e.toolName
-            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span class="text-muted">(' + window.escapeHtml(rpcMethod) + ')</span>'
-            : window.escapeHtml(rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')));
-          const detail = e.argsSummary || e.note || '—';
-          return '<tr>'
-            + '<td class="mono">' + window.escapeHtml(String(e.timestamp || '').slice(11, 19)) + '</td>'
-            + '<td><span class="pill ' + outcomeClass + '">' + window.escapeHtml(outcome) + '</span></td>'
-            + '<td class="mono">' + window.escapeHtml(String(e.statusCode ?? '')) + '</td>'
-            + '<td class="mono">' + window.escapeHtml(e.clientIp || '') + '</td>'
-            + '<td class="mono">' + window.escapeHtml(e.transport || '') + '</td>'
-            + '<td class="mono">' + methodCell + '</td>'
-            + '<td class="mono audit-detail-cell">' + window.escapeHtml(detail) + '</td>'
-            + '<td class="mono">' + window.escapeHtml(String(e.durationMs ?? 0)) + 'ms</td>'
-            + '</tr>';
-        }).join('');
+      }
+      if (typeof window.lmcpRegisterAuditEntries === 'function') {
+        window.lmcpRegisterAuditEntries(document.getElementById('shared-audit-tbody'), sharedAuditEntries);
       }
 
       document.addEventListener('keydown', (ev) => {
@@ -1445,7 +1383,7 @@ export function renderSharedDashboardView(state) {
               '<td>' + esc(c.clientName || 'MCP Client') + '</td>' +
               '<td class="mono">' + esc(c.clientId) + '</td>' +
               '<td>' + String(c.activeTokens ?? 0) + '</td>' +
-              '<td class="mono" title="' + title + '">' + lastUsed + '</td>' +
+              '<td class="mono nowrap" title="' + title + '">' + lastUsed + '</td>' +
               '<td><button type="button" class="btn danger" data-action="revoke-oauth-client" data-client-id="' + esc(c.clientId) + '">Revoke</button></td>' +
               '</tr>'
             );

@@ -1004,7 +1004,7 @@ export class AuthProxyServer {
     let bodyBuf = null;
     let bodyText = '';
     /** @type {import('../shared/audit-log.js').ParsedRpcInfo} */
-    let rpcInfo = { rpcMethod: null, toolName: null, argsSummary: null, rpcId: null };
+    let rpcInfo = { rpcMethod: null, toolName: null, argsSummary: null, argsPayload: null, rpcId: null };
     let batchInfo = inspectRpcBatch('');
 
     if (shouldReadBody) {
@@ -1061,6 +1061,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: rpcInfo.toolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: 503,
           durationMs: Date.now() - startedAt,
           outcome: 'paused',
@@ -1096,6 +1097,7 @@ export class AuthProxyServer {
             rpcMethod: rpcInfo.rpcMethod,
             toolName: rpcInfo.toolName,
             argsSummary: rpcInfo.argsSummary,
+            argsPayload: rpcInfo.argsPayload,
             statusCode: 403,
             durationMs: Date.now() - startedAt,
             outcome: 'policy_blocked',
@@ -1152,6 +1154,7 @@ export class AuthProxyServer {
                   rpcMethod: rpcInfo.rpcMethod,
                   toolName,
                   argsSummary: rpcInfo.argsSummary,
+                  argsPayload: rpcInfo.argsPayload,
                   statusCode: 403,
                   durationMs: Date.now() - startedAt,
                   outcome: 'approval_denied',
@@ -1189,6 +1192,7 @@ export class AuthProxyServer {
               rpcMethod: rpcInfo.rpcMethod,
               toolName: rpcInfo.toolName,
               argsSummary: rpcInfo.argsSummary,
+              argsPayload: rpcInfo.argsPayload,
               statusCode: 503,
               durationMs: Date.now() - startedAt,
               outcome: 'paused',
@@ -1211,6 +1215,7 @@ export class AuthProxyServer {
               rpcMethod: rpcInfo.rpcMethod,
               toolName: rpcInfo.toolName,
               argsSummary: rpcInfo.argsSummary,
+              argsPayload: rpcInfo.argsPayload,
               statusCode: 403,
               durationMs: Date.now() - startedAt,
               outcome: 'denied',
@@ -1566,6 +1571,7 @@ export class AuthProxyServer {
               rpcMethod: rpcInfo.rpcMethod,
               toolName: rpcInfo.toolName,
               argsSummary: rpcInfo.argsSummary,
+              argsPayload: rpcInfo.argsPayload,
               statusCode,
               durationMs,
               outcome: statusCode >= 500 ? 'error' : 'allowed',
@@ -1781,6 +1787,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: rpcInfo.toolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: 502,
           durationMs: Date.now() - startedAt,
           outcome: 'error',
@@ -2089,6 +2096,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: rpcInfo.toolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: 502,
           durationMs: Date.now() - startedAt,
           outcome: 'error',
@@ -2125,6 +2133,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: rpcInfo.toolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: upstream.statusCode,
           durationMs,
           outcome: 'allowed',
@@ -2262,6 +2271,7 @@ export class AuthProxyServer {
         rpcMethod: rpcInfo.rpcMethod,
         toolName: rpcInfo.toolName,
         argsSummary: rpcInfo.argsSummary,
+        argsPayload: rpcInfo.argsPayload,
         statusCode: upstream.statusCode,
         durationMs,
         outcome: upstream.statusCode >= 500 ? 'error' : 'allowed',
@@ -2751,6 +2761,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: syntheticToolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: 200,
           durationMs,
           outcome: result.isError ? 'error' : 'allowed',
@@ -2974,6 +2985,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: syntheticToolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: 200,
           durationMs,
           outcome: result.isError ? 'error' : 'allowed',
@@ -3009,6 +3021,7 @@ export class AuthProxyServer {
           rpcMethod: rpcInfo.rpcMethod,
           toolName: syntheticToolName,
           argsSummary: rpcInfo.argsSummary,
+          argsPayload: rpcInfo.argsPayload,
           statusCode: 500,
           durationMs: Date.now() - startedAt,
           outcome: 'error',

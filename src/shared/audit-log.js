@@ -16,6 +16,7 @@ import { redactToken } from './keyring-store.js';
  * @property {string | null} rpcMethod
  * @property {string | null} toolName
  * @property {string | null} argsSummary
+ * @property {string | null} [argsPayload]
  * @property {string | number | null} rpcId
  */
 
@@ -30,6 +31,7 @@ import { redactToken } from './keyring-store.js';
  * @property {string | null} rpcMethod
  * @property {string | null} toolName
  * @property {string | null} argsSummary
+ * @property {string | null} [argsPayload]
  * @property {number} statusCode
  * @property {number} durationMs
  * @property {AuditOutcome} outcome
@@ -65,6 +67,7 @@ const INLINE_CREDENTIAL_PATTERNS = [
   },
 ];
 const MAX_ARGS_SUMMARY_LEN = 220;
+const MAX_ARGS_PAYLOAD_LEN = 16_384;
 const DAILY_LOG_PATTERN = /^audit-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 /**
@@ -82,34 +85,90 @@ export function redactInlineCredentials(text) {
 }
 
 /**
- * Recursively redacts sensitive keys, inline credentials, and active tokens before formatting an argument summary.
+ * Recursively redacts sensitive keys, inline credentials, and active tokens before formatting an argument summary or payload.
  *
  * @param {unknown} value
- * @param {string} [activeToken]
+ * @param {string | string[]} [activeToken]
  * @param {number} [depth]
+ * @param {{ maxDepth?: number, maxStr?: number, maxArray?: number, maxKeys?: number }} [limits]
  * @returns {unknown}
  */
-function sanitizeValue(value, activeToken, depth = 0) {
-  if (depth > 3) return '[...]';
+function sanitizeValue(value, activeToken, depth = 0, limits = {}) {
+  const maxDepth = limits.maxDepth ?? 3;
+  const maxStr = limits.maxStr ?? 100;
+  const maxArray = limits.maxArray ?? 5;
+  const maxKeys = limits.maxKeys ?? 8;
+  if (depth > maxDepth) return '[...]';
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
     const clean = redactInlineCredentials(redactToken(value, activeToken));
-    return clean.length > 100 ? `${clean.slice(0, 97)}...` : clean;
+    return clean.length > maxStr ? `${clean.slice(0, maxStr - 3)}...` : clean;
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (Array.isArray(value)) {
-    return value.slice(0, 5).map((item) => sanitizeValue(item, activeToken, depth + 1));
+    const sliced = value.slice(0, maxArray).map((item) => sanitizeValue(item, activeToken, depth + 1, limits));
+    if (value.length > maxArray) {
+      sliced.push(`... (+${value.length - maxArray} more)`);
+    }
+    return sliced;
   }
   if (typeof value === 'object') {
     /** @type {Record<string, unknown>} */
     const out = {};
-    const entries = Object.entries(/** @type {Record<string, unknown>} */ (value)).slice(0, 8);
+    const allEntries = Object.entries(/** @type {Record<string, unknown>} */ (value));
+    const entries = allEntries.slice(0, maxKeys);
     for (const [k, v] of entries) {
-      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : sanitizeValue(v, activeToken, depth + 1);
+      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : sanitizeValue(v, activeToken, depth + 1, limits);
+    }
+    if (allEntries.length > maxKeys) {
+      out._truncatedKeys = allEntries.length - maxKeys;
     }
     return out;
   }
   return String(value);
+}
+
+/**
+ * Formats tool call arguments into both a compact redacted `argsSummary` (<= 220 chars)
+ * and a fuller redacted JSON `argsPayload` (<= 16 KB) for dashboard modal inspection.
+ *
+ * @param {unknown} argsSource
+ * @param {string | string[]} [activeToken]
+ * @returns {{ argsSummary: string | null, argsPayload: string | null }}
+ */
+export function formatAuditArgs(argsSource, activeToken) {
+  if (!argsSource || typeof argsSource !== 'object') {
+    return { argsSummary: null, argsPayload: null };
+  }
+  if (!Array.isArray(argsSource) && Object.keys(argsSource).length === 0) {
+    return { argsSummary: null, argsPayload: null };
+  }
+  try {
+    const summarySerialized = JSON.stringify(sanitizeValue(argsSource, activeToken));
+    const argsSummary =
+      summarySerialized.length > MAX_ARGS_SUMMARY_LEN
+        ? `${summarySerialized.slice(0, MAX_ARGS_SUMMARY_LEN - 3)}...`
+        : summarySerialized;
+
+    const payloadObj = sanitizeValue(argsSource, activeToken, 0, {
+      maxDepth: 6,
+      maxStr: 2000,
+      maxArray: 50,
+      maxKeys: 50,
+    });
+    const payloadSerialized = JSON.stringify(payloadObj);
+    const argsPayload =
+      payloadSerialized.length > MAX_ARGS_PAYLOAD_LEN
+        ? JSON.stringify({
+            _truncated: true,
+            _originalLength: payloadSerialized.length,
+            preview: `${payloadSerialized.slice(0, MAX_ARGS_PAYLOAD_LEN - 128)}...`,
+          })
+        : payloadSerialized;
+    return { argsSummary, argsPayload };
+  } catch {
+    return { argsSummary: null, argsPayload: null };
+  }
 }
 
 /**
@@ -144,6 +203,8 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
     let toolName = null;
     /** @type {string | null} */
     let argsSummary = null;
+    /** @type {string | null} */
+    let argsPayload = null;
 
     if (record.params && typeof record.params === 'object') {
       const params = /** @type {Record<string, unknown>} */ (record.params);
@@ -152,9 +213,9 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
       }
       const argsSource = params.arguments !== undefined ? params.arguments : params;
       if (argsSource && typeof argsSource === 'object' && Object.keys(argsSource).length > 0) {
-        const serialized = JSON.stringify(sanitizeValue(argsSource, activeToken));
-        argsSummary =
-          serialized.length > MAX_ARGS_SUMMARY_LEN ? `${serialized.slice(0, MAX_ARGS_SUMMARY_LEN - 3)}...` : serialized;
+        const formatted = formatAuditArgs(argsSource, activeToken);
+        argsSummary = formatted.argsSummary;
+        argsPayload = formatted.argsPayload;
       }
     }
 
@@ -176,9 +237,9 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
       }
     }
 
-    return { rpcMethod, toolName, argsSummary, rpcId };
+    return { rpcMethod, toolName, argsSummary, argsPayload, rpcId };
   } catch {
-    return { rpcMethod: null, toolName: null, argsSummary: null, rpcId: null };
+    return { rpcMethod: null, toolName: null, argsSummary: null, argsPayload: null, rpcId: null };
   }
 }
 
@@ -319,6 +380,9 @@ export class AuditLog extends EventEmitter {
       toolName: data.toolName,
       argsSummary: data.argsSummary
         ? redactInlineCredentials(redactToken(data.argsSummary, activeToken ?? undefined))
+        : null,
+      argsPayload: data.argsPayload
+        ? redactInlineCredentials(redactToken(data.argsPayload, activeToken ?? undefined))
         : null,
       statusCode: data.statusCode,
       durationMs: Math.max(0, Math.round(data.durationMs)),

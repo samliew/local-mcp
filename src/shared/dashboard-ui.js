@@ -1,4 +1,5 @@
 // @ts-check
+import { renderAuditTableHeadHtml } from './audit-formatter.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import { renderFallbackOrderListsHtml, TASK_AGENT_FALLBACK_CLIENT_JS } from './service-dashboard-helpers.js';
 
@@ -433,22 +434,11 @@ export function renderDashboardHtml(navItems) {
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-audit" class="btn danger" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Outcome</th>
-                  <th>Status</th>
-                  <th>Client IP</th>
-                  <th>Transport</th>
-                  <th>RPC Method / Tool</th>
-                  <th>Args / Note</th>
-                  <th>Latency</th>
-                </tr>
-              </thead>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
+            <table class="audit-table">
+              ${renderAuditTableHeadHtml()}
               <tbody id="audit-tbody">
-                <tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>
+                <tr><td colspan="7" class="audit-empty-cell">No requests recorded yet.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1131,31 +1121,13 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const rows = auditEntries.filter((e) => {
           if (filter !== 'all' && e.outcome !== filter) return false;
           if (!q) return true;
-          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.note, e.clientIp, e.path].join(' ').toLowerCase();
+          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.argsPayload, e.note, e.clientIp, e.path].join(' ').toLowerCase();
           return hay.includes(q);
         });
         const tbody = $('audit-tbody');
-        if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching audit entries.</td></tr>';
-          return;
+        if (typeof window.lmcpRenderAuditRows === 'function') {
+          window.lmcpRenderAuditRows(tbody, rows, 'No matching audit entries.');
         }
-        tbody.innerHTML = rows.slice(0, 150).map((e) => {
-          const methodCell = e.toolName
-            ? '<strong>' + escapeHtml(e.toolName) + '</strong> <span class="text-muted">(' + escapeHtml(e.rpcMethod) + ')</span>'
-            : escapeHtml(e.rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')).trim());
-          const detail = e.argsSummary || e.note || '—';
-          const outcomeClass = ALLOWED_OUTCOMES.has(e.outcome) ? e.outcome : 'error';
-          return '<tr>'
-            + '<td class="mono">' + escapeHtml(String(e.timestamp || '').slice(11, 19)) + '</td>'
-            + '<td><span class="pill ' + outcomeClass + '">' + escapeHtml(e.outcome) + '</span></td>'
-            + '<td class="mono">' + escapeHtml(e.statusCode) + '</td>'
-            + '<td class="mono">' + escapeHtml(e.clientIp) + '</td>'
-            + '<td class="mono">' + escapeHtml(e.transport) + '</td>'
-            + '<td class="mono">' + methodCell + '</td>'
-            + '<td class="mono audit-detail-cell">' + escapeHtml(detail) + '</td>'
-            + '<td class="mono">' + escapeHtml(e.durationMs) + 'ms</td>'
-            + '</tr>';
-        }).join('');
       }
 
       async function apiPost(path, body) {

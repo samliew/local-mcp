@@ -428,8 +428,147 @@ table {
 #sec-audit table td,
 #sec-folder-audit table td,
 #sec-desktop-audit table td,
-#sec-terminal-audit table td {
+#sec-terminal-audit table td,
+.audit-table td {
   vertical-align: top;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.audit-table {
+  font-size: 12px;
+
+  th,
+  td,
+  .mono,
+  .pill {
+    font-size: 12px;
+  }
+
+  th,
+  td {
+    padding: 6px 8px;
+  }
+}
+
+.audit-summary-text {
+  color: var(--text);
+  line-height: 1.4;
+}
+
+.audit-note-text {
+  font-size: 12px;
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.audit-payload-link {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--text);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
+
+dialog.lmcp-payload-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  width: min(760px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: 85vh;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+
+  &[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 20px;
+  }
+
+  &:modal {
+    overscroll-behavior: contain;
+  }
+
+  &::backdrop {
+    background: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(2px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+}
+
+.lmcp-payload-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lmcp-payload-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.lmcp-payload-close {
+  padding: 2px 10px;
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.lmcp-payload-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.lmcp-payload-note {
+  font-size: 12px;
+  color: var(--yellow);
+  background: rgba(250, 204, 21, 0.1);
+  border: 1px solid rgba(250, 204, 21, 0.3);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+
+.lmcp-payload-pre {
+  margin: 0;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: auto;
+  max-height: 50vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .toast {

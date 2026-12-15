@@ -1,4 +1,5 @@
 // @ts-check
+import { renderAuditRowsHtml, renderAuditTableHeadHtml } from '../shared/audit-formatter.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderOpenApiToggleHtml,
@@ -186,7 +187,7 @@ export function renderFolderDashboardView(state) {
             ${state.snapshots
               .map(
                 (s) => `<tr>
-                  <td class="muted">${escapeHtml(s.timestamp)}</td>
+                  <td class="muted nowrap">${escapeHtml(s.timestamp)}</td>
                   <td class="mono">${escapeHtml(s.tool)}</td>
                   <td class="mono">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
                   <td>
@@ -232,42 +233,8 @@ export function renderFolderDashboardView(state) {
             .join('\n')}
         </div>`;
 
-  const allowedOutcomes = new Set([
-    'allowed',
-    'denied',
-    'policy_blocked',
-    'approval_denied',
-    'rate_limited',
-    'paused',
-    'error',
-  ]);
   const initialAuditEntries = (state.audit ?? []).slice(0, 150);
-  const auditRowsHtml = initialAuditEntries.length
-    ? initialAuditEntries
-        .map((e) => {
-          const outcome = String(e.outcome ?? 'error');
-          const outcomeClass = allowedOutcomes.has(outcome) ? outcome : 'error';
-          const toolName = e.toolName ? String(e.toolName) : '';
-          const rpcMethod = String(e.rpcMethod ?? '');
-          const httpMethod = String(e.httpMethod ?? '');
-          const reqPath = String(e.path ?? '');
-          const methodCell = toolName
-            ? `<strong>${escapeHtml(toolName)}</strong> <span class="text-muted">(${escapeHtml(rpcMethod)})</span>`
-            : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
-          const detail = String(e.argsSummary || e.note || '—');
-          return `<tr>
-        <td class="mono">${escapeHtml(String(e.timestamp ?? '').slice(11, 19))}</td>
-        <td><span class="pill ${outcomeClass}">${escapeHtml(outcome)}</span></td>
-        <td class="mono">${escapeHtml(String(e.statusCode ?? ''))}</td>
-        <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
-        <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
-        <td class="mono">${methodCell}</td>
-        <td class="mono audit-detail-cell">${escapeHtml(detail)}</td>
-        <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
-      </tr>`;
-        })
-        .join('\n')
-    : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
+  const auditRowsHtml = renderAuditRowsHtml(initialAuditEntries, 'No requests recorded yet.');
 
   const firstMount = state.mounts[0]?.name ?? '';
   const readOnlyMountCount = state.mounts.filter((m) => m.readOnly).length;
@@ -541,20 +508,9 @@ export function renderFolderDashboardView(state) {
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-folder-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Outcome</th>
-                  <th>Status</th>
-                  <th>Client IP</th>
-                  <th>Transport</th>
-                  <th>RPC Method / Tool</th>
-                  <th>Args / Note</th>
-                  <th>Latency</th>
-                </tr>
-              </thead>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
+            <table class="audit-table">
+              ${renderAuditTableHeadHtml()}
               <tbody id="folder-audit-tbody">${auditRowsHtml}</tbody>
             </table>
           </div>
@@ -903,30 +859,15 @@ export function renderFolderDashboardView(state) {
         const rows = auditEntries.filter((e) => {
           if (filter !== 'all' && e.outcome !== filter) return false;
           if (!q) return true;
-          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.note, e.clientIp, e.path].join(' ').toLowerCase();
+          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.argsPayload, e.note, e.clientIp, e.path].join(' ').toLowerCase();
           return hay.includes(q);
         });
-        if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching audit entries.</td></tr>';
-          return;
+        if (typeof window.lmcpRenderAuditRows === 'function') {
+          window.lmcpRenderAuditRows(tbody, rows, 'No matching audit entries.');
         }
-        tbody.innerHTML = rows.slice(0, 150).map((e) => {
-          const methodCell = e.toolName
-            ? '<strong>' + window.escapeHtml(e.toolName) + '</strong> <span class="text-muted">(' + window.escapeHtml(e.rpcMethod || '') + ')</span>'
-            : window.escapeHtml(e.rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')));
-          const detail = e.argsSummary || e.note || '—';
-          const outcomeClass = ALLOWED_OUTCOMES.has(e.outcome) ? e.outcome : 'error';
-          return '<tr>'
-            + '<td class="mono">' + window.escapeHtml(String(e.timestamp || '').slice(11, 19)) + '</td>'
-            + '<td><span class="pill ' + outcomeClass + '">' + window.escapeHtml(e.outcome || '') + '</span></td>'
-            + '<td class="mono">' + window.escapeHtml(String(e.statusCode ?? '')) + '</td>'
-            + '<td class="mono">' + window.escapeHtml(e.clientIp || '') + '</td>'
-            + '<td class="mono">' + window.escapeHtml(e.transport || '') + '</td>'
-            + '<td class="mono">' + methodCell + '</td>'
-            + '<td class="mono audit-detail-cell">' + window.escapeHtml(detail) + '</td>'
-            + '<td class="mono">' + window.escapeHtml(String(e.durationMs ?? 0)) + 'ms</td>'
-            + '</tr>';
-        }).join('');
+      }
+      if (typeof window.lmcpRegisterAuditEntries === 'function') {
+        window.lmcpRegisterAuditEntries(document.getElementById('folder-audit-tbody'), auditEntries);
       }
 
       document.getElementById('filter-folder-outcome')?.addEventListener('change', renderFolderAudit);

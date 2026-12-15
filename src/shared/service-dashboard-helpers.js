@@ -1,15 +1,6 @@
 // @ts-check
+import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
-
-const ALLOWED_OUTCOMES = new Set([
-  'allowed',
-  'denied',
-  'policy_blocked',
-  'approval_denied',
-  'rate_limited',
-  'paused',
-  'error',
-]);
 
 /**
  * Computes `open` attribute for a collapsible `<details>` section.
@@ -556,34 +547,7 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
  */
 export function renderAuditSection(opts) {
   const idPrefix = escapeHtml(opts.serviceId);
-  const rowsHtml =
-    opts.auditEntries.length > 0
-      ? opts.auditEntries
-          .slice(0, 150)
-          .map((e) => {
-            const outcome = String(e.outcome ?? 'error');
-            const outcomeClass = ALLOWED_OUTCOMES.has(outcome) ? outcome : 'error';
-            const toolName = e.toolName ? String(e.toolName) : '';
-            const rpcMethod = String(e.rpcMethod ?? '');
-            const httpMethod = String(e.httpMethod ?? '');
-            const reqPath = String(e.path ?? '');
-            const methodCell = toolName
-              ? `<strong>${escapeHtml(toolName)}</strong> <span class="text-muted">(${escapeHtml(rpcMethod)})</span>`
-              : escapeHtml(rpcMethod || `${httpMethod} ${reqPath}`.trim());
-            const detail = String(e.argsSummary || e.note || '—');
-            return `<tr>
-              <td class="mono">${escapeHtml(String(e.timestamp ?? '').slice(11, 19))}</td>
-              <td><span class="pill ${outcomeClass}">${escapeHtml(outcome)}</span></td>
-              <td class="mono">${escapeHtml(String(e.statusCode ?? ''))}</td>
-              <td class="mono">${escapeHtml(String(e.clientIp ?? ''))}</td>
-              <td class="mono">${escapeHtml(String(e.transport ?? ''))}</td>
-              <td class="mono">${methodCell}</td>
-              <td class="mono audit-detail-cell">${escapeHtml(detail)}</td>
-              <td class="mono">${escapeHtml(String(e.durationMs ?? 0))}ms</td>
-            </tr>`;
-          })
-          .join('\n')
-      : '<tr><td colspan="8" class="audit-empty-cell">No requests recorded yet.</td></tr>';
+  const rowsHtml = renderAuditRowsHtml(opts.auditEntries, 'No requests recorded yet.');
 
   return `<div id="${escapeHtml(opts.sectionId)}" class="card section">
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
@@ -607,20 +571,9 @@ export function renderAuditSection(opts) {
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Outcome</th>
-                  <th>Status</th>
-                  <th>Client IP</th>
-                  <th>Transport</th>
-                  <th>RPC Method / Tool</th>
-                  <th>Args / Note</th>
-                  <th>Latency</th>
-                </tr>
-              </thead>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
+            <table class="audit-table">
+              ${renderAuditTableHeadHtml()}
               <tbody id="${idPrefix}-audit-tbody">${rowsHtml}</tbody>
             </table>
             <script type="application/json" id="${idPrefix}-audit-data">${JSON.stringify(opts.auditEntries ?? []).replace(/</g, '\\u003c')}</script>
@@ -1154,28 +1107,15 @@ export function renderServiceClientScript(opts) {
         const filtered = auditEntries.filter((e) => {
           if (outcomeFilter !== 'all' && String(e.outcome || '') !== outcomeFilter) return false;
           if (!q) return true;
-          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.note, e.clientIp, e.transport].join(' ').toLowerCase();
+          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.argsPayload, e.note, e.clientIp, e.transport].join(' ').toLowerCase();
           return hay.includes(q);
         });
-        if (!filtered.length) {
-          tbody.innerHTML = '<tr><td colspan="8" class="audit-empty-cell">No matching requests.</td></tr>';
-          return;
+        if (typeof window.lmcpRenderAuditRows === 'function') {
+          window.lmcpRenderAuditRows(tbody, filtered, 'No matching requests.');
         }
-        tbody.innerHTML = filtered.slice(0, 150).map((e) => {
-          const outcome = String(e.outcome ?? 'error');
-          const oc = ALLOWED_OUTCOMES.has(outcome) ? outcome : 'error';
-          const toolName = e.toolName ? String(e.toolName) : '';
-          const rpcMethod = String(e.rpcMethod ?? '');
-          const methodCell = toolName
-            ? '<strong>' + escHtml(toolName) + '</strong> <span class="text-muted">(' + escHtml(rpcMethod) + ')</span>'
-            : escHtml(rpcMethod || (String(e.httpMethod ?? '') + ' ' + String(e.path ?? '')).trim());
-          return '<tr><td class="mono">' + escHtml(String(e.timestamp ?? '').slice(11, 19)) +
-            '</td><td><span class="pill ' + oc + '">' + escHtml(outcome) + '</span></td><td class="mono">' +
-            escHtml(e.statusCode ?? '') + '</td><td class="mono">' + escHtml(e.clientIp ?? '') + '</td><td class="mono">' +
-            escHtml(e.transport ?? '') + '</td><td class="mono">' + methodCell +
-            '</td><td class="mono audit-detail-cell">' + escHtml(e.argsSummary || e.note || '—') +
-            '</td><td class="mono">' + escHtml(e.durationMs ?? 0) + 'ms</td></tr>';
-        }).join('');
+      }
+      if (typeof window.lmcpRegisterAuditEntries === 'function') {
+        window.lmcpRegisterAuditEntries(document.getElementById(SERVICE_ID + '-audit-tbody'), auditEntries);
       }
 
       async function saveSettings(patch) {

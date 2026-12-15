@@ -27,7 +27,8 @@
 |   |-- shared/
 |   |   |-- css/common.scss         # Single shared dashboard stylesheet (compiled to dist/common.css)
 |   |   |-- approval-queue.js       # Interactive operator approval queue
-|   |   |-- audit-log.js            # Ring buffer, daily JSONL persistence, CSV/JSONL export, SSE, redaction
+|   |   |-- audit-formatter.js      # Shared Audit Log 7-column renderer, tool-aware JSON summaries, and payload modal script
+|   |   |-- audit-log.js            # Ring buffer, daily JSONL persistence, CSV/JSONL export, SSE, redaction, argsPayload
 |   |   |-- cloudflare-manager.js   # Cloudflare Tunnel quick/named lifecycle
 |   |   |-- config.js               # CLI > env > config.json > defaults resolution
 |   |   |-- cursor.js               # Shared opaque pagination cursor helpers

@@ -92,8 +92,11 @@ test('common.css exists and maintains >=12px font sizes for readability', async 
   assert.match(css, /table th,table td\{[^}]*vertical-align:middle/);
   assert.match(
     css,
-    /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td,#sec-desktop-audit table td,#sec-terminal-audit table td\{[^}]*vertical-align:top/
+    /#sec-shared-audit table td,#sec-audit table td,#sec-folder-audit table td,#sec-desktop-audit table td,#sec-terminal-audit table td,\.audit-table td\{[^}]*vertical-align:top/
   );
+  assert.match(css, /\.audit-table\{[^}]*font-size:12px/);
+  assert.match(css, /\.nowrap\{[^}]*white-space:nowrap/);
+  assert.match(css, /dialog\.lmcp-payload-dialog/);
   assert.match(css, /\.pill\.ok,|\.pill\.allowed/);
   assert.match(css, /\.pill\.err,|\.pill\.denied/);
   assert.match(css, /\.pill\.warn,|\.pill\.paused/);
@@ -170,7 +173,11 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(sharedHtml, /id="filter-shared-outcome"/);
   assert.match(sharedHtml, /href="\/api\/audit\/export\?format=jsonl"/);
   assert.match(sharedHtml, /id="btn-clear-shared-audit"/);
-  assert.match(sharedHtml, /<th>RPC Method \/ Tool<\/th>\s*<th>Args \/ Note<\/th>\s*<th>Latency<\/th>/);
+  assert.match(
+    sharedHtml,
+    /<th>RPC Method \/ Tool<\/th>\s*<th>Args \/ Note<\/th>\s*<th class="nowrap text-right">Latency<\/th>/
+  );
+  assert.doesNotMatch(sharedHtml, /<th>Outcome<\/th>/);
   assert.match(sharedHtml, /Pause Proxy/);
   assert.match(sharedHtml, /Enable Public Access/);
   assert.match(sharedHtml, /Authenticates incoming MCP requests and enforces global security guardrails\./);
