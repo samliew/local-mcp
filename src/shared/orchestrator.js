@@ -2611,10 +2611,26 @@ export class LocalBrowserMcpOrchestrator {
 
   /**
    * Writes non-secret runtime metadata to `state.json` so `status` and `stop` can find this instance.
+   * Serialized to prevent concurrent `rename()` `EPERM` races on Windows.
    *
    * @returns {Promise<void>}
    */
-  async _writeStateFile() {
+  _writeStateFile() {
+    const run = () => this._writeStateFileNow();
+    /** @type {Promise<void>} */
+    const prev = this._stateWriteQueue ?? Promise.resolve();
+    /** @type {Promise<void>} */
+    const next = prev.then(run, run);
+    this._stateWriteQueue = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Performs a single atomic `state.json` write with transient Windows `EPERM`/`EBUSY` rename retries.
+   *
+   * @returns {Promise<void>}
+   */
+  async _writeStateFileNow() {
     const stateDir = path.dirname(this.config.stateFile);
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await chmod(stateDir, 0o700).catch(() => {});
@@ -2632,7 +2648,19 @@ export class LocalBrowserMcpOrchestrator {
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
       await writeFile(tmpFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      await rename(tmpFile, this.config.stateFile);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await rename(tmpFile, this.config.stateFile);
+          break;
+        } catch (err) {
+          const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+          if (attempt < 5 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+            await new Promise((resolve) => setTimeout(resolve, attempt * 25));
+            continue;
+          }
+          throw err;
+        }
+      }
       await chmod(this.config.stateFile, 0o600).catch(() => {});
     } catch (err) {
       await unlink(tmpFile).catch(() => {});
