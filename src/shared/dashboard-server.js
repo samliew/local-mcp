@@ -1945,7 +1945,13 @@ export class DashboardServer {
         const body = await readJsonBody(req);
         const result = await this._controller.updateDownloadSettings(body);
         this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
+        const statusCode =
+          result && typeof result.statusCode === 'number'
+            ? result.statusCode
+            : result && result.ok === false
+              ? 400
+              : 200;
+        sendJson(res, statusCode, { ok: result?.ok !== false, result });
         return;
       }
 
@@ -2005,9 +2011,21 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const result = await this._controller.restartMdmSidecar();
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, ...result });
+        try {
+          const result = await this._controller.restartMdmSidecar();
+          const statusCode =
+            result && typeof result.statusCode === 'number'
+              ? result.statusCode
+              : result && result.ok === false
+                ? 400
+                : 200;
+          const payload = { ...result };
+          delete payload.statusCode;
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, statusCode, payload);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
         return;
       }
 

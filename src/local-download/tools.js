@@ -3,6 +3,7 @@
  * 18 v1 MCP tools (9 core MDM tools + 9 zero-LLM synthetic value-add tools)
  * for `LocalDownloadService`.
  */
+import { statfs } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -752,7 +753,7 @@ export function createDownloadTools(deps) {
         const urlCheck = await validateDownloadUrl(
           String(args.url ?? ''),
           { ...settings, allowFtp: false, allowTorrents: false },
-          urlOpts(false, ctx?.signal)
+          urlOpts(settings.blockInternalUrls !== false, ctx?.signal)
         );
         if (!urlCheck.ok) {
           throw new Error(urlCheck.reason);
@@ -1006,12 +1007,18 @@ export function createDownloadTools(deps) {
         const blocked = [];
 
         for (const rawUrl of rawUrls) {
+          if (ctx?.signal?.aborted) {
+            throw new Error('Request cancelled.');
+          }
           const check = await validateDownloadUrl(
             rawUrl,
             settings,
             urlOpts(settings.blockInternalUrls !== false, ctx?.signal)
           );
           if (!check.ok) {
+            if (/cancelled/i.test(check.reason) && ctx?.signal?.aborted) {
+              throw new Error(check.reason);
+            }
             blocked.push({ url: redact ? sanitizeUrlForAudit(rawUrl) : rawUrl, reason: check.reason });
           } else {
             validItems.push({ rawUrl, validatedUrl: check.url, isMagnet: check.isMagnet });
@@ -1317,7 +1324,7 @@ export function createDownloadTools(deps) {
         const urlCheck = await validateDownloadUrl(
           String(args.url ?? ''),
           { ...settings, allowFtp: false, allowTorrents: false },
-          urlOpts(false, ctx?.signal)
+          urlOpts(settings.blockInternalUrls !== false, ctx?.signal)
         );
         if (!urlCheck.ok) {
           throw new Error(urlCheck.reason);
@@ -1337,16 +1344,30 @@ export function createDownloadTools(deps) {
           throw new Error(nameRes.reason);
         }
 
-        // Check free disk space when MDM IPC is active.
+        // Check free disk space via MDM IPC, falling back to fs.statfs if IPC is unavailable.
+        /** @type {number | null} */
+        let freeBytes = null;
         try {
           const listRes = await deps.getIpcClient().list();
-          const diskCheck = checkMinFreeDisk(listRes.free, settings);
+          if (typeof listRes.free === 'number' && Number.isFinite(listRes.free)) {
+            freeBytes = listRes.free;
+          }
+        } catch {
+          // IPC may be offline for CLI-only video downloads; fall back to statfs below.
+        }
+        if (freeBytes === null) {
+          try {
+            const fsStats = await statfs(dirRes.dir);
+            freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+          } catch {
+            // Ignore if directory does not exist yet or statfs is unsupported.
+          }
+        }
+        if (freeBytes !== null) {
+          const diskCheck = checkMinFreeDisk(freeBytes, settings);
           if (!diskCheck.ok) {
             throw new Error(diskCheck.reason);
           }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes('Insufficient free disk space')) throw err;
         }
 
         if (settings.requireApprovalForAdd && ctx?.requestApproval) {

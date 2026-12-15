@@ -407,8 +407,8 @@ describe('MdmManager', () => {
       await haltedPromise;
 
       assert.equal(mgr.getSnapshot().state, 'crashed');
-      assert.match(haltedMsg, /crashed 6 times within 5 minutes/i);
-      assert.equal(spawned.length, 6);
+      assert.match(haltedMsg, /crashed 5 times within 5 minutes/i);
+      assert.equal(spawned.length, 5);
     } finally {
       await srv.close();
       await rm(tmpDir, { recursive: true, force: true });

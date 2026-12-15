@@ -452,7 +452,15 @@ async function streamResponseToFileWithSha256(res, destFile, maxBytes) {
         ws.end(() => resolve(undefined));
       });
     } catch (err) {
-      ws.destroy();
+      await new Promise((resolve) => {
+        if (ws.closed || ws.destroyed) {
+          ws.once('close', () => resolve(undefined));
+          setTimeout(() => resolve(undefined), 500).unref?.();
+          return;
+        }
+        ws.once('close', () => resolve(undefined));
+        ws.destroy();
+      });
       throw err;
     }
   } else {
@@ -580,16 +588,37 @@ export async function installMdmPortable(options) {
       }
     }
 
-    // 4. Swap staged files into resolvedBinDir cleanly (leaving temp/staging names untouched).
+    // 4. Swap staged files into resolvedBinDir cleanly with backup/rollback on failure.
+    const backupDir = path.join(resolvedBinDir, `.backup-${process.pid}-${rand}`);
+    await mkdir(backupDir, { recursive: true });
     const existingNames = await readdir(resolvedBinDir);
-    for (const name of existingNames) {
-      if (name === path.basename(tmpArchive) || name === path.basename(stagingDir)) continue;
-      await rm(path.join(resolvedBinDir, name), { recursive: true, force: true });
-    }
+    const backedUp = [];
+    try {
+      for (const name of existingNames) {
+        if (
+          name === path.basename(tmpArchive) ||
+          name === path.basename(stagingDir) ||
+          name === path.basename(backupDir)
+        ) {
+          continue;
+        }
+        await rename(path.join(resolvedBinDir, name), path.join(backupDir, name));
+        backedUp.push(name);
+      }
 
-    const finalEntries = await readdir(contentRoot);
-    for (const name of finalEntries) {
-      await rename(path.join(contentRoot, name), path.join(resolvedBinDir, name));
+      const finalEntries = await readdir(contentRoot);
+      for (const name of finalEntries) {
+        await rename(path.join(contentRoot, name), path.join(resolvedBinDir, name));
+      }
+      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+    } catch (swapErr) {
+      for (const name of backedUp) {
+        const dst = path.join(resolvedBinDir, name);
+        await rm(dst, { recursive: true, force: true }).catch(() => {});
+        await rename(path.join(backupDir, name), dst).catch(() => {});
+      }
+      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      throw swapErr;
     }
 
     /** @type {MdmVersionInfo} */

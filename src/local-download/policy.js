@@ -133,7 +133,7 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, reason: `Invalid download URL: "${trimmed}"` };
+    return { ok: false, reason: `Invalid download URL: "${sanitizeUrlForAudit(trimmed)}"` };
   }
 
   if (parsed.username || parsed.password) {
@@ -240,6 +240,10 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
         lookupFn: options.lookupFn,
         signal: options.signal,
       });
+      const finalParsed = new URL(probe.finalUrl);
+      if (finalParsed.username || finalParsed.password) {
+        return { ok: false, reason: 'URLs containing embedded username or password credentials are blocked.' };
+      }
       // Re-validate finalUrl when blockInternalUrls is active.
       if (blockInternal) {
         const finalCheck = await validateOutboundUrl(probe.finalUrl, { lookupFn: options.lookupFn });
@@ -250,18 +254,13 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
       return {
         ok: true,
         url: probe.finalUrl,
-        protocol: /** @type {'http:' | 'https:'} */ (new URL(probe.finalUrl).protocol),
+        protocol: /** @type {'http:' | 'https:'} */ (finalParsed.protocol),
         isMagnet: false,
         probeResult: probe,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // If redirect resolution failed due to SSRF, redirect loop, or cancellation, fail closed.
-      if (/Blocked|SSRF|Too many redirects|cancelled|Invalid URL/i.test(msg)) {
-        return { ok: false, reason: msg };
-      }
-      // For transient HEAD/Range rejections (e.g. servers rejecting HEAD/Range before GET),
-      // fall back to the already SSRF-validated initial URL.
+      return { ok: false, reason: msg || 'Redirect probe failed for download URL.' };
     }
   }
 
@@ -526,7 +525,8 @@ export function resolveAllowedDownloadFile(filePath, settings, options = {}) {
     return { ok: false, reason: 'No valid allowed download directories are configured.' };
   }
 
-  const resolved = path.resolve(raw);
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const resolved = pathApi.resolve(raw);
   if (platform === process.platform) {
     let lst;
     try {
@@ -566,8 +566,11 @@ export function validateDownloadFilename(rawName) {
     return { ok: true, name: undefined };
   }
   const name = String(rawName);
-  if (/[\r\n\0]/.test(name)) {
-    return { ok: false, reason: 'Filename must not contain control characters.' };
+  for (let i = 0; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return { ok: false, reason: 'Filename must not contain control characters.' };
+    }
   }
   if (name.includes('/') || name.includes('\\')) {
     return { ok: false, reason: 'Filename must not contain path separators (/ or \\).' };
@@ -602,7 +605,7 @@ export function checkMinFreeDisk(freeBytes, settings) {
   if (!Number.isFinite(floor) || floor <= 0) {
     return { ok: true };
   }
-  if (typeof freeBytes === 'number' && Number.isFinite(freeBytes) && freeBytes > 0 && freeBytes < floor) {
+  if (typeof freeBytes === 'number' && Number.isFinite(freeBytes) && freeBytes >= 0 && freeBytes < floor) {
     const freeMiB = Math.round(freeBytes / (1024 * 1024));
     const floorMiB = Math.round(floor / (1024 * 1024));
     return {
@@ -630,11 +633,16 @@ export function sanitizeUrlForAudit(rawUrl) {
       return xt ? `magnet:?xt=${xt}&[REDACTED_PARAMS]` : 'magnet:?[REDACTED_PARAMS]';
     }
     const hadQuery = parsed.search.length > 0;
+    const hadHash = parsed.hash.length > 0;
     if (parsed.username) parsed.username = '[REDACTED]';
     if (parsed.password) parsed.password = '[REDACTED]';
     parsed.search = '';
+    parsed.hash = '';
     const base = parsed.toString();
-    return hadQuery ? `${base}?[REDACTED_QUERY]` : base;
+    if (hadQuery && hadHash) return `${base}?[REDACTED_QUERY]#[REDACTED_HASH]`;
+    if (hadQuery) return `${base}?[REDACTED_QUERY]`;
+    if (hadHash) return `${base}#[REDACTED_HASH]`;
+    return base;
   } catch {
     const qIdx = trimmed.indexOf('?');
     return qIdx !== -1 ? `${trimmed.slice(0, qIdx)}?[REDACTED_QUERY]` : trimmed;
@@ -669,6 +677,8 @@ export function sanitizeDownloadArgsForAudit(value, settings = {}, depth = 0) {
   for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (value))) {
     if ((k === 'url' || k === 'referer' || k === 'source') && typeof v === 'string') {
       out[k] = sanitizeUrlForAudit(v);
+    } else if (k === 'task' && typeof v === 'string') {
+      out[k] = v.replace(/(?:https?|ftps?):\/\/\S+|magnet:\?\S+/gi, (match) => sanitizeUrlForAudit(match));
     } else if (k === 'urls' && Array.isArray(v)) {
       out[k] = v.map((item) =>
         typeof item === 'string' ? sanitizeUrlForAudit(item) : sanitizeDownloadArgsForAudit(item, settings, depth + 1)

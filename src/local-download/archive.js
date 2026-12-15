@@ -813,7 +813,7 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
     } else {
       const execFn = options.execFileFn ?? defaultExecFile;
       const extractFlag = inspection.format === 'tar.gz' ? '-xzf' : '-xf';
-      const args = [extractFlag, archivePath, '-C', stagingDir];
+      const args = [extractFlag, path.resolve(archivePath), '-C', stagingDir];
       if (process.platform !== 'win32') {
         args.push('--no-same-owner', '--no-same-permissions');
       }
@@ -827,14 +827,26 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
     // 3. Post-extraction tree verification (zero symlinks, zero escapes, actual bytes <= cap).
     const verified = await verifyExtractedTree(stagingDir, maxTotalBytes);
 
-    // 4. Move staged top-level entries cleanly into destDir.
-    const stagedTop = await readdir(stagingDir);
-    for (const name of stagedTop) {
-      const src = path.join(stagingDir, name);
-      const dst = path.join(resolvedDest, name);
-      await rm(dst, { recursive: true, force: true });
-      await rename(src, dst);
-    }
+    // 4. Merge staged entries into destDir without wiping unrelated files in existing subdirectories.
+    const mergeDir = async (/** @type {string} */ srcDir, /** @type {string} */ dstDir) => {
+      await mkdir(dstDir, { recursive: true });
+      const entries = await readdir(srcDir, { withFileTypes: true });
+      for (const entry of entries) {
+        const src = path.join(srcDir, entry.name);
+        const dst = path.join(dstDir, entry.name);
+        if (entry.isDirectory()) {
+          const dstInfo = await lstat(dst).catch(() => null);
+          if (dstInfo && !dstInfo.isDirectory()) {
+            await rm(dst, { recursive: true, force: true });
+          }
+          await mergeDir(src, dst);
+        } else {
+          await rm(dst, { recursive: true, force: true });
+          await rename(src, dst);
+        }
+      }
+    };
+    await mergeDir(stagingDir, resolvedDest);
 
     return {
       format: inspection.format,

@@ -94,7 +94,14 @@ export async function ensureMdmInstalled(options = {}) {
     log(`Self-check     : ${selfCheck.headlessReady ? 'OK' : 'FAILED'} (code=${selfCheck.code})`);
     if (selfCheck.warning) log(`Warning        : ${selfCheck.warning}`);
     if (selfCheck.error) log(`Error          : ${selfCheck.error}`);
-    return { installed: true, skipped: true, appBin: existing.appBin, cliBin: existing.cliBin, selfCheck };
+    return {
+      ok: selfCheck.headlessReady,
+      installed: true,
+      skipped: true,
+      appBin: existing.appBin,
+      cliBin: existing.cliBin,
+      selfCheck,
+    };
   }
 
   if (

@@ -607,7 +607,7 @@ export class MdmManager extends EventEmitter {
     this._recentCrashes = this._recentCrashes.filter((t) => t > fiveMinAgo);
     this._recentCrashes.push(now);
 
-    if (this._recentCrashes.length > 5) {
+    if (this._recentCrashes.length >= 5) {
       const errMsg = `MDM crashed ${this._recentCrashes.length} times within 5 minutes; auto-restart halted.`;
       this._appendLog('system', errMsg);
       this._setState('crashed', errMsg);

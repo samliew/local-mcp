@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import treeKill from 'tree-kill';
 
@@ -740,6 +741,8 @@ export class MdmCliClient {
     this._defaultVideoTimeoutMs = options.defaultVideoTimeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS;
     /** @type {Set<import('node:child_process').ChildProcess>} */
     this._activeChildren = new Set();
+    /** @type {Set<Promise<void>>} */
+    this._pendingKills = new Set();
   }
 
   /**
@@ -885,8 +888,14 @@ export class MdmCliClient {
 
     // Support either a JSON array or NDJSON lines.
     if (trimmed.startsWith('[')) {
-      const parsed = JSON.parse(trimmed);
-      return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x === 'object').slice(0, MAX_PLAYLIST_COUNT) : [];
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed)
+          ? parsed.filter((x) => x && typeof x === 'object').slice(0, MAX_PLAYLIST_COUNT)
+          : [];
+      } catch {
+        // Fall through to NDJSON line-by-line parsing if trailing logs are present.
+      }
     }
 
     /** @type {Array<Record<string, unknown>>} */
@@ -1045,7 +1054,12 @@ export class MdmCliClient {
 
       const terminateChild = () => {
         if (child.pid) {
-          void this._killTree(child.pid).catch(() => {});
+          const killPromise = this._killTree(child.pid)
+            .catch(() => {})
+            .finally(() => {
+              this._pendingKills.delete(killPromise);
+            });
+          this._pendingKills.add(killPromise);
         } else {
           try {
             child.kill();
@@ -1103,8 +1117,9 @@ export class MdmCliClient {
         }
       };
 
+      const stdoutDecoder = new StringDecoder('utf8');
       child.stdout?.on('data', (chunk) => {
-        stdoutBuf += Buffer.from(chunk).toString('utf8');
+        stdoutBuf += stdoutDecoder.write(Buffer.from(chunk));
         if (stdoutBuf.length > MAX_STDOUT_LINE_BYTES) {
           const lastNl = stdoutBuf.lastIndexOf('\n');
           if (lastNl === -1) {
@@ -1129,6 +1144,7 @@ export class MdmCliClient {
       });
 
       child.once('close', (code, signal) => {
+        stdoutBuf += stdoutDecoder.end();
         if (stdoutBuf.trim()) {
           handleLine(stdoutBuf);
           stdoutBuf = '';
@@ -1166,8 +1182,8 @@ export class MdmCliClient {
   async stopActiveProcesses() {
     const children = [...this._activeChildren];
     this._activeChildren.clear();
-    await Promise.all(
-      children.map(async (child) => {
+    await Promise.all([
+      ...children.map(async (child) => {
         if (child.pid) {
           await this._killTree(child.pid).catch(() => {});
         } else {
@@ -1177,7 +1193,8 @@ export class MdmCliClient {
             // Ignore already-exited child.
           }
         }
-      })
-    );
+      }),
+      ...[...this._pendingKills],
+    ]);
   }
 }

@@ -111,6 +111,14 @@ export function createDownloadTaskAgentTools(deps) {
           timeoutMs: ta.timeoutMs,
           signal: ctx?.signal,
           executeTool: async (name, rawArgs, signal) => {
+            if (
+              deps.getReadOnly() &&
+              name !== 'download_status' &&
+              name !== 'download_list' &&
+              name !== 'download_pause'
+            ) {
+              throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
+            }
             if (!INNER_DOWNLOAD_TOOLS.includes(name)) {
               throw new Error(`Tool "${name}" is not permitted inside download_run_task.`);
             }
@@ -129,12 +137,40 @@ export function createDownloadTaskAgentTools(deps) {
               }
               validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
             }
+            const baseCtx = deps.buildContext(signal);
+            const innerRequestApproval = ctx?.requestApproval
+              ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ approvalArgs) => {
+                  if (signal?.aborted) {
+                    return { approved: false, reason: 'Task cancelled or timed out.' };
+                  }
+                  return Promise.race([
+                    ctx.requestApproval(toolName, approvalArgs),
+                    new Promise((resolve) => {
+                      signal?.addEventListener(
+                        'abort',
+                        () => resolve({ approved: false, reason: 'Task cancelled or timed out.' }),
+                        { once: true }
+                      );
+                    }),
+                  ]);
+                }
+              : baseCtx.requestApproval;
             const innerCtx = {
-              ...deps.buildContext(signal),
-              ...(ctx?.requestApproval ? { requestApproval: ctx.requestApproval } : {}),
+              ...baseCtx,
+              ...(innerRequestApproval ? { requestApproval: innerRequestApproval } : {}),
               ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
             };
-            return entry.handler(validatedArgs, innerCtx);
+            if (signal?.aborted) {
+              throw new Error('Task cancelled or timed out.');
+            }
+            return Promise.race([
+              entry.handler(validatedArgs, innerCtx),
+              new Promise((_, reject) => {
+                signal?.addEventListener('abort', () => reject(new Error('Task cancelled or timed out.')), {
+                  once: true,
+                });
+              }),
+            ]);
           },
         });
 

@@ -1156,6 +1156,7 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         updateDownloadSettings: async (patch) => {
+          const prevEnabled = Boolean(this.settingsStore.get().services.download?.enabled);
           const updated = await this.settingsStore.update({
             services: /** @type {any} */ ({ download: patch }),
           });
@@ -1164,10 +1165,17 @@ export class LocalBrowserMcpOrchestrator {
           this.downloadService.trayEnabled = dl.trayEnabled;
           this.downloadService.readOnly = dl.readOnly;
           this.downloadService.disabledTools = new Set(dl.disabledTools);
+          if (dl.enabled && !prevEnabled) {
+            await this.downloadService.start().catch(() => {});
+          } else if (!dl.enabled && prevEnabled) {
+            await this.downloadService.stop().catch(() => {});
+          }
           const { runtimeSettingsChanged } = this.mdmManager.updateSettings(dl);
           /** @type {string | undefined} */
           let warning;
-          if (runtimeSettingsChanged || patch.restartMdm === true) {
+          if (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing') {
+            warning = 'MDM installation is in progress; restart deferred until install completes.';
+          } else if (runtimeSettingsChanged || patch.restartMdm === true) {
             if (!dl.enabled || !dl.autoStartSidecar) {
               await this.mdmManager.stop().catch(() => {});
             } else {
@@ -1246,8 +1254,24 @@ export class LocalBrowserMcpOrchestrator {
           }
         },
         restartMdmSidecar: async () => {
-          await this.mdmManager.restart();
-          return { ok: true, mdm: this.mdmManager.getSnapshot() };
+          if (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing') {
+            return {
+              ok: false,
+              statusCode: 409,
+              error: 'MDM installation is currently in progress. Wait for install to finish before restarting.',
+            };
+          }
+          try {
+            await this.mdmManager.restart();
+            return { ok: true, statusCode: 200, mdm: this.mdmManager.getSnapshot() };
+          } catch (err) {
+            return {
+              ok: false,
+              statusCode: 400,
+              error: err instanceof Error ? err.message : String(err),
+              mdm: this.mdmManager.getSnapshot(),
+            };
+          }
         },
         getMdmLogs: async ({ limit = 100 } = {}) => {
           const snap = this.mdmManager.getSnapshot();
@@ -1301,15 +1325,22 @@ export class LocalBrowserMcpOrchestrator {
             return { ok: false, statusCode: 400, error: nameCheck.reason };
           }
           const startedAt = Date.now();
-          const res = await this.mdmManager.getIpcClient().add({
-            url: urlCheck.url,
-            dir: dirCheck.dir,
-            ...(nameCheck.name ? { name: nameCheck.name } : {}),
-            ...(typeof category === 'string' && category ? { category } : {}),
-            ...(typeof queue === 'string' && queue ? { queue } : {}),
-            ...(typeof later === 'boolean' ? { later } : {}),
-            silent: true,
-          });
+          let res;
+          try {
+            res = await this.mdmManager.getIpcClient().add({
+              url: urlCheck.url,
+              dir: dirCheck.dir,
+              ...(nameCheck.name ? { name: nameCheck.name } : {}),
+              ...(typeof category === 'string' && category ? { category } : {}),
+              ...(typeof queue === 'string' && queue ? { queue } : {}),
+              ...(typeof later === 'boolean' ? { later } : {}),
+              silent: true,
+            });
+          } catch (err) {
+            const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+            const statusCode = code === 'invalid_argument' ? 400 : 502;
+            return { ok: false, statusCode, error: err instanceof Error ? err.message : String(err) };
+          }
           this.downloadService._telemetry.downloadsAdded += 1;
           const sanitized = this.downloadService.sanitizeAuditArgs('download_add', {
             url: urlCheck.url,
@@ -1331,6 +1362,14 @@ export class LocalBrowserMcpOrchestrator {
           return { ok: true, statusCode: 200, result: res };
         },
         actDownloadFromDashboard: async ({ action, ids, clientIp } = {}) => {
+          const validActions = new Set(['pause', 'start', 'remove', 'delete']);
+          if (typeof action !== 'string' || !validActions.has(action)) {
+            return { ok: false, statusCode: 400, error: `Invalid download action "${String(action ?? '')}".` };
+          }
+          const numericIds = Array.isArray(ids) ? ids.map(Number) : [];
+          if (numericIds.length === 0 || numericIds.some((n) => !Number.isInteger(n) || n < 0)) {
+            return { ok: false, statusCode: 400, error: 'ids must be a non-empty array of non-negative integers.' };
+          }
           const s = this.settingsStore.get();
           const effectiveRo = Boolean(this.downloadService.readOnly || s.readOnlyMode);
           if (effectiveRo && action !== 'pause') {
@@ -1345,12 +1384,16 @@ export class LocalBrowserMcpOrchestrator {
             return { ok: false, statusCode: 503, error: `MDM sidecar is not running (state: ${snap.state}).` };
           }
           const startedAt = Date.now();
-          const res = await this.mdmManager
-            .getIpcClient()
-            .act(
-              /** @type {'pause' | 'start' | 'remove' | 'delete'} */ (action),
-              Array.isArray(ids) ? ids.map(Number) : []
-            );
+          let res;
+          try {
+            res = await this.mdmManager
+              .getIpcClient()
+              .act(/** @type {'pause' | 'start' | 'remove' | 'delete'} */ (action), numericIds);
+          } catch (err) {
+            const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+            const statusCode = code === 'invalid_argument' ? 400 : 502;
+            return { ok: false, statusCode, error: err instanceof Error ? err.message : String(err) };
+          }
           this.auditLog.record({
             clientIp: clientIp || '127.0.0.1',
             httpMethod: 'POST',
@@ -1367,6 +1410,9 @@ export class LocalBrowserMcpOrchestrator {
           return { ok: true, statusCode: 200, result: res };
         },
         controlDownloadQueueFromDashboard: async ({ action, queue, clientIp } = {}) => {
+          if (action !== 'start_queue' && action !== 'stop_queue') {
+            return { ok: false, statusCode: 400, error: `Invalid queue action "${String(action ?? '')}".` };
+          }
           const s = this.settingsStore.get();
           const effectiveRo = Boolean(this.downloadService.readOnly || s.readOnlyMode);
           if (effectiveRo && action !== 'stop_queue') {
@@ -1377,12 +1423,19 @@ export class LocalBrowserMcpOrchestrator {
             return { ok: false, statusCode: 503, error: `MDM sidecar is not running (state: ${snap.state}).` };
           }
           const startedAt = Date.now();
-          const res = await this.mdmManager
-            .getIpcClient()
-            .queueControl(
-              /** @type {'start_queue' | 'stop_queue'} */ (action),
-              typeof queue === 'string' ? queue : undefined
-            );
+          let res;
+          try {
+            res = await this.mdmManager
+              .getIpcClient()
+              .queueControl(
+                /** @type {'start_queue' | 'stop_queue'} */ (action),
+                typeof queue === 'string' ? queue : undefined
+              );
+          } catch (err) {
+            const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+            const statusCode = code === 'invalid_argument' ? 400 : 502;
+            return { ok: false, statusCode, error: err instanceof Error ? err.message : String(err) };
+          }
           this.auditLog.record({
             clientIp: clientIp || '127.0.0.1',
             httpMethod: 'POST',

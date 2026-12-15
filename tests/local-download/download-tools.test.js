@@ -601,4 +601,48 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
       await rm(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('fails closed on transient redirect probe errors, redirect creds, 0 free bytes, control chars, and hash/task redaction', async () => {
+    const publicLookup = /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]);
+    const settings = { ...DEFAULT_DOWNLOAD_SETTINGS, minFreeDiskBytes: 1024 * 1024 };
+
+    const timeoutProbeRes = await validateDownloadUrl('https://example.com/file.bin', settings, {
+      lookupFn: publicLookup,
+      resolveRedirects: true,
+      probeFn: async () => {
+        throw new Error('Request timed out after 15000ms');
+      },
+    });
+    assert.equal(timeoutProbeRes.ok, false);
+
+    const credRedirectRes = await validateDownloadUrl('https://example.com/start', settings, {
+      lookupFn: publicLookup,
+      resolveRedirects: true,
+      probeFn: /** @type {any} */ (
+        async () => ({
+          finalUrl: 'https://user:secret@example.com/final.bin',
+          status: 200,
+          headers: {},
+          redirectCount: 1,
+        })
+      ),
+    });
+    assert.equal(credRedirectRes.ok, false);
+
+    assert.equal(checkMinFreeDisk(0, settings).ok, false);
+    assert.equal(validateDownloadFilename('bad\x1bname.bin').ok, false);
+
+    const redactedHash = sanitizeUrlForAudit('https://example.com/cb?code=1#access_token=xyz');
+    assert.equal(redactedHash.includes('xyz'), false);
+    assert.equal(redactedHash.includes('[REDACTED_HASH]'), true);
+
+    const sanitizedTask = /** @type {Record<string, unknown>} */ (
+      sanitizeDownloadArgsForAudit(
+        { task: 'Download https://cdn.example.com/a.zip?X-Amz-Signature=deadbeef' },
+        settings
+      )
+    );
+    assert.equal(String(sanitizedTask.task).includes('deadbeef'), false);
+    assert.equal(String(sanitizedTask.task).includes('[REDACTED_QUERY]'), true);
+  });
 });

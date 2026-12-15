@@ -104,7 +104,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmRunning) {
       const size = Number(d.size ?? 0);
       const downloaded = Number(d.downloaded ?? 0);
       const pct =
-        size > 0
+        Number.isFinite(size) && size > 0 && Number.isFinite(downloaded)
           ? Math.min(100, Math.max(0, Math.round((downloaded / size) * 100)))
           : statusLower === 'complete'
             ? 100
@@ -231,7 +231,7 @@ function renderDownloadClientScript(opts) {
             const size = Number(d.size ?? 0);
             const downloaded = Number(d.downloaded ?? 0);
             const pct =
-              size > 0
+              Number.isFinite(size) && size > 0 && Number.isFinite(downloaded)
                 ? Math.min(100, Math.max(0, Math.round((downloaded / size) * 100)))
                 : stLower === 'complete'
                   ? 100
@@ -469,6 +469,12 @@ function renderDownloadClientScript(opts) {
             if (typeof window.showToast === 'function') {
               window.showToast('MDM --self-check passed' + warn, { type: 'success' });
             }
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Self-check error: ' + (err && err.message ? err.message : String(err)), {
+                type: 'error',
+              });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -497,6 +503,12 @@ function renderDownloadClientScript(opts) {
               window.showToast('MDM media helpers updated', { type: 'success' });
             }
             await loadMdmLogs();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Helper update error: ' + (err && err.message ? err.message : String(err)), {
+                type: 'error',
+              });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -524,6 +536,10 @@ function renderDownloadClientScript(opts) {
             await triggerRefresh();
             await loadDownloadStatus();
             await loadMdmLogs();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Restart error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -550,6 +566,12 @@ function renderDownloadClientScript(opts) {
             if (inp instanceof HTMLInputElement) {
               inp.value = String(data.path);
               inp.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Folder selection error: ' + (err && err.message ? err.message : String(err)), {
+                type: 'error',
+              });
             }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
@@ -595,6 +617,10 @@ function renderDownloadClientScript(opts) {
             }
             await loadDownloadStatus();
             await triggerRefresh();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Add failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -620,6 +646,12 @@ function renderDownloadClientScript(opts) {
               window.showToast('Stopped download queue', { type: 'success' });
             }
             await loadDownloadStatus();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Stop queue failed: ' + (err && err.message ? err.message : String(err)), {
+                type: 'error',
+              });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -649,6 +681,10 @@ function renderDownloadClientScript(opts) {
               });
             }
             await loadDownloadStatus();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Queue error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -686,6 +722,10 @@ function renderDownloadClientScript(opts) {
               return;
             }
             await loadDownloadStatus();
+          } catch (err) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Action failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
@@ -769,6 +809,8 @@ function renderDownloadClientScript(opts) {
               const d = await r.json().catch(() => ({}));
               if (!r.ok && typeof window.showToast === 'function') {
                 window.showToast('Error: ' + (d.error || ('HTTP ' + r.status)), { type: 'error' });
+              } else if (typeof window.showToast === 'function') {
+                window.showToast('Updated minimum free disk floor', { type: 'success' });
               }
             })
             .catch(() => {});
