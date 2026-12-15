@@ -2,7 +2,7 @@
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { createDesktopTaskAgentTools } from './task-agent.js';
 import { createDesktopTools } from './tools.js';
-import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
+import { DEFAULT_MESHCENTRAL_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
 /**
  * `Local Desktop` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -26,6 +26,8 @@ export class LocalDesktopService extends McpServiceBase {
    *   approvalTimeoutMs?: number,
    *   screenshotGallery?: import('../local-browser/mcp-transform.js').ScreenshotGallery | null,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
+   *   meshcentralManager?: import('./meshcentral-manager.js').MeshCentralManager | null,
+   *   getMeshCentralSettings?: () => import('../shared/settings-store.js').MeshCentralSettings,
    *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   isGlobalReadOnly?: () => boolean,
    *   providers?: Parameters<typeof createDesktopTools>[0],
@@ -48,6 +50,11 @@ export class LocalDesktopService extends McpServiceBase {
       llmRouter: options.llmRouter ?? null,
     });
     this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
+    this._meshcentral = options.meshcentralManager ?? null;
+    this._getMeshCentralSettings =
+      options.getMeshCentralSettings ?? (() => this._meshcentral?.getSettings() ?? DEFAULT_MESHCENTRAL_SETTINGS);
+    /** @type {Promise<void> | null} */
+    this._meshcentralStartPromise = null;
 
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
@@ -80,8 +87,65 @@ export class LocalDesktopService extends McpServiceBase {
     }
   }
 
+  /**
+   * Starts Local Desktop immediately and kicks off MeshCentral in the background
+   * when enabled so MeshCentral startup latency or failure never blocks `/mcp` or the dashboard.
+   *
+   * @returns {Promise<void>}
+   */
+  async start() {
+    await super.start();
+    if (!this.enabled || !this._meshcentral) return;
+    const mcSettings = this._getMeshCentralSettings();
+    if (!mcSettings.enabled) return;
+    const startPromise = this._meshcentral.start().catch(() => {
+      // Non-blocking background start: error is surfaced via meshcentralManager.getSnapshot().lastError.
+    });
+    this._meshcentralStartPromise = startPromise;
+    void startPromise.finally(() => {
+      if (this._meshcentralStartPromise === startPromise) {
+        this._meshcentralStartPromise = null;
+      }
+    });
+  }
+
+  /**
+   * Stops Local Desktop and cleanly stops the MeshCentral sidecar (revoking active shares first).
+   *
+   * @returns {Promise<void>}
+   */
+  async stop() {
+    await super.stop();
+    if (this._meshcentral) {
+      await this._meshcentral.stop();
+    }
+  }
+
+  /**
+   * Lightweight restart: reloads desktop state/tools while leaving MeshCentral running
+   * so active remote desktop sessions are preserved.
+   *
+   * @returns {Promise<void>}
+   */
+  async quickRestart() {
+    await super.quickRestart();
+  }
+
+  /**
+   * Full cold restart: revokes active shares and stops MeshCentral once via `stop()`,
+   * then restarts the service and kicks off MeshCentral once via `start()`.
+   *
+   * @returns {Promise<void>}
+   */
+  async fullRestart() {
+    await this.stop();
+    await this.start();
+    this.notifyToolsListChanged();
+  }
+
   /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
   getStatus() {
+    const mcSnap = this._meshcentral?.getSnapshot() ?? null;
     return {
       ...super.getStatus(),
       details: {
@@ -90,6 +154,20 @@ export class LocalDesktopService extends McpServiceBase {
         allowClipboardWrite: this.allowClipboardWrite,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
+        ...(mcSnap
+          ? {
+              meshcentral: {
+                state: mcSnap.state,
+                enabled: mcSnap.enabled,
+                port: mcSnap.port,
+                lanOnly: mcSnap.lanOnly,
+                lastError: mcSnap.lastError,
+                localNodeId: mcSnap.localNodeId,
+                agentEnrolled: mcSnap.agentEnrolled,
+                agentOnline: mcSnap.agentOnline,
+              },
+            }
+          : {}),
       },
     };
   }

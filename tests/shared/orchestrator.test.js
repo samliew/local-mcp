@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
+import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 
@@ -95,9 +96,16 @@ server.listen(port, '127.0.0.1', () => {
       execFileFn: fakeTailscaleExec,
     });
 
+    const mcMgr = new MeshCentralManager({
+      baseDir: config.meshcentralDir,
+      settings: { enabled: false },
+      bootstrapFn: async () => ({ skipped: true }),
+    });
+
     const orchestrator = new LocalBrowserMcpOrchestrator({
       config,
       tailscaleManager: tsMgr,
+      meshcentralManager: mcMgr,
       log: () => {},
     });
 
@@ -252,9 +260,16 @@ server.listen(port, '127.0.0.1', () => {
       execFileFn: fakeTailscaleExec,
     });
 
+    const mcMgr = new MeshCentralManager({
+      baseDir: config.meshcentralDir,
+      settings: { enabled: false },
+      bootstrapFn: async () => ({ skipped: true }),
+    });
+
     const orchestrator = new LocalBrowserMcpOrchestrator({
       config,
       tailscaleManager: tsMgr,
+      meshcentralManager: mcMgr,
       llmFetchFn: async () => new Response('', { status: 404 }),
       log: () => {},
     });

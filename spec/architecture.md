@@ -93,6 +93,7 @@
 |   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
 |   `-- local-desktop/
 |       |-- dashboard-view.js       # `/desktop` dashboard view
+|       |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
 |       |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
 |       |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`
 |       `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`

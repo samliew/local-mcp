@@ -17,6 +17,7 @@ import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
+import { MeshCentralManager } from '../local-desktop/meshcentral-manager.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
@@ -46,6 +47,7 @@ const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {(line: string) => void} [log]
  * @property {TailscaleManager} [tailscaleManager]
  * @property {PlaywrightManager} [playwrightManager]
+ * @property {MeshCentralManager} [meshcentralManager]
  * @property {typeof fetch} [llmFetchFn]
  * @property {() => void} [onShutdown]
  * @property {() => Promise<void> | void} [onRestart]
@@ -421,6 +423,13 @@ export class LocalBrowserMcpOrchestrator {
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'terminal'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
+    this.meshcentral =
+      options.meshcentralManager ??
+      new MeshCentralManager({
+        baseDir: this.config.meshcentralDir,
+        settings: initialSettings.services.desktop.meshcentral,
+        log: (line) => this._log(`[meshcentral] ${line}`),
+      });
     this.desktopService = new LocalDesktopService({
       enabled: initialSettings.services.desktop.enabled,
       trayEnabled: initialSettings.services.desktop.trayEnabled,
@@ -434,6 +443,8 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       screenshotGallery: this.screenshotGallery,
       llmRouter: this.llmRouter,
+      meshcentralManager: this.meshcentral,
+      getMeshCentralSettings: () => this.settingsStore.get().services.desktop.meshcentral,
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'desktop'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
@@ -721,6 +732,8 @@ export class LocalBrowserMcpOrchestrator {
             proxy: this.proxy.getStats(),
             telemetry: this.desktopService.getTelemetry(),
             screenshots: this.screenshotGallery.list('desktop'),
+            meshcentral: this.meshcentral.getSnapshot(),
+            meshcentralSettings: s.services.desktop.meshcentral,
             taskAgent: resolveTaskAgentSettings(s, 'desktop'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
             settings: {
@@ -748,7 +761,7 @@ export class LocalBrowserMcpOrchestrator {
           if (Array.isArray(patch.disabledTools)) {
             this.desktopService.disabledTools = new Set(patch.disabledTools.map(String));
           }
-          await this.settingsStore.update({
+          const updated = await this.settingsStore.update({
             services: /** @type {any} */ ({
               desktop: {
                 readOnly: this.desktopService.readOnly,
@@ -758,9 +771,26 @@ export class LocalBrowserMcpOrchestrator {
                 imageQuality: this.desktopService.imageQuality,
                 disabledTools: Array.from(this.desktopService.disabledTools),
                 ...(typeof patch.enableOpenApi === 'boolean' ? { enableOpenApi: patch.enableOpenApi } : {}),
+                ...(patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)
+                  ? { meshcentral: patch.meshcentral }
+                  : {}),
               },
             }),
           });
+          if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
+            const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
+            if (
+              this.desktopService.getStatus().state === 'running' &&
+              (serverSettingsChanged || patch.restartMeshCentral === true)
+            ) {
+              if (!updated.services.desktop.meshcentral.enabled) {
+                await this.meshcentral.stop().catch(() => {});
+              } else {
+                this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
+                await this.meshcentral.restart().catch(() => {});
+              }
+            }
+          }
           this.desktopService.notifyToolsListChanged();
           return { ok: true };
         },
@@ -1163,6 +1193,12 @@ export class LocalBrowserMcpOrchestrator {
     this.playwright.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
       this.notifier.notify('pw_restart', 'Playwright MCP Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
+    this.meshcentral.on('state', () => {
+      this._scheduleStateBroadcast();
+    });
+    this.meshcentral.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
+      this.notifier.notify('mc_restart', 'MeshCentral Crashed', `Auto-restarting (attempt #${info.attempt})...`);
+    });
     this.approvalQueue.on('requested', (/** @type {import('./approval-queue.js').PendingApprovalSnapshot} */ item) => {
       this.notifier.notify(
         `approval_${item.id}`,
@@ -1307,10 +1343,19 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
       this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
       this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
-      if (updated.services.desktop.enabled && this.desktopService.getStatus().state !== 'running') {
+      const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
+      const desktopWasRunning = this.desktopService.getStatus().state === 'running';
+      if (updated.services.desktop.enabled && !desktopWasRunning) {
         await this.desktopService.start().catch(() => {});
-      } else if (!updated.services.desktop.enabled && this.desktopService.getStatus().state === 'running') {
+      } else if (!updated.services.desktop.enabled && desktopWasRunning) {
         await this.desktopService.stop().catch(() => {});
+      } else if (updated.services.desktop.enabled && serverSettingsChanged) {
+        if (!updated.services.desktop.meshcentral.enabled) {
+          await this.meshcentral.stop().catch(() => {});
+        } else {
+          this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
+          await this.meshcentral.restart().catch(() => {});
+        }
       }
       this.desktopService.notifyToolsListChanged();
       this.gateway.getUnifiedMcp().clearBridgeSessions();
@@ -1679,6 +1724,7 @@ export class LocalBrowserMcpOrchestrator {
       services: this.registry.list().map((s) => s.getStatus()),
       tunnel: this.tunnelManager.getStatus(),
       playwright: this.playwright.getSnapshot(),
+      meshcentral: this.meshcentral.getSnapshot(),
       proxy: { ...this.proxy.getStats(), port: gatewayPort },
       tailscale: tsSnapshot,
       startup: getWindowsStartupStatus(),
@@ -1773,6 +1819,7 @@ export class LocalBrowserMcpOrchestrator {
         await this.terminalService.start();
       }
       if (loadedSettings.services.desktop.enabled) {
+        this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
         await this.desktopService.start();
       }
       const gatewayPort = await this.gateway.start();

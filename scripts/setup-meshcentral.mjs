@@ -55,7 +55,7 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @typedef {(
  *   file: string,
  *   args: string[],
- *   options: { cwd?: string, timeout?: number, windowsHide?: boolean, maxBuffer?: number }
+ *   options: { cwd?: string, timeout?: number, windowsHide?: boolean, maxBuffer?: number, signal?: AbortSignal }
  * ) => Promise<{ stdout: string, stderr: string }>} ExecFileRunner
  */
 
@@ -292,6 +292,7 @@ export async function syncMeshCentralConfigFile(paths, rawSettings) {
  *   projectRoot?: string,
  *   execFileFn?: ExecFileRunner,
  *   timeoutMs?: number,
+ *   signal?: AbortSignal,
  * }} [options]
  * @returns {Promise<MeshCentralBootstrapResult>}
  */
@@ -310,9 +311,18 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
   const nodeExec = options.nodeExecPath || process.execPath;
   const runExec = options.execFileFn ?? defaultExecFile;
   const timeoutMs = options.timeoutMs ?? 60_000;
+  const signal = options.signal;
+
+  const assertNotAborted = () => {
+    if (signal?.aborted) {
+      throw new Error('MeshCentral bootstrap aborted.');
+    }
+  };
+  assertNotAborted();
 
   await mkdir(paths.baseDir, { recursive: true, mode: 0o700 });
   const cfgSync = await syncMeshCentralConfigFile(paths, settings);
+  assertNotAborted();
 
   if (!options.execFileFn && !existsSync(entry)) {
     return {
@@ -334,10 +344,12 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
     timeout: timeoutMs,
     windowsHide: true,
     maxBuffer: 2 * 1024 * 1024,
+    ...(signal ? { signal } : {}),
   };
 
   let createdAccount = false;
   if (!existsSync(paths.dbFile)) {
+    assertNotAborted();
     const randomPass = crypto.randomBytes(32).toString('hex');
     await runExec(
       nodeExec,
@@ -354,6 +366,7 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
       ],
       execOpts
     );
+    assertNotAborted();
     await runExec(
       nodeExec,
       [entry, '--datapath', paths.dataDir, '--filespath', paths.filesDir, '--adminaccount', settings.loginUser],
@@ -377,11 +390,13 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
 
   let createdLoginKey = false;
   if (!hasValidLoginKey) {
+    assertNotAborted();
     const { stdout } = await runExec(
       nodeExec,
       [entry, '--datapath', paths.dataDir, '--filespath', paths.filesDir, '--logintokenkey'],
       execOpts
     );
+    assertNotAborted();
     const key = extractLoginTokenKey(stdout);
     await writeSecretFileAtomic(paths.loginKeyFile, `${key}\n`);
     createdLoginKey = true;
@@ -416,6 +431,7 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
  *   projectRoot?: string,
  *   execFileFn?: ExecFileRunner,
  *   timeoutMs?: number,
+ *   signal?: AbortSignal,
  * }} [options]
  * @returns {Promise<{ created: boolean, groupName: string, meshId: string | null }>}
  */
@@ -437,6 +453,7 @@ export async function ensureDefaultDeviceGroup(options = {}) {
     timeout: options.timeoutMs ?? 15_000,
     windowsHide: true,
     maxBuffer: 2 * 1024 * 1024,
+    ...(options.signal ? { signal: options.signal } : {}),
   };
 
   /**
