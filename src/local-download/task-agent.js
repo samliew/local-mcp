@@ -1,0 +1,145 @@
+// @ts-check
+/**
+ * Autonomous Task Agent tool (`download_run_task`) for `LocalDownloadService`.
+ *
+ * Uses `runLlmToolLoop()` (`src/shared/task-agent-runner.js`) over safe download
+ * tools with Zod argument validation and `ApprovalQueue` retention.
+ */
+import { z } from 'zod';
+import { validateWithZod } from '../shared/schemas.js';
+import { runLlmToolLoop } from '../shared/task-agent-runner.js';
+
+const INNER_DOWNLOAD_TOOLS = [
+  'download_status',
+  'download_list',
+  'download_probe_url',
+  'download_inspect_video',
+  'download_inspect_torrent',
+  'download_inspect_archive',
+  'download_add',
+  'download_wait_for',
+  'download_video',
+  'download_pause',
+  'download_resume',
+];
+
+/**
+ * @typedef {import('../shared/mcp-service-base.js').McpToolEntry} McpToolEntry
+ */
+
+/**
+ * Creates the `download_run_task` Task Agent tool for `LocalDownloadService`.
+ *
+ * @param {{ getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null, getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings, getReadOnly: () => boolean, getDisabledTools?: () => Set<string>, getToolsMap: () => Map<string, McpToolEntry>, buildContext: (signal?: AbortSignal) => Record<string, unknown> }} deps
+ * @returns {McpToolEntry[]}
+ */
+export function createDownloadTaskAgentTools(deps) {
+  return [
+    {
+      name: 'download_run_task',
+      category: 'write',
+      requiredScope: 'download:write',
+      isTaskAgentTool: true,
+      description:
+        'Autonomous local/cloud LLM sub-agent over safe download tools (status, list, probe, inspect video/torrent/archive, add, wait, video download, pause, resume) to complete multi-step download goals. Always requires ApprovalQueue confirmation.',
+      zodSchema: z
+        .object({
+          task: z.string().min(1).max(4000),
+          maxSteps: z.number().int().min(1).max(30).optional(),
+        })
+        .strict(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'Natural-language download goal to execute.' },
+          maxSteps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
+        },
+        required: ['task'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        if (deps.getReadOnly()) {
+          throw new Error('Tool "download_run_task" is blocked in Read-Only mode.');
+        }
+
+        const llmRouter = deps.getLlmRouter();
+        if (!llmRouter) {
+          throw new Error('Task Agent LLM router is not configured.');
+        }
+
+        const task = typeof args.task === 'string' ? args.task.trim() : '';
+        if (!task) {
+          throw new Error('task is required.');
+        }
+
+        if (ctx?.requestApproval) {
+          const approval = await ctx.requestApproval('download_run_task', { task });
+          if (!approval?.approved) {
+            throw new Error(`Approval denied for download_run_task${approval?.reason ? `: ${approval.reason}` : '.'}`);
+          }
+        }
+
+        const ta = deps.getTaskAgentSettings();
+        const disabled = deps.getDisabledTools?.() ?? new Set();
+        const toolsMap = deps.getToolsMap();
+
+        /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
+        const availableInnerSpecs = [];
+        for (const toolName of INNER_DOWNLOAD_TOOLS) {
+          if (disabled.has(toolName)) continue;
+          const entry = toolsMap.get(toolName);
+          if (!entry) continue;
+          availableInnerSpecs.push({
+            name: entry.name,
+            description: entry.description,
+            parameters: entry.inputSchema,
+          });
+        }
+
+        const requestedMaxSteps =
+          typeof args.maxSteps === 'number' && Number.isFinite(args.maxSteps) ? Math.floor(args.maxSteps) : ta.maxSteps;
+        const maxSteps = Math.max(1, Math.min(30, Math.min(ta.maxSteps, requestedMaxSteps)));
+
+        const result = await runLlmToolLoop({
+          llmRouter,
+          serviceId: 'download',
+          systemPrompt:
+            'You are a disciplined download automation assistant operating Mister Download Manager via MCP tools. Inspect URLs/formats before downloading when helpful, respect folder and policy guardrails, wait for active downloads when asked, and report concise factual results.',
+          userPrompt: task,
+          tools: availableInnerSpecs,
+          maxSteps,
+          timeoutMs: ta.timeoutMs,
+          signal: ctx?.signal,
+          executeTool: async (name, rawArgs, signal) => {
+            if (!INNER_DOWNLOAD_TOOLS.includes(name)) {
+              throw new Error(`Tool "${name}" is not permitted inside download_run_task.`);
+            }
+            if (disabled.has(name)) {
+              throw new Error(`Tool "${name}" is disabled in Local Download settings.`);
+            }
+            const entry = toolsMap.get(name);
+            if (!entry) {
+              throw new Error(`Unknown inner tool "${name}".`);
+            }
+            let validatedArgs = rawArgs;
+            if (entry.zodSchema) {
+              const check = validateWithZod(entry.zodSchema, rawArgs);
+              if (!check.ok) {
+                throw new Error(`Invalid arguments for "${name}": ${check.error}`);
+              }
+              validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
+            }
+            const innerCtx = {
+              ...deps.buildContext(signal),
+              ...(ctx?.requestApproval ? { requestApproval: ctx.requestApproval } : {}),
+              ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
+            };
+            return entry.handler(validatedArgs, innerCtx);
+          },
+        });
+
+        return result;
+      },
+    },
+  ];
+}

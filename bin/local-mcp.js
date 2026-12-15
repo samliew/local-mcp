@@ -20,7 +20,7 @@ import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
  * Reads runtime state metadata if an instance is running.
  *
  * @param {string} stateFile
- * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number } | null>}
+ * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null } | null>}
  */
 async function readStateFile(stateFile) {
   try {
@@ -294,6 +294,8 @@ async function main() {
       const mc = /** @type {Record<string, unknown> | null} */ (
         live.data.meshcentral ?? desktopSvc?.details?.meshcentral ?? null
       );
+      const downloadSvc = services.find((s) => s && typeof s === 'object' && s.id === 'download');
+      const mdm = /** @type {Record<string, unknown> | null} */ (live.data.mdm ?? downloadSvc?.details?.mdm ?? null);
       console.log('Local MCP: RUNNING');
       console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
       console.log(
@@ -311,6 +313,17 @@ async function main() {
           const agentStatus = mc.agentOnline ? 'online' : mc.agentEnrolled ? 'enrolled-offline' : 'not-enrolled';
           const errSuffix = mc.lastError ? `, error=${String(mc.lastError)}` : '';
           console.log(`  MeshCentral    : ${mcState} (https://127.0.0.1:${mcPort}, agent=${agentStatus}${errSuffix})`);
+        }
+      }
+      if (mdm) {
+        if (mdm.enabled === false) {
+          console.log('  MDM Sidecar    : disabled');
+        } else {
+          const mdmState = String(mdm.state ?? 'stopped');
+          const verSuffix = mdm.version ? ` v${String(mdm.version)}` : '';
+          const portSuffix = mdm.ipcPort ? `, 127.0.0.1:${String(mdm.ipcPort)}` : '';
+          const errSuffix = mdm.lastError && mdmState !== 'not_installed' ? `, error=${String(mdm.lastError)}` : '';
+          console.log(`  MDM Sidecar    : ${mdmState}${verSuffix}${portSuffix}${errSuffix}`);
         }
       }
       console.log(`  Dashboard      : ${urls.dashboard}`);
@@ -370,7 +383,24 @@ async function main() {
       if (stillAlive) {
         console.warn(`Graceful shutdown timed out on port ${dashPort}; force-killing listener process tree...`);
         const killed = await forceKillPort(dashPort);
-        for (const p of [state?.proxyPort ?? config.proxyPort, config.playwrightPort, state?.meshcentralPort ?? 4430]) {
+        let fallbackMdmPort = typeof state?.mdmIpcPort === 'number' ? state.mdmIpcPort : null;
+        if (!fallbackMdmPort) {
+          try {
+            const mdmIpcRaw = await readFile(path.join(config.downloadDir, 'data', 'ipc.json'), 'utf8');
+            const parsedIpc = JSON.parse(mdmIpcRaw);
+            if (typeof parsedIpc?.port === 'number' && Number.isInteger(parsedIpc.port)) {
+              fallbackMdmPort = parsedIpc.port;
+            }
+          } catch {
+            // No ipc.json fallback present.
+          }
+        }
+        for (const p of [
+          state?.proxyPort ?? config.proxyPort,
+          config.playwrightPort,
+          state?.meshcentralPort ?? 4430,
+          fallbackMdmPort,
+        ]) {
           if (typeof p === 'number' && p !== dashPort) killed.push(...(await forceKillPort(p)));
         }
         if (killed.length === 0) {

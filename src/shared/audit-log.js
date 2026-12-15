@@ -66,7 +66,7 @@ const INLINE_CREDENTIAL_PATTERNS = [
     replace: '[REDACTED]',
   },
   {
-    re: /([?&](?:share|c|login|loginkey|token|key)=)([^&\s"'<>]+)/gi,
+    re: /([?&](?:share|c|login|loginkey|token|key|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=)([^&\s"'<>]+)/gi,
     replace: '$1[REDACTED]',
   },
   {

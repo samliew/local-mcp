@@ -1,0 +1,329 @@
+// @ts-check
+/**
+ * `Local Download` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
+ *
+ * Wraps the headless Mister Download Manager sidecar (`MdmManager`, `MdmIpcClient`, `MdmCliClient`)
+ * with 19 v1 MCP tools, SSRF/redirect/folder/disk guardrails, `ApprovalQueue` gating,
+ * kill-switch concurrency isolation, and pre-signed URL audit redaction.
+ */
+import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
+import { Semaphore } from '../shared/perf.js';
+import { validateWithZod } from '../shared/schemas.js';
+import { DEFAULT_DOWNLOAD_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
+import { MdmCliClient, MdmIpcClient } from './mdm-client.js';
+import { sanitizeDownloadArgsForAudit } from './policy.js';
+import { createDownloadTaskAgentTools } from './task-agent.js';
+import { createDownloadTools } from './tools.js';
+
+const BLOCKING_TOOL_NAMES = new Set(['download_wait_for', 'download_and_wait', 'download_video', 'download_run_task']);
+const FAST_BYPASS_TOOL_NAMES = new Set(['download_pause', 'download_status', 'download_list']);
+
+/**
+ * `Local Download` MCP service (`id: 'download'`, `routePrefix: '/download'`).
+ */
+export class LocalDownloadService extends McpServiceBase {
+  /**
+   * @param {{ enabled?: boolean, trayEnabled?: boolean, readOnly?: boolean, disabledTools?: string[], auditLog?: import('../shared/audit-log.js').AuditLog | null, approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null, approvalTimeoutMs?: number, llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null, mdmManager?: import('./mdm-manager.js').MdmManager | null, ipcClient?: MdmIpcClient | null, cliClient?: MdmCliClient | null, getDownloadSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings, isGlobalReadOnly?: () => boolean, lookupFn?: import('node:dns/promises').lookup, probeFn?: typeof import('../shared/ssrf-guard.js').pinnedProbe, archiveExecFileFn?: import('./archive.js').ArchiveExecFileFn, platform?: NodeJS.Platform, homeDir?: string }} [options]
+   */
+  constructor(options = {}) {
+    super({
+      id: 'download',
+      name: 'Local Download',
+      description: 'Multi-connection resumable download manager, media/torrent/archive inspector, and safe extractor.',
+      routePrefix: '/download',
+      dashboardPath: '/download',
+      scopes: ['download:read', 'download:write'],
+      enabled: options.enabled ?? true,
+      trayEnabled: options.trayEnabled ?? false,
+      readOnly: options.readOnly ?? false,
+      isGlobalReadOnly: options.isGlobalReadOnly,
+      auditLog: options.auditLog ?? null,
+      approvalQueue: options.approvalQueue ?? null,
+      llmRouter: options.llmRouter ?? null,
+    });
+
+    this._mdm = options.mdmManager ?? null;
+    this._getDownloadSettings =
+      options.getDownloadSettings ?? (() => this._mdm?.getSettings() ?? DEFAULT_DOWNLOAD_SETTINGS);
+    this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
+
+    const dataDir = this._mdm?.getSnapshot().dataDir ?? '';
+    this._ipcClient =
+      options.ipcClient ?? (this._mdm ? this._mdm.getIpcClient() : new MdmIpcClient({ dataDir: dataDir || '.' }));
+    this._cliClient =
+      options.cliClient ??
+      (this._mdm
+        ? this._mdm.getCliClient()
+        : new MdmCliClient({ cliBin: () => this._mdm?.getSnapshot().cliBin ?? null, dataDir: dataDir || '.' }));
+
+    this._lookupFn = options.lookupFn;
+    this._probeFn = options.probeFn;
+    this._archiveExecFileFn = options.archiveExecFileFn;
+    this._platform = options.platform;
+    this._homeDir = options.homeDir;
+
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
+    this.disabledTools = new Set(options.disabledTools ?? []);
+    this.state = /** @type {'stopped'} */ ('stopped');
+
+    // Dedicated concurrency pool for long-running blocking tools so waits cannot starve emergency pause.
+    this._blockingLimiter = new Semaphore(4);
+    /** @type {Promise<void> | null} */
+    this._mdmStartPromise = null;
+
+    this._telemetry = {
+      totalRequests: 0,
+      downloadsAdded: 0,
+      downloadsPaused: 0,
+      downloadsRemoved: 0,
+      inspectionsRun: 0,
+      archivesExtracted: 0,
+    };
+
+    for (const t of [
+      ...createDownloadTools({
+        getManager: () => this._mdm,
+        getIpcClient: () => this._ipcClient,
+        getCliClient: () => this._cliClient,
+        getSettings: () => this._getDownloadSettings(),
+        getLookupFn: () => this._lookupFn,
+        getProbeFn: () => this._probeFn,
+        getArchiveExecFileFn: () => this._archiveExecFileFn,
+        getPlatform: () => this._platform ?? process.platform,
+        getHomeDir: () => this._homeDir,
+      }),
+      ...createDownloadTaskAgentTools({
+        getLlmRouter: () => this._llmRouter,
+        getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getDisabledTools: () => this.disabledTools,
+        getToolsMap: () => this._tools,
+        buildContext: (signal) => this._buildToolContext({ signal }),
+      }),
+    ]) {
+      this.registerTool(t);
+    }
+  }
+
+  /**
+   * Starts Local Download immediately and kicks off MDM in the background when
+   * `enabled && autoStartSidecar` so sidecar startup never blocks `/mcp` or the dashboard.
+   *
+   * @returns {Promise<void>}
+   */
+  async start() {
+    await super.start();
+    if (!this.enabled || !this._mdm) return;
+    const dlSettings = this._getDownloadSettings();
+    if (!dlSettings.enabled || !dlSettings.autoStartSidecar) return;
+
+    const startPromise = this._mdm.start().catch(() => {
+      // Non-blocking background start: surface errors via mdmManager.getSnapshot().lastError.
+    });
+    this._mdmStartPromise = startPromise;
+    void startPromise.finally(() => {
+      if (this._mdmStartPromise === startPromise) {
+        this._mdmStartPromise = null;
+      }
+    });
+  }
+
+  /**
+   * Stops Local Download and cleanly stops the MDM sidecar (and any active streaming CLI child trees).
+   *
+   * @returns {Promise<void>}
+   */
+  async stop() {
+    await super.stop();
+    if (this._mdm) {
+      await this._mdm.stop();
+    }
+  }
+
+  /**
+   * Lightweight restart: reloads service config/tools while leaving MDM running
+   * so active downloads are not interrupted.
+   *
+   * @returns {Promise<void>}
+   */
+  async quickRestart() {
+    await super.quickRestart();
+  }
+
+  /**
+   * Full cold restart: stops MDM cleanly via `stop()`, then restarts once via `start()`.
+   *
+   * @returns {Promise<void>}
+   */
+  async fullRestart() {
+    await this.stop();
+    await this.start();
+    this.notifyToolsListChanged();
+  }
+
+  /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
+  getStatus() {
+    const mdmSnap = this._mdm?.getSnapshot() ?? null;
+    return {
+      ...super.getStatus(),
+      details: {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        mdm: mdmSnap,
+      },
+    };
+  }
+
+  /**
+   * @returns {{ totalRequests: number, downloadsAdded: number, downloadsPaused: number, downloadsRemoved: number, inspectionsRun: number, archivesExtracted: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }}
+   */
+  getTelemetry() {
+    const snap = this._telemetryTracker.getSnapshot();
+    return {
+      ...this._telemetry,
+      sampleCount: snap.sampleCount,
+      p50Ms: snap.p50Ms,
+      p95Ms: snap.p95Ms,
+      topTools: snap.topTools,
+    };
+  }
+
+  /**
+   * Strips pre-signed URL query strings and credentials before recording audit entries.
+   *
+   * @override
+   * @param {string} _toolName
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  _sanitizeAuditArgs(_toolName, args) {
+    const sanitized = sanitizeDownloadArgsForAudit(args, this._getDownloadSettings());
+    return sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)
+      ? /** @type {Record<string, unknown>} */ (sanitized)
+      : args;
+  }
+
+  /**
+   * Executes a single tool by name, routing long-running blocking tools through a dedicated
+   * `Semaphore(4)` and allowing fast kill-switch/status tools (`download_pause`, `download_queue_control` `stop`,
+   * `download_status`, `download_list`) to bypass `_toolLimiter` so waits cannot starve emergency stops.
+   *
+   * @override
+   * @param {string} name
+   * @param {Record<string, unknown>} args
+   * @param {{ scopes: string[] }} authContext
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
+   * @returns {Promise<unknown>}
+   */
+  async callTool(name, args, authContext, runtime = {}) {
+    const tool = this._tools.get(name);
+    if (!tool) {
+      throw new Error(`Unknown tool "${name}".`);
+    }
+    if (this.disabledTools.has(tool.name)) {
+      throw new Error(`Tool "${name}" is disabled in ${this.name} settings.`);
+    }
+    if (tool.isTaskAgentTool && this._llmRouter) {
+      const ready = await this._llmRouter.hasAvailableProvider(this.id).catch(() => false);
+      if (!ready) {
+        throw new Error(`Task Agent is disabled or no LLM provider is available for ${this.name}.`);
+      }
+    }
+    if (!authContext.scopes.includes(tool.requiredScope)) {
+      throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
+    }
+    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
+    if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web' && !tool.readOnlyAllowed) {
+      throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
+    }
+
+    let validatedArgs = args;
+    if (tool.zodSchema) {
+      const check = validateWithZod(tool.zodSchema, args);
+      if (!check.ok) {
+        const err = new Error(`Invalid arguments for "${name}": ${check.error}`);
+        /** @type {Error & { code?: number }} */ (err).code = -32602;
+        throw err;
+      }
+      validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
+    }
+
+    const invoke = () =>
+      tool.handler(validatedArgs, this._buildToolContext({ ...runtime, scopes: authContext.scopes }));
+    const bypassLimiter =
+      FAST_BYPASS_TOOL_NAMES.has(name) || (name === 'download_queue_control' && validatedArgs.action === 'stop');
+
+    /** @type {Promise<unknown>} */
+    let running;
+    if (bypassLimiter) {
+      running = invoke();
+    } else if (BLOCKING_TOOL_NAMES.has(name)) {
+      running = this._blockingLimiter.run(invoke, runtime.signal);
+    } else {
+      running = this._toolLimiter.run(invoke, runtime.signal);
+    }
+
+    const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
+    this._onToolExecuted(tool, result);
+    return result;
+  }
+
+  /**
+   * @override
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[] }} runtime
+   * @returns {Record<string, unknown>}
+   */
+  _buildToolContext(runtime) {
+    return {
+      ...super._buildToolContext(runtime),
+      getDownloadSettings: () => this._getDownloadSettings(),
+      requestApproval: this._approvalQueue
+        ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
+            if (!this._approvalQueue) return { approved: true };
+            const sanitized = this.sanitizeAuditArgs(toolName, args);
+            return this._approvalQueue.requestApproval({
+              toolName,
+              argsSummary: JSON.stringify(sanitized).slice(0, 200),
+              clientIp: 'mcp',
+              timeoutMs: this.approvalTimeoutMs,
+              signal: runtime.signal,
+            });
+          }
+        : undefined,
+    };
+  }
+
+  /**
+   * @override
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {unknown} result
+   */
+  _onToolExecuted(tool, result) {
+    this._telemetry.totalRequests += 1;
+    const resObj = result && typeof result === 'object' ? /** @type {Record<string, unknown>} */ (result) : null;
+
+    if (tool.name === 'download_add' || tool.name === 'download_and_wait' || tool.name === 'download_video') {
+      this._telemetry.downloadsAdded += 1;
+    } else if (tool.name === 'download_add_batch') {
+      const addedList = Array.isArray(resObj?.added) ? resObj.added : [];
+      this._telemetry.downloadsAdded += addedList.length;
+    } else if (tool.name === 'download_pause') {
+      const doneList = Array.isArray(resObj?.done) ? resObj.done : [];
+      this._telemetry.downloadsPaused += doneList.length;
+    } else if (tool.name === 'download_remove') {
+      const doneList = Array.isArray(resObj?.done) ? resObj.done : [];
+      this._telemetry.downloadsRemoved += doneList.length;
+    } else if (tool.name === 'download_cleanup' && resObj?.dryRun !== true) {
+      const removedList = Array.isArray(resObj?.removed) ? resObj.removed : [];
+      this._telemetry.downloadsRemoved += removedList.length;
+    } else if (
+      tool.name === 'download_probe_url' ||
+      tool.name === 'download_inspect_video' ||
+      tool.name === 'download_inspect_torrent' ||
+      tool.name === 'download_inspect_archive'
+    ) {
+      this._telemetry.inspectionsRun += 1;
+    } else if (tool.name === 'download_extract_archive') {
+      this._telemetry.archivesExtracted += 1;
+    }
+  }
+}

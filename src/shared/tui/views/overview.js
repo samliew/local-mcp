@@ -87,5 +87,30 @@ export function renderOverviewView(status, opts = {}) {
     }
   }
 
+  const downloadSvc = services.find((s) => s && typeof s === 'object' && s.id === 'download');
+  const mdm = /** @type {Record<string, unknown> | null} */ (status.mdm ?? downloadSvc?.details?.mdm ?? null);
+  if (mdm) {
+    if (mdm.enabled === false) {
+      lines.push(fitLine(`MDM Sidecar      : ${ANSI.dim}DISABLED${ANSI.reset}`, width));
+    } else {
+      const mdmState = String(mdm.state || 'stopped');
+      const mdmStateBadge =
+        mdmState === 'running'
+          ? `${ANSI.green}RUNNING${ANSI.reset}`
+          : mdmState === 'starting' || mdmState === 'restarting' || mdmState === 'installing'
+            ? `${ANSI.yellow}${mdmState.toUpperCase()}${ANSI.reset}`
+            : mdmState === 'not_installed'
+              ? `${ANSI.dim}NOT-INSTALLED${ANSI.reset}`
+              : mdmState === 'crashed'
+                ? `${ANSI.red}CRASHED${ANSI.reset}`
+                : `${ANSI.dim}${mdmState.toUpperCase()}${ANSI.reset}`;
+      const verBadge = mdm.version ? ` v${String(mdm.version)}` : '';
+      const portBadge = mdm.ipcPort ? `  127.0.0.1:${String(mdm.ipcPort)}` : '';
+      const errSuffix =
+        mdm.lastError && mdmState !== 'not_installed' ? `  ${ANSI.red}err=${String(mdm.lastError)}${ANSI.reset}` : '';
+      lines.push(fitLine(`MDM Sidecar      : ${mdmStateBadge}${verBadge}${portBadge}${errSuffix}`, width));
+    }
+  }
+
   return lines;
 }

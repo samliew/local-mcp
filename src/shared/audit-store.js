@@ -40,11 +40,13 @@ function inferService(toolName, reqPath) {
   if (t.startsWith('desktop_') || t.startsWith('clipboard_') || t.startsWith('screen_') || t.startsWith('window_')) {
     return 'desktop';
   }
+  if (t.startsWith('download_')) return 'download';
   if (t.startsWith('browser_')) return 'browser';
   const p = String(reqPath || '');
   if (p.includes('/folder')) return 'folder';
   if (p.includes('/terminal')) return 'terminal';
   if (p.includes('/desktop')) return 'desktop';
+  if (p.includes('/download')) return 'download';
   return 'gateway';
 }
 

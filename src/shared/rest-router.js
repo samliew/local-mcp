@@ -384,6 +384,7 @@ export class RestRouter {
             name: String(t.name || ''),
             description: typeof t.description === 'string' ? t.description : '',
             inputSchema: /** @type {Record<string, unknown> | undefined} */ (t.inputSchema),
+            ...(t.readOnlyAllowed === true ? { readOnlyAllowed: true } : {}),
             annotations: /** @type {{ readOnlyHint?: boolean, destructiveHint?: boolean } | undefined} */ (
               t.annotations
             ),
@@ -408,7 +409,17 @@ export class RestRouter {
    */
   _recordRestAudit(req, pathname, toolName, toolArgs, statusCode, durationMs, outcome, note) {
     const secrets = this._getRedactSecrets();
-    const formattedArgs = formatAuditArgs(toolArgs, secrets);
+    const serviceMatch = /^\/([a-z0-9-]+)\//.exec(pathname);
+    const plugin = serviceMatch ? this._registry.get(serviceMatch[1]) : null;
+    const maybeSanitizer =
+      /** @type {{ sanitizeAuditArgs?: (name: string, args: Record<string, unknown>) => Record<string, unknown> } | null} */ (
+        /** @type {unknown} */ (plugin)
+      );
+    const sanitizedArgs =
+      typeof maybeSanitizer?.sanitizeAuditArgs === 'function'
+        ? maybeSanitizer.sanitizeAuditArgs(toolName, toolArgs)
+        : toolArgs;
+    const formattedArgs = formatAuditArgs(sanitizedArgs, secrets);
     this._auditLog?.record(
       {
         clientIp: extractClientIp(req),

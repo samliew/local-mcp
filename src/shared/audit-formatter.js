@@ -84,7 +84,7 @@ function summarizeParsedJson(toolName, parsed) {
     .replace(/\s*\(\+\d+\)$/, '')
     .trim()
     .toLowerCase();
-  const baseTool = rawTool.replace(/^(?:folder|browser|terminal|desktop)_/, '');
+  const baseTool = rawTool.replace(/^(?:folder|browser|terminal|desktop|download)_/, '');
 
   // Folder / filesystem tools
   if (rawTool === 'read_file' || baseTool === 'read_file') {
@@ -216,6 +216,31 @@ function summarizeParsedJson(toolName, parsed) {
   if (rawTool === 'window_focus' || rawTool === 'window_resize') {
     const target = obj.title || obj.windowId || obj.id;
     return target ? `${rawTool.replace('_', ' ')} ${clip(String(target), 50)}` : rawTool.replace('_', ' ');
+  }
+
+  // Download tools
+  if (rawTool === 'download_add' || rawTool === 'download_and_wait' || rawTool === 'download_probe_url') {
+    const target = obj.name || obj.url;
+    return target
+      ? `${rawTool.replace('download_', '')} ${clip(String(target), 64)}`
+      : rawTool.replace('download_', '');
+  }
+  if (rawTool === 'download_add_batch' && Array.isArray(obj.urls)) {
+    return `added ${countNoun(obj.urls.length, 'URL')}`;
+  }
+  if (rawTool === 'download_pause' || rawTool === 'download_resume' || rawTool === 'download_remove') {
+    const verb = rawTool.replace('download_', '');
+    if (obj.all === true) return `${verb} all`;
+    if (Array.isArray(obj.ids)) return `${verb} ${countNoun(obj.ids.length, 'download')}`;
+  }
+  if (rawTool === 'download_video' || rawTool === 'download_inspect_video') {
+    const target = obj.url;
+    const qual = obj.quality ? ` (${String(obj.quality)})` : '';
+    return target ? `${rawTool.replace('download_', '')} ${clip(String(target), 52)}${qual}` : rawTool;
+  }
+  if (rawTool === 'download_extract_archive' || rawTool === 'download_inspect_archive') {
+    const id = obj.id !== undefined ? `#${String(obj.id)}` : '';
+    return `${rawTool.replace('download_', '').replace('_', ' ')} ${id}`.trim();
   }
 
   // Generic JSON object fallback: compact key/value preview
@@ -395,7 +420,7 @@ export function getAuditClientScript() {
         if (!parsed || typeof parsed !== 'object') return auditClip(String(parsed ?? ''), 90);
         const obj = parsed;
         const rawTool = String(toolName || '').replace(/\\s*\\(\\+\\d+\\)$/, '').trim().toLowerCase();
-        const baseTool = rawTool.replace(/^(?:folder|browser|terminal|desktop)_/, '');
+        const baseTool = rawTool.replace(/^(?:folder|browser|terminal|desktop|download)_/, '');
 
         if (rawTool === 'read_file' || baseTool === 'read_file') {
           const target = auditShortPath(obj.path || obj.file || obj.filePath);
@@ -516,6 +541,27 @@ export function getAuditClientScript() {
         if (rawTool === 'window_focus' || rawTool === 'window_resize') {
           const target = obj.title || obj.windowId || obj.id;
           return target ? rawTool.replace('_', ' ') + ' ' + auditClip(String(target), 50) : rawTool.replace('_', ' ');
+        }
+        if (rawTool === 'download_add' || rawTool === 'download_and_wait' || rawTool === 'download_probe_url') {
+          const target = obj.name || obj.url;
+          return target ? rawTool.replace('download_', '') + ' ' + auditClip(String(target), 64) : rawTool.replace('download_', '');
+        }
+        if (rawTool === 'download_add_batch' && Array.isArray(obj.urls)) {
+          return 'added ' + auditCountNoun(obj.urls.length, 'URL');
+        }
+        if (rawTool === 'download_pause' || rawTool === 'download_resume' || rawTool === 'download_remove') {
+          const verb = rawTool.replace('download_', '');
+          if (obj.all === true) return verb + ' all';
+          if (Array.isArray(obj.ids)) return verb + ' ' + auditCountNoun(obj.ids.length, 'download');
+        }
+        if (rawTool === 'download_video' || rawTool === 'download_inspect_video') {
+          const target = obj.url;
+          const qual = obj.quality ? ' (' + String(obj.quality) + ')' : '';
+          return target ? rawTool.replace('download_', '') + ' ' + auditClip(String(target), 52) + qual : rawTool;
+        }
+        if (rawTool === 'download_extract_archive' || rawTool === 'download_inspect_archive') {
+          const id = obj.id !== undefined ? '#' + String(obj.id) : '';
+          return (rawTool.replace('download_', '').replace('_', ' ') + ' ' + id).trim();
         }
 
         const entries = Object.entries(obj).filter(([k]) => !k.startsWith('_'));

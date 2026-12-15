@@ -545,10 +545,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
       return pluginId === 'folder' || pluginId === 'terminal';
     }
     if (profile === 'web') {
-      return pluginId === 'browser' || originalName === 'fetch_web_page';
+      return pluginId === 'browser' || pluginId === 'download' || originalName === 'fetch_web_page';
     }
     if (profile === 'ops') {
-      return pluginId === 'terminal' || pluginId === 'desktop';
+      return pluginId === 'terminal' || pluginId === 'desktop' || pluginId === 'download';
     }
     if (profile === 'minimal') {
       return CORE_MINIMAL_TOOLS.has(originalName) || CORE_MINIMAL_TOOLS.has(exposedName);

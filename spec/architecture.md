@@ -107,14 +107,18 @@
 |       |-- archive.js              # Cross-platform pure-JS ZIP + verbose `tar -tvf` safe archive inspection & extraction
 |       |-- mdm-client.js           # Native `node:net` TCP JSON-line IPC client (`MdmIpcClient`) & bounded/streaming JSON CLI runner (`MdmCliClient`)
 |       |-- mdm-installer.js        # Checksum-verified (`SHA256SUMS.txt`) portable MDM downloader, binary resolver & `--self-check`
-|       `-- mdm-manager.js          # Headless MDM sidecar process supervisor (`MdmManager`, orphan recovery, redacted logs, crash backoff)
+|       |-- mdm-manager.js          # Headless MDM sidecar process supervisor (`MdmManager`, orphan recovery, redacted logs, crash backoff)
+|       |-- policy.js               # SSRF/redirect pre-resolution, FTP/magnet gates, folder confinement, disk floor & audit URL redaction
+|       |-- service.js              # `LocalDownloadService` (`extends McpServiceBase`, non-blocking start, kill-switch limiter isolation)
+|       |-- task-agent.js           # Autonomous `download_run_task` LLM sub-agent over safe download tools
+|       `-- tools.js                # 18 v1 core & synthetic MCP tools (`download_*`, `readOnlyAllowed` kill switches, `ApprovalQueue`)
 `-- tests/
     |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
     |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
     |-- local-terminal/             # `terminal.test.js`
     |-- local-desktop/              # `desktop.test.js`, `meshcentral-setup.test.js`, `meshcentral-manager.test.js`, `remote-desktop-tools.test.js`, `meshcentral-dashboard.test.js`, `meshcentral.test.js`
-    |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`
+    |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`, `download-tools.test.js`
     |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
     `-- integration/                # `playwright-mcp.test.js` (`npm run test:integration`)
 ```

@@ -21,6 +21,10 @@ import { inspectMeshCentralWebCert, syncMeshCentralConfigFile } from '../../scri
 import { installLocalMeshAgent, uninstallLocalMeshAgent } from '../local-desktop/meshagent-installer.js';
 import { MeshCentralManager, redactMeshCentralLog } from '../local-desktop/meshcentral-manager.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
+import { installMdmPortable, runMdmSelfCheck } from '../local-download/mdm-installer.js';
+import { MdmManager, redactMdmLog } from '../local-download/mdm-manager.js';
+import { resolveAllowedDownloadDir, validateDownloadFilename, validateDownloadUrl } from '../local-download/policy.js';
+import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
 import { pickFolderNative } from '../local-folder/folder-picker.js';
@@ -50,6 +54,7 @@ const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {TailscaleManager} [tailscaleManager]
  * @property {PlaywrightManager} [playwrightManager]
  * @property {MeshCentralManager} [meshcentralManager]
+ * @property {MdmManager} [mdmManager]
  * @property {typeof fetch} [llmFetchFn]
  * @property {() => void} [onShutdown]
  * @property {() => Promise<void> | void} [onRestart]
@@ -451,10 +456,33 @@ export class LocalBrowserMcpOrchestrator {
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'desktop'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
+    this.mdmManager =
+      options.mdmManager ??
+      new MdmManager({
+        binDir: this.config.mdmBinDir,
+        dataDir: path.join(this.config.downloadDir, 'data'),
+        settings: initialSettings.services.download,
+        log: (line) => this._log(`[download] ${line}`),
+      });
+    this._mdmInstallPromise = null;
+    this.downloadService = new LocalDownloadService({
+      enabled: initialSettings.services.download.enabled,
+      trayEnabled: initialSettings.services.download.trayEnabled,
+      readOnly: initialSettings.services.download.readOnly,
+      disabledTools: initialSettings.services.download.disabledTools,
+      auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
+      llmRouter: this.llmRouter,
+      mdmManager: this.mdmManager,
+      getDownloadSettings: () => this.settingsStore.get().services.download,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'download'),
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+    });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
     this.registry.register(this.terminalService);
     this.registry.register(this.desktopService);
+    this.registry.register(this.downloadService);
 
     this.gateway = new GatewayServer({
       host: '127.0.0.1',
@@ -1078,6 +1106,298 @@ export class LocalBrowserMcpOrchestrator {
           await this.meshcentral.restart();
           return { status: this.meshcentral.getSnapshot() };
         },
+        getDownloadDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          await this.downloadService._beforeListTools();
+          const mdmSnap = this.mdmManager.getSnapshot();
+          /** @type {import('../local-download/mdm-client.js').MdmListAnswer} */
+          let liveList = { downloads: [], speed: 0, queues: ['main'], categories: [], free: 0 };
+          if (mdmSnap.state === 'running') {
+            liveList = await this.mdmManager
+              .getIpcClient()
+              .list()
+              .catch(() => liveList);
+          }
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            readOnly: this.downloadService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            enableOpenApi: Boolean(s.services?.download?.enableOpenApi),
+            disabledTools: Array.from(this.downloadService.disabledTools),
+            availableTools: this.downloadService.listActiveTools(),
+            registeredTools: this.downloadService.listRegisteredTools(),
+            audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'download'),
+            urls: {
+              sharedPublicMcp: allUrls.sharedPublicMcp,
+              sharedLocalMcp: allUrls.sharedLocalMcp,
+              openApiUrl: allUrls.downloadOpenApiUrl,
+            },
+            linkMode: s.linkMode,
+            proxy: this.proxy.getStats(),
+            telemetry: this.downloadService.getTelemetry(),
+            downloadSettings: s.services.download,
+            mdm: mdmSnap,
+            downloads: liveList.downloads,
+            speed: liveList.speed,
+            queues: liveList.queues,
+            categories: liveList.categories,
+            freeDiskBytes: liveList.free,
+            mdmLogs: this.mdmManager.getLogs(100),
+            taskAgent: resolveTaskAgentSettings(s, 'download'),
+            agent: await this.llmRouter.probeAll({ force: false, serviceId: 'download' }).catch(() => null),
+            settings: {
+              dashboardSetupDismissed: s.dashboardSetupDismissed,
+              dashboardSetupDismissedPages: s.dashboardSetupDismissedPages,
+              dashboardSetupSteps: s.dashboardSetupSteps,
+              dashboardCollapsedSections: s.dashboardCollapsedSections,
+            },
+          };
+        },
+        updateDownloadSettings: async (patch) => {
+          const updated = await this.settingsStore.update({
+            services: /** @type {any} */ ({ download: patch }),
+          });
+          const dl = updated.services.download;
+          this.downloadService.enabled = dl.enabled;
+          this.downloadService.trayEnabled = dl.trayEnabled;
+          this.downloadService.readOnly = dl.readOnly;
+          this.downloadService.disabledTools = new Set(dl.disabledTools);
+          const { runtimeSettingsChanged } = this.mdmManager.updateSettings(dl);
+          /** @type {string | undefined} */
+          let warning;
+          if (runtimeSettingsChanged || patch.restartMdm === true) {
+            if (!dl.enabled || !dl.autoStartSidecar) {
+              await this.mdmManager.stop().catch(() => {});
+            } else {
+              try {
+                await this.mdmManager.restart();
+              } catch (err) {
+                warning = err instanceof Error ? err.message : String(err);
+              }
+            }
+          }
+          this.downloadService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().clearBridgeSessions();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
+          return warning ? { ok: true, warning } : { ok: true };
+        },
+        installMdmSidecar: async ({ isLoopback, version } = {}) => {
+          if (!isLoopback) {
+            return {
+              ok: false,
+              statusCode: 403,
+              reason: 'loopback_required',
+              manualCommand: 'npm run setup:mdm',
+              error: 'MDM installation must be triggered from loopback (127.0.0.1) or via CLI: npm run setup:mdm',
+            };
+          }
+          if (this._mdmInstallPromise) {
+            return this._mdmInstallPromise;
+          }
+          const runInstall = (async () => {
+            const wasRunning = this.mdmManager.getSnapshot().state === 'running';
+            await this.mdmManager.stop().catch(() => {});
+            this.mdmManager.setInstalling(true);
+            try {
+              const res = await installMdmPortable({
+                binDir: this.config.mdmBinDir,
+                ...(typeof version === 'string' && version.trim() ? { version: version.trim() } : {}),
+              });
+              this.mdmManager.setInstalling(false);
+              const dl = this.settingsStore.get().services.download;
+              if (dl.enabled && (dl.autoStartSidecar || wasRunning)) {
+                await this.mdmManager.start().catch(() => {});
+              }
+              return { ok: true, statusCode: 200, install: res, mdm: this.mdmManager.getSnapshot() };
+            } catch (err) {
+              this.mdmManager.setInstalling(false);
+              return {
+                ok: false,
+                statusCode: 500,
+                error: err instanceof Error ? err.message : String(err),
+                mdm: this.mdmManager.getSnapshot(),
+              };
+            } finally {
+              this._mdmInstallPromise = null;
+            }
+          })();
+          this._mdmInstallPromise = runInstall;
+          return runInstall;
+        },
+        runMdmSelfCheck: async () => {
+          const snap = this.mdmManager.getSnapshot();
+          if (!snap.installed || !snap.appBin) {
+            return { ok: false, statusCode: 404, error: 'Mister Download Manager is not installed yet.' };
+          }
+          const res = await runMdmSelfCheck(snap.appBin);
+          return { ok: res.headlessReady, statusCode: 200, selfCheck: res };
+        },
+        updateMdmHelpers: async ({ isLoopback } = {}) => {
+          if (!isLoopback) {
+            return { ok: false, statusCode: 403, error: 'Helper updates must be run from loopback (127.0.0.1).' };
+          }
+          try {
+            const res = await this.mdmManager.getCliClient().updateHelpers();
+            return { statusCode: 200, ...res };
+          } catch (err) {
+            return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+          }
+        },
+        restartMdmSidecar: async () => {
+          await this.mdmManager.restart();
+          return { ok: true, mdm: this.mdmManager.getSnapshot() };
+        },
+        getMdmLogs: async ({ limit = 100 } = {}) => {
+          const snap = this.mdmManager.getSnapshot();
+          const all = this.mdmManager.getLogs();
+          const sliced = all.slice(-limit).map((entry) => ({
+            timestamp: entry.timestamp,
+            stream: entry.stream,
+            text: redactMdmLog(entry.text),
+          }));
+          return { ok: true, state: snap.state, total: all.length, logs: sliced };
+        },
+        pickDownloadFolder: async ({ isLoopback } = {}) => {
+          if (!isLoopback) {
+            return { ok: false, statusCode: 403, error: 'Native folder picker is only available from loopback.' };
+          }
+          const chosen = await pickFolderNative();
+          if (!chosen) return { ok: true, cancelled: true };
+          const dl = this.settingsStore.get().services.download;
+          const dirCheck = resolveAllowedDownloadDir(chosen, { ...dl, defaultDownloadDir: chosen });
+          if (!dirCheck.ok) {
+            return { ok: false, statusCode: 400, error: dirCheck.reason };
+          }
+          return { ok: true, cancelled: false, path: dirCheck.dir };
+        },
+        addDownloadFromDashboard: async ({ url, name, dir, category, queue, later, clientIp } = {}) => {
+          const s = this.settingsStore.get();
+          const dl = s.services.download;
+          if (this.downloadService.readOnly || s.readOnlyMode) {
+            return {
+              ok: false,
+              statusCode: 403,
+              error: 'Adding downloads is disabled while Read-Only mode is active.',
+            };
+          }
+          const snap = this.mdmManager.getSnapshot();
+          if (snap.state !== 'running') {
+            return { ok: false, statusCode: 503, error: `MDM sidecar is not running (state: ${snap.state}).` };
+          }
+          const urlCheck = await validateDownloadUrl(String(url ?? ''), dl, {
+            resolveRedirects: dl.blockInternalUrls !== false,
+          });
+          if (!urlCheck.ok) {
+            return { ok: false, statusCode: 400, error: urlCheck.reason };
+          }
+          const dirCheck = resolveAllowedDownloadDir(typeof dir === 'string' ? dir : undefined, dl);
+          if (!dirCheck.ok) {
+            return { ok: false, statusCode: 400, error: dirCheck.reason };
+          }
+          const nameCheck = validateDownloadFilename(typeof name === 'string' ? name : undefined);
+          if (!nameCheck.ok) {
+            return { ok: false, statusCode: 400, error: nameCheck.reason };
+          }
+          const startedAt = Date.now();
+          const res = await this.mdmManager.getIpcClient().add({
+            url: urlCheck.url,
+            dir: dirCheck.dir,
+            ...(nameCheck.name ? { name: nameCheck.name } : {}),
+            ...(typeof category === 'string' && category ? { category } : {}),
+            ...(typeof queue === 'string' && queue ? { queue } : {}),
+            ...(typeof later === 'boolean' ? { later } : {}),
+            silent: true,
+          });
+          this.downloadService._telemetry.downloadsAdded += 1;
+          const sanitized = this.downloadService.sanitizeAuditArgs('download_add', {
+            url: urlCheck.url,
+            dir: dirCheck.dir,
+          });
+          this.auditLog.record({
+            clientIp: clientIp || '127.0.0.1',
+            httpMethod: 'POST',
+            transport: 'download',
+            path: '/api/download/add',
+            rpcMethod: 'dashboard/download_add',
+            toolName: 'download_add',
+            argsSummary: JSON.stringify(sanitized).slice(0, 200),
+            statusCode: 200,
+            durationMs: Date.now() - startedAt,
+            outcome: 'allowed',
+            note: null,
+          });
+          return { ok: true, statusCode: 200, result: res };
+        },
+        actDownloadFromDashboard: async ({ action, ids, clientIp } = {}) => {
+          const s = this.settingsStore.get();
+          const effectiveRo = Boolean(this.downloadService.readOnly || s.readOnlyMode);
+          if (effectiveRo && action !== 'pause') {
+            return {
+              ok: false,
+              statusCode: 403,
+              error: `Action "${action}" is blocked while Read-Only mode is active.`,
+            };
+          }
+          const snap = this.mdmManager.getSnapshot();
+          if (snap.state !== 'running') {
+            return { ok: false, statusCode: 503, error: `MDM sidecar is not running (state: ${snap.state}).` };
+          }
+          const startedAt = Date.now();
+          const res = await this.mdmManager
+            .getIpcClient()
+            .act(
+              /** @type {'pause' | 'start' | 'remove' | 'delete'} */ (action),
+              Array.isArray(ids) ? ids.map(Number) : []
+            );
+          this.auditLog.record({
+            clientIp: clientIp || '127.0.0.1',
+            httpMethod: 'POST',
+            transport: 'download',
+            path: '/api/download/action',
+            rpcMethod: `dashboard/download_${String(action)}`,
+            toolName: `download_${String(action)}`,
+            argsSummary: JSON.stringify({ action, ids }),
+            statusCode: 200,
+            durationMs: Date.now() - startedAt,
+            outcome: 'allowed',
+            note: null,
+          });
+          return { ok: true, statusCode: 200, result: res };
+        },
+        controlDownloadQueueFromDashboard: async ({ action, queue, clientIp } = {}) => {
+          const s = this.settingsStore.get();
+          const effectiveRo = Boolean(this.downloadService.readOnly || s.readOnlyMode);
+          if (effectiveRo && action !== 'stop_queue') {
+            return { ok: false, statusCode: 403, error: 'Starting queues is blocked while Read-Only mode is active.' };
+          }
+          const snap = this.mdmManager.getSnapshot();
+          if (snap.state !== 'running') {
+            return { ok: false, statusCode: 503, error: `MDM sidecar is not running (state: ${snap.state}).` };
+          }
+          const startedAt = Date.now();
+          const res = await this.mdmManager
+            .getIpcClient()
+            .queueControl(
+              /** @type {'start_queue' | 'stop_queue'} */ (action),
+              typeof queue === 'string' ? queue : undefined
+            );
+          this.auditLog.record({
+            clientIp: clientIp || '127.0.0.1',
+            httpMethod: 'POST',
+            transport: 'download',
+            path: '/api/download/queue',
+            rpcMethod: `dashboard/${String(action)}`,
+            toolName: 'download_queue_control',
+            argsSummary: JSON.stringify({ action, queue }),
+            statusCode: 200,
+            durationMs: Date.now() - startedAt,
+            outcome: 'allowed',
+            note: null,
+          });
+          return { ok: true, statusCode: 200, result: res };
+        },
         updateSharedSettings: async (patch) => {
           const sPatch = /** @type {Record<string, unknown>} */ ({});
           if (patch.linkMode === 'oauth' || patch.linkMode === 'token') sPatch.linkMode = patch.linkMode;
@@ -1105,6 +1425,7 @@ export class LocalBrowserMcpOrchestrator {
             this.folderService.notifyToolsListChanged();
             this.terminalService.notifyToolsListChanged();
             this.desktopService.notifyToolsListChanged();
+            this.downloadService.notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
@@ -1143,6 +1464,7 @@ export class LocalBrowserMcpOrchestrator {
             if (serviceId === 'folder') cur.folder.enabled = enabled;
             if (serviceId === 'terminal') cur.terminal.enabled = enabled;
             if (serviceId === 'desktop') cur.desktop.enabled = enabled;
+            if (serviceId === 'download') cur.download.enabled = enabled;
           });
           this.gateway.getUnifiedMcp().clearBridgeSessions();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
@@ -1198,6 +1520,9 @@ export class LocalBrowserMcpOrchestrator {
             } else if (svc === this.desktopService) {
               this.desktopService.trayEnabled = enabled;
               cur.desktop.trayEnabled = enabled;
+            } else if (svc === this.downloadService) {
+              this.downloadService.trayEnabled = enabled;
+              cur.download.trayEnabled = enabled;
             }
           });
           await this.trayManager.setServiceTrayEnabled(serviceId, enabled, this._buildTrayConfig(svc));
@@ -1483,6 +1808,15 @@ export class LocalBrowserMcpOrchestrator {
     this.meshcentral.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
       this.notifier.notify('mc_restart', 'MeshCentral Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
+    this.mdmManager.on('state', () => {
+      this._scheduleStateBroadcast();
+      if (this._startedAt && !this._stopping) {
+        void this._writeStateFile().catch(() => {});
+      }
+    });
+    this.mdmManager.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
+      this.notifier.notify('mdm_restart', 'Download Sidecar Crashed', `Auto-restarting (attempt #${info.attempt})...`);
+    });
     this.approvalQueue.on('requested', (/** @type {import('./approval-queue.js').PendingApprovalSnapshot} */ item) => {
       this.notifier.notify(
         `approval_${item.id}`,
@@ -1642,6 +1976,26 @@ export class LocalBrowserMcpOrchestrator {
         }
       }
       this.desktopService.notifyToolsListChanged();
+
+      this.downloadService.enabled = updated.services.download.enabled;
+      this.downloadService.trayEnabled = updated.services.download.trayEnabled;
+      this.downloadService.readOnly = updated.services.download.readOnly;
+      this.downloadService.disabledTools = new Set(updated.services.download.disabledTools);
+      const { runtimeSettingsChanged: mdmSettingsChanged } = this.mdmManager.updateSettings(updated.services.download);
+      const dlWasRunning = this.downloadService.getStatus().state === 'running';
+      if (updated.services.download.enabled && !dlWasRunning) {
+        await this.downloadService.start().catch(() => {});
+      } else if (!updated.services.download.enabled && dlWasRunning) {
+        await this.downloadService.stop().catch(() => {});
+      } else if (updated.services.download.enabled && mdmSettingsChanged) {
+        if (!updated.services.download.autoStartSidecar) {
+          await this.mdmManager.stop().catch(() => {});
+        } else {
+          this._log('[download] Sidecar settings changed; restarting MDM...');
+          await this.mdmManager.restart().catch(() => {});
+        }
+      }
+      this.downloadService.notifyToolsListChanged();
       this.gateway.getUnifiedMcp().clearBridgeSessions();
     }
 
@@ -1687,6 +2041,7 @@ export class LocalBrowserMcpOrchestrator {
       this.folderService.notifyToolsListChanged();
       this.terminalService.notifyToolsListChanged();
       this.desktopService.notifyToolsListChanged();
+      this.downloadService.notifyToolsListChanged();
     }
     if ('dashboardLanEnabled' in patchObj || 'dashboardLanAllowlist' in patchObj) {
       this._syncDashboardLan(updated);
@@ -1754,7 +2109,9 @@ export class LocalBrowserMcpOrchestrator {
               ? this.terminalService.readOnly
               : svc.id === 'desktop'
                 ? this.desktopService.readOnly
-                : Boolean(s.services?.browser?.readOnly),
+                : svc.id === 'download'
+                  ? this.downloadService.readOnly
+                  : Boolean(s.services?.browser?.readOnly),
         funnelActive: Boolean(this.tunnelManager.getStatus().active),
       },
       callbacks: {
@@ -1784,6 +2141,12 @@ export class LocalBrowserMcpOrchestrator {
               services: /** @type {any} */ ({ desktop: { readOnly: this.desktopService.readOnly } }),
             });
             this.desktopService.notifyToolsListChanged();
+          } else if (svc.id === 'download') {
+            this.downloadService.readOnly = !this.downloadService.readOnly;
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ download: { readOnly: this.downloadService.readOnly } }),
+            });
+            this.downloadService.notifyToolsListChanged();
           } else {
             const cur = Boolean(this.settingsStore.get().services?.browser?.readOnly);
             await this.settingsStore.update({
@@ -1814,6 +2177,7 @@ export class LocalBrowserMcpOrchestrator {
           this.folderService.notifyToolsListChanged();
           this.terminalService.notifyToolsListChanged();
           this.desktopService.notifyToolsListChanged();
+          this.downloadService.notifyToolsListChanged();
           this._syncTray();
           this._scheduleStateBroadcast();
         },
@@ -1921,6 +2285,7 @@ export class LocalBrowserMcpOrchestrator {
       folderOpenApiUrl: `${openApiOrigin}/folder/openapi.json${tokenSuffix}`,
       terminalOpenApiUrl: `${openApiOrigin}/terminal/openapi.json${tokenSuffix}`,
       desktopOpenApiUrl: `${openApiOrigin}/desktop/openapi.json${tokenSuffix}`,
+      downloadOpenApiUrl: `${openApiOrigin}/download/openapi.json${tokenSuffix}`,
     };
   }
 
@@ -1940,7 +2305,9 @@ export class LocalBrowserMcpOrchestrator {
             ? this.terminalService.readOnly
             : svcId === 'desktop'
               ? this.desktopService.readOnly
-              : Boolean(s.services?.browser?.readOnly),
+              : svcId === 'download'
+                ? this.downloadService.readOnly
+                : Boolean(s.services?.browser?.readOnly),
       funnelActive: tunnelActive,
     }));
   }
@@ -2009,6 +2376,7 @@ export class LocalBrowserMcpOrchestrator {
       tunnel: this.tunnelManager.getStatus(),
       playwright: this.playwright.getSnapshot(),
       meshcentral: this.meshcentral.getSnapshot(),
+      mdm: this.mdmManager.getSnapshot(),
       proxy: { ...this.proxy.getStats(), port: gatewayPort },
       tailscale: tsSnapshot,
       startup: getWindowsStartupStatus(),
@@ -2106,6 +2474,10 @@ export class LocalBrowserMcpOrchestrator {
         this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
         await this.desktopService.start();
       }
+      if (loadedSettings.services.download.enabled) {
+        this.mdmManager.updateSettings(loadedSettings.services.download);
+        await this.downloadService.start();
+      }
       const gatewayPort = await this.gateway.start();
       this._log(
         `[gateway] Multi-service gateway listening on http://127.0.0.1:${gatewayPort} (browser proxy internal :${internalProxyPort})`
@@ -2193,6 +2565,7 @@ export class LocalBrowserMcpOrchestrator {
     const stateDir = path.dirname(this.config.stateFile);
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await chmod(stateDir, 0o700).catch(() => {});
+    const mdmSnap = this.mdmManager.getSnapshot();
     const payload = {
       pid: process.pid,
       startedAt: this._startedAt,
@@ -2200,6 +2573,8 @@ export class LocalBrowserMcpOrchestrator {
       proxyPort: this.gateway.port || this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
       meshcentralPort: this.meshcentral.getSnapshot().port,
+      mdmPid: mdmSnap.pid,
+      mdmIpcPort: mdmSnap.ipcPort,
     };
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
@@ -2262,6 +2637,7 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('folderService', () => this.folderService.stop());
     await safeStop('terminalService', () => this.terminalService.stop());
     await safeStop('desktopService', () => this.desktopService.stop());
+    await safeStop('downloadService', () => this.downloadService.stop());
     await safeStop('browserService', () => this.browserService.stop());
     await safeStop('dashboard', () => this.dashboard.stop());
     await safeStop('proxy', () => this.proxy.stop());

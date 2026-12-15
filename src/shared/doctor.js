@@ -10,6 +10,8 @@ import {
 } from '../../scripts/setup-meshcentral.mjs';
 import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
 import { findLocalMeshAgentBinary } from '../local-desktop/meshagent-installer.js';
+import { resolveMdmBinaries, runMdmSelfCheck } from '../local-download/mdm-installer.js';
+import path from 'node:path';
 import { isValidTokenFormat } from './keyring-store.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
@@ -215,7 +217,9 @@ export async function runDoctor(config, deps = {}) {
     }
     const probe = await router.probeAll({ force: true, serviceId: 'browser' });
     const serviceProbes = await Promise.all(
-      ['browser', 'folder', 'terminal', 'desktop'].map((id) => router.probeAll({ force: false, serviceId: id }))
+      ['browser', 'folder', 'terminal', 'desktop', 'download'].map((id) =>
+        router.probeAll({ force: false, serviceId: id })
+      )
     );
     const anyAvailable = serviceProbes.some((p) => p.available);
     const anyEnabled = config.agentEnabled === false ? false : serviceProbes.some((p) => p.agentEnabled);
@@ -337,6 +341,56 @@ export async function runDoctor(config, deps = {}) {
           name: 'MeshCentral Remote Desktop',
           status: 'fail',
           detail: `Unreadable MeshCentral config.json: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+  }
+
+  // 9. Local Download (Mister Download Manager sidecar) diagnostics (read-only)
+  const dlSettings = config.services?.download;
+  if (dlSettings?.enabled === false) {
+    checks.push({
+      name: 'Local Download (MDM)',
+      status: 'pass',
+      detail: 'Disabled by configuration',
+    });
+  } else {
+    const bins = resolveMdmBinaries({
+      binDir: config.mdmBinDir,
+      binaryPath: dlSettings?.binaryPath ?? '',
+    });
+    if (!bins.installed || !bins.appBin) {
+      checks.push({
+        name: 'Local Download (MDM)',
+        status: 'warn',
+        detail: `Not installed under ${config.mdmBinDir} (run npm run setup:mdm or click Install MDM in /download)`,
+      });
+    } else {
+      const selfCheck = await runMdmSelfCheck(bins.appBin).catch((err) => ({
+        ok: false,
+        headlessReady: false,
+        code: -1,
+        missing: [],
+        checks: {},
+        warning: null,
+        error: err instanceof Error ? err.message : String(err),
+        rawOutput: '',
+      }));
+      const ipcPath = path.join(config.downloadDir, 'data', 'ipc.json');
+      const ipcExists = existsSync(ipcPath);
+      const verStr = bins.versionInfo?.version ? `v${bins.versionInfo.version}` : bins.source || 'installed';
+      if (!selfCheck.headlessReady) {
+        checks.push({
+          name: 'Local Download (MDM)',
+          status: 'warn',
+          detail: `${verStr} at ${bins.appBin}; self-check failed: ${selfCheck.error || `code ${selfCheck.code}`}`,
+        });
+      } else {
+        const warnSuffix = selfCheck.warning ? `; ${selfCheck.warning}` : '';
+        checks.push({
+          name: 'Local Download (MDM)',
+          status: 'pass',
+          detail: `${verStr} ready (${bins.appBin}), cli=${bins.cliBin ? 'present' : 'missing'}, ipc=${ipcExists ? 'present' : 'inactive'}${warnSuffix}`,
         });
       }
     }

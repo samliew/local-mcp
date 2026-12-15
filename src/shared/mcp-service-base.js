@@ -497,6 +497,7 @@ export class McpServiceBase {
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
+        ...(t.readOnlyAllowed ? { readOnlyAllowed: true } : {}),
         ...(outputSchema ? { outputSchema } : {}),
       });
     }
@@ -520,6 +521,29 @@ export class McpServiceBase {
       ...(runtime.signal ? { signal: runtime.signal } : {}),
       ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
     };
+  }
+
+  /**
+   * Override in subclasses to sanitize sensitive tool arguments (such as pre-signed download URLs)
+   * prior to recording audit entries or approval summaries.
+   *
+   * @param {string} _toolName
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  _sanitizeAuditArgs(_toolName, args) {
+    return args;
+  }
+
+  /**
+   * Public helper invoked by REST/Gateway layers to apply per-service argument sanitization.
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  sanitizeAuditArgs(toolName, args) {
+    return this._sanitizeAuditArgs(toolName, args);
   }
 
   /**
@@ -740,7 +764,8 @@ export class McpServiceBase {
         const result = await this.callTool(toolName, toolArgs, authContext, { signal: abort.signal, progress });
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
-        const formattedArgs = formatAuditArgs(toolArgs);
+        const sanitizedArgs = this._sanitizeAuditArgs(toolName, toolArgs);
+        const formattedArgs = formatAuditArgs(sanitizedArgs);
         this._auditLog?.record({
           clientIp,
           httpMethod,
@@ -771,7 +796,8 @@ export class McpServiceBase {
           msg.includes('Insufficient scope') ||
           msg.includes('denied') ||
           msg.includes('Approval');
-        const formattedArgs = formatAuditArgs(toolArgs);
+        const sanitizedArgs = this._sanitizeAuditArgs(toolName, toolArgs);
+        const formattedArgs = formatAuditArgs(sanitizedArgs);
         this._auditLog?.record({
           clientIp,
           httpMethod,
