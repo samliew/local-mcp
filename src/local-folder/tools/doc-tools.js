@@ -20,6 +20,7 @@ export function createDocTools() {
       requiredScope: 'folder:read',
       description:
         'Extract text and metadata from a local PDF or text document under a mounted root, with optional page range and maxChars pagination.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {

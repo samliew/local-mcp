@@ -320,6 +320,7 @@ export function createDesktopTools(providers = {}) {
       category: 'read',
       requiredScope: 'desktop:read',
       description: 'Read plain text from the local system clipboard.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { maxChars: { type: 'number' } },
@@ -348,6 +349,7 @@ export function createDesktopTools(providers = {}) {
       category: 'write',
       requiredScope: 'desktop:write',
       description: 'Write plain text to the local system clipboard (requires desktop:write and Read-Only OFF).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { text: { type: 'string' } },
@@ -376,6 +378,7 @@ export function createDesktopTools(providers = {}) {
       category: 'read',
       requiredScope: 'desktop:read',
       description: 'List connected displays available for screen capture.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       outputSchema: {
         type: 'object',
@@ -397,6 +400,7 @@ export function createDesktopTools(providers = {}) {
       category: 'read',
       requiredScope: 'desktop:read',
       description: 'Capture a display screenshot, resized and compressed via sharp, returning an image block.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -458,6 +462,7 @@ export function createDesktopTools(providers = {}) {
       category: 'read',
       requiredScope: 'desktop:read',
       description: 'Inspect the currently focused desktop window title and process name.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       outputSchema: {
         type: 'object',
@@ -477,6 +482,7 @@ export function createDesktopTools(providers = {}) {
       category: 'read',
       requiredScope: 'desktop:read',
       description: 'Capture a display and extract visible text offline via Tesseract OCR without needing a vision LLM.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -514,6 +520,7 @@ export function createDesktopTools(providers = {}) {
       category: 'read',
       requiredScope: 'desktop:read',
       description: 'List visible top-level desktop windows (id, title, processName).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       handler: async () => winProvider.list(),
     },
@@ -522,6 +529,7 @@ export function createDesktopTools(providers = {}) {
       category: 'write',
       requiredScope: 'desktop:write',
       description: 'Bring a desktop window to the foreground by window id or title substring.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -553,6 +561,7 @@ export function createDesktopTools(providers = {}) {
       category: 'write',
       requiredScope: 'desktop:write',
       description: 'Move and resize a desktop window by id or title substring.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {

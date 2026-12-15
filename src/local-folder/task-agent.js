@@ -45,6 +45,7 @@ export function createFolderTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Runs an autonomous local/cloud LLM sub-agent over mounted workspace files and Git tools to investigate codebases or apply edits (when allowWrite=true and not Read-Only), returning a concise summary.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -142,6 +143,7 @@ export function createFolderTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Collects git_status and git_diff for a mounted repository and uses the Task Agent LLM to produce a structured code review (risks, bugs, missing tests).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {

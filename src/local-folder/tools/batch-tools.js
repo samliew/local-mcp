@@ -16,6 +16,7 @@ export function createBatchTools() {
       requiredScope: 'folder:write',
       description:
         'Apply edit_file operations to many files in one call (each file gets its own Undo snapshot). Stops at the first failure unless continueOnError is true.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {

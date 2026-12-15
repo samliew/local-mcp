@@ -42,6 +42,7 @@ export function createDownloadTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Autonomous local/cloud LLM sub-agent over safe download tools (status, list, probe, inspect video/torrent/archive, add, wait, video download, pause, resume) to complete multi-step download goals. Always requires ApprovalQueue confirmation.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
           task: z.string().min(1).max(4000),

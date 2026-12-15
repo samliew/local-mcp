@@ -385,7 +385,7 @@ export class RestRouter {
             description: typeof t.description === 'string' ? t.description : '',
             inputSchema: /** @type {Record<string, unknown> | undefined} */ (t.inputSchema),
             ...(t.readOnlyAllowed === true ? { readOnlyAllowed: true } : {}),
-            annotations: /** @type {{ readOnlyHint?: boolean, destructiveHint?: boolean } | undefined} */ (
+            annotations: /** @type {{ readOnlyHint?: boolean, destructiveHint?: boolean, idempotentHint?: boolean, openWorldHint?: boolean } | undefined} */ (
               t.annotations
             ),
           });

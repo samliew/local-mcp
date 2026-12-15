@@ -216,6 +216,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'List all currently mounted local folders and their workspace names.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       handler: async (_args, ctx) => {
         const mounts = ctx.mounts.listMounts();
@@ -233,6 +234,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'Summarize top-level structure and key manifest files of a mounted folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -261,6 +263,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'List files and subdirectories inside a mounted folder path.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -291,6 +294,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'Return size, type, and modification timestamp for a file or directory.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -323,6 +327,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'Read a text file with optional 1-based startLine and endLine range.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -409,6 +414,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'Read multiple text files (strings or { path, startLine, endLine } objects) in one call.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -497,6 +503,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'Return symbol/heading line numbers for a source or markdown file.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -533,6 +540,7 @@ export function createFsTools() {
       requiredScope: 'folder:read',
       description:
         'Read the exact source lines of a named symbol (function, class, method, type, or Markdown heading) without reading the entire file.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -575,6 +583,7 @@ export function createFsTools() {
       requiredScope: 'folder:read',
       description:
         'Find files matching a glob pattern (e.g. "src/**/*.js") or case-insensitive substring within a mount (.gitignore & Secret Guard enforced).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -709,6 +718,7 @@ export function createFsTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description: 'Search text or regex across files in a mounted folder (Secret Guard & .gitignore enforced).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -909,6 +919,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description: 'Create or overwrite a file inside a mounted folder (records a 1-click Undo snapshot).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -955,6 +966,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description: 'Write multiple files in one call (records a 1-click Undo snapshot per file).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -1012,6 +1024,7 @@ export function createFsTools() {
       requiredScope: 'folder:write',
       description:
         'Edit a file using exact/fuzzy search-replace, batched edits[], or 1-based line-range replacement (records 1-click Undo snapshot).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -1164,6 +1177,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description: 'Apply a unified diff patch to a file within a mounted folder (records 1-click Undo snapshot).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -1239,6 +1253,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description: 'Create a directory (recursively) inside a mounted folder.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { mount: { type: 'string' }, path: { type: 'string' } },
@@ -1267,6 +1282,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description: 'Move or rename a file within mounted folders.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -1338,6 +1354,7 @@ export function createFsTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description: 'Delete a file inside a mounted folder (records a 1-click Undo snapshot for text files).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { mount: { type: 'string' }, path: { type: 'string' } },

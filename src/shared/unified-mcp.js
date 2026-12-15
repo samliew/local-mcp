@@ -30,6 +30,12 @@ const DYNAMIC_META_TOOLS = [
     name: 'tools_search',
     description:
       'Search all authorized tools across enabled services by keyword when dynamic tool discovery is active.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -50,6 +56,12 @@ const DYNAMIC_META_TOOLS = [
         },
       },
       required: ['tools'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
   },
 ];

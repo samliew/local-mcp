@@ -96,6 +96,7 @@ export function createDesktopTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Captures a compressed display screenshot and uses a vision-capable Task Agent LLM to answer a question or extract text/UI state without returning raw image bytes.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -170,6 +171,7 @@ export function createDesktopTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Periodically captures the screen and uses a vision-capable Task Agent LLM to wait until a visual condition occurs or timeout expires.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -274,6 +276,7 @@ export function createDesktopTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Reads the system clipboard, transforms/formats/redacts it using the Task Agent LLM, and optionally writes the result back (when writeBack=true and not Read-Only).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -362,6 +365,7 @@ export function createDesktopTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Captures the desktop screen, uses a vision-capable Task Agent LLM to summarize the visible blocker, requests operator approval with that summary, displays a desktop toast, and mints a short-lived remote desktop share link (requires an active Task Agent LLM provider).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: GuidedHandoffArgsSchema,
       inputSchema: zodToToolInputSchema(GuidedHandoffArgsSchema),
       handler: async (args, ctx) => {
@@ -526,6 +530,7 @@ export function createDesktopTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Gathers MeshCentral status, TLS certificate info, device enrollment, recent events, and redacted process logs, then uses the Task Agent LLM to diagnose issues and recommend fixes (requires an active Task Agent LLM provider).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: DiagnoseArgsSchema,
       inputSchema: zodToToolInputSchema(DiagnoseArgsSchema),
       handler: async (args, ctx) => {

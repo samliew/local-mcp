@@ -180,6 +180,7 @@ export function raceAbort(promise, signal) {
  * @property {Record<string, unknown>} inputSchema
  * @property {import('zod').ZodTypeAny} [zodSchema]
  * @property {Record<string, unknown>} [outputSchema]
+ * @property {{ readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean }} [annotations]
  * @property {boolean} [isTaskAgentTool]
  * @property {boolean} [readOnlyAllowed]
  * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
@@ -485,10 +486,10 @@ export class McpServiceBase {
    * Lists currently enabled MCP tools.
    *
    * @param {string[]} [grantedScopes]
-   * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown> }>}
+   * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown>, annotations?: { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean } }>}
    */
   listActiveTools(grantedScopes) {
-    /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown> }>} */
+    /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown>, annotations?: { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean } }>} */
     const out = [];
     for (const t of this._tools.values()) {
       if (!this._isToolVisible(t, grantedScopes)) continue;
@@ -497,6 +498,7 @@ export class McpServiceBase {
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
+        ...(t.annotations ? { annotations: t.annotations } : {}),
         ...(t.readOnlyAllowed ? { readOnlyAllowed: true } : {}),
         ...(outputSchema ? { outputSchema } : {}),
       });

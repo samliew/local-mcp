@@ -249,6 +249,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:read',
       description:
         'Check MeshCentral remote desktop process state, port, LAN URL, local host MeshAgent enrollment/online status, and active share count.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: EmptyArgsSchema,
       inputSchema: zodToToolInputSchema(EmptyArgsSchema),
       outputSchema: {
@@ -342,6 +343,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:read',
       description:
         'List enrolled MeshAgent devices (node ID, hostname, OS, online status, and whether each node matches this local host).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: EmptyArgsSchema,
       inputSchema: zodToToolInputSchema(EmptyArgsSchema),
       outputSchema: {
@@ -382,6 +384,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Create an auto-login MeshCentral browser remote-desktop share link pinned strictly to this local host (defaults: 60 min, desktop+files, interactive, notify consent; shell disabled; requires operator approval via ApprovalQueue).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: ShareCreateArgsSchema,
       inputSchema: zodToToolInputSchema(ShareCreateArgsSchema),
       outputSchema: {
@@ -457,6 +460,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:read',
       description:
         'List active remote-desktop sharing links on this local host (returns metadata only: shareId, name, expiresAt, type, consent — bearer URLs/tokens are omitted).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: EmptyArgsSchema,
       inputSchema: zodToToolInputSchema(EmptyArgsSchema),
       outputSchema: {
@@ -494,6 +498,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Immediately revoke an active remote-desktop sharing link on this local host. Remains allowed even when Read-Only Mode is ON as an emergency kill switch.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: ShareRevokeArgsSchema,
       inputSchema: zodToToolInputSchema(ShareRevokeArgsSchema),
       outputSchema: {
@@ -516,6 +521,7 @@ export function createRemoteDesktopTools(deps) {
       category: 'write',
       requiredScope: 'desktop:write',
       description: 'Display a desktop toast notification on this local host via MeshAgent.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: ToastArgsSchema,
       inputSchema: zodToToolInputSchema(ToastArgsSchema),
       outputSchema: {
@@ -548,6 +554,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Immediately revoke all active remote-desktop sharing links on this local host in a single call. Remains allowed even when Read-Only Mode is ON as an emergency kill switch.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: EmptyArgsSchema,
       inputSchema: zodToToolInputSchema(EmptyArgsSchema),
       outputSchema: {
@@ -592,6 +599,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:read',
       description:
         'Return a comprehensive health snapshot of this host in one call: MeshCentral state, ServerInfo, DeviceInfo, active share metadata, Tailscale/TLS certificate status, and recent redacted logs.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: InspectHostArgsSchema,
       inputSchema: zodToToolInputSchema(InspectHostArgsSchema),
       outputSchema: {
@@ -728,6 +736,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:read',
       description:
         'Retrieve recent redacted MeshCentral device events (connects, disconnects, shares, consent) and optional process logs for this local host.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: EventsArgsSchema,
       inputSchema: zodToToolInputSchema(EventsArgsSchema),
       outputSchema: {
@@ -784,6 +793,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Request human intervention on this local host in one step: requires operator approval, optionally focuses a blocking window, displays a desktop toast with the reason, and creates a short-lived remote desktop share link (default 15 min, desktop-only).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: HandoffArgsSchema,
       inputSchema: zodToToolInputSchema(HandoffArgsSchema),
       outputSchema: {
@@ -900,6 +910,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Display a persistent on-screen message box on this local host via MeshAgent (auto-dismisses after timeoutMs, 5000–300000 ms).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: MessageArgsSchema,
       inputSchema: zodToToolInputSchema(MessageArgsSchema),
       outputSchema: {
@@ -933,6 +944,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Open a validated public http:// or https:// URL in this local host default browser via MeshAgent (SSRF-protected; requires operator approval via ApprovalQueue).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: OpenUrlArgsSchema,
       inputSchema: zodToToolInputSchema(OpenUrlArgsSchema),
       outputSchema: {
@@ -994,6 +1006,7 @@ export function createRemoteDesktopTools(deps) {
       requiredScope: 'desktop:write',
       description:
         'Execute a host-pinned power action on this local host (sleep, reset, or off). Disabled by default; requires opt-in MeshCentral power settings, matching confirmAction, and operator approval via ApprovalQueue.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       zodSchema: PowerArgsSchema,
       inputSchema: zodToToolInputSchema(PowerArgsSchema),
       outputSchema: {

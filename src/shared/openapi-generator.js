@@ -6,7 +6,7 @@
  * @property {string} [description]
  * @property {Record<string, unknown>} [inputSchema]
  * @property {boolean} [readOnlyAllowed]
- * @property {{ readOnlyHint?: boolean, destructiveHint?: boolean }} [annotations]
+ * @property {{ readOnlyHint?: boolean, destructiveHint?: boolean, idempotentHint?: boolean, openWorldHint?: boolean }} [annotations]
  */
 
 /**

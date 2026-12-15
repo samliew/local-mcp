@@ -113,6 +113,7 @@ export function createWebTools(options = {}) {
       category: 'web',
       requiredScope: 'folder:read',
       description: 'Fetch a public http/https URL with SSRF protection and extract readable Markdown or text.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {

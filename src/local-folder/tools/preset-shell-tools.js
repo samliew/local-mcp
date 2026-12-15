@@ -223,6 +223,7 @@ export function createPresetAndShellTools(options) {
       category: 'preset',
       requiredScope: 'folder:write',
       description: 'Run an operator-allowlisted command preset inside a mounted folder (shell: false).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -303,6 +304,7 @@ export function createPresetAndShellTools(options) {
       requiredScope: 'folder:shell',
       description:
         'Execute a shell command inside a mounted folder (OFF by default; requires Shell toggle ON and Read-Only OFF).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -338,6 +340,7 @@ export function createPresetAndShellTools(options) {
       category: 'shell',
       requiredScope: 'folder:shell',
       description: 'Start a background job in a mounted folder (requires Shell toggle ON).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -411,6 +414,7 @@ export function createPresetAndShellTools(options) {
       category: 'shell',
       requiredScope: 'folder:shell',
       description: 'Inspect status and recent output of a background job.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { jobId: { type: 'string' } },
@@ -428,6 +432,7 @@ export function createPresetAndShellTools(options) {
       category: 'shell',
       requiredScope: 'folder:shell',
       description: 'Stop a running background job.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { jobId: { type: 'string' } },
@@ -448,6 +453,7 @@ export function createPresetAndShellTools(options) {
       category: 'shell',
       requiredScope: 'folder:shell',
       description: 'List all background jobs started in this session.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       handler: async () => ({ jobs: listJobsPublic() }),
     },

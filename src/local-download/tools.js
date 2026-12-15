@@ -384,6 +384,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Returns Mister Download Manager sidecar state, installed version, active/queued/complete/error download counts, total speed (bytes/s), free disk space, queues, categories, and configured download folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({}).strict(),
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       outputSchema: {
@@ -460,6 +461,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Lists downloads (newest first) with optional filters for id, status (Queued, Downloading, Stopped, Complete, Error), search text, category, queue, and limit (default 50, max 200).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           id: z.number().int().min(0).optional(),
@@ -536,6 +538,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Adds a validated HTTP(S), FTP(S), or magnet URL to Mister Download Manager (starting immediately or queueing with later=true). Enforces SSRF redirect pre-resolution, directory confinement, free-disk floor, and ApprovalQueue rules.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
           url: z.string().min(1).max(8192),
@@ -576,6 +579,7 @@ export function createDownloadTools(deps) {
       readOnlyAllowed: true,
       description:
         'Pauses active downloads by numeric IDs (or all currently Downloading items when all=true). Remains allowed even when Read-Only Mode is ON as an emergency stop switch.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           ids: z.array(z.number().int().min(0)).min(1).max(200).optional(),
@@ -615,6 +619,7 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description: 'Starts or resumes stopped, queued, or failed downloads by numeric IDs.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
           ids: z.array(z.number().int().min(0)).min(1).max(200),
@@ -641,6 +646,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Removes downloads by ID. Default delete_files=false removes only from MDM list; delete_files=true deletes downloaded files from disk and always requires ApprovalQueue confirmation.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           ids: z.array(z.number().int().min(0)).min(1).max(200),
@@ -690,6 +696,7 @@ export function createDownloadTools(deps) {
       readOnlyAllowed: true,
       description:
         'Starts or stops an MDM download queue (action="start" or "stop"). Stopping a queue remains allowed in Read-Only Mode as an emergency kill switch.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
           action: z.enum(['start', 'stop']),
@@ -724,6 +731,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Inspects a video or playlist URL via MDM yt-dlp integration without downloading, returning available formats, resolutions, codecs, file sizes, and subtitles.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
           url: z.string().min(1).max(2048),
@@ -791,6 +799,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Inspects a magnet: URI or a .torrent file inside an allowed download directory, returning torrent name, info_hash, total size, and file list.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
           source: z.string().min(1).max(8192),
@@ -846,6 +855,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Pre-flight SSRF-safe inspection of an HTTP(S) URL (HEAD with Range: bytes=0-0 fallback), returning final redirected URL, suggested filename, MIME type, contentLength, resumable flag, and whether it fits on disk.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
           url: z.string().min(1).max(2048),
@@ -912,6 +922,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Waits for one or more download IDs to reach a terminal state (Complete, Error, Stopped), streaming MCP progress notifications until completion or timeout.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           ids: z.array(z.number().int().min(0)).min(1).max(50),
@@ -949,6 +960,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Adds up to 50 URLs in one call with shared defaults (dir, category, queue, later, skip_existing). Validates SSRF/protocol rules and free disk space on every URL and skips active/completed duplicates.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
           urls: z.array(z.string().min(1).max(8192)).min(1).max(50),
@@ -1087,6 +1099,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Single-call composite workflow: validates and adds a URL, waits for completion while streaming progress notifications, and returns the final download record. Aborting stops waiting without pausing the transfer unless pause_on_abort=true.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
           url: z.string().min(1).max(8192),
@@ -1161,6 +1174,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Finds all downloads currently in Error state (optionally filtered by ids, category, or queue) and triggers resume/start on them in one call.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
           ids: z.array(z.number().int().min(0)).max(200).optional(),
@@ -1217,6 +1231,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Safe list-only maintenance (never deletes files on disk): removes MDM list entries for completed, missing (Complete with exists=false), or error downloads, with optional category filter and dry_run preview.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           mode: z.enum(['completed', 'missing', 'errors']),
@@ -1282,6 +1297,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Downloads video, audio, or subtitles via MDM yt-dlp/ffmpeg with quality presets or explicit format selectors, streaming progress notifications and enforcing allowMediaDownload, SSRF, disk-space, and folder confinement rules.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
           url: z.string().min(1).max(2048),
@@ -1431,6 +1447,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:read',
       description:
         'Inspects a completed .zip, .tar, .tar.gz, or .tgz download by ID without extracting, reporting entry count, uncompressed byte total, entries, and any Zip-Slip/symlink security issues.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           id: z.number().int().min(0),
@@ -1486,6 +1503,7 @@ export function createDownloadTools(deps) {
       requiredScope: 'download:write',
       description:
         'Safely extracts a completed .zip, .tar, .tar.gz, or .tgz download into a subfolder inside an allowed download root after rejecting Zip-Slip/Tar-Slip traversal, symlinks, hardlinks, and zip bombs. Always requires ApprovalQueue confirmation.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           id: z.number().int().min(0),

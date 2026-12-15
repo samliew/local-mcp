@@ -51,6 +51,7 @@ export function createTerminalTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Runs an autonomous local/cloud LLM sub-agent over interactive PTY sessions (terminal_create, terminal_write, terminal_read, terminal_exec) to complete a shell/CLI goal.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -161,6 +162,7 @@ export function createTerminalTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Polls a PTY session buffer and uses the Task Agent LLM to detect when a target condition or error occurs, returning only the relevant summary.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -249,6 +251,7 @@ export function createTerminalTaskAgentTools(deps) {
       isTaskAgentTool: true,
       description:
         'Analyzes recent PTY session output or a failed command log via the Task Agent LLM to identify root cause and suggested fix.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {

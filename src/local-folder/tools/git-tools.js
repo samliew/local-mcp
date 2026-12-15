@@ -97,6 +97,7 @@ export function createGitTools() {
       category: 'git',
       requiredScope: 'folder:read',
       description: 'Show git working tree status for a mounted folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { mount: { type: 'string' } },
@@ -128,6 +129,7 @@ export function createGitTools() {
       category: 'git',
       requiredScope: 'folder:read',
       description: 'Show unstaged or staged git diff for a mounted folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -175,6 +177,7 @@ export function createGitTools() {
       category: 'git',
       requiredScope: 'folder:read',
       description: 'Show recent git commits in a mounted folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -195,6 +198,7 @@ export function createGitTools() {
       category: 'git',
       requiredScope: 'folder:read',
       description: 'Show a specific git commit summary and diff.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -238,6 +242,7 @@ export function createGitTools() {
       category: 'git',
       requiredScope: 'folder:read',
       description: 'List git branches in a mounted folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { mount: { type: 'string' } },

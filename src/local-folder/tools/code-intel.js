@@ -516,6 +516,7 @@ export function createAstTools() {
       requiredScope: 'folder:read',
       description:
         'Structural AST pattern search across JS, TS, TSX, HTML, and CSS files using ast-grep patterns (e.g. "console.log($$$ARGS)").',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -596,6 +597,7 @@ export function createAstTools() {
       requiredScope: 'folder:write',
       description:
         'Structural AST search-and-replace across JS, TS, TSX, HTML, or CSS files using ast-grep patterns, with pre-edit snapshots.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {

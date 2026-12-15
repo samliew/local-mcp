@@ -12,6 +12,7 @@ export function createTerminalTools() {
       category: 'read',
       requiredScope: 'terminal:read',
       description: 'List active interactive terminal sessions, including PID, backend, cwd, and output offset.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       outputSchema: {
         type: 'object',
@@ -28,6 +29,7 @@ export function createTerminalTools() {
       requiredScope: 'terminal:read',
       description:
         'Read buffered output from a terminal session starting at an optional offset (ANSI stripped by default).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -62,6 +64,7 @@ export function createTerminalTools() {
       category: 'write',
       requiredScope: 'terminal:write',
       description: 'Start a new interactive PTY terminal session in an optional working directory.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -97,6 +100,7 @@ export function createTerminalTools() {
       category: 'write',
       requiredScope: 'terminal:write',
       description: 'Send input (e.g. a command ending with \\n) to an active terminal session and return new output.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
@@ -129,6 +133,7 @@ export function createTerminalTools() {
       category: 'write',
       requiredScope: 'terminal:write',
       description: 'Resize an active terminal PTY session.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -155,6 +160,7 @@ export function createTerminalTools() {
       category: 'write',
       requiredScope: 'terminal:write',
       description: 'Terminate a terminal session and its entire process tree.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: { sessionId: { type: 'string' } },
@@ -175,6 +181,7 @@ export function createTerminalTools() {
       category: 'write',
       requiredScope: 'terminal:write',
       description: 'Run a one-shot shell command cleanly with timeout and cancellation support.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
         properties: {
