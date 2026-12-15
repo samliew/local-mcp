@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { provisionTailscaleMeshCentralCert } from '../../scripts/setup-meshcentral.mjs';
 import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const execFileAsync = promisify(execFile);
@@ -33,6 +34,7 @@ const WINDOWS_DEFAULT_AGENT_EXE = 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe'
  * @property {string[]} [prerequisites]
  * @property {string[]} [steps]
  * @property {string} [manualCommand]
+ * @property {{ provisioned: boolean, updated: boolean, dnsName: string | null, reason: string } | null} [tlsCert]
  */
 
 /**
@@ -176,6 +178,8 @@ async function pollLocalAgentState(client, predicate, maxAttempts, intervalMs) {
  *   isLoopback: boolean,
  *   dashboardPort?: number,
  *   platform?: NodeJS.Platform,
+ *   tailscaleBin?: string,
+ *   provisionTailscaleCertFn?: () => Promise<import('../../scripts/setup-meshcentral.mjs').TailscaleCertProvisionResult>,
  *   execFileFn?: InstallerExecRunner,
  *   pollAttempts?: number,
  *   pollIntervalMs?: number,
@@ -238,6 +242,35 @@ export async function installLocalMeshAgent(opts) {
   const runExec = opts.execFileFn ?? defaultExecFile;
   let manualCmd = defaultManualCmd;
 
+  /** @type {{ provisioned: boolean, updated: boolean, dnsName: string | null, reason: string } | null} */
+  let tlsCert = null;
+  const shouldProvisionCert = Boolean(opts.provisionTailscaleCertFn) || !opts.execFileFn;
+  if (shouldProvisionCert) {
+    try {
+      const certRes = opts.provisionTailscaleCertFn
+        ? await opts.provisionTailscaleCertFn()
+        : typeof manager.provisionTailscaleCert === 'function'
+          ? await manager.provisionTailscaleCert({ force: true })
+          : await provisionTailscaleMeshCentralCert({
+              paths: manager.getPaths(),
+              settings: manager.getSettings(),
+              tailscaleBin: opts.tailscaleBin,
+              force: true,
+            });
+      tlsCert = {
+        provisioned: Boolean(certRes.provisioned),
+        updated: Boolean(certRes.updated),
+        dnsName: certRes.dnsName ?? null,
+        reason: String(certRes.reason || ''),
+      };
+      if (certRes.provisioned && certRes.updated && typeof manager.restart === 'function') {
+        await manager.restart();
+      }
+    } catch {
+      // Best-effort TLS provisioning: never block MeshAgent installation.
+    }
+  }
+
   try {
     const group = await client.ensureLocalMcpGroup();
     const downloaded = await client.downloadAgent({ groupId: group.groupId });
@@ -286,6 +319,7 @@ export async function installLocalMeshAgent(opts) {
       localNodeId: polled.localNodeId,
       agentEnrolled: polled.agentEnrolled,
       agentOnline: polled.agentOnline,
+      ...(tlsCert ? { tlsCert } : {}),
     };
   } catch (err) {
     const msg = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [

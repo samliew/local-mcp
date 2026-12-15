@@ -10,6 +10,9 @@ import treeKill from 'tree-kill';
 import {
   ensureDefaultDeviceGroup,
   ensureMeshCentralBootstrapped,
+  hasInternalMeshCentralCerts,
+  inspectMeshCentralWebCert,
+  provisionTailscaleMeshCentralCert,
   resolveDefaultMeshCentralBaseDir,
   resolveMeshCentralEntry,
   resolveMeshCentralPaths,
@@ -57,8 +60,10 @@ const execFileAsync = promisify(execFile);
  * @property {string} [meshcentralEntry]
  * @property {string} [meshctrlEntry]
  * @property {string} [nodeExecPath]
+ * @property {string} [tailscaleBin]
  * @property {(line: string) => void} [log]
  * @property {(opts: { baseDir: string, settings: import('../shared/settings-store.js').MeshCentralSettings, signal?: AbortSignal }) => Promise<unknown>} [bootstrapFn]
+ * @property {(opts: { paths: import('../../scripts/setup-meshcentral.mjs').MeshCentralPaths, settings: import('../shared/settings-store.js').MeshCentralSettings, force?: boolean, signal?: AbortSignal }) => Promise<import('../../scripts/setup-meshcentral.mjs').TailscaleCertProvisionResult>} [provisionTailscaleCertFn]
  * @property {(opts: { baseDir: string, settings: import('../shared/settings-store.js').MeshCentralSettings, signal?: AbortSignal }) => Promise<unknown>} [ensureDeviceGroupFn]
  * @property {(opts: { baseDir: string, settings: import('../shared/settings-store.js').MeshCentralSettings, runningPort: number, localNodeId: string | null, timeoutMs: number }) => Promise<{ revoked: number }>} [revokeActiveSharesFn]
  * @property {(opts: { baseDir: string, settings: import('../shared/settings-store.js').MeshCentralSettings, signal?: AbortSignal }) => Promise<{ localNodeId: string | null, agentEnrolled: boolean, agentOnline?: boolean }>} [probeLocalNodeFn]
@@ -398,8 +403,11 @@ export class MeshCentralManager extends EventEmitter {
       : resolveMeshCentralEntry();
     this._meshctrlEntry = options.meshctrlEntry ? path.resolve(options.meshctrlEntry) : resolveMeshCtrlEntry();
     this._nodeExecPath = options.nodeExecPath || process.execPath;
+    this._tailscaleBin = options.tailscaleBin || 'tailscale';
     this._logFn = options.log ?? null;
     this._bootstrapFn = options.bootstrapFn ?? null;
+    this._provisionTailscaleCertFn = options.provisionTailscaleCertFn ?? null;
+    this._firstBootCertAttempted = false;
     this._ensureDeviceGroupFn = options.ensureDeviceGroupFn ?? null;
     this._revokeActiveSharesFn = options.revokeActiveSharesFn ?? null;
     this._probeLocalNodeFn = options.probeLocalNodeFn ?? null;
@@ -589,7 +597,8 @@ export class MeshCentralManager extends EventEmitter {
   }
 
   /**
-   * Runs idempotent MeshCentral bootstrap (`config.json` merge, offline admin account, `mcp-loginkey.txt`).
+   * Runs idempotent MeshCentral bootstrap (`config.json` merge, offline admin account, `mcp-loginkey.txt`,
+   * and Tailscale TLS cert provisioning when internal certificates exist).
    *
    * @param {AbortSignal} [signal]
    * @returns {Promise<unknown>}
@@ -598,14 +607,47 @@ export class MeshCentralManager extends EventEmitter {
     if (this._bootstrapFn) {
       return this._bootstrapFn({ baseDir: this._paths.baseDir, settings: this.getSettings(), signal });
     }
-    return ensureMeshCentralBootstrapped({
+    const res = await ensureMeshCentralBootstrapped({
       baseDir: this._paths.baseDir,
       settings: this.getSettings(),
       meshcentralEntry: this._meshcentralEntry,
       nodeExecPath: this._nodeExecPath,
+      tailscaleBin: this._tailscaleBin,
       execFileFn: this._execFile,
       signal,
     });
+    if (res.tailscaleCert?.provisioned && res.tailscaleCert.updated && res.tailscaleCert.dnsName) {
+      this._appendLog('system', `Provisioned Tailscale TLS certificate for ${res.tailscaleCert.dnsName}`);
+    }
+    return res;
+  }
+
+  /**
+   * Provisions or renews MeshCentral's Tailscale TLS web certificate best-effort.
+   *
+   * @param {{ force?: boolean, signal?: AbortSignal }} [opts]
+   * @returns {Promise<import('../../scripts/setup-meshcentral.mjs').TailscaleCertProvisionResult>}
+   */
+  async provisionTailscaleCert(opts = {}) {
+    if (this._provisionTailscaleCertFn) {
+      return this._provisionTailscaleCertFn({
+        paths: this._paths,
+        settings: this.getSettings(),
+        force: Boolean(opts.force),
+        signal: opts.signal,
+      });
+    }
+    const res = await provisionTailscaleMeshCentralCert({
+      paths: this._paths,
+      settings: this.getSettings(),
+      tailscaleBin: this._tailscaleBin,
+      force: Boolean(opts.force),
+      signal: opts.signal,
+    });
+    if (res.provisioned && res.updated && res.dnsName) {
+      this._appendLog('system', `Provisioned Tailscale TLS certificate for ${res.dnsName}`);
+    }
+    return res;
   }
 
   /**
@@ -909,6 +951,30 @@ export class MeshCentralManager extends EventEmitter {
       );
       if (this._startAbortRequested || ac.signal.aborted) {
         throw new Error('MeshCentral startup aborted due to stop request.');
+      }
+
+      // On first boot after MeshCentral generates its 4 internal RSA certificates, upgrade
+      // its self-signed web cert to a trusted Tailscale TLS cert and reload once.
+      const allowAutoCert = Boolean(this._provisionTailscaleCertFn) || (!this._hasCustomSpawn && !this._bootstrapFn);
+      if (allowAutoCert && !this._firstBootCertAttempted) {
+        this._firstBootCertAttempted = true;
+        const certInfo = inspectMeshCentralWebCert(this._paths);
+        if (
+          !certInfo.isTailscale &&
+          (Boolean(this._provisionTailscaleCertFn) || hasInternalMeshCentralCerts(this._paths))
+        ) {
+          const tsCertRes = await this.provisionTailscaleCert({ signal: ac.signal }).catch(() => null);
+          if (tsCertRes?.provisioned && tsCertRes.updated && !this._startAbortRequested && !ac.signal.aborted) {
+            this._appendLog(
+              'system',
+              `Reloading MeshCentral to activate Tailscale TLS certificate (${tsCertRes.dnsName || 'ts.net'})...`
+            );
+            await this._stopUnlocked(null, true, false);
+            this._startAbortRequested = false;
+            this._stopping = false;
+            return await this._startUnlocked();
+          }
+        }
       }
 
       // Ensure default "Local MCP" device group exists (best-effort, never blocks running state).

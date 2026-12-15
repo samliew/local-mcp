@@ -403,11 +403,15 @@ function renderMeshCentralClientScript(opts) {
               return;
             }
             if (typeof window.showToast === 'function') {
+              const certNote =
+                isInstall && data.tlsCert && data.tlsCert.provisioned && data.tlsCert.dnsName
+                  ? ' (Tailscale TLS cert active for ' + String(data.tlsCert.dnsName) + ')'
+                  : '';
               window.showToast(
                 isInstall
-                  ? data.agentOnline
-                    ? 'Local MeshAgent installed and online'
-                    : 'MeshAgent installed (waiting for agent connection)'
+                  ? (data.agentOnline
+                      ? 'Local MeshAgent installed and online'
+                      : 'MeshAgent installed (waiting for agent connection)') + certNote
                   : 'Local MeshAgent uninstalled',
                 { type: 'success' }
               );
@@ -741,6 +745,7 @@ function renderMeshCentralClientScript(opts) {
  *   screenshots?: import('../local-browser/mcp-transform.js').ScreenshotMetadata[],
  *   meshcentral?: import('./meshcentral-manager.js').MeshCentralSnapshot | null,
  *   meshcentralSettings?: Partial<import('../shared/settings-store.js').MeshCentralSettings> | null,
+ *   meshcentralCert?: import('../../scripts/setup-meshcentral.mjs').MeshCentralWebCertInfo | null,
  *   meshcentralLogs?: Array<{ timestamp: string, stream: string, text: string }>,
  *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
  *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
@@ -772,6 +777,7 @@ export function renderDesktopDashboardView(state) {
 
   const mcSettings = mergeMeshCentralSettings(state.meshcentralSettings ?? {}, DEFAULT_MESHCENTRAL_SETTINGS);
   const mc = state.meshcentral ?? null;
+  const mcCert = state.meshcentralCert ?? null;
   const mcState = !mcSettings.enabled ? 'disabled' : (mc?.state ?? 'stopped');
   const mcStatusText = mcState.toUpperCase();
   const mcStatusPillClass =
@@ -800,6 +806,22 @@ export function renderDesktopDashboardView(state) {
       : !mcAgentOnline
         ? 'Local MeshAgent is not enrolled or online.'
         : 'Open an interactive remote desktop session in a new browser window.';
+
+  const mcCertExpDate = mcCert?.validTo ? mcCert.validTo.slice(0, 10) : '';
+  const mcTlsPillHtml = mcCert?.isTailscale
+    ? `<span class="pill ok" id="mc-tls-pill">TLS: Tailscale</span>`
+    : mcCert?.trusted
+      ? `<span class="pill ok" id="mc-tls-pill">TLS: Trusted</span>`
+      : mcCert?.exists
+        ? `<span class="pill" id="mc-tls-pill">TLS: Self-Signed</span>`
+        : '';
+  const mcTlsNoteHtml = mcCert?.isTailscale
+    ? `Trusted Tailscale TLS certificate active for <span class="mono">${escapeHtml(mcCert.commonName || 'ts.net')}</span>${mcCertExpDate ? ` (valid until <span class="mono">${escapeHtml(mcCertExpDate)}</span>)` : ''}. ${
+        mcSettings.externalHost.trim().toLowerCase() === (mcCert.commonName || '').toLowerCase()
+          ? 'Connections use this MagicDNS hostname with zero browser certificate warnings.'
+          : `Set <strong>External / LAN Host Override</strong> to <span class="mono">${escapeHtml(mcCert.commonName || '')}</span> to connect with zero browser certificate warnings.`
+      } Auto-renewed on setup and MeshAgent reinstall.`
+    : `MeshCentral serves its browser viewer over local self-signed HTTPS on port <span class="mono">${mcPort}</span>. Accept the one-time browser certificate warning on LAN, or enable Tailscale HTTPS to auto-provision a trusted TLS certificate on setup and MeshAgent reinstall.`;
 
   const mcMetaJson = JSON.stringify({
     port: mcPort,
@@ -1012,6 +1034,7 @@ export function renderDesktopDashboardView(state) {
             <div class="mc-status-badges">
               <span class="pill ${mcStatusPillClass}" id="mc-status-pill">MeshCentral: ${escapeHtml(mcStatusText)}</span>
               <span class="pill ${mcAgentPillClass}" id="mc-agent-pill">${escapeHtml(mcAgentLabel)}</span>
+              ${mcTlsPillHtml}
               <span class="meta mono">HTTPS :${mcPort}${mcSettings.lanOnly ? ' (LAN)' : ''}</span>
             </div>
             <div class="controls">
@@ -1027,7 +1050,7 @@ export function renderDesktopDashboardView(state) {
           ${mc?.lastError ? `<div class="mc-note mc-note-error"><strong>Last MeshCentral Error:</strong> ${escapeHtml(mc.lastError)}</div>` : ''}
 
           <div class="mc-note">
-            MeshCentral serves its browser viewer over local self-signed HTTPS on port <span class="mono">${mcPort}</span>. Accept the one-time browser certificate warning when connecting on your LAN.
+            ${mcTlsNoteHtml}
           </div>
 
           <div class="mc-action-bar">

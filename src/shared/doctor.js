@@ -3,7 +3,11 @@ import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import net from 'node:net';
 import sharp from 'sharp';
-import { resolveMeshCentralEntry, resolveMeshCentralPaths } from '../../scripts/setup-meshcentral.mjs';
+import {
+  inspectMeshCentralWebCert,
+  resolveMeshCentralEntry,
+  resolveMeshCentralPaths,
+} from '../../scripts/setup-meshcentral.mjs';
 import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
 import { findLocalMeshAgentBinary } from '../local-desktop/meshagent-installer.js';
 import { isValidTokenFormat } from './keyring-store.js';
@@ -306,11 +310,27 @@ export async function runDoctor(config, deps = {}) {
           issues.push('local MeshAgent not detected (open /desktop -> Install MeshAgent)');
         }
 
+        const certInfo = inspectMeshCentralWebCert(mcPaths);
+        let tlsDetail = 'pending';
+        if (certInfo.isTailscale) {
+          const exp = certInfo.validTo ? certInfo.validTo.slice(0, 10) : 'unknown';
+          tlsDetail = `tailscale (${certInfo.commonName ?? 'ts.net'}, expires ${exp})`;
+          if (typeof certInfo.daysRemaining === 'number' && certInfo.daysRemaining <= 14) {
+            if (mcStatus === 'pass') mcStatus = 'warn';
+            issues.push(`Tailscale TLS cert expires in ${certInfo.daysRemaining}d (run npm run setup:meshcentral)`);
+          }
+        } else if (certInfo.trusted) {
+          const exp = certInfo.validTo ? certInfo.validTo.slice(0, 10) : 'unknown';
+          tlsDetail = `trusted (${certInfo.commonName ?? 'custom'}, expires ${exp})`;
+        } else if (certInfo.exists) {
+          tlsDetail = 'self-signed';
+        }
+
         const issueSuffix = issues.length > 0 ? `; ${issues.join('; ')}` : '';
         checks.push({
           name: 'MeshCentral Remote Desktop',
           status: mcStatus,
-          detail: `port=${mcSettings.port}, lanOnly=${mcSettings.lanOnly}, loginKey=${keyDetail}, agent=${agentDetail}${issueSuffix}`,
+          detail: `port=${mcSettings.port}, lanOnly=${mcSettings.lanOnly}, loginKey=${keyDetail}, agent=${agentDetail}, tls=${tlsDetail}${issueSuffix}`,
         });
       } catch (err) {
         checks.push({

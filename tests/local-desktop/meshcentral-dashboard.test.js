@@ -128,6 +128,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         dataDir: path.join(tmpDir, 'meshcentral-data'),
         loginKeyFile: path.join(tmpDir, 'meshcentral-data', 'mcp-loginkey.txt'),
       };
+      let managerRestartCalls = 0;
       const fakeMgr = /** @type {any} */ ({
         getSnapshot: () => ({ ...snap }),
         getSettings: () => ({ ...DEFAULT_MESHCENTRAL_SETTINGS }),
@@ -146,6 +147,9 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
           snap.localNodeId = info.localNodeId;
           snap.agentEnrolled = info.agentEnrolled;
           snap.agentOnline = Boolean(info.agentOnline);
+        },
+        restart: async () => {
+          managerRestartCalls += 1;
         },
       });
 
@@ -210,7 +214,8 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       assert.equal(missingPrereq.statusCode, 409);
       assert.equal(missingPrereq.reason, 'prerequisites_missing');
 
-      // 3. Loopback while MeshCentral running downloads agent and runs elevated -fullinstall
+      // 3. Loopback while MeshCentral running provisions Tailscale TLS cert, restarts MC once if updated,
+      //    downloads agent, and runs elevated -fullinstall
       snap.state = 'running';
       const installed = await installLocalMeshAgent({
         manager: fakeMgr,
@@ -219,6 +224,13 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         platform: 'win32',
         pollAttempts: 2,
         pollIntervalMs: 5,
+        provisionTailscaleCertFn: async () => ({
+          provisioned: true,
+          updated: true,
+          skipped: false,
+          dnsName: 'sam-pc.tail.ts.net',
+          reason: 'provisioned',
+        }),
         execFileFn: async (file, args) => {
           psCalls.push({ file, args });
           enrolledOnline = true;
@@ -229,6 +241,9 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       assert.equal(installed.statusCode, 200);
       assert.equal(installed.agentOnline, true);
       assert.equal(installed.localNodeId, 'node//local-new');
+      assert.equal(managerRestartCalls, 1);
+      assert.equal(installed.tlsCert?.provisioned, true);
+      assert.equal(installed.tlsCert?.dnsName, 'sam-pc.tail.ts.net');
       assert.equal(psCalls.length, 1);
       assert.equal(psCalls[0].file, 'powershell.exe');
       assert.match(psCalls[0].args.join(' '), /-fullinstall/);
@@ -674,5 +689,40 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     );
     assert.match(html, /data-hydrated/);
     assert.match(html, /lastDevicesSig = ''/);
+
+    // 8. Trusted Tailscale TLS certificate badge and notice rendering
+    const tsCertHtml = renderDesktopDashboardView({
+      ...baseState,
+      meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS, externalHost: 'sam-pc.tail.ts.net' },
+      meshcentralCert: {
+        exists: true,
+        trusted: true,
+        isTailscale: true,
+        commonName: 'sam-pc.tail.ts.net',
+        issuer: "Let's Encrypt (YE2)",
+        validTo: '2027-02-12T01:30:10.000Z',
+        daysRemaining: 60,
+      },
+    });
+    assert.match(tsCertHtml, /id="mc-tls-pill">TLS: Tailscale<\/span>/);
+    assert.match(tsCertHtml, /Trusted Tailscale TLS certificate active/);
+    assert.match(tsCertHtml, /sam-pc\.tail\.ts\.net/);
+    assert.match(tsCertHtml, /2027-02-12/);
+    assert.match(tsCertHtml, /zero browser certificate warnings/);
+
+    const selfCertHtml = renderDesktopDashboardView({
+      ...baseState,
+      meshcentralCert: {
+        exists: true,
+        trusted: false,
+        isTailscale: false,
+        commonName: 'un-configured',
+        issuer: 'MeshCentralRoot-c09660',
+        validTo: '2049-12-31T00:00:00.000Z',
+        daysRemaining: 8000,
+      },
+    });
+    assert.match(selfCertHtml, /id="mc-tls-pill">TLS: Self-Signed<\/span>/);
+    assert.match(selfCertHtml, /auto-provision a trusted TLS certificate on setup and MeshAgent reinstall/);
   });
 });

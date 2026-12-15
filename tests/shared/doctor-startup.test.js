@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -135,7 +136,35 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       await writeFile(keyFile, `${fakeHexKey}\n`, { encoding: 'utf8', mode: 0o600 });
       await chmod(keyFile, 0o600).catch(() => {});
 
-      // 1. Valid config + valid key + installed agent -> PASS (and never leaks key)
+      const req = createRequire(import.meta.url);
+      const mcReq = createRequire(req.resolve('meshcentral/package.json'));
+      const forge = mcReq('node-forge');
+      const makeCertPem = (
+        /** @type {string} */ cn,
+        /** @type {string} */ issuerOrg,
+        /** @type {string} */ issuerCn,
+        /** @type {number} */ daysValid
+      ) => {
+        const keys = forge.pki.rsa.generateKeyPair(1024);
+        const cert = forge.pki.createCertificate();
+        cert.publicKey = keys.publicKey;
+        cert.serialNumber = '01';
+        cert.validity.notBefore = new Date(Date.now() - 60_000);
+        cert.validity.notAfter = new Date(Date.now() + daysValid * 86_400_000);
+        cert.setSubject([{ name: 'commonName', value: cn }]);
+        cert.setIssuer([
+          { name: 'organizationName', value: issuerOrg },
+          { name: 'commonName', value: issuerCn },
+        ]);
+        cert.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: cn }] }]);
+        cert.sign(keys.privateKey, forge.md.sha256.create());
+        return forge.pki.certificateToPem(cert);
+      };
+
+      const webCertFile = path.join(mcDataDir, 'webserver-cert-public.crt');
+      await writeFile(webCertFile, makeCertPem('host.tail.ts.net', "Let's Encrypt", 'YE2', 60), 'utf8');
+
+      // 1. Valid config + valid key + installed agent + trusted Tailscale TLS cert -> PASS (and never leaks key)
       const passReport = await runDoctor(config, {
         tailscaleManager: tsMgr,
         isPortOpenFn: async () => false,
@@ -143,8 +172,31 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       });
       const passCheck = passReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
       assert.equal(passCheck?.status, 'pass');
-      assert.match(String(passCheck?.detail), /loginKey=valid, agent=installed/);
+      assert.match(String(passCheck?.detail), /loginKey=valid, agent=installed, tls=tailscale \(host\.tail\.ts\.net/);
       assert.equal(formatDoctorReport(passReport).includes(fakeHexKey), false);
+
+      // 1b. Expiring Tailscale TLS cert (<= 14 days) -> WARN
+      await writeFile(webCertFile, makeCertPem('host.tail.ts.net', "Let's Encrypt", 'YE2', 5), 'utf8');
+      const expiringReport = await runDoctor(config, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+        findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
+      });
+      assert.equal(expiringReport.ok, true);
+      const expiringCheck = expiringReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
+      assert.equal(expiringCheck?.status, 'warn');
+      assert.match(String(expiringCheck?.detail), /expires in/);
+
+      // 1c. Self-signed MeshCentralRoot cert -> tls=self-signed
+      await writeFile(webCertFile, makeCertPem('un-configured', 'unknown', 'MeshCentralRoot-123456', 365), 'utf8');
+      const selfReport = await runDoctor(config, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+        findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
+      });
+      const selfCheck = selfReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
+      assert.equal(selfCheck?.status, 'pass');
+      assert.match(String(selfCheck?.detail), /tls=self-signed/);
 
       // 2. Valid key + missing local agent -> WARN (overall still ok)
       const warnReport = await runDoctor(config, {

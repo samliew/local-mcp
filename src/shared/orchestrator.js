@@ -17,7 +17,7 @@ import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
-import { syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
+import { inspectMeshCentralWebCert, syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
 import { installLocalMeshAgent, uninstallLocalMeshAgent } from '../local-desktop/meshagent-installer.js';
 import { MeshCentralManager, redactMeshCentralLog } from '../local-desktop/meshcentral-manager.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
@@ -430,6 +430,7 @@ export class LocalBrowserMcpOrchestrator {
       new MeshCentralManager({
         baseDir: this.config.meshcentralDir,
         settings: initialSettings.services.desktop.meshcentral,
+        tailscaleBin: this.config.tailscaleBin,
         log: (line) => this._log(`[meshcentral] ${line}`),
       });
     this.desktopService = new LocalDesktopService({
@@ -737,6 +738,7 @@ export class LocalBrowserMcpOrchestrator {
             screenshots: this.screenshotGallery.list('desktop'),
             meshcentral: this.meshcentral.getSnapshot(),
             meshcentralSettings: s.services.desktop.meshcentral,
+            meshcentralCert: inspectMeshCentralWebCert(this.meshcentral.getPaths()),
             meshcentralLogs: this.meshcentral.getLogs().slice(-100),
             taskAgent: resolveTaskAgentSettings(s, 'desktop'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
@@ -1018,6 +1020,7 @@ export class LocalBrowserMcpOrchestrator {
             client: this.desktopService.meshctrl,
             isLoopback,
             dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
+            tailscaleBin: this.config.tailscaleBin,
           });
         },
         uninstallRemoteDesktopAgent: async ({ isLoopback }) => {

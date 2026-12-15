@@ -9,7 +9,7 @@
  */
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +36,29 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @property {string} configFile
  * @property {string} loginKeyFile
  * @property {string} dbFile
+ * @property {string} webCertFile
+ * @property {string} webKeyFile
+ */
+
+/**
+ * @typedef {Object} MeshCentralWebCertInfo
+ * @property {boolean} exists
+ * @property {boolean} trusted
+ * @property {boolean} isTailscale
+ * @property {string | null} commonName
+ * @property {string | null} issuer
+ * @property {string | null} validTo
+ * @property {number | null} daysRemaining
+ */
+
+/**
+ * @typedef {Object} TailscaleCertProvisionResult
+ * @property {boolean} provisioned
+ * @property {boolean} updated
+ * @property {boolean} skipped
+ * @property {string | null} dnsName
+ * @property {string} reason
+ * @property {MeshCentralWebCertInfo | null} [certInfo]
  */
 
 /**
@@ -50,6 +73,7 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @property {boolean} createdAccount
  * @property {boolean} createdLoginKey
  * @property {boolean} skipped
+ * @property {TailscaleCertProvisionResult | null} [tailscaleCert]
  */
 
 /**
@@ -95,7 +119,117 @@ export function resolveMeshCentralPaths(baseDir) {
     configFile: path.join(dataDir, 'config.json'),
     loginKeyFile: path.join(dataDir, 'mcp-loginkey.txt'),
     dbFile: path.join(dataDir, 'meshcentral.db'),
+    webCertFile: path.join(dataDir, 'webserver-cert-public.crt'),
+    webKeyFile: path.join(dataDir, 'webserver-cert-private.key'),
   };
+}
+
+const INTERNAL_RSA_CERT_FILES = Object.freeze([
+  'root-cert-public.crt',
+  'root-cert-private.key',
+  'mpsserver-cert-public.crt',
+  'mpsserver-cert-private.key',
+  'agentserver-cert-public.crt',
+  'agentserver-cert-private.key',
+  'codesign-cert-public.crt',
+  'codesign-cert-private.key',
+]);
+
+const VALID_TAILSCALE_DNS_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net$/i;
+
+/**
+ * Checks whether MeshCentral's four internal RSA certificate pairs (`root`, `mpsserver`,
+ * `agentserver`, `codesign`) already exist on disk.
+ *
+ * MeshCentral v1.3.1 only supports ECDSA web certificates (like Tailscale's Let's Encrypt certs)
+ * via Node's native `crypto.X509Certificate` fast-path once all internal certificates exist and
+ * `KeepCerts: true` is set; writing an ECDSA web cert before internal certs exist would trigger
+ * `node-forge` RSA parsing and crash.
+ *
+ * @param {MeshCentralPaths} paths
+ * @returns {boolean}
+ */
+export function hasInternalMeshCentralCerts(paths) {
+  return INTERNAL_RSA_CERT_FILES.every((name) => existsSync(path.join(paths.dataDir, name)));
+}
+
+/**
+ * Extracts a named field (`CN=`, `O=`, etc.) from a Node `X509Certificate` subject/issuer string.
+ *
+ * @param {string} dn
+ * @param {string} field
+ * @returns {string | null}
+ */
+function extractDnField(dn, field) {
+  const prefix = `${field}=`;
+  for (const line of String(dn || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length).trim() || null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Inspects MeshCentral's active `webserver-cert-public.crt` (read-only) to determine whether
+ * it is a trusted Tailscale TLS certificate or a self-signed MeshCentralRoot certificate.
+ *
+ * @param {MeshCentralPaths} paths
+ * @returns {MeshCentralWebCertInfo}
+ */
+export function inspectMeshCentralWebCert(paths) {
+  /** @type {MeshCentralWebCertInfo} */
+  const empty = {
+    exists: false,
+    trusted: false,
+    isTailscale: false,
+    commonName: null,
+    issuer: null,
+    validTo: null,
+    daysRemaining: null,
+  };
+  if (!existsSync(paths.webCertFile)) {
+    return empty;
+  }
+  try {
+    const pem = readFileSync(paths.webCertFile, 'utf8');
+    const firstBlockMatch = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(pem);
+    if (!firstBlockMatch) {
+      return { ...empty, exists: true };
+    }
+    const x509 = new crypto.X509Certificate(firstBlockMatch[0]);
+    const commonName = extractDnField(x509.subject, 'CN');
+    const issuerOrg = extractDnField(x509.issuer, 'O');
+    const issuerCn = extractDnField(x509.issuer, 'CN');
+    const issuer = issuerOrg && issuerCn ? `${issuerOrg} (${issuerCn})` : (issuerCn ?? issuerOrg ?? null);
+    const validToMs = Date.parse(x509.validTo);
+    const validTo = Number.isFinite(validToMs) ? new Date(validToMs).toISOString() : null;
+    const daysRemaining = Number.isFinite(validToMs) ? Math.floor((validToMs - Date.now()) / 86_400_000) : null;
+    const isSelfSignedMesh = Boolean(issuerCn && /^MeshCentralRoot-/i.test(issuerCn)) || x509.subject === x509.issuer;
+    const notExpired = Number.isFinite(validToMs) && validToMs > Date.now();
+    const trusted = !isSelfSignedMesh && notExpired;
+
+    const altNames = String(x509.subjectAltName || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^DNS:/i.test(s))
+      .map((s) => s.slice(4).trim().toLowerCase());
+    const cnLower = (commonName || '').toLowerCase();
+    const isTailscale = trusted && (cnLower.endsWith('.ts.net') || altNames.some((n) => n.endsWith('.ts.net')));
+
+    return {
+      exists: true,
+      trusted,
+      isTailscale,
+      commonName,
+      issuer,
+      validTo,
+      daysRemaining,
+    };
+  } catch {
+    return { ...empty, exists: true };
+  }
 }
 
 /**
@@ -123,7 +257,7 @@ export function resolveMeshCtrlEntry(projectRoot = PROJECT_ROOT) {
  * preserving an existing `SessionKey` and all unmanaged keys.
  *
  * @param {Partial<import('../src/shared/settings-store.js').MeshCentralSettings> | undefined} rawSettings
- * @param {{ filesDir: string, backupsDir?: string, existingConfig?: Record<string, unknown> | null }} options
+ * @param {{ filesDir: string, backupsDir?: string, keepCerts?: boolean, existingConfig?: Record<string, unknown> | null }} options
  * @returns {Record<string, unknown>}
  */
 export function buildMeshCentralConfig(rawSettings, options) {
@@ -180,6 +314,13 @@ export function buildMeshCentralConfig(rawSettings, options) {
     nextSettings.Cert = settings.externalHost;
   } else {
     delete nextSettings.Cert;
+  }
+
+  if (options.keepCerts === true) {
+    nextSettings.KeepCerts = true;
+  } else if (options.keepCerts === false) {
+    delete nextSettings.KeepCerts;
+    delete nextSettings.keepcerts;
   }
 
   return {
@@ -257,9 +398,10 @@ async function defaultExecFile(file, args, options) {
  *
  * @param {MeshCentralPaths} paths
  * @param {Partial<import('../src/shared/settings-store.js').MeshCentralSettings>} [rawSettings]
+ * @param {{ keepCerts?: boolean }} [options]
  * @returns {Promise<{ created: boolean, updated: boolean, config: Record<string, unknown> }>}
  */
-export async function syncMeshCentralConfigFile(paths, rawSettings) {
+export async function syncMeshCentralConfigFile(paths, rawSettings, options = {}) {
   await mkdir(paths.dataDir, { recursive: true, mode: 0o700 });
   await mkdir(paths.filesDir, { recursive: true, mode: 0o700 });
   await mkdir(paths.backupsDir, { recursive: true, mode: 0o700 });
@@ -283,6 +425,7 @@ export async function syncMeshCentralConfigFile(paths, rawSettings) {
   const nextConfig = buildMeshCentralConfig(rawSettings, {
     filesDir: paths.filesDir,
     backupsDir: paths.backupsDir,
+    ...(options.keepCerts !== undefined ? { keepCerts: options.keepCerts } : {}),
     existingConfig,
   });
   const nextRaw = `${JSON.stringify(nextConfig, null, 2)}\n`;
@@ -300,9 +443,200 @@ export async function syncMeshCentralConfigFile(paths, rawSettings) {
 }
 
 /**
+ * Resolves the local host's Tailscale MagicDNS hostname (`*.ts.net`) via `tailscale status --json`.
+ *
+ * @param {{
+ *   tailscaleBin?: string,
+ *   execFileFn?: ExecFileRunner,
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal,
+ * }} [options]
+ * @returns {Promise<string | null>}
+ */
+export async function resolveTailscaleDnsName(options = {}) {
+  const bin = options.tailscaleBin || 'tailscale';
+  const runExec = options.execFileFn ?? defaultExecFile;
+  try {
+    const { stdout } = await runExec(bin, ['status', '--json'], {
+      timeout: options.timeoutMs ?? 5_000,
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    const parsed = JSON.parse(String(stdout || '{}'));
+    const rawDns = typeof parsed?.Self?.DNSName === 'string' ? parsed.Self.DNSName.trim().replace(/\.$/, '') : '';
+    if (rawDns && VALID_TAILSCALE_DNS_RE.test(rawDns)) {
+      return rawDns.toLowerCase();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Provisions a trusted Tailscale Let's Encrypt TLS certificate (`tailscale cert`) into
+ * MeshCentral's `webserver-cert-public.crt` and `webserver-cert-private.key` (mode `0600`)
+ * and sets `KeepCerts: true` in `meshcentral-data/config.json`.
+ *
+ * Safely defers on a brand-new install until MeshCentral's four internal RSA certificate pairs
+ * exist, and skips cleanly if Tailscale is unavailable or HTTPS certs are not enabled on the tailnet.
+ *
+ * @param {{
+ *   baseDir?: string,
+ *   dataDir?: string,
+ *   paths?: MeshCentralPaths,
+ *   settings?: Partial<import('../src/shared/settings-store.js').MeshCentralSettings>,
+ *   tailscaleBin?: string,
+ *   dnsName?: string | null,
+ *   minValidity?: string,
+ *   force?: boolean,
+ *   execFileFn?: ExecFileRunner,
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal,
+ * }} [options]
+ * @returns {Promise<TailscaleCertProvisionResult>}
+ */
+export async function provisionTailscaleMeshCentralCert(options = {}) {
+  const settings = mergeMeshCentralSettings(options.settings, DEFAULT_MESHCENTRAL_SETTINGS);
+  const paths =
+    options.paths ??
+    resolveMeshCentralPaths(
+      options.baseDir
+        ? path.resolve(options.baseDir)
+        : options.dataDir
+          ? path.join(path.resolve(options.dataDir), 'meshcentral')
+          : resolveDefaultMeshCentralBaseDir()
+    );
+
+  if (!hasInternalMeshCentralCerts(paths)) {
+    return {
+      provisioned: false,
+      updated: false,
+      skipped: true,
+      dnsName: null,
+      reason: 'internal_certs_missing',
+      certInfo: inspectMeshCentralWebCert(paths),
+    };
+  }
+
+  const bin = options.tailscaleBin || 'tailscale';
+  const runExec = options.execFileFn ?? defaultExecFile;
+  const minValidity = options.minValidity || '720h';
+
+  let dnsName = typeof options.dnsName === 'string' ? options.dnsName.trim().replace(/\.$/, '').toLowerCase() : '';
+  if (dnsName && !VALID_TAILSCALE_DNS_RE.test(dnsName)) {
+    dnsName = '';
+  }
+  if (!dnsName) {
+    dnsName =
+      (await resolveTailscaleDnsName({
+        tailscaleBin: bin,
+        execFileFn: runExec,
+        timeoutMs: 5_000,
+        signal: options.signal,
+      })) ?? '';
+  }
+  if (!dnsName) {
+    return {
+      provisioned: false,
+      updated: false,
+      skipped: true,
+      dnsName: null,
+      reason: 'tailscale_unavailable',
+      certInfo: inspectMeshCentralWebCert(paths),
+    };
+  }
+
+  const existingInfo = inspectMeshCentralWebCert(paths);
+  if (
+    !options.force &&
+    existingInfo.isTailscale &&
+    existingInfo.commonName?.toLowerCase() === dnsName &&
+    typeof existingInfo.daysRemaining === 'number' &&
+    existingInfo.daysRemaining > 30
+  ) {
+    const cfgSync = await syncMeshCentralConfigFile(paths, settings, { keepCerts: true });
+    return {
+      provisioned: true,
+      updated: cfgSync.updated,
+      skipped: false,
+      dnsName,
+      reason: 'already_valid',
+      certInfo: existingInfo,
+    };
+  }
+
+  await mkdir(paths.dataDir, { recursive: true, mode: 0o700 });
+  const suffix = `${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmpCert = `${paths.webCertFile}.${suffix}`;
+  const tmpKey = `${paths.webKeyFile}.${suffix}`;
+
+  try {
+    await runExec(bin, ['cert', '--min-validity', minValidity, '--cert-file', tmpCert, '--key-file', tmpKey, dnsName], {
+      cwd: paths.dataDir,
+      timeout: options.timeoutMs ?? 25_000,
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    if (!existsSync(tmpCert) || !existsSync(tmpKey)) {
+      throw new Error('tailscale cert did not produce certificate and private key files.');
+    }
+
+    const nextCertPem = await readFile(tmpCert, 'utf8');
+    const nextKeyPem = await readFile(tmpKey, 'utf8');
+    const firstCertMatch = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(nextCertPem);
+    if (!firstCertMatch) {
+      throw new Error('Provisioned Tailscale certificate file is missing a PEM certificate block.');
+    }
+    if (!/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/.test(nextKeyPem)) {
+      throw new Error('Provisioned Tailscale key file is missing a PEM private key block.');
+    }
+    // Validate X.509 certificate structure using Node's native parser
+    new crypto.X509Certificate(firstCertMatch[0]);
+
+    const prevCertPem = existsSync(paths.webCertFile) ? await readFile(paths.webCertFile, 'utf8').catch(() => '') : '';
+    const prevKeyPem = existsSync(paths.webKeyFile) ? await readFile(paths.webKeyFile, 'utf8').catch(() => '') : '';
+    const certChanged = prevCertPem !== nextCertPem || prevKeyPem !== nextKeyPem;
+
+    await chmod(tmpCert, 0o600).catch(() => {});
+    await chmod(tmpKey, 0o600).catch(() => {});
+    await rename(tmpCert, paths.webCertFile);
+    await rename(tmpKey, paths.webKeyFile);
+    await chmod(paths.webCertFile, 0o600).catch(() => {});
+    await chmod(paths.webKeyFile, 0o600).catch(() => {});
+
+    const cfgSync = await syncMeshCentralConfigFile(paths, settings, { keepCerts: true });
+    const certInfo = inspectMeshCentralWebCert(paths);
+    return {
+      provisioned: true,
+      updated: certChanged || cfgSync.updated,
+      skipped: false,
+      dnsName,
+      reason: certChanged ? 'provisioned' : 'already_current',
+      certInfo,
+    };
+  } catch (err) {
+    await unlink(tmpCert).catch(() => {});
+    await unlink(tmpKey).catch(() => {});
+    return {
+      provisioned: false,
+      updated: false,
+      skipped: true,
+      dnsName,
+      reason: `tailscale_cert_failed: ${err instanceof Error ? err.message : String(err)}`,
+      certInfo: inspectMeshCentralWebCert(paths),
+    };
+  }
+}
+
+/**
  * Idempotently bootstraps MeshCentral runtime directories under `<config.dataDir>/meshcentral/`,
  * generates or merges hardened `config.json`, creates the offline local administrator account,
- * and writes owner-only `mcp-loginkey.txt` (`0600`).
+ * writes owner-only `mcp-loginkey.txt` (`0600`), and provisions a trusted Tailscale TLS
+ * certificate when Tailscale and MeshCentral's internal certificates are present.
  *
  * @param {{
  *   baseDir?: string,
@@ -312,6 +646,10 @@ export async function syncMeshCentralConfigFile(paths, rawSettings) {
  *   nodeExecPath?: string,
  *   projectRoot?: string,
  *   execFileFn?: ExecFileRunner,
+ *   tailscaleBin?: string,
+ *   tailscaleExecFileFn?: ExecFileRunner,
+ *   provisionTailscaleCert?: boolean,
+ *   forceTailscaleCert?: boolean,
  *   timeoutMs?: number,
  *   signal?: AbortSignal,
  * }} [options]
@@ -423,6 +761,22 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
     createdLoginKey = true;
   }
 
+  let tailscaleCert = /** @type {TailscaleCertProvisionResult | null} */ (null);
+  const shouldProvisionTsCert =
+    options.provisionTailscaleCert !== false &&
+    (Boolean(options.tailscaleExecFileFn) || !options.execFileFn || options.provisionTailscaleCert === true);
+  if (shouldProvisionTsCert && hasInternalMeshCentralCerts(paths)) {
+    assertNotAborted();
+    tailscaleCert = await provisionTailscaleMeshCentralCert({
+      paths,
+      settings,
+      tailscaleBin: options.tailscaleBin,
+      force: Boolean(options.forceTailscaleCert),
+      execFileFn: options.tailscaleExecFileFn ?? defaultExecFile,
+      signal,
+    });
+  }
+
   return {
     baseDir: paths.baseDir,
     dataDir: paths.dataDir,
@@ -430,10 +784,11 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
     configFile: paths.configFile,
     loginKeyFile: paths.loginKeyFile,
     createdConfig: cfgSync.created,
-    updatedConfig: cfgSync.updated,
+    updatedConfig: cfgSync.updated || Boolean(tailscaleCert?.updated),
     createdAccount,
     createdLoginKey,
     skipped: false,
+    tailscaleCert,
   };
 }
 
@@ -538,6 +893,9 @@ async function main() {
     else if (result.updatedConfig) actions.push('updated config.json');
     if (result.createdAccount) actions.push('admin account');
     if (result.createdLoginKey) actions.push('mcp-loginkey.txt');
+    if (result.tailscaleCert?.provisioned && result.tailscaleCert.dnsName) {
+      actions.push(`Tailscale TLS cert (${result.tailscaleCert.dnsName})`);
+    }
     const summary = actions.length > 0 ? actions.join(', ') : 'already initialized';
     console.log(`[meshcentral-setup] Ready at ${result.dataDir} (${summary}).`);
   } catch (err) {

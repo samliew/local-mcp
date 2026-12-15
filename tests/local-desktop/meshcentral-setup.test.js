@@ -1,7 +1,8 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -13,6 +14,9 @@ import {
   ensureDefaultDeviceGroup,
   ensureMeshCentralBootstrapped,
   extractLoginTokenKey,
+  hasInternalMeshCentralCerts,
+  inspectMeshCentralWebCert,
+  provisionTailscaleMeshCentralCert,
   resolveDefaultMeshCentralBaseDir,
   resolveMeshCentralPaths,
   syncMeshCentralConfigFile,
@@ -302,5 +306,163 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
     assert.equal(checkSecretGuard('meshcentral-files/shared/secret.bin').blocked, true);
     assert.equal(checkSecretGuard('meshcentral-backups/meshcentral-autobackup-2026-12-15.zip').blocked, true);
     assert.equal(checkSecretGuard('scripts/setup-meshcentral.mjs').blocked, false);
+  });
+
+  it('provisions trusted Tailscale TLS certs atomically with KeepCerts:true once internal certs exist', async () => {
+    const req = createRequire(import.meta.url);
+    const mcReq = createRequire(req.resolve('meshcentral/package.json'));
+    const forge = mcReq('node-forge');
+
+    /**
+     * Generates a synthetic X.509 cert + private key pair offline via node-forge.
+     *
+     * @param {{ cn: string, issuerOrg: string, issuerCn: string, daysValid: number }} opts
+     * @returns {{ certPem: string, keyPem: string }}
+     */
+    const makeTestCert = ({ cn, issuerOrg, issuerCn, daysValid }) => {
+      const keys = forge.pki.rsa.generateKeyPair(1024);
+      const cert = forge.pki.createCertificate();
+      cert.publicKey = keys.publicKey;
+      cert.serialNumber = '01';
+      cert.validity.notBefore = new Date(Date.now() - 60_000);
+      cert.validity.notAfter = new Date(Date.now() + daysValid * 86_400_000);
+      cert.setSubject([{ name: 'commonName', value: cn }]);
+      cert.setIssuer([
+        { name: 'organizationName', value: issuerOrg },
+        { name: 'commonName', value: issuerCn },
+      ]);
+      cert.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: cn }] }]);
+      cert.sign(keys.privateKey, forge.md.sha256.create());
+      return {
+        certPem: forge.pki.certificateToPem(cert),
+        keyPem: forge.pki.privateKeyToPem(keys.privateKey),
+      };
+    };
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-tscert-'));
+    try {
+      const paths = resolveMeshCentralPaths(tmpDir);
+      await mkdir(paths.dataDir, { recursive: true });
+      await syncMeshCentralConfigFile(paths, { port: 4430 });
+
+      // 1. Fresh dir without MeshCentral's 4 internal RSA cert pairs defers cleanly
+      assert.equal(hasInternalMeshCentralCerts(paths), false);
+      const deferred = await provisionTailscaleMeshCentralCert({
+        paths,
+        execFileFn: async () => {
+          throw new Error('should not be called before internal certs exist');
+        },
+      });
+      assert.equal(deferred.provisioned, false);
+      assert.equal(deferred.skipped, true);
+      assert.equal(deferred.reason, 'internal_certs_missing');
+
+      // Seed the 4 internal RSA cert pairs
+      for (const name of [
+        'root-cert-public.crt',
+        'root-cert-private.key',
+        'mpsserver-cert-public.crt',
+        'mpsserver-cert-private.key',
+        'agentserver-cert-public.crt',
+        'agentserver-cert-private.key',
+        'codesign-cert-public.crt',
+        'codesign-cert-private.key',
+      ]) {
+        await writeFile(path.join(paths.dataDir, name), 'stub\n', 'utf8');
+      }
+      assert.equal(hasInternalMeshCentralCerts(paths), true);
+
+      // 2. Tailscale unavailable -> graceful skip
+      const unavailable = await provisionTailscaleMeshCentralCert({
+        paths,
+        execFileFn: async () => {
+          throw new Error('ENOENT tailscale');
+        },
+      });
+      assert.equal(unavailable.provisioned, false);
+      assert.equal(unavailable.skipped, true);
+      assert.equal(unavailable.reason, 'tailscale_unavailable');
+
+      // 3. Successful Tailscale cert provisioning writes cert+key atomically and enables KeepCerts:true
+      const { certPem, keyPem } = makeTestCert({
+        cn: 'sam-pc.tail.ts.net',
+        issuerOrg: "Let's Encrypt",
+        issuerCn: 'YE2',
+        daysValid: 80,
+      });
+      /** @type {string[][]} */
+      const tsCalls = [];
+      const mockTailscaleExec = async (/** @type {string} */ _file, /** @type {string[]} */ args) => {
+        tsCalls.push(args);
+        if (args[0] === 'status') {
+          return { stdout: JSON.stringify({ Self: { DNSName: 'sam-pc.tail.ts.net.' } }), stderr: '' };
+        }
+        if (args[0] === 'cert') {
+          const cf = args[args.indexOf('--cert-file') + 1];
+          const kf = args[args.indexOf('--key-file') + 1];
+          await writeFile(cf, certPem, 'utf8');
+          await writeFile(kf, keyPem, 'utf8');
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      };
+
+      const res1 = await provisionTailscaleMeshCentralCert({
+        paths,
+        execFileFn: mockTailscaleExec,
+      });
+      assert.equal(res1.provisioned, true);
+      assert.equal(res1.updated, true);
+      assert.equal(res1.dnsName, 'sam-pc.tail.ts.net');
+      assert.equal(res1.reason, 'provisioned');
+      assert.equal(res1.certInfo?.isTailscale, true);
+      assert.equal(res1.certInfo?.trusted, true);
+      assert.equal(res1.certInfo?.commonName, 'sam-pc.tail.ts.net');
+      assert.match(String(res1.certInfo?.issuer), /Let's Encrypt/);
+
+      const savedCfg = JSON.parse(await readFile(paths.configFile, 'utf8'));
+      assert.equal(savedCfg.settings.KeepCerts, true);
+      if (process.platform !== 'win32') {
+        const keyStat = await stat(paths.webKeyFile);
+        assert.equal(keyStat.mode & 0o777, 0o600);
+      }
+
+      // 4. Subsequent call skips `tailscale cert` while cert still has >30 days remaining
+      const callsBefore = tsCalls.length;
+      const res2 = await provisionTailscaleMeshCentralCert({
+        paths,
+        execFileFn: mockTailscaleExec,
+      });
+      assert.equal(res2.provisioned, true);
+      assert.equal(res2.updated, false);
+      assert.equal(res2.reason, 'already_valid');
+      assert.equal(tsCalls.length, callsBefore + 1); // Only `status --json`, no `cert` call
+
+      // 5. ensureMeshCentralBootstrapped also invokes Tailscale cert provisioning when internal certs exist
+      await writeFile(paths.dbFile, '{"_id":"user//admin"}\n', 'utf8');
+      await writeFile(paths.loginKeyFile, `${'ef'.repeat(80)}\n`, 'utf8');
+      const bootRes = await ensureMeshCentralBootstrapped({
+        baseDir: tmpDir,
+        execFileFn: async () => ({ stdout: '', stderr: '' }),
+        tailscaleExecFileFn: mockTailscaleExec,
+      });
+      assert.equal(bootRes.tailscaleCert?.provisioned, true);
+      assert.equal(bootRes.tailscaleCert?.dnsName, 'sam-pc.tail.ts.net');
+
+      // 6. inspectMeshCentralWebCert identifies self-signed MeshCentralRoot certs as untrusted
+      const selfSigned = makeTestCert({
+        cn: 'un-configured',
+        issuerOrg: 'unknown',
+        issuerCn: 'MeshCentralRoot-c09660',
+        daysValid: 365,
+      });
+      await writeFile(paths.webCertFile, selfSigned.certPem, 'utf8');
+      const selfInfo = inspectMeshCentralWebCert(paths);
+      assert.equal(selfInfo.exists, true);
+      assert.equal(selfInfo.trusted, false);
+      assert.equal(selfInfo.isTailscale, false);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
