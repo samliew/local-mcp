@@ -105,14 +105,16 @@
 |   |   `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
 |   `-- local-download/
 |       |-- archive.js              # Cross-platform pure-JS ZIP + verbose `tar -tvf` safe archive inspection & extraction
-|       `-- mdm-installer.js        # Checksum-verified (`SHA256SUMS.txt`) portable MDM downloader, binary resolver & `--self-check`
+|       |-- mdm-client.js           # Native `node:net` TCP JSON-line IPC client (`MdmIpcClient`) & bounded/streaming JSON CLI runner (`MdmCliClient`)
+|       |-- mdm-installer.js        # Checksum-verified (`SHA256SUMS.txt`) portable MDM downloader, binary resolver & `--self-check`
+|       `-- mdm-manager.js          # Headless MDM sidecar process supervisor (`MdmManager`, orphan recovery, redacted logs, crash backoff)
 `-- tests/
     |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
     |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
     |-- local-terminal/             # `terminal.test.js`
     |-- local-desktop/              # `desktop.test.js`, `meshcentral-setup.test.js`, `meshcentral-manager.test.js`, `remote-desktop-tools.test.js`, `meshcentral-dashboard.test.js`, `meshcentral.test.js`
-    |-- local-download/             # `mdm-installer.test.js`
+    |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`
     |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
     `-- integration/                # `playwright-mcp.test.js` (`npm run test:integration`)
 ```
