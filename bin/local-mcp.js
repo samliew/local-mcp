@@ -20,7 +20,7 @@ import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
  * Reads runtime state metadata if an instance is running.
  *
  * @param {string} stateFile
- * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number } | null>}
+ * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number } | null>}
  */
 async function readStateFile(stateFile) {
   try {
@@ -341,7 +341,7 @@ async function main() {
         const errMsg = typeof stopped.data?.error === 'string' ? stopped.data.error : `HTTP ${stopped.status}`;
         throw new Error(`Failed to shut down running instance: ${errMsg}`);
       }
-      const stopDeadline = Date.now() + 5_000;
+      const stopDeadline = Date.now() + 15_000;
       let stillAlive = true;
       while (Date.now() < stopDeadline) {
         await new Promise((r) => setTimeout(r, 150));
@@ -354,7 +354,7 @@ async function main() {
       if (stillAlive) {
         console.warn(`Graceful shutdown timed out on port ${dashPort}; force-killing listener process tree...`);
         const killed = await forceKillPort(dashPort);
-        for (const p of [state?.proxyPort ?? config.proxyPort, config.playwrightPort]) {
+        for (const p of [state?.proxyPort ?? config.proxyPort, config.playwrightPort, state?.meshcentralPort ?? 4430]) {
           if (typeof p === 'number' && p !== dashPort) killed.push(...(await forceKillPort(p)));
         }
         if (killed.length === 0) {
@@ -465,7 +465,7 @@ async function main() {
     if (exiting) return;
     exiting = true;
     console.log(`\nReceived ${reason} — shutting down cleanly...`);
-    const forceTimer = setTimeout(() => process.exit(exitCode), 5_000);
+    const forceTimer = setTimeout(() => process.exit(exitCode), 15_000);
     forceTimer.unref?.();
     void orchestrator.stop().finally(() => {
       clearTimeout(forceTimer);

@@ -1915,6 +1915,7 @@ export class LocalBrowserMcpOrchestrator {
       playwrightPort: this.config.playwrightPort,
       proxyPort: this.gateway.port || this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
+      meshcentralPort: this.meshcentral.getSnapshot().port,
     };
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
