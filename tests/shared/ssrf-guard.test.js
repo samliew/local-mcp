@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isPrivateIpAddress, pinnedFetch, validateOutboundUrl } from '../../src/shared/ssrf-guard.js';
+import { isPrivateIpAddress, pinnedFetch, pinnedProbe, validateOutboundUrl } from '../../src/shared/ssrf-guard.js';
 
 describe('ssrf-guard IPv4/IPv6/NAT64/6to4/Teredo/DNS & pinnedFetch', () => {
   it('detects private, loopback, CGNAT, multicast, IPv4-mapped IPv6, NAT64, 6to4, and Teredo addresses', () => {
@@ -68,6 +68,76 @@ describe('ssrf-guard IPv4/IPv6/NAT64/6to4/Teredo/DNS & pinnedFetch', () => {
           lookupFn: /** @type {any} */ (async () => [{ address: '169.254.169.254', family: 4 }]),
         }),
       /Blocked SSRF/i
+    );
+  });
+
+  it('pinnedProbe follows validated redirects, strips cross-origin auth, falls back to Range GET, and blocks SSRF redirects', async () => {
+    /** @type {Array<{ url: string, method: string, headers: Record<string, string> }>} */
+    const seen = [];
+    let destroyedCount = 0;
+
+    const probeRes = await pinnedProbe('https://origin.example.com/start', {
+      headers: { Authorization: 'Bearer topsecret', 'User-Agent': 'local-mcp-test' },
+      lookupFn: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+      requestFn: async (targetUrl, _pinned, opts) => {
+        seen.push({ url: targetUrl.toString(), method: opts.method, headers: { ...opts.headers } });
+        const body = {
+          destroy: () => {
+            destroyedCount++;
+          },
+        };
+        if (targetUrl.hostname === 'origin.example.com') {
+          return {
+            statusCode: 302,
+            headers: { location: 'https://cdn.example.net/files/archive.zip' },
+            body,
+          };
+        }
+        if (opts.method === 'HEAD') {
+          return {
+            statusCode: 405,
+            headers: {},
+            body,
+          };
+        }
+        return {
+          statusCode: 206,
+          headers: {
+            'content-type': 'application/zip',
+            'content-disposition': 'attachment; filename="archive.zip"',
+            'content-range': 'bytes 0-0/1048576',
+            etag: '"abc123"',
+          },
+          body,
+        };
+      },
+    });
+
+    assert.equal(probeRes.finalUrl, 'https://cdn.example.net/files/archive.zip');
+    assert.equal(probeRes.status, 206);
+    assert.equal(probeRes.contentType, 'application/zip');
+    assert.equal(probeRes.contentDisposition, 'attachment; filename="archive.zip"');
+    assert.equal(probeRes.contentLength, 1048576);
+    assert.equal(probeRes.acceptRanges, 'bytes');
+    assert.equal(probeRes.etag, '"abc123"');
+    assert.equal(destroyedCount, 3);
+    // Cross-origin redirect must strip Authorization header.
+    assert.equal(seen[1].headers.Authorization, undefined);
+    assert.equal(seen[2].method, 'GET');
+    assert.equal(seen[2].headers.range, 'bytes=0-0');
+
+    // Redirecting to a loopback/private URL must be blocked.
+    await assert.rejects(
+      () =>
+        pinnedProbe('https://origin.example.com/redir-internal', {
+          lookupFn: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+          requestFn: async () => ({
+            statusCode: 302,
+            headers: { location: 'http://127.0.0.1:8933/api/status' },
+            body: { destroy: () => {} },
+          }),
+        }),
+      /Blocked private/i
     );
   });
 });

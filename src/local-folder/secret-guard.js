@@ -11,6 +11,8 @@ const SENSITIVE_BASENAMES = new Set([
   '.netrc',
   '.pypirc',
   'mcp-loginkey.txt',
+  'ipc.json',
+  'aria2-secret',
 ]);
 const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
 

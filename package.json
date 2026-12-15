@@ -23,6 +23,7 @@
     "install-startup": "node bin/local-mcp.js install-startup",
     "uninstall-startup": "node bin/local-mcp.js uninstall-startup",
     "setup:meshcentral": "node scripts/setup-meshcentral.mjs",
+    "setup:mdm": "node scripts/setup-mdm.mjs",
     "build": "node scripts/build-assets.mjs",
     "build:check": "node scripts/build-assets.mjs --check",
     "build:app": "node scripts/build-assets.mjs",
@@ -31,8 +32,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "node scripts/typecheck.mjs && npx --no-install tsc --noEmit",
-    "test": "node --test tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/security/*.test.js",
-    "test:coverage": "node --test --experimental-test-coverage tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/security/*.test.js",
+    "test": "node --test tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/security/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/security/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js",
     "ci": "npm run build:check && npm run lint && npm run format:check && npm run typecheck && npm test"
   },

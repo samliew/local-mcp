@@ -20,6 +20,7 @@
 |-- bin/local-mcp.js                # Unified CLI entrypoint
 |-- scripts/
 |   |-- build-assets.mjs            # Bundles Browser MCP App HTML + compiles shared SCSS (`--check` in CI)
+|   |-- setup-mdm.mjs               # Idempotent checksum-verified portable MDM installer (`npm run setup:mdm`)
 |   |-- setup-meshcentral.mjs       # Idempotent MeshCentral bootstrap & config sync (`npm run setup:meshcentral`)
 |   `-- typecheck.mjs               # Zero-dep // @ts-check, import, and JSDoc verifier
 |-- spec/                           # requirements.md, architecture.md, rules.md, task.md, context.md
@@ -46,6 +47,7 @@
 |   |   |-- oauth-server.js         # OAuth 2.1 + PKCE + DCR provider
 |   |   |-- openapi-generator.js    # Dynamic OpenAPI 3.1 schema generator from live MCP tools
 |   |   |-- orchestrator.js         # Full runtime composition, service registry, state.json, shutdown
+|   |   |-- path-safety.js          # Shared `validateMountPathSafety()` blocklist (re-exported by `mount-manager.js`)
 |   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
 |   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
@@ -53,7 +55,7 @@
 |   |   |-- service-plugin.js       # Service registry & health status contract
 |   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
 |   |   |-- shared-dashboard-view.js# Shared Settings, Local/Cloud LLM Providers & Multi-Service Overview (`/`)
-|   |   |-- ssrf-guard.js           # Shared IPv4/IPv6/DNS SSRF guard & `pinnedFetch`
+|   |   |-- ssrf-guard.js           # Shared IPv4/IPv6/DNS SSRF guard, `pinnedFetch` & `pinnedProbe`
 |   |   |-- startup-installer.js    # Windows Startup autostart installer
 |   |   |-- tailscale-manager.js    # Tailscale Funnel inspection, conflict guard & surgical `off`
 |   |   |-- task-agent-runner.js    # Shared bounded LLM tool-calling loop & single-turn vision/text runner
@@ -92,21 +94,25 @@
 |   |   |-- service.js              # `LocalTerminalService` (`extends McpServiceBase`)
 |   |   |-- task-agent.js           # `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure`
 |   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
-|   `-- local-desktop/
-|       |-- dashboard-view.js       # `/desktop` dashboard view (`#sec-desktop-meshcentral`, Overview card, Setup Guide)
-|       |-- meshagent-installer.js  # Loopback-only one-click MeshAgent `-fullinstall`/`-fulluninstall` & manual guidance
-|       |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
-|       |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, LAN URL rewriting, redaction)
-|       |-- remote-desktop-tools.js # 6 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` revoke)
-|       |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
-|       |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`
-|       `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
+|   |-- local-desktop/
+|   |   |-- dashboard-view.js       # `/desktop` dashboard view (`#sec-desktop-meshcentral`, Overview card, Setup Guide)
+|   |   |-- meshagent-installer.js  # Loopback-only one-click MeshAgent `-fullinstall`/`-fulluninstall` & manual guidance
+|   |   |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
+|   |   |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, LAN URL rewriting, redaction)
+|   |   |-- remote-desktop-tools.js # 6 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` revoke)
+|   |   |-- service.js              # `LocalDesktopService` (`extends McpServiceBase`)
+|   |   |-- task-agent.js           # `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`
+|   |   `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
+|   `-- local-download/
+|       |-- archive.js              # Cross-platform pure-JS ZIP + verbose `tar -tvf` safe archive inspection & extraction
+|       `-- mdm-installer.js        # Checksum-verified (`SHA256SUMS.txt`) portable MDM downloader, binary resolver & `--self-check`
 `-- tests/
     |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
     |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
     |-- local-terminal/             # `terminal.test.js`
     |-- local-desktop/              # `desktop.test.js`, `meshcentral-setup.test.js`, `meshcentral-manager.test.js`, `remote-desktop-tools.test.js`, `meshcentral-dashboard.test.js`, `meshcentral.test.js`
+    |-- local-download/             # `mdm-installer.test.js`
     |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
     `-- integration/                # `playwright-mcp.test.js` (`npm run test:integration`)
 ```
@@ -129,6 +135,8 @@
 - `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
 - `chrome-profile/`: Managed Chromium user data directory when Browser runs in `profile` mode.
 - `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, `meshcentral-files/`, and `meshcentral-backups/`).
+- `bin/mdm/`: Managed portable Mister Download Manager binaries (`misterdownloadmanager[.exe]`, `misterdownloadmanager-cli[.exe]`, `version.json`).
+- `download/data/`: Isolated Mister Download Manager runtime state (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers).
 
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).

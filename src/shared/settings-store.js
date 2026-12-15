@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { validateMountPathSafety } from './path-safety.js';
 
 /**
  * @typedef {'lmstudio' | 'ollama' | 'llamacpp' | 'vllm' | 'jan' | 'localai' | 'koboldcpp' | 'tabbyapi' | 'oobabooga' | 'mlx' | 'docker' | 'foundry' | 'gpt4all' | 'custom_local'} LocalRunnerId
@@ -137,11 +138,36 @@ import path from 'node:path';
  */
 
 /**
+ * @typedef {Object} DownloadServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
+ * @property {boolean} [enableOpenApi]
+ * @property {boolean} autoStartSidecar
+ * @property {string} binaryPath
+ * @property {string} defaultDownloadDir
+ * @property {string[]} allowedDownloadDirs
+ * @property {number} minFreeDiskBytes
+ * @property {boolean} blockInternalUrls
+ * @property {boolean} allowFtp
+ * @property {boolean} allowTorrents
+ * @property {boolean} allowMediaInspect
+ * @property {boolean} allowMediaDownload
+ * @property {boolean} allowArchiveExtract
+ * @property {boolean} allowCustomHeaders
+ * @property {boolean} requireApprovalForAdd
+ * @property {boolean} redactUrlsInAudit
+ * @property {string[]} disabledTools
+ * @property {TaskAgentSettings} taskAgent
+ */
+
+/**
  * @typedef {Object} ServicesSettings
  * @property {BrowserServiceSettings} browser
  * @property {FolderServiceSettings} folder
  * @property {TerminalServiceSettings} terminal
  * @property {DesktopServiceSettings} desktop
+ * @property {DownloadServiceSettings} download
  */
 
 /**
@@ -302,6 +328,34 @@ export const DEFAULT_MESHCENTRAL_SETTINGS = {
   loginUser: 'admin',
 };
 
+/** @type {DownloadServiceSettings} */
+export const DEFAULT_DOWNLOAD_SETTINGS = {
+  enabled: true,
+  trayEnabled: false,
+  readOnly: false,
+  enableOpenApi: false,
+  autoStartSidecar: true,
+  binaryPath: '',
+  defaultDownloadDir: '',
+  allowedDownloadDirs: [],
+  minFreeDiskBytes: 1024 * 1024 * 1024, // 1 GiB (0 disables)
+  blockInternalUrls: true,
+  allowFtp: false,
+  allowTorrents: false,
+  allowMediaInspect: true,
+  allowMediaDownload: false,
+  allowArchiveExtract: true,
+  allowCustomHeaders: false,
+  requireApprovalForAdd: false,
+  redactUrlsInAudit: true,
+  disabledTools: [],
+  taskAgent: {
+    ...DEFAULT_TASK_AGENT_SETTINGS,
+    localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
+    cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
+  },
+};
+
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
@@ -374,6 +428,16 @@ export const DEFAULT_USER_SETTINGS = {
         cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
       },
       meshcentral: { ...DEFAULT_MESHCENTRAL_SETTINGS },
+    },
+    download: {
+      ...DEFAULT_DOWNLOAD_SETTINGS,
+      allowedDownloadDirs: [...DEFAULT_DOWNLOAD_SETTINGS.allowedDownloadDirs],
+      disabledTools: [...DEFAULT_DOWNLOAD_SETTINGS.disabledTools],
+      taskAgent: {
+        ...DEFAULT_TASK_AGENT_SETTINGS,
+        localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
+        cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
+      },
     },
   },
   browserMode: 'extension',
@@ -458,7 +522,7 @@ export const DEFAULT_USER_SETTINGS = {
 };
 
 /** @type {readonly string[]} */
-export const VALID_SETUP_PAGE_IDS = ['shared', 'browser', 'folder', 'terminal', 'desktop'];
+export const VALID_SETUP_PAGE_IDS = ['shared', 'browser', 'folder', 'terminal', 'desktop', 'download'];
 const VALID_SETUP_PAGE_SET = new Set(VALID_SETUP_PAGE_IDS);
 
 /**
@@ -729,6 +793,141 @@ export function mergeMeshCentralSettings(patch, base = DEFAULT_MESHCENTRAL_SETTI
 }
 
 /**
+ * Validates and merges a `DownloadServiceSettings` object onto defaults.
+ * Rejects unsafe directory paths via {@link validateMountPathSafety} and enforces
+ * non-negative integer bounds on `minFreeDiskBytes`.
+ *
+ * @param {unknown} patch
+ * @param {DownloadServiceSettings} [base]
+ * @returns {DownloadServiceSettings}
+ */
+export function mergeDownloadSettings(patch, base = DEFAULT_DOWNLOAD_SETTINGS) {
+  /** @type {DownloadServiceSettings} */
+  const next = {
+    enabled: typeof base.enabled === 'boolean' ? base.enabled : DEFAULT_DOWNLOAD_SETTINGS.enabled,
+    trayEnabled: typeof base.trayEnabled === 'boolean' ? base.trayEnabled : DEFAULT_DOWNLOAD_SETTINGS.trayEnabled,
+    readOnly: typeof base.readOnly === 'boolean' ? base.readOnly : DEFAULT_DOWNLOAD_SETTINGS.readOnly,
+    enableOpenApi:
+      typeof base.enableOpenApi === 'boolean' ? base.enableOpenApi : Boolean(DEFAULT_DOWNLOAD_SETTINGS.enableOpenApi),
+    autoStartSidecar:
+      typeof base.autoStartSidecar === 'boolean' ? base.autoStartSidecar : DEFAULT_DOWNLOAD_SETTINGS.autoStartSidecar,
+    binaryPath: typeof base.binaryPath === 'string' ? base.binaryPath : DEFAULT_DOWNLOAD_SETTINGS.binaryPath,
+    defaultDownloadDir:
+      typeof base.defaultDownloadDir === 'string'
+        ? base.defaultDownloadDir
+        : DEFAULT_DOWNLOAD_SETTINGS.defaultDownloadDir,
+    allowedDownloadDirs: Array.isArray(base.allowedDownloadDirs) ? [...base.allowedDownloadDirs] : [],
+    minFreeDiskBytes:
+      typeof base.minFreeDiskBytes === 'number' &&
+      Number.isSafeInteger(base.minFreeDiskBytes) &&
+      base.minFreeDiskBytes >= 0
+        ? base.minFreeDiskBytes
+        : DEFAULT_DOWNLOAD_SETTINGS.minFreeDiskBytes,
+    blockInternalUrls:
+      typeof base.blockInternalUrls === 'boolean'
+        ? base.blockInternalUrls
+        : DEFAULT_DOWNLOAD_SETTINGS.blockInternalUrls,
+    allowFtp: typeof base.allowFtp === 'boolean' ? base.allowFtp : DEFAULT_DOWNLOAD_SETTINGS.allowFtp,
+    allowTorrents:
+      typeof base.allowTorrents === 'boolean' ? base.allowTorrents : DEFAULT_DOWNLOAD_SETTINGS.allowTorrents,
+    allowMediaInspect:
+      typeof base.allowMediaInspect === 'boolean'
+        ? base.allowMediaInspect
+        : DEFAULT_DOWNLOAD_SETTINGS.allowMediaInspect,
+    allowMediaDownload:
+      typeof base.allowMediaDownload === 'boolean'
+        ? base.allowMediaDownload
+        : DEFAULT_DOWNLOAD_SETTINGS.allowMediaDownload,
+    allowArchiveExtract:
+      typeof base.allowArchiveExtract === 'boolean'
+        ? base.allowArchiveExtract
+        : DEFAULT_DOWNLOAD_SETTINGS.allowArchiveExtract,
+    allowCustomHeaders:
+      typeof base.allowCustomHeaders === 'boolean'
+        ? base.allowCustomHeaders
+        : DEFAULT_DOWNLOAD_SETTINGS.allowCustomHeaders,
+    requireApprovalForAdd:
+      typeof base.requireApprovalForAdd === 'boolean'
+        ? base.requireApprovalForAdd
+        : DEFAULT_DOWNLOAD_SETTINGS.requireApprovalForAdd,
+    redactUrlsInAudit:
+      typeof base.redactUrlsInAudit === 'boolean'
+        ? base.redactUrlsInAudit
+        : DEFAULT_DOWNLOAD_SETTINGS.redactUrlsInAudit,
+    disabledTools: Array.isArray(base.disabledTools) ? [...base.disabledTools] : [],
+    taskAgent: mergeTaskAgentSettings(base.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
+  };
+
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return next;
+  }
+
+  const p = /** @type {Record<string, unknown>} */ (patch);
+  if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
+  if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
+  if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
+  if (typeof p.autoStartSidecar === 'boolean') next.autoStartSidecar = p.autoStartSidecar;
+  if (typeof p.binaryPath === 'string') {
+    const bin = p.binaryPath.trim();
+    if (!/[\r\n\0]/.test(bin)) {
+      next.binaryPath = bin.slice(0, 512);
+    }
+  }
+  if (typeof p.defaultDownloadDir === 'string') {
+    const rawDir = p.defaultDownloadDir.trim();
+    if (!rawDir) {
+      next.defaultDownloadDir = '';
+    } else if (!/[\r\n\0]/.test(rawDir)) {
+      const safety = validateMountPathSafety(rawDir);
+      if (safety.safe) {
+        next.defaultDownloadDir = safety.resolvedPath;
+      }
+    }
+  }
+  if (Array.isArray(p.allowedDownloadDirs)) {
+    /** @type {string[]} */
+    const normalizedDirs = [];
+    const seen = new Set();
+    for (const item of p.allowedDownloadDirs) {
+      if (typeof item !== 'string') continue;
+      const rawDir = item.trim();
+      if (!rawDir || /[\r\n\0]/.test(rawDir)) continue;
+      const safety = validateMountPathSafety(rawDir);
+      if (!safety.safe) continue;
+      const key = process.platform === 'win32' ? safety.resolvedPath.toLowerCase() : safety.resolvedPath;
+      if (!seen.has(key)) {
+        seen.add(key);
+        normalizedDirs.push(safety.resolvedPath);
+      }
+    }
+    next.allowedDownloadDirs = normalizedDirs;
+  }
+  if (typeof p.minFreeDiskBytes === 'number' && Number.isFinite(p.minFreeDiskBytes) && p.minFreeDiskBytes >= 0) {
+    const rounded = Math.round(p.minFreeDiskBytes);
+    if (Number.isSafeInteger(rounded)) {
+      next.minFreeDiskBytes = rounded;
+    }
+  }
+  if (typeof p.blockInternalUrls === 'boolean') next.blockInternalUrls = p.blockInternalUrls;
+  if (typeof p.allowFtp === 'boolean') next.allowFtp = p.allowFtp;
+  if (typeof p.allowTorrents === 'boolean') next.allowTorrents = p.allowTorrents;
+  if (typeof p.allowMediaInspect === 'boolean') next.allowMediaInspect = p.allowMediaInspect;
+  if (typeof p.allowMediaDownload === 'boolean') next.allowMediaDownload = p.allowMediaDownload;
+  if (typeof p.allowArchiveExtract === 'boolean') next.allowArchiveExtract = p.allowArchiveExtract;
+  if (typeof p.allowCustomHeaders === 'boolean') next.allowCustomHeaders = p.allowCustomHeaders;
+  if (typeof p.requireApprovalForAdd === 'boolean') next.requireApprovalForAdd = p.requireApprovalForAdd;
+  if (typeof p.redactUrlsInAudit === 'boolean') next.redactUrlsInAudit = p.redactUrlsInAudit;
+  if (p.disabledTools !== undefined) {
+    next.disabledTools = normalizeStringList(p.disabledTools, next.disabledTools);
+  }
+  if (p.taskAgent && typeof p.taskAgent === 'object' && !Array.isArray(p.taskAgent)) {
+    next.taskAgent = mergeTaskAgentSettings(p.taskAgent, next.taskAgent);
+  }
+  return next;
+}
+
+/**
  * Resolves the effective `TaskAgentSettings` for a sub-service, falling back
  * to `services.browser.taskAgent` or top-level defaults if needed.
  *
@@ -810,6 +1009,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         taskAgent: mergeTaskAgentSettings(base.services?.desktop?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
         meshcentral: mergeMeshCentralSettings(base.services?.desktop?.meshcentral, DEFAULT_MESHCENTRAL_SETTINGS),
       },
+      download: mergeDownloadSettings(base.services?.download, DEFAULT_DOWNLOAD_SETTINGS),
     },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
@@ -997,6 +1197,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (dp.meshcentral && typeof dp.meshcentral === 'object' && !Array.isArray(dp.meshcentral)) {
         next.services.desktop.meshcentral = mergeMeshCentralSettings(dp.meshcentral, next.services.desktop.meshcentral);
       }
+    }
+    if (svcPatch.download && typeof svcPatch.download === 'object' && !Array.isArray(svcPatch.download)) {
+      next.services.download = mergeDownloadSettings(svcPatch.download, next.services.download);
     }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {

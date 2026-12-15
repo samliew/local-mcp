@@ -498,3 +498,332 @@ export async function pinnedFetch(rawUrl, options = {}) {
 
   throw new Error(`Too many redirects (>${maxRedirects})`);
 }
+
+/**
+ * Extracts a single string header value from a Node/undici header map.
+ *
+ * @param {Record<string, string | string[] | undefined>} headers
+ * @param {string} name
+ * @returns {string | null}
+ */
+function readHeaderValue(headers, name) {
+  const raw = headers[name];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed || null;
+}
+
+/**
+ * Parses a non-negative integer `Content-Length` header value.
+ *
+ * @param {string | null} raw
+ * @returns {number | null}
+ */
+function parseContentLength(raw) {
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Parses total byte size from an HTTP `Content-Range` header (e.g. `bytes 0-0/12345`).
+ *
+ * @param {string | null} raw
+ * @returns {number | null}
+ */
+function parseContentRangeTotal(raw) {
+  if (!raw) return null;
+  const match = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(raw);
+  if (!match) return null;
+  const total = Number(match[1]);
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/**
+ * Strips sensitive authentication headers when following a cross-origin redirect.
+ *
+ * @param {Record<string, string>} headers
+ * @returns {Record<string, string>}
+ */
+function stripCrossOriginAuthHeaders(headers) {
+  /** @type {Record<string, string>} */
+  const stripped = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const lower = k.toLowerCase();
+    if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') continue;
+    stripped[k] = v;
+  }
+  return stripped;
+}
+
+/**
+ * @typedef {Object} PinnedProbeResult
+ * @property {string} finalUrl
+ * @property {number} status
+ * @property {string} contentType
+ * @property {string | null} contentDisposition
+ * @property {number | null} contentLength
+ * @property {string | null} acceptRanges
+ * @property {string | null} etag
+ * @property {string | null} lastModified
+ */
+
+/**
+ * @typedef {(
+ *   targetUrl: URL,
+ *   pinned: { address: string, family: number },
+ *   opts: { method: 'HEAD' | 'GET', headers: Record<string, string>, timeoutMs: number, signal: AbortSignal }
+ * ) => Promise<{
+ *   statusCode?: number,
+ *   headers: Record<string, string | string[] | undefined>,
+ *   body: { dump?: () => Promise<unknown>, destroy?: () => void }
+ * }>} PinnedProbeRequestFn
+ */
+
+/**
+ * Executes a single IP-pinned `HEAD` or `GET` (Range) probe request without buffering body bytes.
+ *
+ * @param {URL} targetUrl
+ * @param {{ address: string, family: number }} pinned
+ * @param {'HEAD' | 'GET'} method
+ * @param {Record<string, string>} headers
+ * @param {number} timeoutMs
+ * @param {AbortSignal} [signal]
+ * @param {PinnedProbeRequestFn} [requestFn]
+ * @returns {Promise<{ redirect: string, crossOrigin: boolean } | Omit<PinnedProbeResult, 'finalUrl'>>}
+ */
+async function pinnedHttpProbe(targetUrl, pinned, method, headers, timeoutMs, signal, requestFn) {
+  if (signal?.aborted) {
+    throw new Error('Request cancelled.');
+  }
+  const ac = new AbortController();
+  const onAbort = () => ac.abort(new Error('Request cancelled.'));
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const deadlineTimer = setTimeout(() => {
+    ac.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  deadlineTimer.unref?.();
+
+  try {
+    const res = requestFn
+      ? await requestFn(targetUrl, pinned, { method, headers, timeoutMs, signal: ac.signal })
+      : await getPinnedPool(targetUrl, pinned).request({
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method,
+          headers,
+          headersTimeout: timeoutMs,
+          bodyTimeout: timeoutMs,
+          signal: ac.signal,
+        });
+
+    const status = res.statusCode ?? 0;
+    const rawHeaders = res.headers ?? {};
+    const location = readHeaderValue(rawHeaders, 'location');
+
+    if (status >= 300 && status < 400 && location) {
+      try {
+        res.body?.destroy?.();
+      } catch {
+        // Ignore stream cleanup errors on redirect.
+      }
+      const nextUrl = new URL(location, targetUrl);
+      return { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin };
+    }
+
+    // Never buffer body bytes during probe (especially if server ignores Range and returns 200 OK).
+    try {
+      res.body?.destroy?.();
+    } catch {
+      // Ignore stream destroy errors.
+    }
+
+    const contentType = readHeaderValue(rawHeaders, 'content-type') ?? '';
+    const contentDisposition = readHeaderValue(rawHeaders, 'content-disposition');
+    const contentRange = readHeaderValue(rawHeaders, 'content-range');
+    let contentLength = parseContentLength(readHeaderValue(rawHeaders, 'content-length'));
+    let acceptRanges = readHeaderValue(rawHeaders, 'accept-ranges');
+
+    if (method === 'GET' && status === 206) {
+      const rangeTotal = parseContentRangeTotal(contentRange);
+      if (rangeTotal !== null) {
+        contentLength = rangeTotal;
+      }
+      if (!acceptRanges) {
+        acceptRanges = 'bytes';
+      }
+    }
+
+    return {
+      status,
+      contentType,
+      contentDisposition,
+      contentLength,
+      acceptRanges,
+      etag: readHeaderValue(rawHeaders, 'etag'),
+      lastModified: readHeaderValue(rawHeaders, 'last-modified'),
+    };
+  } catch (err) {
+    if (ac.signal.aborted && ac.signal.reason instanceof Error) {
+      throw ac.signal.reason;
+    }
+    throw err instanceof Error ? err : new Error(String(err));
+  } finally {
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Walks IP-pinned redirects for a probe request (`HEAD` or `GET`) with SSRF re-validation on every hop.
+ *
+ * @param {string} rawUrl
+ * @param {'HEAD' | 'GET'} method
+ * @param {{
+ *   deadline: number,
+ *   timeoutMs: number,
+ *   maxRedirects: number,
+ *   headers: Record<string, string>,
+ *   lookupFn?: typeof lookup,
+ *   signal?: AbortSignal,
+ *   requestFn?: PinnedProbeRequestFn,
+ * }} opts
+ * @returns {Promise<{ result: PinnedProbeResult, finalHeaders: Record<string, string> }>}
+ */
+async function walkPinnedProbe(rawUrl, method, opts) {
+  let currentUrl = rawUrl;
+  let currentHeaders = { ...opts.headers };
+
+  for (let hop = 0; hop <= opts.maxRedirects; hop++) {
+    if (opts.deadline - Date.now() <= 0) {
+      throw new Error(`Request timed out after ${opts.timeoutMs}ms`);
+    }
+    const check = await validateOutboundUrl(currentUrl, { lookupFn: opts.lookupFn });
+    if (!check.ok) {
+      throw new Error(check.reason);
+    }
+    const targetUrl = check.url;
+    /** @type {Awaited<ReturnType<typeof pinnedHttpProbe>> | undefined} */
+    let res;
+    /** @type {Error | null} */
+    let lastIpErr = null;
+    for (const pinned of check.resolvedIps) {
+      const remaining = opts.deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`Request timed out after ${opts.timeoutMs}ms`);
+      }
+      try {
+        res = await pinnedHttpProbe(targetUrl, pinned, method, currentHeaders, remaining, opts.signal, opts.requestFn);
+        lastIpErr = null;
+        break;
+      } catch (err) {
+        lastIpErr = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    if (lastIpErr || !res) {
+      throw lastIpErr ?? new Error('Connection failed');
+    }
+
+    if ('redirect' in res && typeof res.redirect === 'string') {
+      if (hop === opts.maxRedirects) {
+        throw new Error(`Too many redirects (>${opts.maxRedirects})`);
+      }
+      if (res.crossOrigin) {
+        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders);
+      }
+      currentUrl = res.redirect;
+      continue;
+    }
+
+    const probe = /** @type {Omit<PinnedProbeResult, 'finalUrl'>} */ (res);
+    return {
+      result: {
+        finalUrl: targetUrl.toString(),
+        ...probe,
+      },
+      finalHeaders: currentHeaders,
+    };
+  }
+
+  throw new Error(`Too many redirects (>${opts.maxRedirects})`);
+}
+
+/**
+ * Performs an SSRF-safe, IP-pinned HTTP(S) `HEAD` probe (re-validating every redirect hop
+ * and stripping auth headers on cross-origin hops), automatically falling back to an IP-pinned
+ * `GET` with `Range: bytes=0-0` when `HEAD` returns `405`/`501` or omits `Content-Length`.
+ * Immediately destroys the response stream without buffering body bytes.
+ *
+ * @param {string} rawUrl
+ * @param {{
+ *   timeoutMs?: number,
+ *   maxRedirects?: number,
+ *   headers?: Record<string, string>,
+ *   lookupFn?: typeof lookup,
+ *   signal?: AbortSignal,
+ *   requestFn?: PinnedProbeRequestFn,
+ * }} [options]
+ * @returns {Promise<PinnedProbeResult>}
+ */
+export async function pinnedProbe(rawUrl, options = {}) {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const baseHeaders = { ...(options.headers ?? {}) };
+
+  const head = await walkPinnedProbe(rawUrl, 'HEAD', {
+    deadline,
+    timeoutMs,
+    maxRedirects,
+    headers: baseHeaders,
+    lookupFn: options.lookupFn,
+    signal: options.signal,
+    requestFn: options.requestFn,
+  });
+
+  const needsRangeFallback =
+    head.result.status === 405 ||
+    head.result.status === 501 ||
+    (head.result.status >= 200 && head.result.status < 300 && head.result.contentLength === null);
+
+  if (!needsRangeFallback || deadline - Date.now() <= 0) {
+    return head.result;
+  }
+
+  try {
+    const rangeHeaders = { ...head.finalHeaders, range: 'bytes=0-0' };
+    const rangeProbe = await walkPinnedProbe(head.result.finalUrl, 'GET', {
+      deadline,
+      timeoutMs,
+      maxRedirects,
+      headers: rangeHeaders,
+      lookupFn: options.lookupFn,
+      signal: options.signal,
+      requestFn: options.requestFn,
+    });
+
+    if (rangeProbe.result.status >= 200 && rangeProbe.result.status < 300) {
+      return {
+        finalUrl: rangeProbe.result.finalUrl,
+        status: rangeProbe.result.status,
+        contentType: rangeProbe.result.contentType || head.result.contentType,
+        contentDisposition: rangeProbe.result.contentDisposition ?? head.result.contentDisposition,
+        contentLength: rangeProbe.result.contentLength ?? head.result.contentLength,
+        acceptRanges: rangeProbe.result.acceptRanges ?? head.result.acceptRanges,
+        etag: rangeProbe.result.etag ?? head.result.etag,
+        lastModified: rangeProbe.result.lastModified ?? head.result.lastModified,
+      };
+    }
+  } catch (err) {
+    // Re-throw SSRF/cancellation/timeout errors; ignore benign fallback failures when HEAD already succeeded.
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/Blocked|SSRF|Too many redirects|cancelled|timed out/i.test(msg)) {
+      throw err;
+    }
+    if (head.result.status === 405 || head.result.status === 501) {
+      throw err;
+    }
+  }
+
+  return head.result;
+}
