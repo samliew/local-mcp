@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { forceKillPort, parseNetstatListeners } from '../../src/shared/force-stop.js';
+import { forceKillPidIfNameMatches, forceKillPort, parseNetstatListeners } from '../../src/shared/force-stop.js';
 
 const NETSTAT = [
   '  Proto  Local Address          Foreign Address        State           PID',
@@ -28,4 +28,38 @@ test('forceKillPort taskkills process trees on win32', async () => {
   );
   assert.deepEqual(pids, [37224]);
   assert.deepEqual(calls[1], ['taskkill', '/PID', '37224', '/T', '/F']);
+});
+
+test('forceKillPidIfNameMatches kills matching win32 process and skips reused PIDs', async () => {
+  /** @type {string[][]} */
+  const calls = [];
+  const matched = await forceKillPidIfNameMatches(
+    41234,
+    'misterdownloadmanager',
+    async (file, args) => {
+      calls.push([file, ...args]);
+      if (file === 'tasklist') {
+        return '"misterdownloadmanager.exe","41234","Console","1","25,000 K"\r\n';
+      }
+      return '';
+    },
+    'win32'
+  );
+  assert.equal(matched, true);
+  assert.deepEqual(calls[0], ['tasklist', '/FI', 'PID eq 41234', '/FO', 'CSV', '/NH']);
+  assert.deepEqual(calls[1], ['taskkill', '/PID', '41234', '/T', '/F']);
+
+  /** @type {string[][]} */
+  const mismatchCalls = [];
+  const skipped = await forceKillPidIfNameMatches(
+    41235,
+    'misterdownloadmanager',
+    async (file, args) => {
+      mismatchCalls.push([file, ...args]);
+      return '"notepad.exe","41235","Console","1","5,000 K"\r\n';
+    },
+    'win32'
+  );
+  assert.equal(skipped, false);
+  assert.equal(mismatchCalls.length, 1);
 });

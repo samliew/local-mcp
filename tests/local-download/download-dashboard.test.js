@@ -1,0 +1,304 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
+import { DashboardServer } from '../../src/shared/dashboard-server.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
+
+const LOCAL_HOST = '127.0.0.1';
+
+/**
+ * Helper for making HTTP requests to a local DashboardServer instance.
+ *
+ * @param {number} port
+ * @param {string} reqPath
+ * @param {{ method?: string, headers?: Record<string, string>, body?: unknown }} [opts]
+ * @returns {Promise<{ status: number, text: string, json: any }>}
+ */
+function requestDashboard(port, reqPath, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const method = opts.method ?? 'GET';
+    const rawBody = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+    const req = http.request(
+      {
+        host: LOCAL_HOST,
+        port,
+        path: reqPath,
+        method,
+        headers: {
+          host: `${LOCAL_HOST}:${port}`,
+          ...(rawBody !== undefined
+            ? {
+                'content-type': 'application/json',
+                'content-length': String(Buffer.byteLength(rawBody)),
+                origin: ['http', '://', `${LOCAL_HOST}:${port}`].join(''),
+              }
+            : {}),
+          ...(opts.headers ?? {}),
+        },
+      },
+      (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            // HTML response
+          }
+          resolve({ status: res.statusCode ?? 0, text, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (rawBody !== undefined) req.write(rawBody);
+    req.end();
+  });
+}
+
+describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* routes', () => {
+  it('renders /download HTML with Security Posture card first, #sec-download-agent, zero inline <style>, and valid inline JS', () => {
+    const localMcpUrl = ['http', '://', `${LOCAL_HOST}:8932`, '/mcp/secret123'].join('');
+    const openApiUrl = ['http', '://', `${LOCAL_HOST}:8932`, '/download/openapi.json/secret123'].join('');
+
+    const html = renderDownloadDashboardView({
+      services: [
+        {
+          id: 'download',
+          name: 'Local Download',
+          enabled: true,
+          state: 'running',
+          port: null,
+          routePrefix: '/download',
+          dashboardPath: '/download',
+          trayEnabled: false,
+          lastError: null,
+          totalRequests: 3,
+          activeSessions: 1,
+          details: { readOnly: false },
+        },
+      ],
+      readOnly: false,
+      globalReadOnly: false,
+      enableOpenApi: true,
+      disabledTools: ['download_video'],
+      registeredTools: [
+        { name: 'download_status', category: 'read' },
+        { name: 'download_add', category: 'write' },
+        { name: 'download_pause', category: 'write', readOnlyAllowed: true },
+        { name: 'download_video', category: 'write' },
+      ],
+      urls: {
+        sharedLocalMcp: localMcpUrl,
+        openApiUrl,
+      },
+      downloadSettings: { ...DEFAULT_DOWNLOAD_SETTINGS },
+      mdm: {
+        state: 'running',
+        enabled: true,
+        installed: true,
+        version: '0.6.0',
+        appBin: '/bin/mdm',
+        cliBin: '/bin/mdm-cli',
+        pid: 4321,
+        ipcPort: 51000,
+        dataDir: '/tmp/dl/data',
+        downloadDir: '/tmp/Downloads',
+        downloadDirValid: true,
+        configWarning: null,
+        lastError: null,
+        restartCount: 0,
+      },
+      downloads: [
+        {
+          id: 1,
+          name: 'ubuntu-24.04.iso',
+          status: 'Downloading',
+          size: 1000,
+          downloaded: 450,
+          speed: 120,
+          category: 'Compressed',
+          queue: 'main',
+        },
+      ],
+      speed: 120,
+      freeDiskBytes: 50 * 1024 * 1024 * 1024,
+      mdmLogs: [{ timestamp: '2026-12-15T10:00:00.000Z', stream: 'system', text: 'MDM sidecar ready' }],
+    });
+
+    // Security Posture card appears first in Overview
+    const secPostureIdx = html.indexOf('<h2>Security Posture</h2>');
+    const svcStatusIdx = html.indexOf('<h2>Service Status</h2>');
+    assert.ok(secPostureIdx > 0 && svcStatusIdx > secPostureIdx);
+
+    // Required sections, zero inline <style>, & masked OpenAPI URL
+    assert.ok(html.includes('id="sec-download-queue"'));
+    assert.ok(html.includes('id="sec-download-sidecar"'));
+    assert.ok(html.includes('id="sec-download-security"'));
+    assert.ok(html.includes('id="sec-download-agent"'));
+    assert.ok(html.includes('id="sec-download-audit"'));
+    assert.ok(html.includes('ubuntu-24.04.iso'));
+    assert.equal(/<style[\s>]/i.test(html), false);
+    assert.ok(html.includes('openapi.json/••••••••••••••••'));
+    assert.equal(html.includes(`>${openApiUrl}<`), false);
+
+    // Validate all inline <script> blocks compile cleanly
+    const scriptMatches = [...html.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 2);
+    for (const m of scriptMatches) {
+      if (/type="application\/json"/i.test(m[0])) continue;
+      assert.doesNotThrow(() => new Function(m[1]));
+    }
+  });
+
+  it('enforces loopback-only /install, /update-helpers, /pick-folder and Read-Only kill switches on /api/download/*', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-dash-'));
+    const auditLog = new AuditLog({ maxEntries: 20 });
+    let readOnly = false;
+    let installCount = 0;
+
+    const server = new DashboardServer({
+      host: LOCAL_HOST,
+      listenPort: 0,
+      lanEnabled: true,
+      lanAllowlist: `${LOCAL_HOST}/32, 192.168.1.0/24`,
+      auditLog,
+      controller: /** @type {any} */ ({
+        getStatusSnapshot: async () => ({ services: [], proxy: { paused: false } }),
+        setPaused: async () => ({}),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({}),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+        getDownloadDashboardState: async () => ({
+          services: [],
+          readOnly,
+          globalReadOnly: false,
+          enableOpenApi: false,
+          disabledTools: [],
+          registeredTools: [],
+          audit: [],
+          downloadSettings: { ...DEFAULT_DOWNLOAD_SETTINGS },
+          mdm: {
+            state: 'running',
+            enabled: true,
+            installed: true,
+            version: '0.6.0',
+            appBin: '/bin/mdm',
+            cliBin: '/bin/mdm-cli',
+            pid: 100,
+            ipcPort: 50000,
+            dataDir: tmpDir,
+            downloadDir: tmpDir,
+            downloadDirValid: true,
+            configWarning: null,
+            lastError: null,
+            restartCount: 0,
+          },
+          downloads: [],
+          speed: 0,
+          queues: ['main'],
+          categories: [],
+          freeDiskBytes: 10_000_000,
+          mdmLogs: [],
+        }),
+        installMdmSidecar: async (/** @type {{ isLoopback?: boolean }} */ { isLoopback }) => {
+          if (!isLoopback) {
+            return {
+              ok: false,
+              statusCode: 403,
+              reason: 'loopback_required',
+              manualCommand: 'npm run setup:mdm',
+              error: 'Loopback required',
+            };
+          }
+          installCount += 1;
+          return { ok: true, statusCode: 200, install: { version: '0.6.0' } };
+        },
+        updateMdmHelpers: async (/** @type {{ isLoopback?: boolean }} */ { isLoopback }) => {
+          if (!isLoopback) return { ok: false, statusCode: 403, error: 'Loopback required' };
+          return { ok: true, statusCode: 200, output: 'Updated' };
+        },
+        pickDownloadFolder: async (/** @type {{ isLoopback?: boolean }} */ { isLoopback }) => {
+          if (!isLoopback) return { ok: false, statusCode: 403, error: 'Loopback required' };
+          return { ok: true, statusCode: 200, cancelled: true };
+        },
+        addDownloadFromDashboard: async (/** @type {{ url?: string }} */ { url }) => {
+          if (readOnly) return { ok: false, statusCode: 403, error: 'Read-Only active' };
+          return { ok: true, statusCode: 200, result: { url } };
+        },
+        actDownloadFromDashboard: async (/** @type {{ action?: string, ids?: unknown[] }} */ { action, ids }) => {
+          if (readOnly && action !== 'pause') {
+            return { ok: false, statusCode: 403, error: 'Blocked in Read-Only' };
+          }
+          return { ok: true, statusCode: 200, result: { action, ids } };
+        },
+        controlDownloadQueueFromDashboard: async (/** @type {{ action?: string }} */ { action }) => {
+          if (readOnly && action !== 'stop_queue') {
+            return { ok: false, statusCode: 403, error: 'Blocked in Read-Only' };
+          }
+          return { ok: true, statusCode: 200, result: { action } };
+        },
+      }),
+    });
+
+    const port = await server.start();
+    try {
+      // 1. GET /download serves rendered HTML
+      const page = await requestDashboard(port, '/download');
+      assert.equal(page.status, 200);
+      assert.ok(page.text.includes('Local Download'));
+
+      // 2. Loopback POST /api/download/install succeeds
+      const inst = await requestDashboard(port, '/api/download/install', { method: 'POST', body: {} });
+      assert.equal(inst.status, 200);
+      assert.equal(inst.json?.ok, true);
+      assert.equal(installCount, 1);
+
+      // 3. Read-Only mode blocks /add, /action (start/delete), and /queue (start_queue),
+      // while allowing emergency kill switches /action (pause) and /queue (stop_queue)
+      readOnly = true;
+      const addRo = await requestDashboard(port, '/api/download/add', {
+        method: 'POST',
+        body: { url: 'https://downloads.test/file.zip' },
+      });
+      assert.equal(addRo.status, 403);
+
+      const startRo = await requestDashboard(port, '/api/download/action', {
+        method: 'POST',
+        body: { action: 'start', ids: [1] },
+      });
+      assert.equal(startRo.status, 403);
+
+      const pauseRo = await requestDashboard(port, '/api/download/action', {
+        method: 'POST',
+        body: { action: 'pause', ids: [1] },
+      });
+      assert.equal(pauseRo.status, 200);
+
+      const startQueueRo = await requestDashboard(port, '/api/download/queue', {
+        method: 'POST',
+        body: { action: 'start_queue' },
+      });
+      assert.equal(startQueueRo.status, 403);
+
+      const stopQueueRo = await requestDashboard(port, '/api/download/queue', {
+        method: 'POST',
+        body: { action: 'stop_queue' },
+      });
+      assert.equal(stopQueueRo.status, 200);
+    } finally {
+      await server.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

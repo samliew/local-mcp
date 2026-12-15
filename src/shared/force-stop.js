@@ -77,3 +77,50 @@ export async function forceKillPort(port, exec = defaultExec, platform = process
   }
   return pids;
 }
+
+/**
+ * Force-kills a specific PID only if its live process name matches `expectedNameSubstring`,
+ * preventing accidental kills if the OS has already reused the PID.
+ *
+ * @param {number} pid
+ * @param {string} expectedNameSubstring
+ * @param {ExecFn} [exec]
+ * @param {NodeJS.Platform} [platform]
+ * @returns {Promise<boolean>} True if the process matched and was targeted.
+ */
+export async function forceKillPidIfNameMatches(
+  pid,
+  expectedNameSubstring,
+  exec = defaultExec,
+  platform = process.platform
+) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  const expected = String(expectedNameSubstring ?? '')
+    .trim()
+    .toLowerCase();
+  if (!expected) return false;
+
+  if (platform === 'win32') {
+    const out = await exec('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']);
+    const firstLine = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('"'));
+    if (!firstLine) return false;
+    const match = /^"([^"]+)"/.exec(firstLine);
+    const procName = (match?.[1] ?? '').toLowerCase();
+    if (!procName.includes(expected)) return false;
+    await exec('taskkill', ['/PID', String(pid), '/T', '/F']);
+    return true;
+  }
+
+  const out = await exec('ps', ['-p', String(pid), '-o', 'comm=']);
+  const procName = out.trim().toLowerCase();
+  if (!procName || !procName.includes(expected)) return false;
+  await new Promise((resolve) => {
+    /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+      /** @type {unknown} */ (treeKill)
+    )(pid, 'SIGKILL', () => resolve(undefined));
+  });
+  return true;
+}

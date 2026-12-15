@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
 import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
 import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
-import { forceKillPort } from '../src/shared/force-stop.js';
+import { forceKillPidIfNameMatches, forceKillPort } from '../src/shared/force-stop.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
@@ -402,6 +402,16 @@ async function main() {
           fallbackMdmPort,
         ]) {
           if (typeof p === 'number' && p !== dashPort) killed.push(...(await forceKillPort(p)));
+        }
+        if (
+          typeof state?.mdmPid === 'number' &&
+          Number.isInteger(state.mdmPid) &&
+          state.mdmPid > 0 &&
+          !killed.includes(state.mdmPid)
+        ) {
+          if (await forceKillPidIfNameMatches(state.mdmPid, 'misterdownloadmanager')) {
+            killed.push(state.mdmPid);
+          }
         }
         if (killed.length === 0) {
           throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);

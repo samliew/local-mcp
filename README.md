@@ -1,6 +1,6 @@
 # Local MCP (`local-mcp`)
 
-Expose private local capabilities — **browser**, **files**, **terminal**, and **desktop** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
+Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, and **downloads** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
 ## Contents
 
@@ -27,12 +27,13 @@ Expose private local capabilities — **browser**, **files**, **terminal**, and 
 | **Local Folder** | `/folder/mcp` | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
 | **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
 | **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), `screen_ocr`, `active_window`, `window_*`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
+| **Local Download** | `/download/mcp` | Headless **Mister Download Manager** sidecar (`npm run setup:mdm` or one-click loopback install); multi-connection HTTP(S)/FTP(S)/magnet downloads, SSRF + redirect pre-resolution, folder confinement, `yt-dlp`/`ffmpeg` media inspection & download, cross-platform safe `.zip`/`.tar.gz` inspection & extraction, `ApprovalQueue` gates, and `download_run_task`. |
 
 Cross-cutting:
 
 - **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
-- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
+- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
 
 ## Tools
 
@@ -79,6 +80,14 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` (allowed in Read-Only mode), `remote_desktop_toast` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform` |
 
+### Local Download (`/download/mcp`) — all ⭐ native
+
+| Group | Tools |
+| --- | --- |
+| Core MDM | `download_status`, `download_list`, `download_add`, `download_pause` (allowed in Read-Only mode), `download_resume`, `download_remove` (`ApprovalQueue` on `delete_files: true`), `download_queue_control` (`stop` allowed in Read-Only mode), `download_inspect_video`, `download_inspect_torrent` |
+| Synthetic workflows | `download_probe_url`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_retry_failed`, `download_cleanup`, `download_video`, `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
+| 🤖 Task agent | `download_run_task` (`ApprovalQueue` gated) |
+
 ## Configuring LLMs for Task Agents
 
 Task-agent tools (🤖 above) use an LLM to plan and act. Each service owns its own **Task Agent** settings (enable, fallback behaviour, provider order), while **providers, models, and API keys are shared** and configured once on the dashboard Overview (`/`, **Shared → LLM Providers**).
@@ -118,6 +127,7 @@ flowchart LR
     Proxy -->|/folder| F["Local Folder"]
     Proxy -->|/terminal| T["Local Terminal"]
     Proxy -->|/desktop| D["Local Desktop"]
+    Proxy -->|/download| DL["Local Download<br/>(MDM headless)"]
     Dash["Dashboard<br/>127.0.0.1:8933<br/>(never tunneled)"] -.manages.- Proxy
 ```
 
@@ -163,7 +173,7 @@ Then open the dashboard at <http://127.0.0.1:8933> to copy your Connector URL, c
 | **URL Only (OAuth 2.1)** | `https://<host>/<svc>/mcp` | Client supports OAuth discovery (`/.well-known/oauth-authorization-server`). |
 | **URL + Token** | `https://<host>/<svc>/mcp/<TOKEN>` | Client only accepts a URL. Tokens are `lmcp_…` keys scoped per service. |
 
-`<svc>` is `browser`, `folder`, `terminal`, or `desktop`. Legacy SSE is available at `/<svc>/sse` and `/<svc>/messages`. Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
+`<svc>` is `browser`, `folder`, `terminal`, `desktop`, or `download` (or use the unified `/mcp` endpoint). Legacy SSE is available at `/<svc>/sse` and `/<svc>/messages`. Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
 
 ## CLI Reference
 
@@ -211,7 +221,8 @@ Runtime data lives in `~/.local-mcp/` (override with `--data-dir`).
 | `logs/` | `daemon.log` and daily-rotated, secret-redacted JSONL audit logs. |
 | `chrome-profile/` | Dedicated browser profile (`--profile`). |
 | `meshcentral/` | Isolated MeshCentral runtime (`meshcentral-data/config.json`, owner-only `mcp-loginkey.txt`, `meshcentral-files/`, `meshcentral-backups/`, `installers/`). |
-| `bin/` | Optional `cloudflared` binary. |
+| `download/data/` | Isolated Mister Download Manager runtime (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers). |
+| `bin/` | Optional `cloudflared` and managed `mdm/` portable sidecar binaries (`npm run setup:mdm`). |
 
 Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.json` > defaults.
 

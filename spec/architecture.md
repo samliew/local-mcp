@@ -105,6 +105,7 @@
 |   |   `-- tools.js                # `clipboard_read/write`, `screen_displays/capture`, `active_window`
 |   `-- local-download/
 |       |-- archive.js              # Cross-platform pure-JS ZIP + verbose `tar -tvf` safe archive inspection & extraction
+|       |-- dashboard-view.js       # `/download` dashboard view (Setup Guide, Overview, Downloads & Queue, Sidecar & Logs, Security, Task Agent, Audit)
 |       |-- mdm-client.js           # Native `node:net` TCP JSON-line IPC client (`MdmIpcClient`) & bounded/streaming JSON CLI runner (`MdmCliClient`)
 |       |-- mdm-installer.js        # Checksum-verified (`SHA256SUMS.txt`) portable MDM downloader, binary resolver & `--self-check`
 |       |-- mdm-manager.js          # Headless MDM sidecar process supervisor (`MdmManager`, orphan recovery, redacted logs, crash backoff)
@@ -118,9 +119,9 @@
     |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
     |-- local-terminal/             # `terminal.test.js`
     |-- local-desktop/              # `desktop.test.js`, `meshcentral-setup.test.js`, `meshcentral-manager.test.js`, `remote-desktop-tools.test.js`, `meshcentral-dashboard.test.js`, `meshcentral.test.js`
-    |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`, `download-tools.test.js`
+    |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`, `download-tools.test.js`, `download-dashboard.test.js`
     |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
-    `-- integration/                # `playwright-mcp.test.js` (`npm run test:integration`)
+    `-- integration/                # `playwright-mcp.test.js`, `local-download.test.js` (`npm run test:integration`)
 ```
 
 ## 3. Port & Network Isolation Boundary
@@ -131,6 +132,7 @@
 | Unified Gateway / Auth Proxy | `127.0.0.1` | `8932` | **YES** (when Tailscale Funnel or Cloudflare Tunnel is enabled) |
 | Unified Loopback Dashboard | `127.0.0.1` (opt-in LAN `0.0.0.0`) | `8933` | **NEVER** |
 | MeshCentral Remote Desktop | LAN HTTPS (`LanOnly: true`) | `4430` | **NEVER** |
+| Mister Download Manager IPC | `127.0.0.1` (`MDM_REMOTE=off`) | Ephemeral (`ipc.json`) | **NEVER** |
 
 ## 4. Runtime Data Directory (`~/.local-mcp/`)
 - `config.json` (`0o600`): Persistent settings, service configs, presets, and `agentSecrets`.

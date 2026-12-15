@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
 import { renderSVG } from 'uqr';
 import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
+import { renderDownloadDashboardView } from '../local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { renderPlaygroundView } from './dashboard-playground.js';
@@ -826,6 +827,28 @@ export class DashboardServer {
         const html = renderDesktopDashboardView(
           /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ (
             await this._controller.getDesktopDashboardState()
+          )
+        );
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/download') {
+        if (!this._controller.getDownloadDashboardState) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const html = renderDownloadDashboardView(
+          /** @type {Parameters<typeof renderDownloadDashboardView>[0]} */ (
+            await this._controller.getDownloadDashboardState()
           )
         );
         res.writeHead(200, {
@@ -1880,6 +1903,188 @@ export class DashboardServer {
         const result = await this._controller.restartMeshCentral();
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/download/status') {
+        if (!this._controller.getDownloadDashboardState) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const dlState = await this._controller.getDownloadDashboardState();
+        sendJson(res, 200, {
+          ok: true,
+          mdm: dlState.mdm ?? null,
+          downloads: dlState.downloads ?? [],
+          speed: dlState.speed ?? 0,
+          queues: dlState.queues ?? [],
+          categories: dlState.categories ?? [],
+          freeDiskBytes: dlState.freeDiskBytes ?? 0,
+          readOnly: Boolean(dlState.readOnly),
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/download/logs') {
+        if (!this._controller.getMdmLogs) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const rawLimit = Number(parsedUrl.searchParams.get('limit') || 100);
+        const limit = Number.isFinite(rawLimit) ? Math.min(250, Math.max(1, Math.round(rawLimit))) : 100;
+        const result = await this._controller.getMdmLogs({ limit });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/settings') {
+        if (!this._controller.updateDownloadSettings) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this._controller.updateDownloadSettings(body);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/install') {
+        if (!this._controller.installMdmSidecar) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const isLoopback = isLoopbackIp(clientIp);
+        const version = typeof body.version === 'string' ? body.version : undefined;
+        const result = await this._controller.installMdmSidecar({ isLoopback, version });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        if (result.ok) {
+          this.broadcastState(await this._controller.getStatusSnapshot());
+        }
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/self-check') {
+        if (!this._controller.runMdmSelfCheck) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const result = await this._controller.runMdmSelfCheck();
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/update-helpers') {
+        if (!this._controller.updateMdmHelpers) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const isLoopback = isLoopbackIp(clientIp);
+        const result = await this._controller.updateMdmHelpers({ isLoopback });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/restart') {
+        if (!this._controller.restartMdmSidecar) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const result = await this._controller.restartMdmSidecar();
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/pick-folder') {
+        if (!this._controller.pickDownloadFolder) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const isLoopback = isLoopbackIp(clientIp);
+        const result = await this._controller.pickDownloadFolder({ isLoopback });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/add') {
+        if (!this._controller.addDownloadFromDashboard) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.addDownloadFromDashboard({
+          url: typeof body.url === 'string' ? body.url : '',
+          name: typeof body.name === 'string' ? body.name : undefined,
+          dir: typeof body.dir === 'string' ? body.dir : undefined,
+          category: typeof body.category === 'string' ? body.category : undefined,
+          queue: typeof body.queue === 'string' ? body.queue : undefined,
+          later: typeof body.later === 'boolean' ? body.later : undefined,
+          clientIp,
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/action') {
+        if (!this._controller.actDownloadFromDashboard) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.actDownloadFromDashboard({
+          action: typeof body.action === 'string' ? body.action : '',
+          ids: Array.isArray(body.ids) ? body.ids : [],
+          clientIp,
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/download/queue') {
+        if (!this._controller.controlDownloadQueueFromDashboard) {
+          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.controlDownloadQueueFromDashboard({
+          action: typeof body.action === 'string' ? body.action : '',
+          queue: typeof body.queue === 'string' ? body.queue : undefined,
+          clientIp,
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
         return;
       }
 

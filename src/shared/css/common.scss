@@ -1969,3 +1969,39 @@ select.w-auto,
   color: var(--muted);
   font-size: 12px;
 }
+
+.dl-add-bar {
+  display: grid;
+  grid-template-columns: 1fr 220px auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 820px) {
+  .dl-add-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dl-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dl-progress-bar {
+  width: 90px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dl-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
