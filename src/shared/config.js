@@ -107,6 +107,7 @@ import {
  * @property {number} rateLimitLockoutMs
  * @property {number} playwrightStartupTimeoutMs
  * @property {string} dataDir
+ * @property {string} meshcentralDir
  * @property {string} configFile
  * @property {string} keysFile
  * @property {string} oauthFile
@@ -209,6 +210,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     }
   }
   const resolvedDataDir = path.resolve(dataDir);
+  const meshcentralDir = env.LOCAL_MCP_MESHCENTRAL_DIR
+    ? path.resolve(env.LOCAL_MCP_MESHCENTRAL_DIR)
+    : path.join(resolvedDataDir, 'meshcentral');
   const configFile = path.join(resolvedDataDir, 'config.json');
   const persisted = mergeUserSettings(readSettingsFileSync(configFile), DEFAULT_USER_SETTINGS);
 
@@ -802,6 +806,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     rateLimitLockoutMs,
     playwrightStartupTimeoutMs,
     dataDir: resolvedDataDir,
+    meshcentralDir,
     configFile,
     keysFile: path.join(resolvedDataDir, 'keys.json'),
     oauthFile: path.join(resolvedDataDir, 'oauth.json'),

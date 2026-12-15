@@ -6,7 +6,7 @@
   - `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier` (Browser, gateway UI, media, tray & desktop UX).
   - `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown` (Local Folder search, editing & web extraction).
   - `node-pty`, `strip-ansi`, `tree-kill` (Local Terminal PTY management).
-  - `clipboardy`, `screenshot-desktop` (Local Desktop clipboard & screen capture).
+  - `clipboardy`, `screenshot-desktop`, `meshcentral` (Local Desktop clipboard, screen capture & integrated remote desktop sidecar).
   - `typescript` (pinned for runtime/tooling checks alongside dev tooling).
 - **Native Node.js Core**: `node:http`, `node:zlib` (Brotli/Gzip), `node:crypto` (SHA-256 + `timingSafeEqual`), `node:fs/promises`, `node:sqlite`, `node:test`.
 - **Dev Dependencies**: `@eslint/js`, `eslint`, `prettier`, `@types/node`, `@types/turndown`, `@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `esbuild`, `sass`.
@@ -20,6 +20,7 @@
 |-- bin/local-mcp.js                # Unified CLI entrypoint
 |-- scripts/
 |   |-- build-assets.mjs            # Bundles Browser MCP App HTML + compiles shared SCSS (`--check` in CI)
+|   |-- setup-meshcentral.mjs       # Idempotent MeshCentral bootstrap & config sync (`npm run setup:meshcentral`)
 |   `-- typecheck.mjs               # Zero-dep // @ts-check, import, and JSDoc verifier
 |-- spec/                           # requirements.md, architecture.md, rules.md, task.md, context.md
 |-- src/
@@ -121,6 +122,7 @@
 - `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
 - `chrome-profile/`: Managed Chromium user data directory when Browser runs in `profile` mode.
+- `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, and `meshcentral-files/`).
 
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).

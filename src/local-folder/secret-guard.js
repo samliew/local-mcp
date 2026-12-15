@@ -2,7 +2,16 @@
 import path from 'node:path';
 
 const SENSITIVE_EXTENSIONS = new Set(['.pem', '.key', '.pfx', '.p12', '.kdbx', '.jks']);
-const SENSITIVE_BASENAMES = new Set(['id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', '.npmrc', '.netrc', '.pypirc']);
+const SENSITIVE_BASENAMES = new Set([
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  'mcp-loginkey.txt',
+]);
 const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
 
 /**
@@ -29,12 +38,15 @@ export function checkSecretGuard(relPath, options = {}) {
     return { blocked: true, reason: 'Secret Guard: writing inside .git/ is blocked while shell access is disabled.' };
   }
 
-  // Block .ssh/* and .aws/credentials
+  // Block .ssh/*, .aws/credentials, and MeshCentral runtime data/files directories
   if (lowerSegments.includes('.ssh')) {
     return { blocked: true, reason: `Secret Guard: access to .ssh path "${norm}" is blocked.` };
   }
   if (lowerSegments.includes('.aws') && (base === 'credentials' || base === 'config')) {
     return { blocked: true, reason: `Secret Guard: access to AWS credentials "${norm}" is blocked.` };
+  }
+  if (lowerSegments.includes('meshcentral-data') || lowerSegments.includes('meshcentral-files')) {
+    return { blocked: true, reason: `Secret Guard: access to MeshCentral runtime path "${norm}" is blocked.` };
   }
 
   // Block .env* except .env.example / .env.sample / .env.template / .env.dist

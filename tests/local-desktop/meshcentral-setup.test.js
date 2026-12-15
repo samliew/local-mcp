@@ -1,0 +1,288 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  buildMeshCentralConfig,
+  DEFAULT_DEVICE_GROUP_CONSENT,
+  DEFAULT_DEVICE_GROUP_DESC,
+  DEFAULT_DEVICE_GROUP_NAME,
+  ensureDefaultDeviceGroup,
+  ensureMeshCentralBootstrapped,
+  extractLoginTokenKey,
+  resolveDefaultMeshCentralBaseDir,
+  resolveMeshCentralPaths,
+  syncMeshCentralConfigFile,
+} from '../../scripts/setup-meshcentral.mjs';
+import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
+import { parseConfig } from '../../src/shared/config.js';
+import {
+  DEFAULT_MESHCENTRAL_SETTINGS,
+  mergeMeshCentralSettings,
+  SettingsStore,
+} from '../../src/shared/settings-store.js';
+
+describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
+  it('applies required MeshCentral defaults and enforces strict validation ranges', async () => {
+    assert.deepEqual(DEFAULT_MESHCENTRAL_SETTINGS, {
+      enabled: true,
+      port: 4430,
+      lanOnly: true,
+      externalHost: '',
+      defaultNodeId: '',
+      defaultDurationMinutes: 60,
+      interactiveControl: true,
+      allowFileSharing: true,
+      consentMode: 'notify',
+      loginUser: 'admin',
+    });
+
+    const merged = mergeMeshCentralSettings({
+      enabled: false,
+      port: 4443,
+      lanOnly: false,
+      externalHost: 'https://desktop.example.test/',
+      defaultNodeId: 'node//abc123',
+      defaultDurationMinutes: 9999,
+      interactiveControl: false,
+      allowFileSharing: false,
+      consentMode: /** @type {any} */ ('PROMPT'),
+      loginUser: 'operator.admin',
+    });
+    assert.equal(merged.enabled, false);
+    assert.equal(merged.port, 4443);
+    assert.equal(merged.lanOnly, false);
+    assert.equal(merged.externalHost, 'desktop.example.test');
+    assert.equal(merged.defaultNodeId, 'node//abc123');
+    assert.equal(merged.defaultDurationMinutes, 480);
+    assert.equal(merged.interactiveControl, false);
+    assert.equal(merged.allowFileSharing, false);
+    assert.equal(merged.consentMode, 'prompt');
+    assert.equal(merged.loginUser, 'operator.admin');
+
+    // Out-of-range port (<1024 / >65535), consentMode 'none', duration <5, and invalid values are rejected/clamped
+    const invalid = mergeMeshCentralSettings({
+      port: 443,
+      defaultDurationMinutes: 1,
+      externalHost: 'bad host\nwith spaces',
+      consentMode: /** @type {any} */ ('none'),
+      loginUser: 'bad user; rm -rf',
+    });
+    assert.equal(invalid.port, 4430);
+    assert.equal(invalid.defaultDurationMinutes, 5);
+    assert.equal(invalid.externalHost, '');
+    assert.equal(invalid.consentMode, 'notify');
+    assert.equal(invalid.loginUser, 'admin');
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-settings-'));
+    try {
+      const configFile = path.join(tmpDir, 'config.json');
+      const store = new SettingsStore(configFile);
+      await store.update({
+        services: {
+          desktop: {
+            meshcentral: {
+              port: 4435,
+              defaultDurationMinutes: 45,
+              consentMode: 'prompt',
+            },
+          },
+        },
+      });
+      const reloaded = await new SettingsStore(configFile).load();
+      assert.equal(reloaded.services.desktop.meshcentral.port, 4435);
+      assert.equal(reloaded.services.desktop.meshcentral.defaultDurationMinutes, 45);
+      assert.equal(reloaded.services.desktop.meshcentral.consentMode, 'prompt');
+      assert.equal(reloaded.services.desktop.meshcentral.allowFileSharing, true);
+
+      const cfgDefault = parseConfig(['--data-dir', tmpDir], {});
+      assert.equal(cfgDefault.meshcentralDir, path.join(path.resolve(tmpDir), 'meshcentral'));
+      assert.equal(cfgDefault.services.desktop.meshcentral.port, 4435);
+
+      const customMcDir = path.join(tmpDir, 'custom-mc');
+      const cfgCustom = parseConfig(['--data-dir', tmpDir], { LOCAL_MCP_MESHCENTRAL_DIR: customMcDir });
+      assert.equal(cfgCustom.meshcentralDir, path.resolve(customMcDir));
+      assert.equal(
+        resolveDefaultMeshCentralBaseDir({ LOCAL_MCP_MESHCENTRAL_DIR: customMcDir }),
+        path.resolve(customMcDir)
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds hardened config.json with SelfUpdate:false and preserves SessionKey & unmanaged keys on merge', async () => {
+    const first = buildMeshCentralConfig({ port: 4430, lanOnly: true }, { filesDir: '/tmp/mc/meshcentral-files' });
+    const s1 = /** @type {Record<string, unknown>} */ (first.settings);
+    const d1 = /** @type {Record<string, Record<string, unknown>>} */ (first.domains);
+    assert.equal(s1.Port, 4430);
+    assert.equal(s1.RedirPort, 0);
+    assert.equal(s1.MpsPort, 0);
+    assert.equal(s1.ExactPorts, true);
+    assert.equal(s1.AllowLoginToken, true);
+    assert.equal(s1.LanOnly, true);
+    assert.equal(s1.SelfUpdate, false);
+    assert.equal(s1.filespath, '/tmp/mc/meshcentral-files');
+    assert.match(String(s1.SessionKey), /^[0-9a-f]{128}$/);
+    assert.equal(d1[''].newAccounts, false);
+    assert.equal(d1[''].allowFraming, false);
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-merge-'));
+    try {
+      const paths = resolveMeshCentralPaths(tmpDir);
+      const created = await syncMeshCentralConfigFile(paths, { port: 4430, lanOnly: true });
+      assert.equal(created.created, true);
+      assert.equal(created.updated, false);
+
+      // Add an unmanaged custom key and verify sync preserves both SessionKey and custom key
+      const raw = JSON.parse(await readFile(paths.configFile, 'utf8'));
+      const originalSessionKey = raw.settings.SessionKey;
+      raw.settings.CustomOperatorFlag = 'keep-me';
+      await writeFile(paths.configFile, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+
+      const merged = await syncMeshCentralConfigFile(paths, {
+        port: 4444,
+        lanOnly: false,
+        externalHost: 'host.lan',
+      });
+      assert.equal(merged.created, false);
+      assert.equal(merged.updated, true);
+
+      const saved = JSON.parse(await readFile(paths.configFile, 'utf8'));
+      assert.equal(saved.settings.SessionKey, originalSessionKey);
+      assert.equal(saved.settings.CustomOperatorFlag, 'keep-me');
+      assert.equal(saved.settings.Port, 4444);
+      assert.equal(saved.settings.LanOnly, false);
+      assert.equal(saved.settings.SelfUpdate, false);
+      assert.equal(saved.settings.Cert, 'host.lan');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('extracts hexadecimal login token key from noisy stdout and rejects invalid output', () => {
+    const fakeKey = 'ab'.repeat(80);
+    const extracted = extractLoginTokenKey(`MeshCentral starting...\n${fakeKey}\n`);
+    assert.equal(extracted, fakeKey);
+    assert.throws(() => extractLoginTokenKey('no key here'), /valid hexadecimal login token key/);
+  });
+
+  it('bootstraps config.json, admin account, and mcp-loginkey.txt idempotently with isolated cwd', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-boot-'));
+    try {
+      const fakeKey = 'cd'.repeat(80);
+      /** @type {Array<{ file: string, args: string[], cwd?: string }>} */
+      const calls = [];
+      const paths = resolveMeshCentralPaths(tmpDir);
+
+      const mockExec = async (
+        /** @type {string} */ file,
+        /** @type {string[]} */ args,
+        /** @type {{ cwd?: string }} */ opts
+      ) => {
+        calls.push({ file, args, cwd: opts.cwd });
+        if (args.includes('--createaccount')) {
+          await writeFile(paths.dbFile, '{"_id":"user//admin"}\n', 'utf8');
+          return { stdout: 'Done.\n', stderr: '' };
+        }
+        if (args.includes('--adminaccount')) {
+          return { stdout: 'Done.\n', stderr: '' };
+        }
+        if (args.includes('--logintokenkey')) {
+          return { stdout: `${fakeKey}\n`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      };
+
+      const first = await ensureMeshCentralBootstrapped({
+        baseDir: tmpDir,
+        execFileFn: mockExec,
+      });
+      assert.equal(first.createdConfig, true);
+      assert.equal(first.updatedConfig, false);
+      assert.equal(first.createdAccount, true);
+      assert.equal(first.createdLoginKey, true);
+      assert.equal(first.skipped, false);
+      assert.equal(existsSync(paths.configFile), true);
+      assert.equal(existsSync(paths.loginKeyFile), true);
+      assert.equal((await readFile(paths.loginKeyFile, 'utf8')).trim(), fakeKey);
+
+      if (process.platform !== 'win32') {
+        const st = await stat(paths.loginKeyFile);
+        assert.equal(st.mode & 0o777, 0o600);
+      }
+
+      assert.equal(calls.length, 3);
+      for (const c of calls) {
+        assert.equal(c.cwd, paths.baseDir);
+        assert.ok(c.args.includes('--datapath'));
+        assert.ok(c.args.includes('--filespath'));
+      }
+      assert.ok(calls[0].args.includes('--createaccount'));
+      assert.ok(calls[0].args.includes('--pass'));
+      assert.ok(calls[1].args.includes('--adminaccount'));
+      assert.ok(calls[2].args.includes('--logintokenkey'));
+
+      // Second run is strictly idempotent and performs zero subprocess calls
+      const second = await ensureMeshCentralBootstrapped({
+        baseDir: tmpDir,
+        execFileFn: mockExec,
+      });
+      assert.equal(second.createdConfig, false);
+      assert.equal(second.updatedConfig, false);
+      assert.equal(second.createdAccount, false);
+      assert.equal(second.createdLoginKey, false);
+      assert.equal(calls.length, 3);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('ensures the default "Local MCP" device group with consent 69 via meshctrl.js', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-grp-'));
+    try {
+      let groups = /** @type {Array<{ _id: string, name: string }>} */ ([]);
+      /** @type {string[][]} */
+      const invocations = [];
+      const mockExec = async (/** @type {string} */ _file, /** @type {string[]} */ args) => {
+        invocations.push(args);
+        if (args.includes('ListDeviceGroups')) {
+          return { stdout: JSON.stringify(groups), stderr: '' };
+        }
+        if (args.includes('AddDeviceGroup')) {
+          groups = [{ _id: 'mesh//localmcp', name: DEFAULT_DEVICE_GROUP_NAME }];
+          return { stdout: 'Done.\n', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      };
+
+      const created = await ensureDefaultDeviceGroup({ baseDir: tmpDir, execFileFn: mockExec });
+      assert.equal(created.created, true);
+      assert.equal(created.groupName, DEFAULT_DEVICE_GROUP_NAME);
+      assert.equal(created.meshId, 'mesh//localmcp');
+      assert.equal(invocations.length, 3);
+      assert.ok(invocations[1].includes('AddDeviceGroup'));
+      assert.ok(invocations[1].includes(DEFAULT_DEVICE_GROUP_DESC));
+      assert.ok(invocations[1].includes(String(DEFAULT_DEVICE_GROUP_CONSENT)));
+
+      const existing = await ensureDefaultDeviceGroup({ baseDir: tmpDir, execFileFn: mockExec });
+      assert.equal(existing.created, false);
+      assert.equal(existing.meshId, 'mesh//localmcp');
+      assert.equal(invocations.length, 4);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks MeshCentral runtime directories and mcp-loginkey.txt in Secret Guard', () => {
+    assert.equal(checkSecretGuard('mcp-loginkey.txt').blocked, true);
+    assert.equal(checkSecretGuard('nested/mcp-loginkey.txt').blocked, true);
+    assert.equal(checkSecretGuard('meshcentral-data/config.json').blocked, true);
+    assert.equal(checkSecretGuard('meshcentral-data/meshcentral.db').blocked, true);
+    assert.equal(checkSecretGuard('meshcentral-files/shared/secret.bin').blocked, true);
+    assert.equal(checkSecretGuard('scripts/setup-meshcentral.mjs').blocked, false);
+  });
+});

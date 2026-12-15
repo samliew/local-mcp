@@ -104,6 +104,24 @@ import path from 'node:path';
  */
 
 /**
+ * @typedef {'notify' | 'prompt'} MeshCentralConsentMode
+ */
+
+/**
+ * @typedef {Object} MeshCentralSettings
+ * @property {boolean} enabled
+ * @property {number} port
+ * @property {boolean} lanOnly
+ * @property {string} externalHost
+ * @property {string} defaultNodeId
+ * @property {number} defaultDurationMinutes
+ * @property {boolean} interactiveControl
+ * @property {boolean} allowFileSharing
+ * @property {MeshCentralConsentMode} consentMode
+ * @property {string} loginUser
+ */
+
+/**
  * @typedef {Object} DesktopServiceSettings
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
@@ -115,6 +133,7 @@ import path from 'node:path';
  * @property {number} imageQuality
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
+ * @property {MeshCentralSettings} meshcentral
  */
 
 /**
@@ -269,6 +288,20 @@ export const DEFAULT_TASK_AGENT_SETTINGS = {
   cloudFallbackOrder: ['google_ai_studio', 'openrouter', 'openai', 'google_vertex', 'anthropic', 'custom_cloud'],
 };
 
+/** @type {MeshCentralSettings} */
+export const DEFAULT_MESHCENTRAL_SETTINGS = {
+  enabled: true,
+  port: 4430,
+  lanOnly: true,
+  externalHost: '',
+  defaultNodeId: '',
+  defaultDurationMinutes: 60,
+  interactiveControl: true,
+  allowFileSharing: true,
+  consentMode: 'notify',
+  loginUser: 'admin',
+};
+
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
@@ -340,6 +373,7 @@ export const DEFAULT_USER_SETTINGS = {
         localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
         cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
       },
+      meshcentral: { ...DEFAULT_MESHCENTRAL_SETTINGS },
     },
   },
   browserMode: 'extension',
@@ -444,6 +478,7 @@ export function resolvePageSetupDismissed(settings, pageId) {
 }
 
 const VALID_LINK_MODES = new Set(['oauth', 'token']);
+const VALID_MESHCENTRAL_CONSENT_MODES = new Set(['notify', 'prompt']);
 const VALID_TUNNEL_PROVIDERS = new Set(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
@@ -607,6 +642,93 @@ export function mergeTaskAgentSettings(patch, base = DEFAULT_TASK_AGENT_SETTINGS
 }
 
 /**
+ * Validates and merges a `MeshCentralSettings` object onto defaults.
+ *
+ * @param {unknown} patch
+ * @param {MeshCentralSettings} [base]
+ * @returns {MeshCentralSettings}
+ */
+export function mergeMeshCentralSettings(patch, base = DEFAULT_MESHCENTRAL_SETTINGS) {
+  /** @type {MeshCentralSettings} */
+  const next = {
+    enabled: typeof base.enabled === 'boolean' ? base.enabled : DEFAULT_MESHCENTRAL_SETTINGS.enabled,
+    port:
+      typeof base.port === 'number' && Number.isInteger(base.port) && base.port >= 1024 && base.port <= 65535
+        ? base.port
+        : DEFAULT_MESHCENTRAL_SETTINGS.port,
+    lanOnly: typeof base.lanOnly === 'boolean' ? base.lanOnly : DEFAULT_MESHCENTRAL_SETTINGS.lanOnly,
+    externalHost: typeof base.externalHost === 'string' ? base.externalHost : DEFAULT_MESHCENTRAL_SETTINGS.externalHost,
+    defaultNodeId:
+      typeof base.defaultNodeId === 'string' ? base.defaultNodeId : DEFAULT_MESHCENTRAL_SETTINGS.defaultNodeId,
+    defaultDurationMinutes:
+      typeof base.defaultDurationMinutes === 'number' &&
+      Number.isFinite(base.defaultDurationMinutes) &&
+      base.defaultDurationMinutes >= 5 &&
+      base.defaultDurationMinutes <= 480
+        ? Math.round(base.defaultDurationMinutes)
+        : DEFAULT_MESHCENTRAL_SETTINGS.defaultDurationMinutes,
+    interactiveControl:
+      typeof base.interactiveControl === 'boolean'
+        ? base.interactiveControl
+        : DEFAULT_MESHCENTRAL_SETTINGS.interactiveControl,
+    allowFileSharing:
+      typeof base.allowFileSharing === 'boolean'
+        ? base.allowFileSharing
+        : DEFAULT_MESHCENTRAL_SETTINGS.allowFileSharing,
+    consentMode:
+      typeof base.consentMode === 'string' && VALID_MESHCENTRAL_CONSENT_MODES.has(base.consentMode)
+        ? /** @type {MeshCentralConsentMode} */ (base.consentMode)
+        : DEFAULT_MESHCENTRAL_SETTINGS.consentMode,
+    loginUser:
+      typeof base.loginUser === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(base.loginUser)
+        ? base.loginUser
+        : DEFAULT_MESHCENTRAL_SETTINGS.loginUser,
+  };
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return next;
+  }
+  const p = /** @type {Record<string, unknown>} */ (patch);
+  if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
+  if (typeof p.port === 'number' && Number.isInteger(p.port) && p.port >= 1024 && p.port <= 65535) {
+    next.port = p.port;
+  }
+  if (typeof p.lanOnly === 'boolean') next.lanOnly = p.lanOnly;
+  if (typeof p.externalHost === 'string') {
+    const host = p.externalHost
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    if (!/[\s\r\n\0]/.test(host)) {
+      next.externalHost = host.slice(0, 253);
+    }
+  }
+  if (typeof p.defaultNodeId === 'string') {
+    const nodeId = p.defaultNodeId.trim();
+    if (!/[\r\n\0]/.test(nodeId)) {
+      next.defaultNodeId = nodeId.slice(0, 160);
+    }
+  }
+  if (typeof p.defaultDurationMinutes === 'number' && Number.isFinite(p.defaultDurationMinutes)) {
+    next.defaultDurationMinutes = Math.min(480, Math.max(5, Math.round(p.defaultDurationMinutes)));
+  }
+  if (typeof p.interactiveControl === 'boolean') next.interactiveControl = p.interactiveControl;
+  if (typeof p.allowFileSharing === 'boolean') next.allowFileSharing = p.allowFileSharing;
+  if (typeof p.consentMode === 'string') {
+    const mode = p.consentMode.trim().toLowerCase();
+    if (VALID_MESHCENTRAL_CONSENT_MODES.has(mode)) {
+      next.consentMode = /** @type {MeshCentralConsentMode} */ (mode);
+    }
+  }
+  if (typeof p.loginUser === 'string') {
+    const user = p.loginUser.trim();
+    if (/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
+      next.loginUser = user;
+    }
+  }
+  return next;
+}
+
+/**
  * Resolves the effective `TaskAgentSettings` for a sub-service, falling back
  * to `services.browser.taskAgent` or top-level defaults if needed.
  *
@@ -686,6 +808,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         ...(base.services?.desktop ?? {}),
         disabledTools: [...(base.services?.desktop?.disabledTools ?? [])],
         taskAgent: mergeTaskAgentSettings(base.services?.desktop?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
+        meshcentral: mergeMeshCentralSettings(base.services?.desktop?.meshcentral, DEFAULT_MESHCENTRAL_SETTINGS),
       },
     },
     blockedDomains: [...base.blockedDomains],
@@ -870,6 +993,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
       if (dp.taskAgent && typeof dp.taskAgent === 'object' && !Array.isArray(dp.taskAgent)) {
         next.services.desktop.taskAgent = mergeTaskAgentSettings(dp.taskAgent, next.services.desktop.taskAgent);
+      }
+      if (dp.meshcentral && typeof dp.meshcentral === 'object' && !Array.isArray(dp.meshcentral)) {
+        next.services.desktop.meshcentral = mergeMeshCentralSettings(dp.meshcentral, next.services.desktop.meshcentral);
       }
     }
   }
