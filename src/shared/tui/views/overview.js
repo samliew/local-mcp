@@ -58,5 +58,34 @@ export function renderOverviewView(status, opts = {}) {
   lines.push(
     fitLine(`Global Read-Only : ${globalRo ? `${ANSI.yellow}ON${ANSI.reset}` : `${ANSI.green}OFF${ANSI.reset}`}`, width)
   );
+
+  const desktopSvc = services.find((s) => s && typeof s === 'object' && s.id === 'desktop');
+  const mc = /** @type {Record<string, unknown> | null} */ (
+    status.meshcentral ?? desktopSvc?.details?.meshcentral ?? null
+  );
+  if (mc) {
+    if (mc.enabled === false) {
+      lines.push(fitLine(`MeshCentral      : ${ANSI.dim}DISABLED${ANSI.reset}`, width));
+    } else {
+      const mcState = String(mc.state || 'stopped');
+      const mcStateBadge =
+        mcState === 'running'
+          ? `${ANSI.green}RUNNING${ANSI.reset}`
+          : mcState === 'starting' || mcState === 'restarting'
+            ? `${ANSI.yellow}${mcState.toUpperCase()}${ANSI.reset}`
+            : mcState === 'crashed'
+              ? `${ANSI.red}CRASHED${ANSI.reset}`
+              : `${ANSI.dim}${mcState.toUpperCase()}${ANSI.reset}`;
+      const mcPort = mc.port ?? 4430;
+      const agentBadge = mc.agentOnline
+        ? `${ANSI.green}agent=online${ANSI.reset}`
+        : mc.agentEnrolled
+          ? `${ANSI.yellow}agent=offline${ANSI.reset}`
+          : `${ANSI.dim}agent=not-enrolled${ANSI.reset}`;
+      const errSuffix = mc.lastError ? `  ${ANSI.red}err=${String(mc.lastError)}${ANSI.reset}` : '';
+      lines.push(fitLine(`MeshCentral      : ${mcStateBadge}  :${mcPort}  ${agentBadge}${errSuffix}`, width));
+    }
+  }
+
   return lines;
 }

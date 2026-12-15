@@ -52,6 +52,14 @@ test('TUI views: strip-ansi plain text assertions for top bar, overview, approva
           details: { readOnly: true },
         },
       ],
+      meshcentral: {
+        enabled: true,
+        state: 'running',
+        port: 4430,
+        agentEnrolled: true,
+        agentOnline: true,
+        lastError: null,
+      },
       settings: { readOnlyMode: false },
       proxy: { paused: false },
     }).join('\n')
@@ -59,6 +67,40 @@ test('TUI views: strip-ansi plain text assertions for top bar, overview, approva
   assert.ok(overviewPlain.includes('Local Folder'));
   assert.ok(overviewPlain.includes('READ-ONLY'));
   assert.ok(overviewPlain.includes('reqs=7'));
+  assert.ok(overviewPlain.includes('MeshCentral'));
+  assert.ok(overviewPlain.includes('RUNNING'));
+  assert.ok(overviewPlain.includes(':4430'));
+  assert.ok(overviewPlain.includes('agent=online'));
+
+  const overviewMcDisabled = stripAnsi(
+    renderOverviewView({
+      services: [],
+      meshcentral: { enabled: false, state: 'stopped', port: 4430 },
+      settings: { readOnlyMode: false },
+      proxy: { paused: false },
+    }).join('\n')
+  );
+  assert.ok(overviewMcDisabled.includes('MeshCentral'));
+  assert.ok(overviewMcDisabled.includes('DISABLED'));
+
+  const overviewMcCrashed = stripAnsi(
+    renderOverviewView({
+      services: [],
+      meshcentral: {
+        enabled: true,
+        state: 'crashed',
+        port: 4430,
+        agentEnrolled: false,
+        agentOnline: false,
+        lastError: 'Port busy',
+      },
+      settings: { readOnlyMode: false },
+      proxy: { paused: false },
+    }).join('\n')
+  );
+  assert.ok(overviewMcCrashed.includes('CRASHED'));
+  assert.ok(overviewMcCrashed.includes('agent=not-enrolled'));
+  assert.ok(overviewMcCrashed.includes('err=Port busy'));
 
   const now = 1_000_000;
   const approvalsPlain = stripAnsi(

@@ -289,6 +289,11 @@ async function main() {
       const pw = /** @type {Record<string, unknown>} */ (live.data.playwright ?? {});
       const settings = /** @type {Record<string, unknown>} */ (live.data.settings ?? {});
       const agent = /** @type {Record<string, unknown>} */ (live.data.agent ?? {});
+      const services = Array.isArray(live.data.services) ? live.data.services : [];
+      const desktopSvc = services.find((s) => s && typeof s === 'object' && s.id === 'desktop');
+      const mc = /** @type {Record<string, unknown> | null} */ (
+        live.data.meshcentral ?? desktopSvc?.details?.meshcentral ?? null
+      );
       console.log('Local MCP: RUNNING');
       console.log(`  Playwright MCP : ${pw.status} (127.0.0.1:${pw.port}, mode=${pw.browserMode})`);
       console.log(
@@ -297,6 +302,17 @@ async function main() {
       console.log(
         `  Task Agent LLM : ${agent.agentEnabled === false ? 'DISABLED' : agent.available ? `${agent.activeProvider} (${agent.activeModel || 'default'})` : 'STANDBY'}`
       );
+      if (mc) {
+        if (mc.enabled === false) {
+          console.log('  MeshCentral    : disabled');
+        } else {
+          const mcState = String(mc.state ?? 'stopped');
+          const mcPort = mc.port ?? 4430;
+          const agentStatus = mc.agentOnline ? 'online' : mc.agentEnrolled ? 'enrolled-offline' : 'not-enrolled';
+          const errSuffix = mc.lastError ? `, error=${String(mc.lastError)}` : '';
+          console.log(`  MeshCentral    : ${mcState} (https://127.0.0.1:${mcPort}, agent=${agentStatus}${errSuffix})`);
+        }
+      }
       console.log(`  Dashboard      : ${urls.dashboard}`);
       console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);
       if (urls.sharedPublicMcp) {

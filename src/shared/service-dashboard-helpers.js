@@ -1451,6 +1451,14 @@ export function renderServiceClientScript(opts) {
           return;
         }
         if (action === 'clear-audit') {
+          const confirmed = await window.lmcpConfirm({
+            title: 'Clear Audit Log',
+            message: 'Clear all entries from the audit log view?',
+            confirmLabel: 'Clear Log',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
           try {
             const r = await fetch('/api/audit/clear', {
               method: 'POST',

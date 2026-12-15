@@ -289,6 +289,15 @@ export function renderTerminalDashboardView(state) {
       if (action === 'kill-session') {
         const sid = btn.getAttribute('data-sid');
         if (!sid) return;
+        const confirmed = await window.lmcpConfirm({
+          title: 'Kill PTY Session',
+          message: 'Terminate active PTY session "' + sid + '"?',
+          details: 'Any running process inside this terminal session will be killed immediately.',
+          confirmLabel: 'Kill Session',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           const r = await fetch('/api/terminal/sessions/kill', {

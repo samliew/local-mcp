@@ -379,7 +379,7 @@ export function renderSharedDashboardView(state) {
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field">
+                <div class="toggle-field${dashboardLanEnabled ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-shared-lan">
                     <span class="toggle-title">Expose Dashboard to Intranet (LAN)</span>
                     <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
@@ -901,6 +901,10 @@ export function renderSharedDashboardView(state) {
           if (lanEl instanceof HTMLInputElement && document.activeElement !== lanEl) {
             lanEl.checked = Boolean(st.settings.dashboardLanEnabled);
           }
+          if (lanEl instanceof HTMLInputElement) {
+            const lanField = lanEl.closest('.toggle-field');
+            if (lanField) lanField.classList.toggle('danger-state', Boolean(st.settings.dashboardLanEnabled));
+          }
           const lanAllowEl = document.getElementById('set-shared-lan-allowlist');
           if (lanAllowEl instanceof HTMLInputElement && document.activeElement !== lanAllowEl) {
             lanAllowEl.value = String(st.settings.dashboardLanAllowlist || '');
@@ -1122,6 +1126,15 @@ export function renderSharedDashboardView(state) {
                 await refreshSharedView();
               } else if (action === 'revoke-oauth-client') {
                 const clientId = el.getAttribute('data-client-id') || '';
+                const confirmed = await window.lmcpConfirm({
+                  title: 'Revoke OAuth Client',
+                  message: 'Revoke this OAuth client and invalidate its tokens?',
+                  details: 'The client will immediately lose access and must re-authorize to reconnect.',
+                  confirmLabel: 'Revoke Client',
+                  cancelLabel: 'Cancel',
+                  danger: true,
+                });
+                if (!confirmed) return;
                 await window.lmcpPostJson('/api/oauth/clients/' + encodeURIComponent(clientId) + '/revoke', {});
                 window.showToast('OAuth client revoked');
                 await refreshSharedView();
@@ -1151,6 +1164,14 @@ export function renderSharedDashboardView(state) {
               el.disabled = false;
             }
           } else if (action === 'clear-audit') {
+            const confirmed = await window.lmcpConfirm({
+              title: 'Clear Audit Log',
+              message: 'Clear all entries from the audit log view?',
+              confirmLabel: 'Clear Log',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
             await window.lmcpPostJson('/api/audit/clear', {});
             sharedAuditEntries = [];
             renderSharedAudit();

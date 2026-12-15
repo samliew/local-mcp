@@ -559,7 +559,19 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.match(mcChunk, /data-no-autosave="true" data-mc-server-field="lanOnly"/);
     assert.match(mcChunk, /data-no-autosave="true" data-mc-server-field="externalHost"/);
     assert.match(mcChunk, /data-action="save-meshcentral-server"/);
+    assert.match(mcChunk, /data-action="install-meshagent" data-reinstall="true"/);
     assert.match(mcChunk, /data-action="uninstall-meshagent"/);
+    assert.match(mcChunk, /<option value="none" disabled>/);
+    assert.match(mcChunk, /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-enabled">/);
+    assert.doesNotMatch(
+      mcChunk,
+      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/
+    );
+    assert.match(html, /title: 'Reinstall Local MeshAgent'/);
+    assert.match(html, /title: 'Uninstall Local MeshAgent'/);
+    assert.match(html, /title: 'Revoke All Active Sessions'/);
+    assert.match(html, /dashboardSetupSteps:\s*\{\s*'desktop-meshagent':\s*'done'\s*\}/);
+    assert.match(html, /location\.reload\(\)/);
 
     // 5. Popup-safe blank-tab launch + syntax-check all inline <script> blocks
     assert.match(html, /window\.open\('about:blank', '_blank'\)/);
@@ -582,9 +594,17 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     // 7. Disabled MeshCentral disables Restart MeshCentral and Target Device script tracks data-hydrated across refreshes
     const disabledMcHtml = renderDesktopDashboardView({
       ...baseState,
-      meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS, enabled: false },
+      meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS, enabled: false, lanOnly: false },
     });
     assert.match(disabledMcHtml, /data-action="restart-meshcentral"\s+disabled/);
+    assert.doesNotMatch(
+      disabledMcHtml,
+      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-enabled">/
+    );
+    assert.match(
+      disabledMcHtml,
+      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/
+    );
     assert.match(html, /data-hydrated/);
     assert.match(html, /lastDevicesSig = ''/);
   });

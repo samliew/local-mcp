@@ -1,14 +1,21 @@
 // @ts-check
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import net from 'node:net';
 import sharp from 'sharp';
+import { resolveMeshCentralEntry, resolveMeshCentralPaths } from '../../scripts/setup-meshcentral.mjs';
+import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
+import { findLocalMeshAgentBinary } from '../local-desktop/meshagent-installer.js';
+import { isValidTokenFormat } from './keyring-store.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
-import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
-import { DEFAULT_USER_SETTINGS, mergeUserSettings } from './settings-store.js';
+import {
+  DEFAULT_MESHCENTRAL_SETTINGS,
+  DEFAULT_USER_SETTINGS,
+  mergeMeshCentralSettings,
+  mergeUserSettings,
+} from './settings-store.js';
 import { TailscaleManager } from './tailscale-manager.js';
-import { isValidTokenFormat } from './keyring-store.js';
 
 /**
  * @typedef {'pass' | 'warn' | 'fail'} DoctorStatus
@@ -49,7 +56,13 @@ function isPortOpen(port) {
  * Runs environment, dependency, Tailscale Funnel coexistence, token, and port diagnostics.
  *
  * @param {import('./config.js').AppConfig} config
- * @param {{ tailscaleManager?: TailscaleManager, llmRouter?: LlmProviderRouter }} [deps]
+ * @param {{
+ *   tailscaleManager?: TailscaleManager,
+ *   llmRouter?: LlmProviderRouter,
+ *   isPortOpenFn?: (port: number) => Promise<boolean>,
+ *   meshcentralEntry?: string,
+ *   findMeshAgentBinaryFn?: (opts: { installersDir: string }) => Promise<string | null>,
+ * }} [deps]
  * @returns {Promise<{ ok: boolean, checks: DoctorCheck[] }>}
  */
 export async function runDoctor(config, deps = {}) {
@@ -161,14 +174,19 @@ export async function runDoctor(config, deps = {}) {
   }
 
   // 6. Loopback port availability
+  const checkPort = deps.isPortOpenFn ?? isPortOpen;
+  const mcSettings = mergeMeshCentralSettings(config.services?.desktop?.meshcentral, DEFAULT_MESHCENTRAL_SETTINGS);
+  const desktopEnabled = config.services?.desktop?.enabled !== false;
+  const mcEnabled = desktopEnabled && mcSettings.enabled;
   const ports = [
     { label: 'Playwright MCP port', port: config.playwrightPort },
     { label: 'Auth Proxy port', port: config.proxyPort },
     { label: 'Dashboard port', port: config.dashboardPort },
+    ...(mcEnabled ? [{ label: 'MeshCentral port', port: mcSettings.port }] : []),
   ];
-  const runningLocally = await isPortOpen(config.dashboardPort);
+  const runningLocally = await checkPort(config.dashboardPort);
   for (const item of ports) {
-    const open = await isPortOpen(item.port);
+    const open = await checkPort(item.port);
     checks.push({
       name: `${item.label} (127.0.0.1:${item.port})`,
       status: open ? (runningLocally ? 'pass' : 'warn') : 'pass',
@@ -216,6 +234,92 @@ export async function runDoctor(config, deps = {}) {
       status: 'warn',
       detail: `Probe error: ${err instanceof Error ? err.message : String(err)}`,
     });
+  }
+
+  // 8. MeshCentral Remote Desktop diagnostics (read-only)
+  if (!mcEnabled) {
+    checks.push({
+      name: 'MeshCentral Remote Desktop',
+      status: 'pass',
+      detail: 'Disabled by configuration',
+    });
+  } else {
+    const mcEntry = deps.meshcentralEntry ?? resolveMeshCentralEntry();
+    const mcPaths = resolveMeshCentralPaths(config.meshcentralDir);
+    if (!existsSync(mcEntry)) {
+      checks.push({
+        name: 'MeshCentral Remote Desktop',
+        status: 'fail',
+        detail: `meshcentral package not found at ${mcEntry}; run npm install`,
+      });
+    } else if (!existsSync(mcPaths.configFile)) {
+      checks.push({
+        name: 'MeshCentral Remote Desktop',
+        status: 'pass',
+        detail: `Not yet initialized (will auto-bootstrap under ${mcPaths.baseDir} on first start; port=${mcSettings.port})`,
+      });
+    } else {
+      try {
+        const rawCfg = await readFile(mcPaths.configFile, 'utf8');
+        const parsedCfg = JSON.parse(rawCfg);
+        if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) {
+          throw new Error('config.json is not a JSON object');
+        }
+
+        /** @type {DoctorStatus} */
+        let mcStatus = 'pass';
+        /** @type {string[]} */
+        const issues = [];
+        let keyDetail = 'missing';
+
+        if (!existsSync(mcPaths.loginKeyFile)) {
+          mcStatus = 'warn';
+          issues.push('mcp-loginkey.txt missing (run npm run setup:meshcentral)');
+        } else {
+          const rawKey = (await readFile(mcPaths.loginKeyFile, 'utf8')).trim();
+          if (!/^[0-9a-f]{160,}$/i.test(rawKey)) {
+            mcStatus = 'fail';
+            keyDetail = 'invalid';
+            issues.push('mcp-loginkey.txt has invalid format');
+          } else {
+            keyDetail = 'valid';
+            if (process.platform !== 'win32') {
+              const st = await stat(mcPaths.loginKeyFile);
+              if ((st.mode & 0o077) !== 0) {
+                if (mcStatus === 'pass') mcStatus = 'warn';
+                keyDetail = 'valid (permissive mode)';
+                issues.push('mcp-loginkey.txt should have mode 0600');
+              }
+            }
+          }
+        }
+
+        const findAgent = deps.findMeshAgentBinaryFn ?? findLocalMeshAgentBinary;
+        const agentBinary = await findAgent({ installersDir: mcPaths.installersDir }).catch(() => null);
+        let agentDetail = 'not-installed';
+        if (agentBinary) {
+          const lowerBin = agentBinary.toLowerCase();
+          agentDetail =
+            process.platform === 'win32' && !lowerBin.includes('program files') ? 'installer-cached' : 'installed';
+        } else {
+          if (mcStatus === 'pass') mcStatus = 'warn';
+          issues.push('local MeshAgent not detected (open /desktop -> Install MeshAgent)');
+        }
+
+        const issueSuffix = issues.length > 0 ? `; ${issues.join('; ')}` : '';
+        checks.push({
+          name: 'MeshCentral Remote Desktop',
+          status: mcStatus,
+          detail: `port=${mcSettings.port}, lanOnly=${mcSettings.lanOnly}, loginKey=${keyDetail}, agent=${agentDetail}${issueSuffix}`,
+        });
+      } catch (err) {
+        checks.push({
+          name: 'MeshCentral Remote Desktop',
+          status: 'fail',
+          detail: `Unreadable MeshCentral config.json: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
   }
 
   const ok = checks.every((c) => c.status !== 'fail');

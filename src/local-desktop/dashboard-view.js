@@ -185,6 +185,28 @@ function renderMeshCentralClientScript(opts) {
 
         if (action === 'install-meshagent' || action === 'uninstall-meshagent') {
           const isInstall = action === 'install-meshagent';
+          const isReinstall = isInstall && btn.getAttribute('data-reinstall') === 'true';
+          if (isReinstall) {
+            const confirmed = await window.lmcpConfirm({
+              title: 'Reinstall Local MeshAgent',
+              message: 'Reinstall the local MeshAgent service on this computer?',
+              details: 'This downloads the current MeshAgent installer and overwrites/restarts the existing service.',
+              confirmLabel: 'Reinstall MeshAgent',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
+          } else if (!isInstall) {
+            const confirmed = await window.lmcpConfirm({
+              title: 'Uninstall Local MeshAgent',
+              message: 'Uninstall the local MeshAgent service from this computer?',
+              details: 'Remote desktop access to this host will stop working until MeshAgent is reinstalled.',
+              confirmLabel: 'Uninstall MeshAgent',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
+          }
           const endpoint = isInstall ? '/api/desktop/remote/install-agent' : '/api/desktop/remote/uninstall-agent';
           const modalTitle = isInstall ? 'Install Local MeshAgent' : 'Uninstall Local MeshAgent';
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
@@ -218,6 +240,15 @@ function renderMeshCentralClientScript(opts) {
                 { type: 'success' }
               );
             }
+            if (isInstall) {
+              await fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ dashboardSetupSteps: { 'desktop-meshagent': 'done' } }),
+              }).catch(() => {});
+              location.reload();
+              return;
+            }
             await triggerRefresh();
             await loadRemoteDevices();
           } catch (err) {
@@ -231,6 +262,15 @@ function renderMeshCentralClientScript(opts) {
         }
 
         if (action === 'revoke-all-remote-shares') {
+          const confirmed = await window.lmcpConfirm({
+            title: 'Revoke All Active Sessions',
+            message: 'Immediately revoke all active remote desktop share links?',
+            details: 'Connected remote desktop guests will lose access and existing share URLs will stop working.',
+            confirmLabel: 'Revoke All',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             const r = await fetch('/api/desktop/remote/revoke-all', {
@@ -363,6 +403,18 @@ function renderMeshCentralClientScript(opts) {
           } finally {
             if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
+        }
+      });
+
+      document.addEventListener('change', (ev) => {
+        const el = ev.target;
+        if (!(el instanceof HTMLInputElement) || el.type !== 'checkbox') return;
+        if (el.id === 'set-mc-enabled') {
+          const field = el.closest('.toggle-field');
+          if (field) field.classList.toggle('danger-state', el.checked);
+        } else if (el.id === 'set-mc-lan-only') {
+          const field = el.closest('.toggle-field');
+          if (field) field.classList.toggle('danger-state', !el.checked);
         }
       });
 
@@ -691,7 +743,7 @@ export function renderDesktopDashboardView(state) {
             <div class="controls">
               ${
                 mcAgentEnrolled
-                  ? `<button type="button" class="btn" data-action="install-meshagent" data-tooltip="Reinstall the local MeshAgent (loopback only).">Reinstall MeshAgent</button>
+                  ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the local MeshAgent (loopback only).">Reinstall MeshAgent</button>
                      <button type="button" class="btn danger" data-action="uninstall-meshagent" data-tooltip="Uninstall the local MeshAgent service (loopback only).">Uninstall MeshAgent</button>`
                   : `<button type="button" class="btn primary" data-action="install-meshagent" data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only).">Install MeshAgent</button>`
               }
@@ -724,6 +776,7 @@ export function renderDesktopDashboardView(state) {
                 <select id="set-mc-consent" data-autosave-key="meshcentral.consentMode">
                   <option value="notify"${mcSettings.consentMode === 'notify' ? ' selected' : ''}>Notify (desktop banner)</option>
                   <option value="prompt"${mcSettings.consentMode === 'prompt' ? ' selected' : ''}>Prompt (ask before connecting)</option>
+                  <option value="none" disabled>None (silent — permanently disallowed)</option>
                 </select>
                 <div class="field-desc">Silent unnotified access ("none") is permanently disallowed.</div>
               </div>
@@ -768,7 +821,7 @@ export function renderDesktopDashboardView(state) {
             <div class="row" style="margin-top:10px;">
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field">
+                  <div class="toggle-field${mcSettings.enabled ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-enabled">
                       <span class="toggle-title">Enable MeshCentral Service</span>
                       <span class="switch"><input id="set-mc-enabled" type="checkbox" data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''} /><span class="slider"></span></span>
@@ -779,7 +832,7 @@ export function renderDesktopDashboardView(state) {
               </div>
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field">
+                  <div class="toggle-field${mcSettings.lanOnly ? '' : ' danger-state'}">
                     <label class="toggle-row" for="set-mc-lan-only">
                       <span class="toggle-title">LAN-Only Mode</span>
                       <span class="switch"><input id="set-mc-lan-only" type="checkbox" data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''} /><span class="slider"></span></span>

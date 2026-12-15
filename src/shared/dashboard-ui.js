@@ -701,8 +701,14 @@ export function renderDashboardHtml(navItems) {
         roEl.checked = browserRo || globalRo;
         roEl.disabled = globalRo;
         roEl.title = globalRo ? 'Locked ON by Global Read-Only.' : '';
-        $('set-ssrf').checked = Boolean(s.blockInternalUrls);
-        $('set-approval').checked = Boolean(s.approvalEnabled);
+        const ssrfEl = $('set-ssrf');
+        ssrfEl.checked = Boolean(s.blockInternalUrls);
+        const ssrfField = typeof ssrfEl.closest === 'function' ? ssrfEl.closest('.toggle-field') : null;
+        if (ssrfField) ssrfField.classList.toggle('danger-state', !ssrfEl.checked);
+        const approvalEl = $('set-approval');
+        approvalEl.checked = Boolean(s.approvalEnabled);
+        const approvalField = typeof approvalEl.closest === 'function' ? approvalEl.closest('.toggle-field') : null;
+        if (approvalField) approvalField.classList.toggle('danger-state', !approvalEl.checked);
         const browserOpenApi = Boolean(s.services?.browser?.enableOpenApi);
         const openApiCb = $('set-browser-openapi');
         if (openApiCb) openApiCb.checked = browserOpenApi;
@@ -1250,6 +1256,14 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
       });
       $('btn-clear-audit').addEventListener('click', async () => {
+        const confirmed = await window.lmcpConfirm({
+          title: 'Clear Audit Log',
+          message: 'Clear all entries from the audit log view?',
+          confirmLabel: 'Clear Log',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
         const btn = $('btn-clear-audit');
         if (btn) btn.disabled = true;
         try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }

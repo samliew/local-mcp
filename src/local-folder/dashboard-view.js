@@ -671,6 +671,15 @@ export function renderFolderDashboardView(state) {
             await refreshFolderView();
           } else if (action === 'remove-mount') {
             const name = el.getAttribute('data-name') || '';
+            const confirmed = await window.lmcpConfirm({
+              title: 'Unmount Folder',
+              message: 'Unmount folder "' + name + '" from Local Folder?',
+              details: 'AI clients will no longer be able to access files in this mount until it is re-added.',
+              confirmLabel: 'Unmount',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
             await window.lmcpPostJson('/api/folder/mounts/remove', { name });
             window.showToast('Unmounted ' + name);
             await refreshFolderView();
@@ -770,6 +779,15 @@ export function renderFolderDashboardView(state) {
             });
           } else if (action === 'delete-preset') {
             const idx = Number(el.getAttribute('data-index'));
+            const presetName = currentPresets[idx]?.name || ('#' + (idx + 1));
+            const confirmed = await window.lmcpConfirm({
+              title: 'Remove Command Preset',
+              message: 'Remove command preset "' + presetName + '"?',
+              confirmLabel: 'Remove',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
             const next = currentPresets.filter((_, i) => i !== idx);
             await window.lmcpPostJson('/api/folder/presets', { presets: next });
             window.showToast('Preset removed');
@@ -796,6 +814,14 @@ export function renderFolderDashboardView(state) {
             await refreshFolderView();
           } else if (action === 'stop-job') {
             const jobId = el.getAttribute('data-job-id') || '';
+            const confirmed = await window.lmcpConfirm({
+              title: 'Stop Background Job',
+              message: 'Terminate running background job "' + jobId + '"?',
+              confirmLabel: 'Stop Job',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
             await window.lmcpPostJson('/api/folder/jobs/' + encodeURIComponent(jobId) + '/stop', {});
             window.showToast('Stopped job ' + jobId);
             await refreshFolderView();
@@ -837,6 +863,14 @@ export function renderFolderDashboardView(state) {
             window.showToast('Restarted ' + id + ' (' + mode + ')');
             await refreshFolderView();
           } else if (action === 'clear-audit') {
+            const confirmed = await window.lmcpConfirm({
+              title: 'Clear Audit Log',
+              message: 'Clear all entries from the audit log view?',
+              confirmLabel: 'Clear Log',
+              cancelLabel: 'Cancel',
+              danger: true,
+            });
+            if (!confirmed) return;
             await window.lmcpPostJson('/api/audit/clear', {});
             auditEntries = [];
             renderFolderAudit();

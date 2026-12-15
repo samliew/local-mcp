@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,13 +77,121 @@ describe('Doctor diagnostics and Windows startup installer', () => {
         },
       });
 
-      const report = await runDoctor(config, { tailscaleManager: tsMgr });
+      const report = await runDoctor(config, { tailscaleManager: tsMgr, isPortOpenFn: async () => false });
       assert.equal(report.ok, true);
       const formatted = formatDoctorReport(report);
       assert.match(formatted, /\[PASS\] Node\.js runtime/);
       assert.match(formatted, /\[PASS\] sharp screenshot optimizer/);
+      assert.match(formatted, /\[PASS\] MeshCentral port \(127\.0\.0\.1:4430\)/);
+      assert.match(formatted, /\[PASS\] MeshCentral Remote Desktop: Not yet initialized/);
       assert.match(formatted, /Disabled by configuration/);
       assert.match(formatted, /Overall: READY/);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
+  });
+
+  it('reports MeshCentral Remote Desktop doctor diagnostics for valid, warning, invalid, and disabled states', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-doc-mc-'));
+    try {
+      const config = parseConfig(
+        [
+          'doctor',
+          '--no-agent',
+          '--playwright-port',
+          '28941',
+          '--proxy-port',
+          '28942',
+          '--dashboard-port',
+          '28943',
+          '--data-dir',
+          tmpDir,
+        ],
+        {}
+      );
+      const tsMgr = new TailscaleManager({
+        httpsPort: 443,
+        funnelPath: '/browser',
+        proxyPort: 28942,
+        execFileFn: async (_f, args) => {
+          if (args[0] === 'funnel') {
+            return {
+              stdout: JSON.stringify({
+                Web: { 'host.tail.ts.net:443': { Handlers: {} } },
+                AllowFunnel: { 'host.tail.ts.net:443': true },
+              }),
+              stderr: '',
+            };
+          }
+          return { stdout: JSON.stringify({ Self: { DNSName: 'host.tail.ts.net.' } }), stderr: '' };
+        },
+      });
+
+      const mcDataDir = path.join(config.meshcentralDir, 'meshcentral-data');
+      await mkdir(mcDataDir, { recursive: true });
+      await writeFile(path.join(mcDataDir, 'config.json'), JSON.stringify({ settings: { Port: 4430 } }), 'utf8');
+      const fakeHexKey = 'ab'.repeat(80);
+      const keyFile = path.join(mcDataDir, 'mcp-loginkey.txt');
+      await writeFile(keyFile, `${fakeHexKey}\n`, { encoding: 'utf8', mode: 0o600 });
+      await chmod(keyFile, 0o600).catch(() => {});
+
+      // 1. Valid config + valid key + installed agent -> PASS (and never leaks key)
+      const passReport = await runDoctor(config, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+        findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
+      });
+      const passCheck = passReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
+      assert.equal(passCheck?.status, 'pass');
+      assert.match(String(passCheck?.detail), /loginKey=valid, agent=installed/);
+      assert.equal(formatDoctorReport(passReport).includes(fakeHexKey), false);
+
+      // 2. Valid key + missing local agent -> WARN (overall still ok)
+      const warnReport = await runDoctor(config, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+        findMeshAgentBinaryFn: async () => null,
+      });
+      assert.equal(warnReport.ok, true);
+      const warnCheck = warnReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
+      assert.equal(warnCheck?.status, 'warn');
+      assert.match(String(warnCheck?.detail), /agent=not-installed/);
+
+      // 3. Invalid login key -> FAIL
+      await writeFile(keyFile, 'not-a-valid-hex-key\n', 'utf8');
+      const failKeyReport = await runDoctor(config, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+        findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
+      });
+      assert.equal(failKeyReport.ok, false);
+      const failKeyCheck = failKeyReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
+      assert.equal(failKeyCheck?.status, 'fail');
+      assert.match(String(failKeyCheck?.detail), /loginKey=invalid/);
+
+      // 4. Disabled MeshCentral -> PASS and omits MeshCentral port check
+      const disabledConfig = {
+        ...config,
+        services: {
+          ...config.services,
+          desktop: {
+            ...config.services.desktop,
+            meshcentral: { ...config.services.desktop.meshcentral, enabled: false },
+          },
+        },
+      };
+      const disabledReport = await runDoctor(disabledConfig, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+      });
+      assert.equal(disabledReport.ok, true);
+      assert.equal(
+        disabledReport.checks.some((c) => c.name.startsWith('MeshCentral port')),
+        false
+      );
+      const disabledCheck = disabledReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
+      assert.equal(disabledCheck?.status, 'pass');
+      assert.match(String(disabledCheck?.detail), /Disabled by configuration/);
     } finally {
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
@@ -256,6 +365,53 @@ server.listen(port, '127.0.0.1');
         ],
         { cwd: REPO_ROOT, windowsHide: true }
       ).catch(() => {});
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
+  });
+
+  it('prints MeshCentral status line in CLI status output when daemon is running', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cli-status-'));
+    const mkLocal = (/** @type {string} */ hostPort, /** @type {string} */ p = '') =>
+      ['http:', '//', hostPort, p].join('');
+    const mockStatus = {
+      urls: { dashboard: mkLocal('127.0.0.1:0'), sharedLocalMcp: mkLocal('127.0.0.1:8932', '/mcp') },
+      tailscale: { active: false, httpsPort: 443, funnelPath: '/' },
+      proxy: { paused: false, port: 8932, totalForwarded: 2 },
+      playwright: { status: 'running', port: 8931, browserMode: 'extension' },
+      settings: { readOnlyMode: false },
+      agent: { agentEnabled: true, available: false },
+      meshcentral: {
+        enabled: true,
+        state: 'running',
+        port: 4430,
+        agentEnrolled: true,
+        agentOnline: true,
+        lastError: null,
+      },
+    };
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/api/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(mockStatus));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const addr = srv.address();
+    assert.ok(addr && typeof addr === 'object');
+    const dashPort = addr.port;
+    try {
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [CLI_SCRIPT, 'status', '--data-dir', tmpDir, '--dashboard-port', String(dashPort)],
+        { cwd: REPO_ROOT, windowsHide: true, timeout: 10_000 }
+      );
+      assert.match(stdout, /Local MCP: RUNNING/);
+      assert.match(stdout, /MeshCentral\s+:\s+running \(https:\/\/127\.0\.0\.1:4430, agent=online\)/);
+    } finally {
+      await new Promise((resolve) => srv.close(() => resolve(undefined)));
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   });
