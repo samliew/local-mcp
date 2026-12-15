@@ -26,7 +26,7 @@ Expose private local capabilities — **browser**, **files**, **terminal**, and 
 | **Local Browser** | `/browser/mcp` | Pinned `@playwright/mcp`; Bridge extension auto-detect (`mmlmfjhmonkocbjadbfplnigmagldckm`) with managed Chrome fallback; Read-Only Mode; SSRF/domain guardrails; ApprovalQueue; `sharp` screenshot optimization; behavioral humanization; self-healing recipes; LLM-driven `browser_run_task`. |
 | **Local Folder** | `/folder/mcp` | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
 | **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
-| **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), `active_window`. |
+| **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), `screen_ocr`, `active_window`, `window_*`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
 
 Cross-cutting:
 
@@ -75,7 +75,8 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 
 | Group | Tools |
 | --- | --- |
-| System | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `active_window` |
+| System | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize` |
+| Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` (allowed in Read-Only mode), `remote_desktop_toast` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform` |
 
 ## Configuring LLMs for Task Agents
@@ -209,6 +210,7 @@ Runtime data lives in `~/.local-mcp/` (override with `--data-dir`).
 | `recipes.json` | Learned browser recipes. |
 | `logs/` | `daemon.log` and daily-rotated, secret-redacted JSONL audit logs. |
 | `chrome-profile/` | Dedicated browser profile (`--profile`). |
+| `meshcentral/` | Isolated MeshCentral runtime (`meshcentral-data/config.json`, owner-only `mcp-loginkey.txt`, `meshcentral-files/`, `meshcentral-backups/`, `installers/`). |
 | `bin/` | Optional `cloudflared` binary. |
 
 Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.json` > defaults.

@@ -106,7 +106,7 @@
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
     |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
     |-- local-terminal/             # `terminal.test.js`
-    |-- local-desktop/              # `desktop.test.js`
+    |-- local-desktop/              # `desktop.test.js`, `meshcentral-setup.test.js`, `meshcentral-manager.test.js`, `remote-desktop-tools.test.js`, `meshcentral-dashboard.test.js`, `meshcentral.test.js`
     |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
     `-- integration/                # `playwright-mcp.test.js` (`npm run test:integration`)
 ```
@@ -117,7 +117,8 @@
 |-----------|--------------|--------------|-----------------|
 | Playwright MCP | `127.0.0.1` | `8931` | **NEVER** |
 | Unified Gateway / Auth Proxy | `127.0.0.1` | `8932` | **YES** (when Tailscale Funnel or Cloudflare Tunnel is enabled) |
-| Unified Loopback Dashboard | `127.0.0.1` | `8933` | **NEVER** |
+| Unified Loopback Dashboard | `127.0.0.1` (opt-in LAN `0.0.0.0`) | `8933` | **NEVER** |
+| MeshCentral Remote Desktop | LAN HTTPS (`LanOnly: true`) | `4430` | **NEVER** |
 
 ## 4. Runtime Data Directory (`~/.local-mcp/`)
 - `config.json` (`0o600`): Persistent settings, service configs, presets, and `agentSecrets`.

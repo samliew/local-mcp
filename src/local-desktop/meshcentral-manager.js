@@ -719,7 +719,6 @@ export class MeshCentralManager extends EventEmitter {
         fn().catch(() => fallback),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve(fallback), timeoutMs);
-          timer.unref?.();
         }),
       ]);
     } finally {
