@@ -45,7 +45,11 @@ export function checkSecretGuard(relPath, options = {}) {
   if (lowerSegments.includes('.aws') && (base === 'credentials' || base === 'config')) {
     return { blocked: true, reason: `Secret Guard: access to AWS credentials "${norm}" is blocked.` };
   }
-  if (lowerSegments.includes('meshcentral-data') || lowerSegments.includes('meshcentral-files')) {
+  if (
+    lowerSegments.includes('meshcentral-data') ||
+    lowerSegments.includes('meshcentral-files') ||
+    lowerSegments.includes('meshcentral-backups')
+  ) {
     return { blocked: true, reason: `Secret Guard: access to MeshCentral runtime path "${norm}" is blocked.` };
   }
 

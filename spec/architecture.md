@@ -93,7 +93,8 @@
 |   |   |-- task-agent.js           # `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure`
 |   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
 |   `-- local-desktop/
-|       |-- dashboard-view.js       # `/desktop` dashboard view
+|       |-- dashboard-view.js       # `/desktop` dashboard view (`#sec-desktop-meshcentral`, Overview card, Setup Guide)
+|       |-- meshagent-installer.js  # Loopback-only one-click MeshAgent `-fullinstall`/`-fulluninstall` & manual guidance
 |       |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
 |       |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, LAN URL rewriting, redaction)
 |       |-- remote-desktop-tools.js # 6 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` revoke)
@@ -126,7 +127,7 @@
 - `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
 - `chrome-profile/`: Managed Chromium user data directory when Browser runs in `profile` mode.
-- `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, and `meshcentral-files/`).
+- `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, `meshcentral-files/`, and `meshcentral-backups/`).
 
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).

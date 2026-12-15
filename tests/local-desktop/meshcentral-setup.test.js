@@ -126,9 +126,20 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
     assert.equal(s1.LanOnly, true);
     assert.equal(s1.SelfUpdate, false);
     assert.equal(s1.filespath, '/tmp/mc/meshcentral-files');
+    assert.deepEqual(s1.autoBackup, {
+      backupPath: path.join('/tmp/mc', 'meshcentral-backups'),
+      keepLastDaysBackup: 3,
+    });
     assert.match(String(s1.SessionKey), /^[0-9a-f]{128}$/);
     assert.equal(d1[''].newAccounts, false);
     assert.equal(d1[''].allowFraming, false);
+
+    // Preserves explicit autoBackup: false opt-out
+    const disabledBackup = buildMeshCentralConfig(
+      { port: 4430 },
+      { filesDir: '/tmp/mc/meshcentral-files', existingConfig: { settings: { autoBackup: false } } }
+    );
+    assert.equal(/** @type {Record<string, unknown>} */ (disabledBackup.settings).autoBackup, false);
 
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-merge-'));
     try {
@@ -136,11 +147,13 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
       const created = await syncMeshCentralConfigFile(paths, { port: 4430, lanOnly: true });
       assert.equal(created.created, true);
       assert.equal(created.updated, false);
+      assert.equal(existsSync(paths.backupsDir), true);
 
-      // Add an unmanaged custom key and verify sync preserves both SessionKey and custom key
+      // Add an unmanaged custom key and autoBackup option, then verify sync preserves both SessionKey, custom keys, and redirects backupPath
       const raw = JSON.parse(await readFile(paths.configFile, 'utf8'));
       const originalSessionKey = raw.settings.SessionKey;
       raw.settings.CustomOperatorFlag = 'keep-me';
+      raw.settings.autoBackup = { keepLastDaysBackup: 5 };
       await writeFile(paths.configFile, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
 
       const merged = await syncMeshCentralConfigFile(paths, {
@@ -158,6 +171,10 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
       assert.equal(saved.settings.LanOnly, false);
       assert.equal(saved.settings.SelfUpdate, false);
       assert.equal(saved.settings.Cert, 'host.lan');
+      assert.deepEqual(saved.settings.autoBackup, {
+        keepLastDaysBackup: 5,
+        backupPath: paths.backupsDir,
+      });
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
@@ -283,6 +300,7 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
     assert.equal(checkSecretGuard('meshcentral-data/config.json').blocked, true);
     assert.equal(checkSecretGuard('meshcentral-data/meshcentral.db').blocked, true);
     assert.equal(checkSecretGuard('meshcentral-files/shared/secret.bin').blocked, true);
+    assert.equal(checkSecretGuard('meshcentral-backups/meshcentral-autobackup-2026-12-15.zip').blocked, true);
     assert.equal(checkSecretGuard('scripts/setup-meshcentral.mjs').blocked, false);
   });
 });

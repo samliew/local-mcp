@@ -52,6 +52,12 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(sessionId: string) => Promise<Record<string, unknown>>} [killTerminalSession]
  * @property {() => Promise<Record<string, unknown>>} [getDesktopDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDesktopSettings]
+ * @property {(opts: { requestHost?: string | null, clientIp?: string }) => Promise<Record<string, unknown>>} [launchRemoteDesktop]
+ * @property {() => Promise<Record<string, unknown>>} [listRemoteDesktopDevices]
+ * @property {(opts: { isLoopback: boolean }) => Promise<Record<string, unknown>>} [installRemoteDesktopAgent]
+ * @property {(opts: { isLoopback: boolean }) => Promise<Record<string, unknown>>} [uninstallRemoteDesktopAgent]
+ * @property {(opts?: { clientIp?: string }) => Promise<Record<string, unknown>>} [revokeAllRemoteDesktopShares]
+ * @property {() => Promise<Record<string, unknown>>} [restartMeshCentral]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
@@ -1729,6 +1735,99 @@ export class DashboardServer {
         const result = await this._controller.updateDesktopSettings(body);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/desktop/remote/devices') {
+        if (!this._controller.listRemoteDesktopDevices) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        const result = await this._controller.listRemoteDesktopDevices();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/remote/launch') {
+        if (!this._controller.launchRemoteDesktop) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.launchRemoteDesktop({
+          requestHost: typeof req.headers.host === 'string' ? req.headers.host : null,
+          clientIp,
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/remote/install-agent') {
+        if (!this._controller.installRemoteDesktopAgent) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const isLoopback = isLoopbackIp(clientIp);
+        const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        if (result.ok) {
+          this.broadcastState(await this._controller.getStatusSnapshot());
+        }
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/remote/uninstall-agent') {
+        if (!this._controller.uninstallRemoteDesktopAgent) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const isLoopback = isLoopbackIp(clientIp);
+        const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        if (result.ok) {
+          this.broadcastState(await this._controller.getStatusSnapshot());
+        }
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/remote/revoke-all') {
+        if (!this._controller.revokeAllRemoteDesktopShares) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.revokeAllRemoteDesktopShares({ clientIp });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/remote/restart') {
+        if (!this._controller.restartMeshCentral) {
+          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+          return;
+        }
+        await readJsonBody(req);
+        const result = await this._controller.restartMeshCentral();
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, ...result });
         return;
       }
 

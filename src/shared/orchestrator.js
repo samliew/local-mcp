@@ -17,6 +17,8 @@ import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import { LocalBrowserService } from '../local-browser/service.js';
+import { syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
+import { installLocalMeshAgent, uninstallLocalMeshAgent } from '../local-desktop/meshagent-installer.js';
 import { MeshCentralManager } from '../local-desktop/meshcentral-manager.js';
 import { LocalDesktopService } from '../local-desktop/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
@@ -478,6 +480,7 @@ export class LocalBrowserMcpOrchestrator {
       },
     });
 
+    /** @type {DashboardServer} */
     this.dashboard = new DashboardServer({
       host: '127.0.0.1',
       listenPort: this.config.dashboardPort,
@@ -777,8 +780,13 @@ export class LocalBrowserMcpOrchestrator {
               },
             }),
           });
+          /** @type {string | undefined} */
+          let warning;
           if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
             const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
+            await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral).catch(
+              () => {}
+            );
             if (
               this.desktopService.getStatus().state === 'running' &&
               (serverSettingsChanged || patch.restartMeshCentral === true)
@@ -787,12 +795,180 @@ export class LocalBrowserMcpOrchestrator {
                 await this.meshcentral.stop().catch(() => {});
               } else {
                 this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
-                await this.meshcentral.restart().catch(() => {});
+                try {
+                  await this.meshcentral.restart();
+                } catch (err) {
+                  warning = err instanceof Error ? err.message : String(err);
+                }
               }
             }
           }
           this.desktopService.notifyToolsListChanged();
-          return { ok: true };
+          return warning ? { ok: true, warning } : { ok: true };
+        },
+        launchRemoteDesktop: async ({ requestHost, clientIp }) => {
+          const s = this.settingsStore.get();
+          const effectiveRo = Boolean(this.desktopService.readOnly || s.readOnlyMode);
+          if (effectiveRo) {
+            return {
+              ok: false,
+              statusCode: 403,
+              error: 'Launch Remote Desktop is disabled while Read-Only mode is active.',
+            };
+          }
+          const snap = this.meshcentral.getSnapshot();
+          if (!snap.enabled || snap.state !== 'running') {
+            return {
+              ok: false,
+              statusCode: 503,
+              error: `MeshCentral is not running (state: ${snap.state}).`,
+            };
+          }
+          if (!this.desktopService.meshctrl) {
+            return {
+              ok: false,
+              statusCode: 503,
+              error: 'MeshCentral client is not available.',
+            };
+          }
+          const startedAt = Date.now();
+          try {
+            const created = await this.desktopService.meshctrl.createShare({
+              requestHost: requestHost ?? null,
+            });
+            this.desktopService._telemetry.remoteSessionsCreated += 1;
+            this.auditLog.record({
+              clientIp: clientIp || '127.0.0.1',
+              httpMethod: 'POST',
+              transport: 'desktop',
+              path: '/api/desktop/remote/launch',
+              rpcMethod: 'dashboard/remote_launch',
+              toolName: 'remote_desktop_launch',
+              argsSummary: JSON.stringify({
+                nodeId: created.nodeId,
+                durationMinutes: created.durationMinutes,
+                type: created.type,
+                interactive: created.interactive,
+                consent: created.consent,
+              }),
+              statusCode: 200,
+              durationMs: Date.now() - startedAt,
+              outcome: 'allowed',
+              note: `Created share ${created.shareId} (URL redacted)`,
+            });
+            return {
+              ok: true,
+              statusCode: 200,
+              url: created.url,
+              shareId: created.shareId,
+              expiresAt: created.expiresAt,
+              nodeId: created.nodeId,
+            };
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return {
+              ok: false,
+              statusCode: 503,
+              error: message,
+            };
+          }
+        },
+        listRemoteDesktopDevices: async () => {
+          const snap = this.meshcentral.getSnapshot();
+          if (!snap.enabled || snap.state !== 'running' || !this.desktopService.meshctrl) {
+            return {
+              ok: true,
+              devices: [],
+              localNodeId: snap.localNodeId,
+              agentEnrolled: snap.agentEnrolled,
+              agentOnline: snap.agentOnline,
+              meshcentralState: snap.state,
+            };
+          }
+          try {
+            const devices = await this.desktopService.meshctrl.listDevices();
+            const updatedSnap = this.meshcentral.getSnapshot();
+            return {
+              ok: true,
+              devices,
+              localNodeId: updatedSnap.localNodeId,
+              agentEnrolled: updatedSnap.agentEnrolled,
+              agentOnline: updatedSnap.agentOnline,
+              meshcentralState: updatedSnap.state,
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              devices: [],
+              localNodeId: snap.localNodeId,
+              agentEnrolled: snap.agentEnrolled,
+              agentOnline: snap.agentOnline,
+              meshcentralState: snap.state,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        },
+        installRemoteDesktopAgent: async ({ isLoopback }) => {
+          return installLocalMeshAgent({
+            manager: this.meshcentral,
+            client: this.desktopService.meshctrl,
+            isLoopback,
+            dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
+          });
+        },
+        uninstallRemoteDesktopAgent: async ({ isLoopback }) => {
+          return uninstallLocalMeshAgent({
+            manager: this.meshcentral,
+            client: this.desktopService.meshctrl,
+            isLoopback,
+            dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
+          });
+        },
+        revokeAllRemoteDesktopShares: async ({ clientIp } = {}) => {
+          const snap = this.meshcentral.getSnapshot();
+          if (!snap.enabled || snap.state !== 'running') {
+            return {
+              ok: false,
+              statusCode: 503,
+              error: `MeshCentral is not running (state: ${snap.state}).`,
+            };
+          }
+          const startedAt = Date.now();
+          /** @type {number} */
+          let revoked;
+          /** @type {string | null} */
+          let nodeId = snap.localNodeId;
+          if (this.desktopService.meshctrl) {
+            try {
+              const res = await this.desktopService.meshctrl.revokeAllShares();
+              revoked = res.revoked;
+              nodeId = res.nodeId;
+            } catch {
+              const fallback = await this.meshcentral.revokeAllActiveShares();
+              revoked = fallback.revoked;
+            }
+          } else {
+            const fallback = await this.meshcentral.revokeAllActiveShares();
+            revoked = fallback.revoked;
+          }
+          this.auditLog.record({
+            clientIp: clientIp || '127.0.0.1',
+            httpMethod: 'POST',
+            transport: 'desktop',
+            path: '/api/desktop/remote/revoke-all',
+            rpcMethod: 'dashboard/remote_revoke_all',
+            toolName: 'remote_desktop_revoke_all',
+            argsSummary: JSON.stringify({ nodeId, revoked }),
+            statusCode: 200,
+            durationMs: Date.now() - startedAt,
+            outcome: 'allowed',
+            note: `Revoked ${revoked} active share link(s)`,
+          });
+          return { ok: true, statusCode: 200, revoked, nodeId };
+        },
+        restartMeshCentral: async () => {
+          await this.meshcentral.restart();
+          return { status: this.meshcentral.getSnapshot() };
         },
         updateSharedSettings: async (patch) => {
           const sPatch = /** @type {Record<string, unknown>} */ ({});

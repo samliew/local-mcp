@@ -1138,6 +1138,26 @@ export function renderServiceClientScript(opts) {
         }
       }
 
+      function setNestedPatchValue(target, dottedKey, value) {
+        if (!dottedKey.includes('.')) {
+          target[dottedKey] = value;
+          return;
+        }
+        const parts = dottedKey.split('.').filter(Boolean);
+        let cur = target;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const seg = parts[i];
+          if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return;
+          if (!cur[seg] || typeof cur[seg] !== 'object' || Array.isArray(cur[seg])) {
+            cur[seg] = {};
+          }
+          cur = cur[seg];
+        }
+        const leaf = parts[parts.length - 1];
+        if (!leaf || leaf === '__proto__' || leaf === 'constructor' || leaf === 'prototype') return;
+        cur[leaf] = value;
+      }
+
       function collectAutoSavePatch() {
         const patch = {};
         document.querySelectorAll('[data-autosave-key]').forEach((el) => {
@@ -1146,13 +1166,13 @@ export function renderServiceClientScript(opts) {
           if (el.type === 'checkbox') {
             if (!el.disabled) {
               const invert = el.getAttribute('data-autosave-invert') === 'true';
-              patch[key] = invert ? !Boolean(el.checked) : Boolean(el.checked);
+              setNestedPatchValue(patch, key, invert ? !Boolean(el.checked) : Boolean(el.checked));
             }
           } else if (el.type === 'number') {
             const n = Number(el.value);
-            if (Number.isFinite(n)) patch[key] = n;
+            if (Number.isFinite(n)) setNestedPatchValue(patch, key, n);
           } else {
-            patch[key] = el.value;
+            setNestedPatchValue(patch, key, el.value);
           }
         });
         return patch;
@@ -1500,6 +1520,9 @@ export function renderServiceClientScript(opts) {
       });
 
       window.addEventListener('lmcp:state', () => {
+        void refreshView();
+      });
+      window.addEventListener('lmcp:request-refresh', () => {
         void refreshView();
       });
       window.addEventListener('lmcp:entry', (ev) => {

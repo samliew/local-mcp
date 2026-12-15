@@ -2,7 +2,7 @@
 /**
  * Idempotent MeshCentral bootstrap module and standalone CLI (`npm run setup:meshcentral`).
  *
- * Manages `<config.dataDir>/meshcentral/` (`meshcentral-data/`, `meshcentral-files/`),
+ * Manages `<config.dataDir>/meshcentral/` (`meshcentral-data/`, `meshcentral-files/`, `meshcentral-backups/`),
  * generates or merges hardened `config.json` (preserving `SessionKey`), bootstraps the
  * offline local admin account, writes owner-only `mcp-loginkey.txt` (`0600`), and ensures
  * the default `"Local MCP"` device group once MeshCentral is running.
@@ -31,6 +31,7 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @property {string} baseDir
  * @property {string} dataDir
  * @property {string} filesDir
+ * @property {string} backupsDir
  * @property {string} installersDir
  * @property {string} configFile
  * @property {string} loginKeyFile
@@ -83,11 +84,13 @@ export function resolveMeshCentralPaths(baseDir) {
   const resolved = path.resolve(baseDir);
   const dataDir = path.join(resolved, 'meshcentral-data');
   const filesDir = path.join(resolved, 'meshcentral-files');
+  const backupsDir = path.join(resolved, 'meshcentral-backups');
   const installersDir = path.join(resolved, 'installers');
   return {
     baseDir: resolved,
     dataDir,
     filesDir,
+    backupsDir,
     installersDir,
     configFile: path.join(dataDir, 'config.json'),
     loginKeyFile: path.join(dataDir, 'mcp-loginkey.txt'),
@@ -120,7 +123,7 @@ export function resolveMeshCtrlEntry(projectRoot = PROJECT_ROOT) {
  * preserving an existing `SessionKey` and all unmanaged keys.
  *
  * @param {Partial<import('../src/shared/settings-store.js').MeshCentralSettings> | undefined} rawSettings
- * @param {{ filesDir: string, existingConfig?: Record<string, unknown> | null }} options
+ * @param {{ filesDir: string, backupsDir?: string, existingConfig?: Record<string, unknown> | null }} options
  * @returns {Record<string, unknown>}
  */
 export function buildMeshCentralConfig(rawSettings, options) {
@@ -142,6 +145,20 @@ export function buildMeshCentralConfig(rawSettings, options) {
       ? existingSettings.SessionKey.trim()
       : '';
   const sessionKey = existingSessionKey || crypto.randomBytes(64).toString('hex');
+  const backupsDir = options.backupsDir || path.join(path.dirname(options.filesDir), 'meshcentral-backups');
+
+  const rawAutoBackup = existingSettings.autoBackup ?? existingSettings.autobackup;
+  const autoBackupDisabled = rawAutoBackup === false || rawAutoBackup === 'false';
+  /** @type {Record<string, unknown>} */
+  const mergedAutoBackup =
+    rawAutoBackup && typeof rawAutoBackup === 'object' && !Array.isArray(rawAutoBackup)
+      ? { .../** @type {Record<string, unknown>} */ (rawAutoBackup) }
+      : {};
+  delete mergedAutoBackup.backuppath;
+  mergedAutoBackup.backupPath = backupsDir;
+  if (mergedAutoBackup.keepLastDaysBackup === undefined && mergedAutoBackup.keeplastdaysbackup === undefined) {
+    mergedAutoBackup.keepLastDaysBackup = 3;
+  }
 
   /** @type {Record<string, unknown>} */
   const nextSettings = {
@@ -155,7 +172,9 @@ export function buildMeshCentralConfig(rawSettings, options) {
     SelfUpdate: false,
     SessionKey: sessionKey,
     filespath: options.filesDir,
+    autoBackup: autoBackupDisabled ? false : mergedAutoBackup,
   };
+  delete nextSettings.autobackup;
 
   if (settings.externalHost) {
     nextSettings.Cert = settings.externalHost;
@@ -243,6 +262,7 @@ async function defaultExecFile(file, args, options) {
 export async function syncMeshCentralConfigFile(paths, rawSettings) {
   await mkdir(paths.dataDir, { recursive: true, mode: 0o700 });
   await mkdir(paths.filesDir, { recursive: true, mode: 0o700 });
+  await mkdir(paths.backupsDir, { recursive: true, mode: 0o700 });
 
   /** @type {Record<string, unknown> | null} */
   let existingConfig = null;
@@ -262,6 +282,7 @@ export async function syncMeshCentralConfigFile(paths, rawSettings) {
 
   const nextConfig = buildMeshCentralConfig(rawSettings, {
     filesDir: paths.filesDir,
+    backupsDir: paths.backupsDir,
     existingConfig,
   });
   const nextRaw = `${JSON.stringify(nextConfig, null, 2)}\n`;

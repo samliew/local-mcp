@@ -38,4 +38,5 @@ yarn-error.log*
 local-mcp-settings-*.json
 meshcentral-data/
 meshcentral-files/
+meshcentral-backups/
 mcp-loginkey.txt
