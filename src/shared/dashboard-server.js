@@ -12,7 +12,7 @@ import { renderDownloadDashboardView } from '../local-download/dashboard-view.js
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
-import { normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
+import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
 import { buildServiceNavItems } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { loadReadmeHtml } from './markdown-renderer.js';
@@ -896,7 +896,7 @@ export class DashboardServer {
         const [tools, snapshot, readme, version] = await Promise.all([
           this._collectPlaygroundTools(),
           this._controller.getStatusSnapshot(),
-          loadReadmeHtml(README_PATH),
+          loadReadmeHtml(README_PATH, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }),
           getPackageVersion(),
         ]);
         const proxyObj = /** @type {{ paused?: boolean, port?: number } | undefined} */ (snapshot.proxy);

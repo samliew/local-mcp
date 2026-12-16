@@ -16,6 +16,12 @@ import { escapeHtml } from './audit-formatter.js';
  * @property {MarkdownHeading[]} headings
  */
 
+/**
+ * @typedef {Object} MarkdownRenderOptions
+ * @property {string} [repoBaseUrl] - Optional GitHub repository base URL used to rewrite relative repo file/folder links.
+ * @property {string} [repoBranch] - Optional Git branch/ref for rewritten GitHub links (default `'main'`).
+ */
+
 /** @type {Map<string, { mtimeMs: number, html: string, headings: MarkdownHeading[] }>} */
 const readmeCache = new Map();
 
@@ -82,13 +88,45 @@ function sanitizeHref(rawHref) {
 }
 
 /**
+ * Rewrites relative repository file/folder links (e.g. `spec/architecture.md`, `spec/`, `LICENCE`)
+ * to GitHub `blob`/`tree` URLs when `options.repoBaseUrl` is configured.
+ * Leaves `#anchors`, absolute `http(s):` URLs, and root-relative `/...` dashboard links untouched.
+ *
+ * @param {string} safeHref
+ * @param {MarkdownRenderOptions} [options]
+ * @returns {string}
+ */
+function resolveRelativeHref(safeHref, options) {
+  const repoBase = typeof options?.repoBaseUrl === 'string' ? options.repoBaseUrl.trim().replace(/\/+$/, '') : '';
+  if (!repoBase) return safeHref;
+  if (/^(?:https?:\/\/|#|\/)/i.test(safeHref)) return safeHref;
+
+  const parts = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(safeHref);
+  const rawPath = parts?.[1] ?? safeHref;
+  const query = parts?.[2] ?? '';
+  const hash = parts?.[3] ?? '';
+  const isDir = rawPath.endsWith('/');
+  const normalized = path.posix.normalize(rawPath).replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+    return safeHref;
+  }
+
+  const branch = encodeURIComponent(
+    (typeof options?.repoBranch === 'string' ? options.repoBranch.trim() : '') || 'main'
+  );
+  const kind = isDir ? 'tree' : 'blob';
+  return `${repoBase}/${kind}/${branch}/${normalized}${query}${hash}`;
+}
+
+/**
  * Renders inline Markdown (code spans, links, bold, italic, strikethrough) from
  * raw unescaped text into XSS-safe HTML.
  *
  * @param {string} rawText
+ * @param {MarkdownRenderOptions} [options]
  * @returns {string}
  */
-function renderInline(rawText) {
+function renderInline(rawText, options) {
   const escaped = escapeHtml(rawText);
   /** @type {string[]} */
   const placeholders = [];
@@ -110,9 +148,10 @@ function renderInline(rawText) {
     if (!safeHref) {
       return label;
     }
-    const isExternal = /^https?:\/\//i.test(safeHref);
+    const resolvedHref = resolveRelativeHref(safeHref, options);
+    const isExternal = /^https?:\/\//i.test(resolvedHref);
     const attrs = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
-    return stash(`<a href="${escapeHtml(safeHref)}"${attrs}>${renderInlineNoLinks(label)}</a>`);
+    return stash(`<a href="${escapeHtml(resolvedHref)}"${attrs}>${renderInlineNoLinks(label)}</a>`);
   });
 
   // 3. Bold, strikethrough, italic
@@ -264,9 +303,10 @@ function isBlockStart(lines, idx) {
  * Parses GFM Markdown into XSS-safe HTML and extracts heading metadata for TOC generation.
  *
  * @param {string} markdown
+ * @param {MarkdownRenderOptions} [options]
  * @returns {RenderedMarkdown}
  */
-export function renderMarkdownToHtml(markdown) {
+export function renderMarkdownToHtml(markdown, options) {
   const normalized = String(markdown ?? '').replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   /** @type {MarkdownHeading[]} */
@@ -313,7 +353,7 @@ export function renderMarkdownToHtml(markdown) {
       const plainText = stripInlineMarkdown(rawTitle);
       const id = slugifyHeading(plainText, seenSlugs);
       headings.push({ level, text: plainText, id });
-      blocks.push(`<h${level} id="${escapeHtml(id)}">${renderInline(rawTitle)}</h${level}>`);
+      blocks.push(`<h${level} id="${escapeHtml(id)}">${renderInline(rawTitle, options)}</h${level}>`);
       i += 1;
       continue;
     }
@@ -333,7 +373,7 @@ export function renderMarkdownToHtml(markdown) {
         quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
         i += 1;
       }
-      const inner = renderMarkdownToHtml(quoteLines.join('\n')).html;
+      const inner = renderMarkdownToHtml(quoteLines.join('\n'), options).html;
       blocks.push(`<blockquote>${inner}</blockquote>`);
       continue;
     }
@@ -354,7 +394,7 @@ export function renderMarkdownToHtml(markdown) {
           .map((cell, colIdx) => {
             const align = aligns[colIdx];
             const cls = align ? ` style="text-align:${align}"` : '';
-            return `<th${cls}>${renderInline(cell)}</th>`;
+            return `<th${cls}>${renderInline(cell, options)}</th>`;
           })
           .join('');
         const tbodyHtml = bodyRows
@@ -363,7 +403,7 @@ export function renderMarkdownToHtml(markdown) {
               .map((_h, colIdx) => {
                 const align = aligns[colIdx];
                 const cls = align ? ` style="text-align:${align}"` : '';
-                return `<td${cls}>${renderInline(row[colIdx] ?? '')}</td>`;
+                return `<td${cls}>${renderInline(row[colIdx] ?? '', options)}</td>`;
               })
               .join('');
             return `<tr>${tds}</tr>`;
@@ -382,7 +422,7 @@ export function renderMarkdownToHtml(markdown) {
       const items = [];
       while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
         const itemText = lines[i].replace(/^\s*[-*+]\s+/, '');
-        items.push(`<li>${renderInline(itemText)}</li>`);
+        items.push(`<li>${renderInline(itemText, options)}</li>`);
         i += 1;
       }
       blocks.push(`<ul>${items.join('')}</ul>`);
@@ -395,7 +435,7 @@ export function renderMarkdownToHtml(markdown) {
       const items = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
         const itemText = lines[i].replace(/^\s*\d+\.\s+/, '');
-        items.push(`<li>${renderInline(itemText)}</li>`);
+        items.push(`<li>${renderInline(itemText, options)}</li>`);
         i += 1;
       }
       blocks.push(`<ol>${items.join('')}</ol>`);
@@ -410,10 +450,10 @@ export function renderMarkdownToHtml(markdown) {
       i += 1;
     }
     if (paraLines.length > 0) {
-      blocks.push(`<p>${renderInline(paraLines.join(' '))}</p>`);
+      blocks.push(`<p>${renderInline(paraLines.join(' '), options)}</p>`);
     } else {
       // Safety advance if an unexpected line wasn't consumed
-      blocks.push(`<p>${renderInline(line.trim())}</p>`);
+      blocks.push(`<p>${renderInline(line.trim(), options)}</p>`);
       i += 1;
     }
   }
@@ -426,22 +466,24 @@ export function renderMarkdownToHtml(markdown) {
 
 /**
  * Reads and renders a Markdown file (e.g. `README.md`), caching the parsed HTML
- * and headings in memory keyed by resolved path and `mtimeMs`.
+ * and headings in memory keyed by resolved path, options, and `mtimeMs`.
  *
  * @param {string} readmePath
+ * @param {MarkdownRenderOptions} [options]
  * @returns {Promise<RenderedMarkdown>}
  */
-export async function loadReadmeHtml(readmePath) {
+export async function loadReadmeHtml(readmePath, options) {
   const absPath = path.resolve(readmePath);
+  const cacheKey = `${absPath}|${options?.repoBaseUrl ?? ''}|${options?.repoBranch ?? ''}`;
   try {
     const info = await stat(absPath);
-    const cached = readmeCache.get(absPath);
+    const cached = readmeCache.get(cacheKey);
     if (cached && cached.mtimeMs === info.mtimeMs) {
       return { html: cached.html, headings: cached.headings };
     }
     const raw = await readFile(absPath, 'utf8');
-    const rendered = renderMarkdownToHtml(raw);
-    readmeCache.set(absPath, {
+    const rendered = renderMarkdownToHtml(raw, options);
+    readmeCache.set(cacheKey, {
       mtimeMs: info.mtimeMs,
       html: rendered.html,
       headings: rendered.headings,

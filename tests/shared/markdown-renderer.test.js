@@ -101,6 +101,36 @@ describe('markdown-renderer', () => {
     assert.ok(html.includes('<a href="./spec/architecture.md">Safe Relative</a>'));
   });
 
+  it('rewrites relative repository file and directory links to GitHub when repoBaseUrl is provided', () => {
+    const repo = 'https://github.com/samliew/local-mcp';
+    const md = [
+      'See [`spec/architecture.md`](spec/architecture.md) and [`spec/`](spec/).',
+      'Also [`AGENTS.md`](./AGENTS.md#rules), [MIT](LICENCE), [Anchor](#features), and [API](/hub?tab=api).',
+    ].join('\n');
+
+    const { html } = renderMarkdownToHtml(md, {
+      repoBaseUrl: repo,
+      repoBranch: 'main',
+    });
+
+    assert.ok(
+      html.includes(
+        `<a href="${repo}/blob/main/spec/architecture.md" target="_blank" rel="noopener noreferrer"><code>spec/architecture.md</code></a>`
+      )
+    );
+    assert.ok(
+      html.includes(`<a href="${repo}/tree/main/spec" target="_blank" rel="noopener noreferrer"><code>spec/</code></a>`)
+    );
+    assert.ok(
+      html.includes(
+        `<a href="${repo}/blob/main/AGENTS.md#rules" target="_blank" rel="noopener noreferrer"><code>AGENTS.md</code></a>`
+      )
+    );
+    assert.ok(html.includes(`<a href="${repo}/blob/main/LICENCE" target="_blank" rel="noopener noreferrer">MIT</a>`));
+    assert.ok(html.includes('<a href="#features">Anchor</a>'));
+    assert.ok(html.includes('<a href="/hub?tab=api">API</a>'));
+  });
+
   it('caches rendered README by mtimeMs and re-parses when file changes', async () => {
     clearReadmeCache();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-md-'));

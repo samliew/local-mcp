@@ -3,7 +3,7 @@ import { renderApiDocsParts } from './dashboard-api-docs.js';
 import { renderPlaygroundParts } from './dashboard-playground.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 
-const GITHUB_REPO_URL = 'https://github.com/samliew/local-mcp';
+export const GITHUB_REPO_URL = 'https://github.com/samliew/local-mcp';
 const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const MCP_SPEC_URL = 'https://modelcontextprotocol.io';
 

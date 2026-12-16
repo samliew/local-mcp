@@ -93,8 +93,13 @@ describe('Developer Hub (/hub) — Tabs, Navigation, Documentation & Redirects',
     assert.ok(res.body.includes('class="markdown-body"'));
     assert.ok(res.body.includes('id="features"'));
     assert.ok(res.body.includes('class="hub-toc-link" href="#features"'));
-    assert.ok(res.body.includes('https://github.com/samliew/local-mcp'));
-    assert.ok(res.body.includes('https://github.com/samliew/local-mcp/issues/new?'));
+    const repo = 'https://github.com/samliew/local-mcp';
+    assert.ok(res.body.includes(repo));
+    assert.ok(res.body.includes(`${repo}/issues/new?`));
+    assert.ok(res.body.includes(`${repo}/blob/main/spec/architecture.md`));
+    assert.ok(res.body.includes(`${repo}/tree/main/spec`));
+    assert.ok(res.body.includes(`${repo}/blob/main/AGENTS.md`));
+    assert.ok(res.body.includes(`${repo}/blob/main/LICENCE`));
     assert.ok(res.body.includes('https://modelcontextprotocol.io'));
     assert.ok(res.body.includes('id="hub-copy-sysinfo"'));
     assert.ok(res.body.includes(':8932'));
