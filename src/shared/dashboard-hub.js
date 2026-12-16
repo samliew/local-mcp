@@ -309,14 +309,15 @@ export function renderDeveloperHubView(state) {
     const codeEl = block ? block.querySelector('pre code') : null;
     const text = codeEl ? codeEl.textContent || '' : '';
     if (!text) return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        if (typeof window.showToast === 'function') window.showToast('Code copied to clipboard', { type: 'success' });
-      } else {
-        throw new Error('Clipboard API unavailable');
-      }
-    } catch {
+    const copied = typeof window.lmcpCopyText === 'function' ? await window.lmcpCopyText(text) : false;
+    if (copied) {
+      if (typeof window.showToast === 'function') window.showToast('Code copied to clipboard', { type: 'success' });
+      const origLabel = copyBtn.textContent || 'Copy';
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => {
+        if (copyBtn.textContent === 'Copied') copyBtn.textContent = origLabel;
+      }, 1500);
+    } else {
       if (typeof window.showToast === 'function') window.showToast('Failed to copy code', { type: 'error' });
     }
   });

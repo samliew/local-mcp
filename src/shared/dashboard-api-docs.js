@@ -119,14 +119,10 @@ export function renderApiDocsParts() {
   }
 
   async function copyToClipboard(text, label) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        if (typeof window.showToast === 'function') window.showToast(label + ' copied', { type: 'success' });
-        return;
-      }
-      throw new Error('Clipboard API unavailable');
-    } catch {
+    const copied = typeof window.lmcpCopyText === 'function' ? await window.lmcpCopyText(text) : false;
+    if (copied) {
+      if (typeof window.showToast === 'function') window.showToast(label + ' copied', { type: 'success' });
+    } else {
       if (typeof window.showToast === 'function') window.showToast('Failed to copy to clipboard', { type: 'error' });
     }
   }

@@ -102,8 +102,17 @@ describe('Developer Hub (/hub) — Tabs, Navigation, Documentation & Redirects',
     assert.ok(res.body.includes(`${repo}/blob/main/LICENCE`));
     assert.ok(res.body.includes('https://modelcontextprotocol.io'));
     assert.ok(res.body.includes('id="hub-copy-sysinfo"'));
+    assert.ok(res.body.includes('window.lmcpCopyText'));
+    assert.ok(res.body.includes('execCommand'));
     assert.ok(res.body.includes(':8932'));
     assert.ok(res.body.includes(process.version));
+
+    // Verify every inline <script> block in /hub parses as valid JS
+    const scripts = Array.from(res.body.matchAll(/<script>([\s\S]*?)<\/script>/g), (m) => m[1]);
+    assert.ok(scripts.length >= 3, 'Expected shell, hub, api-docs, and playground inline scripts');
+    for (const code of scripts) {
+      assert.doesNotThrow(() => new Function(code));
+    }
   });
 
   it('activates the requested tab via ?tab=api and ?tab=playground', async () => {
