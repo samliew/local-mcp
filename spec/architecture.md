@@ -27,12 +27,14 @@
 |-- src/
 |   |-- shared/
 |   |   |-- css/common.scss         # Single shared dashboard stylesheet (compiled to dist/common.css)
+|   |   |-- api-docs-catalog.js     # Machine-readable catalog of all loopback Dashboard `/api/*` endpoints (enforced by CI route-parity test)
 |   |   |-- approval-queue.js       # Interactive operator approval queue
 |   |   |-- audit-formatter.js      # Shared Audit Log 7-column renderer, tool-aware JSON summaries, and payload modal script
 |   |   |-- audit-log.js            # Ring buffer, daily JSONL persistence, CSV/JSONL export, SSE, redaction, argsPayload
 |   |   |-- cloudflare-manager.js   # Cloudflare Tunnel quick/named lifecycle
 |   |   |-- config.js               # CLI > env > config.json > defaults resolution
 |   |   |-- cursor.js               # Shared opaque pagination cursor helpers
+|   |   |-- dashboard-api-docs.js   # Read-only Dashboard API Documentation view (`/api-docs`)
 |   |   |-- dashboard-server.js     # Hardened HTTP + SSE control/API/QR server (`127.0.0.1:8933`, opt-in LAN `0.0.0.0` with IP/CIDR allowlist)
 |   |   |-- dashboard-shell.js      # Shared HTML shell, nav switcher, global banners, `maskConnectorUrl()`
 |   |   |-- dashboard-ui.js         # Local Browser dashboard view (`/browser`)

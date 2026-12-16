@@ -1916,6 +1916,302 @@ select.w-auto,
   }
 }
 
+// API Documentation page (/api-docs)
+.apidocs-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.apidocs-sidebar {
+  position: sticky;
+  top: var(--topbar-offset, 88px);
+}
+
+.apidocs-intro {
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+.apidocs-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.apidocs-method-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.apidocs-method-filter {
+  justify-content: center;
+  font-size: 12px;
+  padding: 6px 8px;
+
+  &.active {
+    border-color: var(--accent);
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--text);
+  }
+}
+
+.apidocs-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.apidocs-cat-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+
+  &:hover,
+  &.active {
+    border-color: var(--accent);
+    background: rgba(56, 189, 248, 0.14);
+  }
+}
+
+.apidocs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.apidocs-toolbar-left,
+.apidocs-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+
+  h2 {
+    margin: 0;
+  }
+}
+
+.apidocs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.apidocs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.apidocs-group-head {
+  h3 {
+    margin: 0 0 2px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 0 0 4px;
+    font-size: 13px;
+  }
+}
+
+.apidocs-cat-desc {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.apidocs-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+
+  &[open] {
+    border-color: rgba(56, 189, 248, 0.45);
+  }
+}
+
+.apidocs-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  flex-wrap: wrap;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  &:hover {
+    background: var(--surface-2);
+  }
+}
+
+.apidocs-method {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+
+  &.method-get {
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--accent);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+  }
+
+  &.method-post {
+    background: rgba(34, 197, 94, 0.15);
+    color: var(--green);
+    border: 1px solid rgba(34, 197, 94, 0.4);
+  }
+}
+
+.apidocs-path {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.apidocs-summary-text {
+  font-size: 13px;
+  margin-left: auto;
+}
+
+.apidocs-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.apidocs-desc-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.apidocs-desc {
+  margin: 0;
+  font-size: 13px;
+  flex: 1 1 320px;
+}
+
+.apidocs-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.apidocs-params {
+  h4 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+
+.apidocs-param-table {
+  font-size: 13px;
+}
+
+.apidocs-payload-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.apidocs-payload-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.apidocs-payload-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+
+  h4 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+
+.apidocs-copy-btn {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+.apidocs-pre {
+  margin: 0;
+  max-height: 300px;
+  font-size: 12px;
+  overflow: auto;
+}
+
+.apidocs-empty {
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .apidocs-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .apidocs-sidebar {
+    position: static;
+  }
+
+  .apidocs-cat-list {
+    max-height: 34vh;
+  }
+
+  .apidocs-summary-text {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
 .xterm-panel {
   margin-top: 12px;
 }

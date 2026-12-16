@@ -11,6 +11,8 @@ import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
+import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
+import { renderApiDocsView } from './dashboard-api-docs.js';
 import { renderPlaygroundView } from './dashboard-playground.js';
 import { buildServiceNavItems } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
@@ -883,6 +885,48 @@ export class DashboardServer {
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api-docs') {
+        const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
+        const snapshot = await this._controller.getStatusSnapshot();
+        const html = renderApiDocsView({
+          services,
+          proxy: /** @type {{ paused?: boolean } | undefined} */ (snapshot.proxy),
+        });
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/docs') {
+        const payload = {
+          version: API_DOCS_VERSION,
+          categories: API_DOC_CATEGORIES,
+          endpoints: API_ENDPOINTS,
+        };
+        if (parsedUrl.searchParams.get('download') === '1') {
+          const body = `${JSON.stringify(payload, null, 2)}\n`;
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-disposition': 'attachment; filename="local-mcp-api-docs.json"',
+            'content-length': String(Buffer.byteLength(body)),
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+            'x-frame-options': 'DENY',
+          });
+          res.end(body);
+          return;
+        }
+        sendJson(res, 200, payload);
         return;
       }
 
