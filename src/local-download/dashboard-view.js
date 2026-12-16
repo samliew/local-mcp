@@ -19,6 +19,7 @@ import {
 import {
   renderAuditSection,
   renderLogLinesHtml,
+  renderLogViewerClientScript,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderServiceClientScript,
@@ -128,14 +129,10 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
 /**
  * Shared client-side download table & log viewer script (re-hydrates across `lmcp:view-refreshed`).
  *
- * @param {{ initialLogs: Array<{ timestamp: string, stream: string, text: string }>, effectiveRo: boolean, mdmState: string }} opts
+ * @param {{ effectiveRo: boolean, mdmState: string }} opts
  * @returns {string}
  */
 function renderDownloadWidgetsScript(opts) {
-  const initialLogsJson = JSON.stringify(Array.isArray(opts.initialLogs) ? opts.initialLogs : []).replace(
-    /</g,
-    '\\u003c'
-  );
   const metaJson = JSON.stringify({
     effectiveRo: Boolean(opts.effectiveRo),
     mdmState: String(opts.mdmState || 'not_installed'),
@@ -144,8 +141,6 @@ function renderDownloadWidgetsScript(opts) {
   return `<script>
     (function () {
       let dlMeta = ${metaJson};
-      let cachedLogs = ${initialLogsJson};
-      let selectedLogStream = 'all';
       let hasActiveTransfers = false;
 
       const esc = (v) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(v) : String(v ?? ''));
@@ -306,100 +301,12 @@ function renderDownloadWidgetsScript(opts) {
         }
       }
 
-      function formatLogTs(iso) {
-        const s = String(iso || '');
-        const tIdx = s.indexOf('T');
-        return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
-      }
-
-      function getFilteredLogs() {
-        const list = Array.isArray(cachedLogs) ? cachedLogs : [];
-        if (selectedLogStream === 'all') return list;
-        return list.filter((e) => e && e.stream === selectedLogStream);
-      }
-
-      function renderMdmLogs() {
-        const box = document.getElementById('dl-logs-box');
-        const countEl = document.getElementById('dl-logs-count');
-        const sel = document.getElementById('dl-logs-stream');
-        if (sel instanceof HTMLSelectElement && sel.value !== selectedLogStream) {
-          sel.value = selectedLogStream;
-        }
-        const filtered = getFilteredLogs();
-        if (countEl) countEl.textContent = String(filtered.length);
-        if (!box) return;
-        const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
-        if (filtered.length === 0) {
-          box.innerHTML =
-            '<div class="svc-log-empty">' +
-            (selectedLogStream === 'all'
-              ? 'No MDM sidecar log entries captured yet.'
-              : 'No ' + esc(selectedLogStream) + ' log entries captured yet.') +
-            '</div>';
-          return;
-        }
-        box.innerHTML = filtered
-          .map((e) => {
-            const stream = e.stream === 'stderr' ? 'stderr' : e.stream === 'system' ? 'system' : 'stdout';
-            const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
-            return (
-              '<div class="svc-log-line">' +
-              '<span class="svc-log-ts nowrap">' +
-              esc(formatLogTs(e.timestamp)) +
-              '</span>' +
-              '<span class="svc-log-stream stream-' +
-              stream +
-              '">' +
-              badge +
-              '</span>' +
-              '<span>' +
-              esc(String(e.text || '')) +
-              '</span>' +
-              '</div>'
-            );
-          })
-          .join('');
-        if (wasAtBottom) box.scrollTop = box.scrollHeight;
-      }
-
-      async function loadMdmLogs(quiet = false) {
-        try {
-          const r = await fetch('/api/download/logs?limit=100', { cache: 'no-store' });
-          const data = await r.json().catch(() => null);
-          if (!r.ok) {
-            if (!quiet && typeof window.showToast === 'function') {
-              window.showToast('Failed to load MDM logs: ' + ((data && data.error) || ('HTTP ' + r.status)), {
-                type: 'error',
-              });
-            }
-            return;
-          }
-          if (data && Array.isArray(data.logs)) {
-            cachedLogs = data.logs;
-            renderMdmLogs();
-          }
-        } catch (err) {
-          if (!quiet && typeof window.showToast === 'function') {
-            window.showToast('Failed to load MDM logs: ' + (err instanceof Error ? err.message : String(err)), {
-              type: 'error',
-            });
-          }
-        }
-      }
-
       window.__lmcpDownload = {
         loadDownloadStatus,
-        loadMdmLogs,
-        getFilteredLogs,
       };
 
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
-        if (el instanceof HTMLSelectElement && el.id === 'dl-logs-stream') {
-          selectedLogStream = el.value || 'all';
-          renderMdmLogs();
-          return;
-        }
         if (el instanceof HTMLInputElement && el.id === 'set-dl-allowed-dirs') {
           const dirs = el.value
             .split(',')
@@ -462,9 +369,7 @@ function renderDownloadWidgetsScript(opts) {
 
       window.addEventListener('lmcp:view-refreshed', () => {
         syncMetaFromDom();
-        renderMdmLogs();
         void loadDownloadStatus(true);
-        void loadMdmLogs(true);
       });
 
       const pollTimer = setInterval(() => {
@@ -474,9 +379,7 @@ function renderDownloadWidgetsScript(opts) {
       }, 2500);
       if (typeof pollTimer.unref === 'function') pollTimer.unref();
 
-      renderMdmLogs();
       void loadDownloadStatus(true);
-      void loadMdmLogs(true);
     })();
   </script>`;
 }
@@ -1029,7 +932,7 @@ export function renderDownloadDashboardView(state) {
           if (typeof window.showToast === 'function') {
             window.showToast('MDM media helpers updated', { type: 'success' });
           }
-          await window.__lmcpDownload?.loadMdmLogs();
+          await window.lmcpLogViewers?.dl?.load();
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Helper update error: ' + (err && err.message ? err.message : String(err)), {
@@ -1269,7 +1172,7 @@ export function renderDownloadDashboardView(state) {
       if (action === 'refresh-mdm-logs') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          await window.__lmcpDownload?.loadMdmLogs();
+          await window.lmcpLogViewers?.dl?.load();
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
@@ -1277,19 +1180,7 @@ export function renderDownloadDashboardView(state) {
       }
 
       if (action === 'copy-mdm-logs') {
-        const lines = (window.__lmcpDownload?.getFilteredLogs() || []).map(
-          (e) => (e.timestamp || '') + ' [' + String(e.stream || 'stdout').toUpperCase() + '] ' + (e.text || '')
-        );
-        if (lines.length === 0) {
-          if (typeof window.showToast === 'function') window.showToast('No MDM logs to copy');
-          return;
-        }
-        if (typeof window.lmcpCopyWithToast === 'function') {
-          await window.lmcpCopyWithToast(lines.join('\\n'), {
-            successMessage: 'Copied ' + lines.length + ' redacted log line(s)',
-            errorMessage: 'Clipboard blocked; select and copy logs directly.',
-          });
-        }
+        await window.lmcpLogViewers?.dl?.copy();
         return;
       }
     `,
@@ -1311,9 +1202,20 @@ export function renderDownloadDashboardView(state) {
         agentProbe: state.agent,
       }) +
       renderDownloadWidgetsScript({
-        initialLogs: state.mdmLogs ?? [],
         effectiveRo,
         mdmState,
+      }) +
+      renderLogViewerClientScript({
+        id: 'dl',
+        boxId: 'dl-logs-box',
+        countId: 'dl-logs-count',
+        streamSelectId: 'dl-logs-stream',
+        logsEndpoint: '/api/download/logs?limit=100',
+        emptyMessage: 'No MDM sidecar log entries captured yet.',
+        errorLabel: 'MDM logs',
+        noLogsMessage: 'No MDM logs to copy',
+        initialLogs: state.mdmLogs ?? [],
+        quietInitialLoad: true,
       }),
   });
 }

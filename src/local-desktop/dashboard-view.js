@@ -8,6 +8,8 @@ import {
 } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderLogLinesHtml,
+  renderLogViewerClientScript,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderScreenshotGalleryClientScript,
@@ -27,69 +29,29 @@ import {
 } from '../shared/settings-store.js';
 
 /**
- * Formats a MeshCentral log entry timestamp (`HH:MM:SS`) safely for SSR.
- *
- * @param {string | undefined} iso
- * @returns {string}
- */
-function formatLogTime(iso) {
-  const s = String(iso ?? '');
-  const tIdx = s.indexOf('T');
-  return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
-}
-
-/**
- * Renders SSR HTML lines for redacted MeshCentral process logs.
- *
- * @param {Array<{ timestamp?: string, stream?: string, text?: string }>} logs
- * @returns {string}
- */
-function renderMeshCentralLogLinesHtml(logs) {
-  if (!Array.isArray(logs) || logs.length === 0) {
-    return '<div class="mc-log-empty">No MeshCentral log entries captured yet.</div>';
-  }
-  return logs
-    .map((entry) => {
-      const stream = entry.stream === 'stderr' ? 'stderr' : entry.stream === 'system' ? 'system' : 'stdout';
-      const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
-      return `<div class="mc-log-line"><span class="mc-log-ts nowrap">${escapeHtml(formatLogTime(entry.timestamp))}</span><span class="mc-log-stream stream-${stream}">${badge}</span><span>${escapeHtml(String(entry.text ?? ''))}</span></div>`;
-    })
-    .join('\n');
-}
-
-/**
- * Renders the client-side MeshCentral remote desktop controller script:
- * popup-safe Launch button, loopback-checked Install/Uninstall MeshAgent with modal fallback,
- * Active Remote Sessions live table with per-session revoke, redacted MeshCentral log viewer,
- * Revoke All kill switch, Restart MeshCentral, explicit-save Server Settings with port-change
- * confirmation modal, and live Target Device dropdown hydration across `lmcp:view-refreshed`.
+ * Renders the client-side MeshCentral remote desktop widgets script:
+ * Active Remote Sessions live table, Target Device dropdown hydration across `lmcp:view-refreshed`,
+ * and remote power / server toggle `change` listeners.
  *
  * @param {{
  *   port: number,
  *   agentEnrolled: boolean,
  *   defaultNodeId: string,
- *   initialLogs?: Array<{ timestamp: string, stream: string, text: string }>,
  * }} opts
  * @returns {string}
  */
-function renderMeshCentralClientScript(opts) {
+function renderDesktopWidgetsScript(opts) {
   const initialJson = JSON.stringify({
     port: opts.port,
     agentEnrolled: opts.agentEnrolled,
     defaultNodeId: opts.defaultNodeId,
   }).replace(/</g, '\\u003c');
-  const initialLogsJson = JSON.stringify(Array.isArray(opts.initialLogs) ? opts.initialLogs : []).replace(
-    /</g,
-    '\\u003c'
-  );
 
   return `<script>
     (function () {
       let mcMeta = ${initialJson};
       let lastDevicesSig = '';
       let cachedShares = null;
-      let cachedLogs = ${initialLogsJson};
-      let selectedLogStream = 'all';
 
       function esc(v) {
         return typeof window.escapeHtml === 'function'
@@ -179,77 +141,6 @@ function renderMeshCentralClientScript(opts) {
         }
       }
 
-      function formatLogTs(iso) {
-        const s = String(iso || '');
-        const tIdx = s.indexOf('T');
-        return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
-      }
-
-      function getFilteredLogs() {
-        const list = Array.isArray(cachedLogs) ? cachedLogs : [];
-        if (selectedLogStream === 'all') return list;
-        return list.filter((e) => e && e.stream === selectedLogStream);
-      }
-
-      function renderMeshCentralLogs() {
-        const box = document.getElementById('mc-logs-box');
-        const countEl = document.getElementById('mc-logs-count');
-        const sel = document.getElementById('mc-logs-stream');
-        if (sel instanceof HTMLSelectElement && sel.value !== selectedLogStream) {
-          sel.value = selectedLogStream;
-        }
-        const filtered = getFilteredLogs();
-        if (countEl) countEl.textContent = String(filtered.length);
-        if (!box) return;
-        const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
-        if (filtered.length === 0) {
-          box.innerHTML =
-            '<div class="mc-log-empty">' +
-            (selectedLogStream === 'all'
-              ? 'No MeshCentral log entries captured yet.'
-              : 'No ' + esc(selectedLogStream) + ' log entries captured yet.') +
-            '</div>';
-          return;
-        }
-        box.innerHTML = filtered
-          .map((e) => {
-            const stream = e.stream === 'stderr' ? 'stderr' : e.stream === 'system' ? 'system' : 'stdout';
-            const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
-            return (
-              '<div class="mc-log-line">' +
-              '<span class="mc-log-ts nowrap">' + esc(formatLogTs(e.timestamp)) + '</span>' +
-              '<span class="mc-log-stream stream-' + stream + '">' + badge + '</span>' +
-              '<span>' + esc(String(e.text || '')) + '</span>' +
-              '</div>'
-            );
-          })
-          .join('');
-        if (wasAtBottom) {
-          box.scrollTop = box.scrollHeight;
-        }
-      }
-
-      async function loadMeshCentralLogs() {
-        try {
-          const r = await fetch('/api/desktop/remote/logs?limit=100', { cache: 'no-store' });
-          const data = await r.json().catch(() => null);
-          if (!r.ok) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Failed to load MeshCentral logs: ' + ((data && data.error) || ('HTTP ' + r.status)), { type: 'error' });
-            }
-            return;
-          }
-          if (data && Array.isArray(data.logs)) {
-            cachedLogs = data.logs;
-            renderMeshCentralLogs();
-          }
-        } catch (err) {
-          if (typeof window.showToast === 'function') {
-            window.showToast('Failed to load MeshCentral logs: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
-          }
-        }
-      }
-
       function renderTargetDeviceSelect(devices) {
         const sel = document.getElementById('set-mc-target-device');
         if (!(sel instanceof HTMLSelectElement)) return;
@@ -329,380 +220,18 @@ function renderMeshCentralClientScript(opts) {
         }
       }
 
-      async function triggerRefresh() {
-        window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
-      }
-
-      document.addEventListener('click', async (ev) => {
-        const btn = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
-        if (!btn) return;
-        const action = btn.getAttribute('data-action');
-
-        if (action === 'launch-remote-desktop') {
-          if (btn instanceof HTMLButtonElement && btn.disabled) return;
-          // Open blank window synchronously inside click handler to prevent browser popup blocking
-          const win = window.open('about:blank', '_blank');
-          if (win) {
-            try {
-              win.opener = null;
-            } catch {}
-          }
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            const r = await fetch('/api/desktop/remote/launch', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: '{}',
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok || !data.url) {
-              if (win && !win.closed) win.close();
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
-            if (win && !win.closed) {
-              win.location.href = String(data.url);
-            } else {
-              window.open(String(data.url), '_blank', 'noopener,noreferrer');
-            }
-            if (typeof window.showToast === 'function') {
-              window.showToast('Remote Desktop session opened in a new window', { type: 'success' });
-            }
-            await triggerRefresh();
-            await loadRemoteShares();
-            await loadMeshCentralLogs();
-          } catch (err) {
-            if (win && !win.closed) win.close();
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'install-meshagent' || action === 'uninstall-meshagent') {
-          const isInstall = action === 'install-meshagent';
-          const isReinstall = isInstall && btn.getAttribute('data-reinstall') === 'true';
-          if (isReinstall) {
-            const confirmed = await window.lmcpConfirm({
-              title: 'Reinstall Local MeshAgent',
-              message: 'Reinstall the local MeshAgent service on this computer?',
-              details: 'This downloads the current MeshAgent installer and overwrites/restarts the existing service.',
-              confirmLabel: 'Reinstall MeshAgent',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!confirmed) return;
-          } else if (!isInstall) {
-            const confirmed = await window.lmcpConfirm({
-              title: 'Uninstall Local MeshAgent',
-              message: 'Uninstall the local MeshAgent service from this computer?',
-              details: 'Remote desktop access to this host will stop working until MeshAgent is reinstalled.',
-              confirmLabel: 'Uninstall MeshAgent',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!confirmed) return;
-          }
-          const endpoint = isInstall ? '/api/desktop/remote/install-agent' : '/api/desktop/remote/uninstall-agent';
-          const modalTitle = isInstall ? 'Install Local MeshAgent' : 'Uninstall Local MeshAgent';
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            const r = await fetch(endpoint, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: '{}',
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok || !data.ok) {
-              if (
-                data.reason === 'loopback_required' ||
-                data.reason === 'prerequisites_missing' ||
-                data.reason === 'manual_elevation_required' ||
-                data.manualCommand
-              ) {
-                await showAgentGuidanceModal(modalTitle, data);
-              } else if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
-            if (typeof window.showToast === 'function') {
-              const certNote =
-                isInstall && data.tlsCert && data.tlsCert.provisioned && data.tlsCert.dnsName
-                  ? ' (Tailscale TLS cert active for ' + String(data.tlsCert.dnsName) + ')'
-                  : '';
-              window.showToast(
-                isInstall
-                  ? (data.agentOnline
-                      ? 'Local MeshAgent installed and online'
-                      : 'MeshAgent installed (waiting for agent connection)') + certNote
-                  : 'Local MeshAgent uninstalled',
-                { type: 'success' }
-              );
-            }
-            if (isInstall) {
-              await fetch('/api/settings', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ dashboardSetupSteps: { 'desktop-meshagent': 'done' } }),
-              }).catch(() => {});
-              location.reload();
-              return;
-            }
-            await triggerRefresh();
-            await loadRemoteDevices();
-            await loadRemoteShares();
-            await loadMeshCentralLogs();
-          } catch (err) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'refresh-remote-shares') {
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            await loadRemoteShares();
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'revoke-remote-share') {
-          const shareId = btn.getAttribute('data-share-id') || '';
-          if (!shareId) return;
-          const confirmed = await window.lmcpConfirm({
-            title: 'Revoke Remote Session',
-            message: 'Immediately revoke remote desktop share "' + shareId + '"?',
-            details: 'Any guest connected through this share link will lose access immediately.',
-            confirmLabel: 'Revoke Session',
-            cancelLabel: 'Cancel',
-            danger: true,
-          });
-          if (!confirmed) return;
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            const r = await fetch('/api/desktop/remote/revoke', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ shareId }),
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok || !data.ok) {
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
-            if (typeof window.showToast === 'function') {
-              window.showToast('Revoked remote desktop session ' + shareId, { type: 'success' });
-            }
-            await loadRemoteShares();
-            await triggerRefresh();
-          } catch (err) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'refresh-mc-logs') {
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            await loadMeshCentralLogs();
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'copy-mc-logs') {
-          const lines = getFilteredLogs().map(
-            (e) => (e.timestamp || '') + ' [' + String(e.stream || 'stdout').toUpperCase() + '] ' + (e.text || '')
-          );
-          if (lines.length === 0) {
-            if (typeof window.showToast === 'function') window.showToast('No MeshCentral logs to copy');
-            return;
-          }
-          if (typeof window.lmcpCopyWithToast === 'function') {
-            await window.lmcpCopyWithToast(lines.join('\\n'), {
-              successMessage: 'Copied ' + lines.length + ' redacted log line(s)',
-              errorMessage: 'Clipboard blocked; select and copy logs directly.',
-            });
-          }
-          return;
-        }
-
-        if (action === 'revoke-all-remote-shares') {
-          const confirmed = await window.lmcpConfirm({
-            title: 'Revoke All Active Sessions',
-            message: 'Immediately revoke all active remote desktop share links?',
-            details: 'Connected remote desktop guests will lose access and existing share URLs will stop working.',
-            confirmLabel: 'Revoke All',
-            cancelLabel: 'Cancel',
-            danger: true,
-          });
-          if (!confirmed) return;
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            const r = await fetch('/api/desktop/remote/revoke-all', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: '{}',
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok || !data.ok) {
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
-            if (typeof window.showToast === 'function') {
-              window.showToast('Revoked ' + (data.revoked || 0) + ' active remote desktop session(s)', {
-                type: 'success',
-              });
-            }
-            await loadRemoteShares();
-            await triggerRefresh();
-          } catch (err) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'restart-meshcentral') {
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            const r = await fetch('/api/desktop/remote/restart', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: '{}',
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok) {
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
-            if (typeof window.showToast === 'function') {
-              const st = data.status && typeof data.status.state === 'string' ? data.status.state : '';
-              window.showToast(
-                st === 'stopped' ? 'MeshCentral is disabled (stopped)' : 'MeshCentral restarted',
-                { type: st === 'stopped' ? 'info' : 'success' }
-              );
-            }
-            await triggerRefresh();
-            await loadRemoteDevices();
-            await loadRemoteShares();
-            await loadMeshCentralLogs();
-          } catch (err) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-          return;
-        }
-
-        if (action === 'save-meshcentral-server') {
+      window.__lmcpDesktop = {
+        getMcMeta: () => {
           syncMcMetaFromDom();
-          const sec = document.getElementById('sec-desktop-meshcentral');
-          if (!sec) return;
-          const patch = {};
-          sec.querySelectorAll('[data-mc-server-field]').forEach((inp) => {
-            const field = inp.getAttribute('data-mc-server-field');
-            if (!field) return;
-            if (inp instanceof HTMLInputElement && inp.type === 'checkbox') {
-              patch[field] = Boolean(inp.checked);
-            } else if (inp instanceof HTMLInputElement && inp.type === 'number') {
-              const n = Number(inp.value);
-              if (Number.isFinite(n)) patch[field] = Math.round(n);
-            } else if (inp instanceof HTMLInputElement || inp instanceof HTMLSelectElement) {
-              patch[field] = inp.value;
-            }
-          });
-
-          if (typeof patch.port === 'number' && patch.port !== mcMeta.port && mcMeta.agentEnrolled) {
-            const ok = await window.lmcpConfirm({
-              title: 'Change MeshCentral HTTPS Port?',
-              message:
-                'A local MeshAgent is currently enrolled on port ' +
-                mcMeta.port +
-                '. Changing the port to ' +
-                patch.port +
-                ' will disconnect the current agent.',
-              details: 'After MeshCentral restarts on port ' + patch.port + ', click "Reinstall MeshAgent" to reconnect it.',
-              confirmLabel: 'Save & Restart',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!ok) return;
-          }
-
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            const r = await fetch('/api/desktop/settings', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ meshcentral: patch, restartMeshCentral: true }),
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok) {
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
-            if (typeof window.showToast === 'function') {
-              const warning = data.result && typeof data.result.warning === 'string' ? data.result.warning : '';
-              if (warning) {
-                window.showToast('Saved, but MeshCentral restart failed: ' + warning, { type: 'error' });
-              } else if (patch.enabled === false) {
-                window.showToast('MeshCentral server settings saved & stopped', { type: 'success' });
-              } else {
-                window.showToast('MeshCentral server settings saved & restarted', { type: 'success' });
-              }
-            }
-            await triggerRefresh();
-            await loadRemoteDevices();
-            await loadRemoteShares();
-            await loadMeshCentralLogs();
-          } catch (err) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          }
-        }
-      });
+          return mcMeta;
+        },
+        loadRemoteShares,
+        loadRemoteDevices,
+        showAgentGuidanceModal,
+      };
 
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
-        if (el instanceof HTMLSelectElement && el.id === 'mc-logs-stream') {
-          selectedLogStream = el.value || 'all';
-          renderMeshCentralLogs();
-          return;
-        }
         if (!(el instanceof HTMLInputElement) || el.type !== 'checkbox') return;
         if (el.id === 'set-mc-enabled') {
           const field = el.closest('.toggle-field');
@@ -788,7 +317,7 @@ function renderMeshCentralClientScript(opts) {
                 { type: 'success' }
               );
             }
-            await triggerRefresh();
+            window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
           } catch (err) {
             rollbackPowerToggles();
             if (typeof window.showToast === 'function') {
@@ -804,16 +333,12 @@ function renderMeshCentralClientScript(opts) {
         lastDevicesSig = '';
         syncMcMetaFromDom();
         if (Array.isArray(cachedShares)) renderSharesTable(cachedShares);
-        renderMeshCentralLogs();
         void loadRemoteDevices();
         void loadRemoteShares();
-        void loadMeshCentralLogs();
       });
 
-      renderMeshCentralLogs();
       void loadRemoteDevices();
       void loadRemoteShares();
-      void loadMeshCentralLogs();
     })();
   </script>`;
 }
@@ -1109,7 +634,7 @@ export function renderDesktopDashboardView(state) {
               </div>
             </div>
           </div>
-          <div class="row" style="margin-top:10px;">
+          <div class="row mt-10">
             <div class="field">
               <label for="set-desk-width">Max Screenshot Width (px)</label>
               <input id="set-desk-width" type="number" min="320" max="3840" data-autosave-key="maxImageWidth" value="${state.maxImageWidth}" />
@@ -1143,14 +668,14 @@ export function renderDesktopDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Remote Desktop (MeshCentral)</span>
         </summary>
         <div class="sec-body">
-          <div class="mc-status-bar">
-            <div class="mc-status-badges">
+          <div class="svc-status-bar">
+            <div class="svc-status-badges">
               <span class="pill ${mcStatusPillClass}" id="mc-status-pill">MeshCentral: ${escapeHtml(mcStatusText)}</span>
               <span class="pill ${mcAgentPillClass}" id="mc-agent-pill">${escapeHtml(mcAgentLabel)}</span>
               ${mcTlsPillHtml}
               <span class="meta mono">HTTPS :${mcPort}${mcSettings.lanOnly ? ' (LAN)' : ''}</span>
             </div>
-            <div class="controls">
+            <div class="controls mt-0">
               ${
                 mcAgentEnrolled
                   ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the local MeshAgent (loopback only).">Reinstall MeshAgent</button>
@@ -1162,32 +687,32 @@ export function renderDesktopDashboardView(state) {
 
           ${
             mc?.lastError && mcState !== 'not_installed'
-              ? `<div class="mc-note mc-note-error"><strong>Last MeshCentral Error:</strong> ${escapeHtml(mc.lastError)}</div>`
+              ? `<div class="svc-note svc-note-error"><strong>Last MeshCentral Error:</strong> ${escapeHtml(mc.lastError)}</div>`
               : mcState === 'not_installed'
-                ? `<div class="mc-note"><strong>MeshCentral Not Installed:</strong> Run <span class="mono">npm install</span> to install the <span class="mono">meshcentral</span> package, then restart Local MCP.</div>`
+                ? `<div class="svc-note"><strong>MeshCentral Not Installed:</strong> Run <span class="mono">npm install</span> to install the <span class="mono">meshcentral</span> package, then restart Local MCP.</div>`
                 : ''
           }
 
-          <div class="mc-note">
+          <div class="svc-note">
             ${mcTlsNoteHtml}
           </div>
 
-          <div class="mc-action-bar">
+          <div class="svc-action-bar">
             <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Launch Remote Desktop</button>
             <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (always allowed even in Read-Only mode)."'}>Revoke All</button>
             <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'Enable MeshCentral Service first.'}"` : ' data-tooltip="Restart only the MeshCentral child process (revokes active shares first)."'}>Restart MeshCentral</button>
           </div>
 
           <div id="mc-shares-panel" class="subpanel mt-10">
-            <div class="mc-subpanel-header">
-              <div class="mc-subpanel-title-wrap">
+            <div class="svc-subpanel-header">
+              <div class="svc-subpanel-title-wrap">
                 <div class="subpanel-title">Active Remote Sessions</div>
                 <span class="pill" id="mc-shares-count">0</span>
               </div>
               <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}"` : ' data-tooltip="Refresh active remote desktop share links for this host."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
             <div class="field-desc">Active guest sharing links on this host (metadata only — bearer URLs are never exposed). Revocation remains enabled even in Read-Only mode.</div>
-            <div class="table-wrap mc-shares-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
+            <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
               <table>
                 <thead>
                   <tr>
@@ -1209,7 +734,7 @@ export function renderDesktopDashboardView(state) {
           <div class="subpanel mt-10">
             <div class="subpanel-title">Session Defaults (Auto-Saved)</div>
             <div class="field-desc">Changes take effect immediately for new sessions without restarting MeshCentral.</div>
-            <div class="row" style="margin-top:10px;">
+            <div class="row mt-10">
               <div class="field">
                 <label for="set-mc-duration">Default Session Duration (minutes)</label>
                 <input id="set-mc-duration" type="number" min="5" max="480" data-autosave-key="meshcentral.defaultDurationMinutes" value="${mcSettings.defaultDurationMinutes}" />
@@ -1233,7 +758,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="field-desc">Pinned strictly to this host's online MeshAgent; never falls back to another computer.</div>
               </div>
             </div>
-            <div class="row" style="margin-top:10px;">
+            <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
                   <div class="toggle-field">
@@ -1257,7 +782,7 @@ export function renderDesktopDashboardView(state) {
                 </div>
               </div>
             </div>
-            <div class="row" style="margin-top:10px;">
+            <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
                   <div class="toggle-field${mcSettings.allowPowerActions ? ' danger-state' : ''}">
@@ -1286,7 +811,7 @@ export function renderDesktopDashboardView(state) {
           <div class="subpanel mt-10">
             <div class="subpanel-title">Server Settings (Explicit Save &amp; Restart)</div>
             <div class="field-desc">Server-level settings are applied only when you click <strong>Save &amp; Restart MeshCentral</strong>.</div>
-            <div class="row" style="margin-top:10px;">
+            <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
                   <div class="toggle-field${mcSettings.enabled ? ' danger-state' : ''}">
@@ -1310,7 +835,7 @@ export function renderDesktopDashboardView(state) {
                 </div>
               </div>
             </div>
-            <div class="row" style="margin-top:10px;">
+            <div class="row mt-10">
               <div class="field">
                 <label for="set-mc-port">HTTPS Port (1024–65535)</label>
                 <input id="set-mc-port" type="number" min="1024" max="65535" data-no-autosave="true" data-mc-server-field="port" value="${mcSettings.port}" />
@@ -1328,12 +853,12 @@ export function renderDesktopDashboardView(state) {
           </div>
 
           <div id="mc-logs-panel" class="subpanel mt-10">
-            <div class="mc-subpanel-header">
-              <div class="mc-subpanel-title-wrap">
+            <div class="svc-subpanel-header">
+              <div class="svc-subpanel-title-wrap">
                 <div class="subpanel-title">MeshCentral Logs (Redacted)</div>
                 <span class="pill" id="mc-logs-count">${Array.isArray(state.meshcentralLogs) ? state.meshcentralLogs.length : 0}</span>
               </div>
-              <div class="controls">
+              <div class="controls mt-0">
                 <select id="mc-logs-stream" class="w-auto" aria-label="Filter MeshCentral log stream" data-no-autosave="true">
                   <option value="all">All streams</option>
                   <option value="stdout">stdout</option>
@@ -1345,7 +870,7 @@ export function renderDesktopDashboardView(state) {
               </div>
             </div>
             <div class="field-desc">Recent MeshCentral stdout, stderr, and lifecycle events with login keys, tokens, and share URLs redacted.</div>
-            <div id="mc-logs-box" class="mc-log-viewer mono" role="log" aria-live="off">${renderMeshCentralLogLinesHtml(state.meshcentralLogs ?? [])}</div>
+            <div id="mc-logs-box" class="svc-log-viewer mono" role="log" aria-live="off">${renderLogLinesHtml(state.meshcentralLogs ?? [], 'No MeshCentral log entries captured yet.')}</div>
           </div>
 
           ${
@@ -1400,6 +925,351 @@ export function renderDesktopDashboardView(state) {
       'sec-desktop-agent',
       'sec-desktop-audit',
     ],
+    extraActionsJs: `
+      if (action === 'launch-remote-desktop') {
+        if (btn instanceof HTMLButtonElement && btn.disabled) return;
+        const win = window.open('about:blank', '_blank');
+        if (win) {
+          try {
+            win.opener = null;
+          } catch {}
+        }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/desktop/remote/launch', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.url) {
+            if (win && !win.closed) win.close();
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
+          if (win && !win.closed) {
+            win.location.href = String(data.url);
+          } else {
+            window.open(String(data.url), '_blank', 'noopener,noreferrer');
+          }
+          if (typeof window.showToast === 'function') {
+            window.showToast('Remote Desktop session opened in a new window', { type: 'success' });
+          }
+          await refreshView();
+          await window.__lmcpDesktop?.loadRemoteShares();
+          await window.lmcpLogViewers?.mc?.load();
+        } catch (err) {
+          if (win && !win.closed) win.close();
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'install-meshagent' || action === 'uninstall-meshagent') {
+        const isInstall = action === 'install-meshagent';
+        const isReinstall = isInstall && btn.getAttribute('data-reinstall') === 'true';
+        if (isReinstall) {
+          const confirmed = await window.lmcpConfirm({
+            title: 'Reinstall Local MeshAgent',
+            message: 'Reinstall the local MeshAgent service on this computer?',
+            details: 'This downloads the current MeshAgent installer and overwrites/restarts the existing service.',
+            confirmLabel: 'Reinstall MeshAgent',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
+        } else if (!isInstall) {
+          const confirmed = await window.lmcpConfirm({
+            title: 'Uninstall Local MeshAgent',
+            message: 'Uninstall the local MeshAgent service from this computer?',
+            details: 'Remote desktop access to this host will stop working until MeshAgent is reinstalled.',
+            confirmLabel: 'Uninstall MeshAgent',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
+        }
+        const endpoint = isInstall ? '/api/desktop/remote/install-agent' : '/api/desktop/remote/uninstall-agent';
+        const modalTitle = isInstall ? 'Install Local MeshAgent' : 'Uninstall Local MeshAgent';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            if (
+              data.reason === 'loopback_required' ||
+              data.reason === 'prerequisites_missing' ||
+              data.reason === 'manual_elevation_required' ||
+              data.manualCommand
+            ) {
+              await window.__lmcpDesktop?.showAgentGuidanceModal(modalTitle, data);
+            } else if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
+          if (typeof window.showToast === 'function') {
+            const certNote =
+              isInstall && data.tlsCert && data.tlsCert.provisioned && data.tlsCert.dnsName
+                ? ' (Tailscale TLS cert active for ' + String(data.tlsCert.dnsName) + ')'
+                : '';
+            window.showToast(
+              isInstall
+                ? (data.agentOnline
+                    ? 'Local MeshAgent installed and online'
+                    : 'MeshAgent installed (waiting for agent connection)') + certNote
+                : 'Local MeshAgent uninstalled',
+              { type: 'success' }
+            );
+          }
+          if (isInstall) {
+            await fetch('/api/settings', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ dashboardSetupSteps: { 'desktop-meshagent': 'done' } }),
+            }).catch(() => {});
+            location.reload();
+            return;
+          }
+          await refreshView();
+          await window.__lmcpDesktop?.loadRemoteDevices();
+          await window.__lmcpDesktop?.loadRemoteShares();
+          await window.lmcpLogViewers?.mc?.load();
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'refresh-remote-shares') {
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.__lmcpDesktop?.loadRemoteShares();
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'revoke-remote-share') {
+        const shareId = btn.getAttribute('data-share-id') || '';
+        if (!shareId) return;
+        const confirmed = await window.lmcpConfirm({
+          title: 'Revoke Remote Session',
+          message: 'Immediately revoke remote desktop share "' + shareId + '"?',
+          details: 'Any guest connected through this share link will lose access immediately.',
+          confirmLabel: 'Revoke Session',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/desktop/remote/revoke', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ shareId }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
+          if (typeof window.showToast === 'function') {
+            window.showToast('Revoked remote desktop session ' + shareId, { type: 'success' });
+          }
+          await window.__lmcpDesktop?.loadRemoteShares();
+          await refreshView();
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'refresh-mc-logs') {
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpLogViewers?.mc?.load();
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'copy-mc-logs') {
+        await window.lmcpLogViewers?.mc?.copy();
+        return;
+      }
+
+      if (action === 'revoke-all-remote-shares') {
+        const confirmed = await window.lmcpConfirm({
+          title: 'Revoke All Active Sessions',
+          message: 'Immediately revoke all active remote desktop share links?',
+          details: 'Connected remote desktop guests will lose access and existing share URLs will stop working.',
+          confirmLabel: 'Revoke All',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/desktop/remote/revoke-all', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
+          if (typeof window.showToast === 'function') {
+            window.showToast('Revoked ' + (data.revoked || 0) + ' active remote desktop session(s)', {
+              type: 'success',
+            });
+          }
+          await window.__lmcpDesktop?.loadRemoteShares();
+          await refreshView();
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'restart-meshcentral') {
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/desktop/remote/restart', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
+          if (typeof window.showToast === 'function') {
+            const st = data.status && typeof data.status.state === 'string' ? data.status.state : '';
+            window.showToast(
+              st === 'stopped' ? 'MeshCentral is disabled (stopped)' : 'MeshCentral restarted',
+              { type: st === 'stopped' ? 'info' : 'success' }
+            );
+          }
+          await refreshView();
+          await window.__lmcpDesktop?.loadRemoteDevices();
+          await window.__lmcpDesktop?.loadRemoteShares();
+          await window.lmcpLogViewers?.mc?.load();
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'save-meshcentral-server') {
+        const mcMeta = window.__lmcpDesktop?.getMcMeta() || { port: 4430, agentEnrolled: false };
+        const sec = document.getElementById('sec-desktop-meshcentral');
+        if (!sec) return;
+        const patch = {};
+        sec.querySelectorAll('[data-mc-server-field]').forEach((inp) => {
+          const field = inp.getAttribute('data-mc-server-field');
+          if (!field) return;
+          if (inp instanceof HTMLInputElement && inp.type === 'checkbox') {
+            patch[field] = Boolean(inp.checked);
+          } else if (inp instanceof HTMLInputElement && inp.type === 'number') {
+            const n = Number(inp.value);
+            if (Number.isFinite(n)) patch[field] = Math.round(n);
+          } else if (inp instanceof HTMLInputElement || inp instanceof HTMLSelectElement) {
+            patch[field] = inp.value;
+          }
+        });
+
+        if (typeof patch.port === 'number' && patch.port !== mcMeta.port && mcMeta.agentEnrolled) {
+          const ok = await window.lmcpConfirm({
+            title: 'Change MeshCentral HTTPS Port?',
+            message:
+              'A local MeshAgent is currently enrolled on port ' +
+              mcMeta.port +
+              '. Changing the port to ' +
+              patch.port +
+              ' will disconnect the current agent.',
+            details: 'After MeshCentral restarts on port ' + patch.port + ', click "Reinstall MeshAgent" to reconnect it.',
+            confirmLabel: 'Save & Restart',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!ok) return;
+        }
+
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/desktop/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ meshcentral: patch, restartMeshCentral: true }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            }
+            return;
+          }
+          if (typeof window.showToast === 'function') {
+            const warning = data.result && typeof data.result.warning === 'string' ? data.result.warning : '';
+            if (warning) {
+              window.showToast('Saved, but MeshCentral restart failed: ' + warning, { type: 'error' });
+            } else if (patch.enabled === false) {
+              window.showToast('MeshCentral server settings saved & stopped', { type: 'success' });
+            } else {
+              window.showToast('MeshCentral server settings saved & restarted', { type: 'success' });
+            }
+          }
+          await refreshView();
+          await window.__lmcpDesktop?.loadRemoteDevices();
+          await window.__lmcpDesktop?.loadRemoteShares();
+          await window.lmcpLogViewers?.mc?.load();
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+      }
+    `,
   });
 
   return renderDashboardShell({
@@ -1411,10 +1281,20 @@ export function renderDesktopDashboardView(state) {
     bodyHtml,
     scriptHtml:
       scriptHtml +
-      renderMeshCentralClientScript({
+      renderDesktopWidgetsScript({
         port: mcPort,
         agentEnrolled: mcAgentEnrolled,
         defaultNodeId: mcSettings.defaultNodeId,
+      }) +
+      renderLogViewerClientScript({
+        id: 'mc',
+        boxId: 'mc-logs-box',
+        countId: 'mc-logs-count',
+        streamSelectId: 'mc-logs-stream',
+        logsEndpoint: '/api/desktop/remote/logs?limit=100',
+        emptyMessage: 'No MeshCentral log entries captured yet.',
+        errorLabel: 'MeshCentral logs',
+        noLogsMessage: 'No MeshCentral logs to copy',
         initialLogs: state.meshcentralLogs ?? [],
       }) +
       renderTaskAgentClientScript({

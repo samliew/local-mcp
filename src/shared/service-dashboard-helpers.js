@@ -46,6 +46,174 @@ export function renderLogLinesHtml(logs, emptyMessage = 'No log entries captured
 }
 
 /**
+ * Generates a reusable client `<script>` for a redacted process/sidecar log viewer
+ * (`window.lmcpLogViewers[opts.id]`), supporting stream filtering, scroll-to-bottom
+ * preservation, refresh/copy helpers, and `lmcp:view-refreshed` hydration.
+ *
+ * @param {{
+ *   id: string,
+ *   boxId: string,
+ *   countId: string,
+ *   streamSelectId: string,
+ *   logsEndpoint: string,
+ *   emptyMessage: string,
+ *   errorLabel: string,
+ *   noLogsMessage: string,
+ *   initialLogs?: Array<{ timestamp?: string, stream?: string, text?: string }>,
+ *   quietInitialLoad?: boolean,
+ * }} opts
+ * @returns {string}
+ */
+export function renderLogViewerClientScript(opts) {
+  const idJson = JSON.stringify(opts.id).replace(/</g, '\\u003c');
+  const boxIdJson = JSON.stringify(opts.boxId).replace(/</g, '\\u003c');
+  const countIdJson = JSON.stringify(opts.countId).replace(/</g, '\\u003c');
+  const selectIdJson = JSON.stringify(opts.streamSelectId).replace(/</g, '\\u003c');
+  const endpointJson = JSON.stringify(opts.logsEndpoint).replace(/</g, '\\u003c');
+  const emptyJson = JSON.stringify(opts.emptyMessage).replace(/</g, '\\u003c');
+  const errLabelJson = JSON.stringify(opts.errorLabel).replace(/</g, '\\u003c');
+  const noLogsJson = JSON.stringify(opts.noLogsMessage).replace(/</g, '\\u003c');
+  const quietJson = JSON.stringify(Boolean(opts.quietInitialLoad));
+  const initialLogsJson = JSON.stringify(Array.isArray(opts.initialLogs) ? opts.initialLogs : []).replace(
+    /</g,
+    '\\u003c'
+  );
+
+  return `<script>
+    (function () {
+      const VIEWER_ID = ${idJson};
+      const BOX_ID = ${boxIdJson};
+      const COUNT_ID = ${countIdJson};
+      const SELECT_ID = ${selectIdJson};
+      const LOGS_ENDPOINT = ${endpointJson};
+      const EMPTY_MSG = ${emptyJson};
+      const ERR_LABEL = ${errLabelJson};
+      const NO_LOGS_MSG = ${noLogsJson};
+      const QUIET_INIT = ${quietJson};
+      let cachedLogs = ${initialLogsJson};
+      let selectedLogStream = 'all';
+
+      const esc = (v) =>
+        typeof window.escapeHtml === 'function'
+          ? window.escapeHtml(v)
+          : String(v ?? '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
+
+      function formatLogTs(iso) {
+        const s = String(iso || '');
+        const tIdx = s.indexOf('T');
+        return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+      }
+
+      function getFilteredLogs() {
+        const list = Array.isArray(cachedLogs) ? cachedLogs : [];
+        if (selectedLogStream === 'all') return list;
+        return list.filter((e) => e && e.stream === selectedLogStream);
+      }
+
+      function render() {
+        const box = document.getElementById(BOX_ID);
+        const countEl = document.getElementById(COUNT_ID);
+        const sel = document.getElementById(SELECT_ID);
+        if (sel instanceof HTMLSelectElement && sel.value !== selectedLogStream) {
+          sel.value = selectedLogStream;
+        }
+        const filtered = getFilteredLogs();
+        if (countEl) countEl.textContent = String(filtered.length);
+        if (!box) return;
+        const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+        if (filtered.length === 0) {
+          box.innerHTML =
+            '<div class="svc-log-empty">' +
+            (selectedLogStream === 'all' ? esc(EMPTY_MSG) : 'No ' + esc(selectedLogStream) + ' log entries captured yet.') +
+            '</div>';
+          return;
+        }
+        box.innerHTML = filtered
+          .map((e) => {
+            const stream = e.stream === 'stderr' ? 'stderr' : e.stream === 'system' ? 'system' : 'stdout';
+            const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
+            return (
+              '<div class="svc-log-line">' +
+              '<span class="svc-log-ts nowrap">' + esc(formatLogTs(e.timestamp)) + '</span>' +
+              '<span class="svc-log-stream stream-' + stream + '">' + badge + '</span>' +
+              '<span>' + esc(String(e.text || '')) + '</span>' +
+              '</div>'
+            );
+          })
+          .join('');
+        if (wasAtBottom) box.scrollTop = box.scrollHeight;
+      }
+
+      async function load(quiet = false) {
+        try {
+          const r = await fetch(LOGS_ENDPOINT, { cache: 'no-store' });
+          const data = await r.json().catch(() => null);
+          if (!r.ok) {
+            if (!quiet && typeof window.showToast === 'function') {
+              window.showToast('Failed to load ' + ERR_LABEL + ': ' + ((data && data.error) || ('HTTP ' + r.status)), {
+                type: 'error',
+              });
+            }
+            return;
+          }
+          if (data && Array.isArray(data.logs)) {
+            cachedLogs = data.logs;
+            render();
+          }
+        } catch (err) {
+          if (!quiet && typeof window.showToast === 'function') {
+            window.showToast(
+              'Failed to load ' + ERR_LABEL + ': ' + (err instanceof Error ? err.message : String(err)),
+              { type: 'error' }
+            );
+          }
+        }
+      }
+
+      async function copy() {
+        const lines = getFilteredLogs().map(
+          (e) => (e.timestamp || '') + ' [' + String(e.stream || 'stdout').toUpperCase() + '] ' + (e.text || '')
+        );
+        if (lines.length === 0) {
+          if (typeof window.showToast === 'function') window.showToast(NO_LOGS_MSG);
+          return;
+        }
+        if (typeof window.lmcpCopyWithToast === 'function') {
+          await window.lmcpCopyWithToast(lines.join('\\n'), {
+            successMessage: 'Copied ' + lines.length + ' redacted log line(s)',
+            errorMessage: 'Clipboard blocked; select and copy logs directly.',
+          });
+        }
+      }
+
+      document.addEventListener('change', (ev) => {
+        const el = ev.target;
+        if (el instanceof HTMLSelectElement && el.id === SELECT_ID) {
+          selectedLogStream = el.value || 'all';
+          render();
+        }
+      });
+
+      window.addEventListener('lmcp:view-refreshed', () => {
+        render();
+        void load(QUIET_INIT);
+      });
+
+      window.lmcpLogViewers = window.lmcpLogViewers || {};
+      window.lmcpLogViewers[VIEWER_ID] = { render, load, copy, getFilteredLogs };
+
+      render();
+      void load(QUIET_INIT);
+    })();
+  </script>`;
+}
+
+/**
  * Renders a shared collapsible Screenshots Gallery section (with Clear Gallery inside `.sec-body`
  * and a zoomed lightbox overlay) for services that capture screenshots (`browser`, `desktop`).
  *
