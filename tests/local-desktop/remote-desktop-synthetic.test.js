@@ -429,6 +429,14 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       svc.listActiveTools(['desktop:read', 'desktop:write']).some((t) => t.name === 'remote_desktop_power'),
       false
     );
+    const powerOffSpec = generateOpenApiSpec({
+      serviceId: 'desktop',
+      serviceName: 'Local Desktop',
+      serverUrl: mkUrl('http', '127.0.0.1:8932'),
+      tools: svc.listActiveTools(['desktop:read', 'desktop:write']),
+      readOnly: false,
+    });
+    assert.equal(/** @type {any} */ (powerOffSpec.paths)['/desktop/call/remote_desktop_power'], undefined);
     await assert.rejects(
       () =>
         svc.callTool(
@@ -439,12 +447,20 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       /allowPowerActions|disabled/i
     );
 
-    // Enable sleep only -> visible in tools/list, rejects confirmAction mismatch, rejects reset/off, approves sleep
+    // Enable sleep only -> visible in tools/list & OpenAPI, rejects confirmAction mismatch, rejects reset/off, approves sleep
     mcSettings = mergeMeshCentralSettings({ allowPowerActions: true, allowDestructivePower: false });
     assert.equal(
       svc.listActiveTools(['desktop:read', 'desktop:write']).some((t) => t.name === 'remote_desktop_power'),
       true
     );
+    const powerOnSpec = generateOpenApiSpec({
+      serviceId: 'desktop',
+      serviceName: 'Local Desktop',
+      serverUrl: mkUrl('http', '127.0.0.1:8932'),
+      tools: svc.listActiveTools(['desktop:read', 'desktop:write']),
+      readOnly: false,
+    });
+    assert.ok(/** @type {any} */ (powerOnSpec.paths)['/desktop/call/remote_desktop_power']);
 
     await assert.rejects(
       () =>
@@ -674,5 +690,176 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     assert.doesNotMatch(diagPrompt, /mcp-loginkey\.txt/);
     assert.doesNotMatch(diagPrompt, /FOREIGN-BOX/);
     assert.doesNotMatch(diagPrompt, /foreign\.lan/);
+  });
+
+  it('5. Post-approval TOCTOU re-checks block mutations if Read-Only, MeshCentral state, or power flags change while pending', async () => {
+    const localHost = 'TOCTOU-LOCAL-HOST';
+    let mcSettings = mergeMeshCentralSettings({ allowPowerActions: true, allowDestructivePower: true });
+    let mcState = /** @type {'running' | 'stopped'} */ ('running');
+    /** @type {string[]} */
+    const mutatingCalls = [];
+
+    const baseMgr = createFakeManager({ localNodeId: 'node//toctou-01', agentEnrolled: true, agentOnline: true });
+    const mgr = /** @type {any} */ ({
+      ...baseMgr,
+      getSnapshot: () => ({ ...baseMgr.getSnapshot(), state: mcState }),
+    });
+
+    const client = new MeshCtrlClient({
+      manager: mgr,
+      getSettings: () => mcSettings,
+      getHostname: () => localHost,
+      execFileFn: async (_file, args) => {
+        const action = args[1];
+        if (action === 'ListDevices') {
+          return {
+            stdout: JSON.stringify([{ _id: 'node//toctou-01', name: localHost, host: localHost, conn: 1 }]),
+            stderr: '',
+          };
+        }
+        mutatingCalls.push(action);
+        return { stdout: 'OK\n', stderr: '' };
+      },
+    });
+
+    const completeMock = async () => ({
+      text: JSON.stringify({
+        blocker: 'Confirmation dialog open.',
+        suggestedAction: 'Approve the dialog.',
+      }),
+      providerId: 'lmstudio',
+      providerName: 'LM Studio',
+      kind: 'local',
+      model: 'vision-test-model',
+      latencyMs: 5,
+    });
+    const fakeRouter = /** @type {any} */ ({
+      hasAvailableProvider: async () => true,
+      resolveCandidates: async () => [{ id: 'lmstudio', kind: 'local', model: 'vision-test-model' }],
+      complete: completeMock,
+      completeWithFallback: completeMock,
+    });
+    const sampleJpeg = await sharp({
+      create: { width: 320, height: 240, channels: 3, background: { r: 20, g: 40, b: 60 } },
+    })
+      .jpeg({ quality: 80 })
+      .toBuffer();
+
+    const approvalQueue = new ApprovalQueue();
+    const svc = new LocalDesktopService({
+      meshcentralManager: mgr,
+      meshctrlClient: client,
+      getMeshCentralSettings: () => mcSettings,
+      llmRouter: fakeRouter,
+      approvalQueue,
+      approvalTimeoutMs: 500,
+      providers: {
+        screenshot: {
+          listDisplays: async () => [{ id: '0', name: 'Primary' }],
+          capture: async () => sampleJpeg,
+        },
+        activeWindow: async () => ({ supported: true, title: 'Prompt', processName: 'app.exe' }),
+      },
+    });
+
+    /**
+     * Waits for one pending approval item to appear.
+     * @returns {Promise<{ id: string, toolName: string }>}
+     */
+    const waitForPending = async () => {
+      const deadline = Date.now() + 400;
+      let pending = approvalQueue.getPending();
+      while (pending.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+        pending = approvalQueue.getPending();
+      }
+      assert.equal(pending.length, 1);
+      return pending[0];
+    };
+
+    // A. remote_desktop_share_create: Read-Only enabled while approval is pending
+    const sharePromise = svc.callTool('remote_desktop_share_create', {}, { scopes: ['desktop:write'] });
+    let item = await waitForPending();
+    svc.readOnly = true;
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => sharePromise, /Read-Only/i);
+    assert.deepEqual(mutatingCalls, []);
+    svc.readOnly = false;
+
+    // B. remote_desktop_handoff: Read-Only enabled while approval is pending
+    const handoffPromise = svc.callTool(
+      'remote_desktop_handoff',
+      { reason: 'Operator needed' },
+      { scopes: ['desktop:write'] }
+    );
+    item = await waitForPending();
+    svc.readOnly = true;
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => handoffPromise, /Read-Only/i);
+    assert.deepEqual(mutatingCalls, []);
+    svc.readOnly = false;
+
+    // C. remote_desktop_open_url: MeshCentral stopped while approval is pending
+    const openUrlPromise = svc.callTool(
+      'remote_desktop_open_url',
+      { url: mkUrl('https', 'example.com', '/docs') },
+      { scopes: ['desktop:write'] }
+    );
+    item = await waitForPending();
+    mcState = 'stopped';
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => openUrlPromise, /not running/i);
+    assert.deepEqual(mutatingCalls, []);
+    mcState = 'running';
+
+    // D. remote_desktop_power (sleep): allowPowerActions disabled while approval is pending
+    const sleepPromise = svc.callTool(
+      'remote_desktop_power',
+      { action: 'sleep', confirmAction: 'sleep', reason: 'Idle sleep' },
+      { scopes: ['desktop:write'] }
+    );
+    item = await waitForPending();
+    mcSettings = mergeMeshCentralSettings({ allowPowerActions: false, allowDestructivePower: true });
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => sleepPromise, /disabled/i);
+    assert.deepEqual(mutatingCalls, []);
+
+    // E. remote_desktop_power (reset): allowDestructivePower disabled while approval is pending
+    mcSettings = mergeMeshCentralSettings({ allowPowerActions: true, allowDestructivePower: true });
+    const resetPromise = svc.callTool(
+      'remote_desktop_power',
+      { action: 'reset', confirmAction: 'reset', reason: 'Apply updates' },
+      { scopes: ['desktop:write'] }
+    );
+    item = await waitForPending();
+    mcSettings = mergeMeshCentralSettings({ allowPowerActions: true, allowDestructivePower: false });
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => resetPromise, /disabled/i);
+    assert.deepEqual(mutatingCalls, []);
+
+    // F. remote_desktop_guided_handoff: Read-Only enabled while approval is pending
+    const guidedRoPromise = svc.callTool(
+      'remote_desktop_guided_handoff',
+      { context: 'Blocked on prompt' },
+      { scopes: ['desktop:write'] }
+    );
+    item = await waitForPending();
+    svc.readOnly = true;
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => guidedRoPromise, /Read-Only/i);
+    assert.deepEqual(mutatingCalls, []);
+    svc.readOnly = false;
+
+    // G. remote_desktop_guided_handoff: MeshCentral stopped while approval is pending
+    const guidedStoppedPromise = svc.callTool(
+      'remote_desktop_guided_handoff',
+      { context: 'Blocked on prompt' },
+      { scopes: ['desktop:write'] }
+    );
+    item = await waitForPending();
+    mcState = 'stopped';
+    approvalQueue.decide(item.id, true);
+    await assert.rejects(() => guidedStoppedPromise, /not running/i);
+    assert.deepEqual(mutatingCalls, []);
   });
 });

@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 import {
   buildMeshCentralSpawnArgs,
   matchLocalHostNodeFromDevicesJson,
+  MESHCENTRAL_NOT_INSTALLED_MESSAGE,
   MeshCentralManager,
   parseShareIdsFromOutput,
   redactMeshCentralLog,
@@ -461,6 +462,85 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
         await defaultOrch.folderService.stop();
         await defaultOrch.terminalService.stop();
         defaultOrch.auditLog.close();
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('transitions cleanly to not_installed without throwing when MeshCentral package is missing while LocalDesktopService stays running', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-notinstalled-'));
+    try {
+      /** @type {string[]} */
+      const states = [];
+      let restartEvents = 0;
+
+      const mgr = new MeshCentralManager({
+        baseDir: tmpDir,
+        meshcentralEntry: path.join(tmpDir, 'missing-node_modules', 'meshcentral', 'meshcentral.js'),
+        crashBackoffBaseMs: 5,
+      });
+      mgr.on('state', (snap) => {
+        states.push(snap.state);
+      });
+      mgr.on('restarting', () => {
+        restartEvents += 1;
+      });
+      mgr.on('crash_halted', () => {
+        restartEvents += 1;
+      });
+
+      const initialSnap = mgr.getSnapshot();
+      assert.equal(initialSnap.state, 'not_installed');
+      assert.equal(initialSnap.installed, false);
+      assert.equal(initialSnap.agentEnrolled, false);
+      assert.equal(initialSnap.agentOnline, false);
+      assert.equal(initialSnap.localNodeId, null);
+      assert.equal(initialSnap.lastError, MESHCENTRAL_NOT_INSTALLED_MESSAGE);
+
+      // Even if stale node info is pushed, snapshot hides enrollment while not installed
+      mgr.setLocalNodeInfo({ localNodeId: 'node//stale', agentEnrolled: true, agentOnline: true });
+      assert.equal(mgr.getSnapshot().localNodeId, null);
+      assert.equal(mgr.getSnapshot().agentEnrolled, false);
+      assert.equal(mgr.getSnapshot().agentOnline, false);
+
+      // start() resolves cleanly without throwing or triggering crash recovery
+      await mgr.start();
+      assert.equal(mgr.getSnapshot().state, 'not_installed');
+      assert.equal(mgr.getSnapshot().installed, false);
+      assert.equal(restartEvents, 0);
+      assert.ok(states.includes('not_installed'));
+
+      // stop() preserves not_installed instead of transitioning to stopped
+      await mgr.stop();
+      assert.equal(mgr.getSnapshot().state, 'not_installed');
+
+      // LocalDesktopService remains 'running' for clipboard/screenshot/window tools while reporting meshcentral not_installed
+      const svc = new LocalDesktopService({ meshcentralManager: mgr });
+      await svc.start();
+      await svc._meshcentralStartPromise;
+      try {
+        const status = svc.getStatus();
+        assert.equal(status.state, 'running');
+        const mcDetails = /** @type {any} */ (status.details).meshcentral;
+        assert.equal(mcDetails.state, 'not_installed');
+        assert.equal(mcDetails.installed, false);
+        assert.equal(mcDetails.agentEnrolled, false);
+        assert.equal(mcDetails.agentOnline, false);
+
+        const rdStatus = /** @type {any} */ (
+          await svc.callTool('remote_desktop_status', {}, { scopes: ['desktop:read'] })
+        );
+        assert.equal(rdStatus.state, 'not_installed');
+        assert.equal(rdStatus.agentEnrolled, false);
+        assert.equal(rdStatus.agentOnline, false);
+
+        await assert.rejects(
+          () => svc.callTool('remote_desktop_devices', {}, { scopes: ['desktop:read'] }),
+          /not installed/i
+        );
+      } finally {
+        await svc.stop();
       }
     } finally {
       await rm(tmpDir, { recursive: true, force: true });

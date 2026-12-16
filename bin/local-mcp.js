@@ -310,10 +310,16 @@ async function main() {
           console.log('  MeshCentral    : disabled');
         } else {
           const mcState = String(mc.state ?? 'stopped');
-          const mcPort = mc.port ?? 4430;
-          const agentStatus = mc.agentOnline ? 'online' : mc.agentEnrolled ? 'enrolled-offline' : 'not-enrolled';
-          const errSuffix = mc.lastError ? `, error=${String(mc.lastError)}` : '';
-          console.log(`  MeshCentral    : ${mcState} (https://127.0.0.1:${mcPort}, agent=${agentStatus}${errSuffix})`);
+          if (mcState === 'not_installed') {
+            console.log('  MeshCentral    : not_installed');
+          } else {
+            const mcPort = mc.port ?? 4430;
+            const agentStatus = mc.agentOnline ? 'online' : mc.agentEnrolled ? 'enrolled-offline' : 'not-enrolled';
+            const errSuffix = mc.lastError ? `, error=${String(mc.lastError)}` : '';
+            console.log(
+              `  MeshCentral    : ${mcState} (https://127.0.0.1:${mcPort}, agent=${agentStatus}${errSuffix})`
+            );
+          }
         }
       }
       if (mdm) {

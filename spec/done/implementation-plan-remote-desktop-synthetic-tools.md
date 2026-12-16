@@ -175,3 +175,34 @@ Pass `getMeshCentralManager`, `getMeshCtrlClient`, and `getMeshCentralSettings` 
 4.  **Docs & CI Gate:**
     *   Update `README.md`, `spec/architecture.md`, `spec/requirements.md`, `spec/task.md`, and `spec/context.md`.
     *   Run `npm run build`, `npm run format`, and `npm run ci` (`build:check`, `lint`, `format:check`, `typecheck`, `test`) and verify zero errors.
+
+---
+
+## Audit Findings & Remediation Plan (2026-12-16)
+
+All 5 implementation phases above were verified complete against the codebase (committed in `00137` and hardened in `00142`–`00144`), with `npm run build:check`, `npm run lint`, `npm run format:check`, `npm run typecheck` (173 files), and `tests/local-desktop/*.test.js` (35/35 tests) passing. Two remaining issues were identified for remediation.
+
+### Finding 1: Post-Approval Policy Re-Check Gap (TOCTOU) — Medium
+
+*   **Affected files & tools:**
+    *   `src/local-desktop/remote-desktop-tools.js` (`remote_desktop_share_create`, `remote_desktop_handoff`, `remote_desktop_open_url`, `remote_desktop_power`)
+    *   `src/local-desktop/task-agent.js` (`remote_desktop_guided_handoff`)
+*   **Issue:** `Read-Only Mode`, MeshCentral running state, and (for `remote_desktop_power`) `allowPowerActions` / `allowDestructivePower` are checked before `await requestApproval(...)`, but are not re-validated after the approval resolves. If an operator enables Read-Only Mode, stops MeshCentral, or disables power actions while an approval prompt is pending, approving the prompt can still execute the mutating action.
+*   **Remediation:**
+    1.  In `src/local-desktop/remote-desktop-tools.js`, re-check `ctx.getDesktopSecurity().readOnly` and `assertMeshCentralRunning(deps.getManager())` immediately after `decision.approved` in `remote_desktop_share_create`, `remote_desktop_handoff`, `remote_desktop_open_url`, and `remote_desktop_power`.
+    2.  In `remote_desktop_power`, re-read `mergeMeshCentralSettings(deps.getSettings(), DEFAULT_MESHCENTRAL_SETTINGS)` after approval and re-verify `allowPowerActions` (and `allowDestructivePower` for `reset` and `off`) before calling `client.sendPowerAction(...)`.
+    3.  In `src/local-desktop/task-agent.js` (`remote_desktop_guided_handoff`), re-check `deps.getReadOnly()` and MeshCentral enabled/running state immediately after `requestApproval(...)` resolves (matching the post-LLM re-check pattern already used in `clipboard_transform`).
+
+### Finding 2: Missing Explicit OpenAPI Parity Assertion & TOCTOU Tests — Low
+
+*   **Affected file:** `tests/local-desktop/remote-desktop-synthetic.test.js`
+*   **Issue:** Test 3C checks `svc.listActiveTools()` omits `remote_desktop_power` while `allowPowerActions` is `false`, but does not explicitly call `generateOpenApiSpec()` to verify Phase 5.2 OpenAPI parity. There are also no regression tests for post-approval policy changes (Finding 1).
+*   **Remediation:**
+    1.  In Test 3C of `tests/local-desktop/remote-desktop-synthetic.test.js`, add `generateOpenApiSpec()` assertions verifying `/desktop/call/remote_desktop_power` is absent while `allowPowerActions` is `false` and present once enabled.
+    2.  Add unit tests in `tests/local-desktop/remote-desktop-synthetic.test.js` that toggle Read-Only Mode ON (and disable `allowPowerActions` / `allowDestructivePower` for `remote_desktop_power`) while an `ApprovalQueue` prompt is pending, approve the prompt, and assert the call rejects without invoking `MeshCtrlClient`.
+
+### Verification Gate
+
+1.  Apply the fixes in `src/local-desktop/remote-desktop-tools.js`, `src/local-desktop/task-agent.js`, and `tests/local-desktop/remote-desktop-synthetic.test.js`.
+2.  Run `npm run format` and `npm run ci` (`build:check`, `lint`, `format:check`, `typecheck`, `test`) and confirm zero errors.
+

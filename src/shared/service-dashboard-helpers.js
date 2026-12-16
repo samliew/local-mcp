@@ -14,6 +14,38 @@ export function sectionOpenAttr(collapsedMap, id) {
 }
 
 /**
+ * Formats an ISO timestamp into `HH:MM:SS` for SSR log lines.
+ *
+ * @param {string | undefined} iso
+ * @returns {string}
+ */
+export function formatLogTime(iso) {
+  const s = String(iso ?? '');
+  const tIdx = s.indexOf('T');
+  return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+}
+
+/**
+ * Renders SSR HTML lines for a redacted sidecar/process log viewer (`.svc-log-*`).
+ *
+ * @param {Array<{ timestamp?: string, stream?: string, text?: string }>} logs
+ * @param {string} [emptyMessage='No log entries captured yet.']
+ * @returns {string}
+ */
+export function renderLogLinesHtml(logs, emptyMessage = 'No log entries captured yet.') {
+  if (!Array.isArray(logs) || logs.length === 0) {
+    return `<div class="svc-log-empty">${escapeHtml(emptyMessage)}</div>`;
+  }
+  return logs
+    .map((entry) => {
+      const stream = entry.stream === 'stderr' ? 'stderr' : entry.stream === 'system' ? 'system' : 'stdout';
+      const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
+      return `<div class="svc-log-line"><span class="svc-log-ts nowrap">${escapeHtml(formatLogTime(entry.timestamp))}</span><span class="svc-log-stream stream-${stream}">${badge}</span><span>${escapeHtml(String(entry.text ?? ''))}</span></div>`;
+    })
+    .join('\n');
+}
+
+/**
  * Renders a shared collapsible Screenshots Gallery section (with Clear Gallery inside `.sec-body`
  * and a zoomed lightbox overlay) for services that capture screenshots (`browser`, `desktop`).
  *

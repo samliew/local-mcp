@@ -529,6 +529,21 @@ export function createDesktopTaskAgentTools(deps) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
 
+        if (deps.getReadOnly()) {
+          throw new Error('Tool "remote_desktop_guided_handoff" is blocked: Read-Only mode was enabled.');
+        }
+        const latestManager = deps.getMeshCentralManager?.() ?? null;
+        if (latestManager) {
+          const latestSnap = latestManager.getSnapshot();
+          if (!latestSnap.enabled) {
+            throw new Error('MeshCentral Remote Desktop is disabled in Local Desktop settings.');
+          }
+          if (latestSnap.state !== 'running') {
+            const detail = latestSnap.lastError ? ` (${latestSnap.lastError})` : '';
+            throw new Error(`MeshCentral Remote Desktop is not running (state: ${latestSnap.state})${detail}.`);
+          }
+        }
+
         let toastSent = false;
         await client
           .sendToast({

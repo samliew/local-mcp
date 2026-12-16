@@ -166,9 +166,11 @@ function renderMeshCentralClientScript(opts) {
           const msg =
             data.ok === false && data.error
               ? 'Unable to load active sessions: ' + String(data.error)
-              : data.meshcentralState && data.meshcentralState !== 'running'
-                ? 'MeshCentral is not running.'
-                : 'No active remote desktop share sessions.';
+              : data.meshcentralState === 'not_installed'
+                ? 'MeshCentral is not installed.'
+                : data.meshcentralState && data.meshcentralState !== 'running'
+                  ? 'MeshCentral is not running.'
+                  : 'No active remote desktop share sessions.';
           renderSharesTable(cachedShares, msg);
         } catch (err) {
           if (typeof window.showToast === 'function') {
@@ -888,19 +890,20 @@ export function renderDesktopDashboardView(state) {
   const mcSettings = mergeMeshCentralSettings(state.meshcentralSettings ?? {}, DEFAULT_MESHCENTRAL_SETTINGS);
   const mc = state.meshcentral ?? null;
   const mcCert = state.meshcentralCert ?? null;
-  const mcState = !mcSettings.enabled ? 'disabled' : (mc?.state ?? 'stopped');
-  const mcStatusText = mcState.toUpperCase();
+  const mcInstalled = mc ? mc.installed !== false : true;
+  const mcState = !mcSettings.enabled ? 'disabled' : !mcInstalled ? 'not_installed' : (mc?.state ?? 'stopped');
+  const mcStatusText = mcState.toUpperCase().replace(/_/g, ' ');
   const mcStatusPillClass =
     mcState === 'running'
       ? 'ok'
       : mcState === 'crashed'
         ? 'bad'
-        : mcState === 'starting' || mcState === 'restarting'
+        : mcState === 'starting' || mcState === 'restarting' || mcState === 'not_installed'
           ? 'warn'
           : '';
   const mcPort = mc?.port ?? mcSettings.port;
-  const mcAgentEnrolled = Boolean(mc?.agentEnrolled);
-  const mcAgentOnline = Boolean(mc?.agentOnline);
+  const mcAgentEnrolled = mcInstalled && Boolean(mc?.agentEnrolled);
+  const mcAgentOnline = mcInstalled && Boolean(mc?.agentOnline);
   const mcAgentLabel = mcAgentOnline
     ? 'Enrolled (Online)'
     : mcAgentEnrolled
@@ -911,11 +914,13 @@ export function renderDesktopDashboardView(state) {
   const launchDisabled = effectiveRo || !mcRunning || !mcAgentOnline;
   const launchTooltip = effectiveRo
     ? 'Disabled while Read-Only mode is active.'
-    : !mcRunning
-      ? 'MeshCentral is not running.'
-      : !mcAgentOnline
-        ? 'Local MeshAgent is not enrolled or online.'
-        : 'Open an interactive remote desktop session in a new browser window.';
+    : mcState === 'not_installed'
+      ? 'MeshCentral is not installed (run npm install).'
+      : !mcRunning
+        ? 'MeshCentral is not running.'
+        : !mcAgentOnline
+          ? 'Local MeshAgent is not enrolled or online.'
+          : 'Open an interactive remote desktop session in a new browser window.';
 
   const mcCertExpDate = mcCert?.validTo ? mcCert.validTo.slice(0, 10) : '';
   const mcTlsPillHtml = mcCert?.isTailscale
@@ -990,7 +995,7 @@ export function renderDesktopDashboardView(state) {
           href: '#sec-desktop-meshcentral',
           linkLabel: 'Remote Desktop',
           linkTooltip: 'Jump to Remote Desktop (MeshCentral) section.',
-          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-meshagent" data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only).">Install MeshAgent</button>`,
+          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the MeshCentral package first (npm install)."' : ' data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only)."'}>Install MeshAgent</button>`,
           autoDone: mcAgentOnline,
         },
       ],
@@ -1028,7 +1033,7 @@ export function renderDesktopDashboardView(state) {
             <div class="card overview-card">
               <h2>Remote Desktop</h2>
               <div class="metric">${escapeHtml(mcStatusText)}</div>
-              <div class="meta">Port ${mcPort} • ${escapeHtml(mcAgentLabel)}</div>
+              <div class="meta">${mcState === 'not_installed' ? 'MeshCentral package not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
                 <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Launch Remote Desktop</button>
               </div>
@@ -1150,12 +1155,18 @@ export function renderDesktopDashboardView(state) {
                 mcAgentEnrolled
                   ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the local MeshAgent (loopback only).">Reinstall MeshAgent</button>
                      <button type="button" class="btn danger" data-action="uninstall-meshagent" data-tooltip="Uninstall the local MeshAgent service (loopback only).">Uninstall MeshAgent</button>`
-                  : `<button type="button" class="btn primary" data-action="install-meshagent" data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only).">Install MeshAgent</button>`
+                  : `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the MeshCentral package first (npm install)."' : ' data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only)."'}>Install MeshAgent</button>`
               }
             </div>
           </div>
 
-          ${mc?.lastError ? `<div class="mc-note mc-note-error"><strong>Last MeshCentral Error:</strong> ${escapeHtml(mc.lastError)}</div>` : ''}
+          ${
+            mc?.lastError && mcState !== 'not_installed'
+              ? `<div class="mc-note mc-note-error"><strong>Last MeshCentral Error:</strong> ${escapeHtml(mc.lastError)}</div>`
+              : mcState === 'not_installed'
+                ? `<div class="mc-note"><strong>MeshCentral Not Installed:</strong> Run <span class="mono">npm install</span> to install the <span class="mono">meshcentral</span> package, then restart Local MCP.</div>`
+                : ''
+          }
 
           <div class="mc-note">
             ${mcTlsNoteHtml}
@@ -1163,8 +1174,8 @@ export function renderDesktopDashboardView(state) {
 
           <div class="mc-action-bar">
             <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Launch Remote Desktop</button>
-            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Immediately revoke all active remote desktop share links (always allowed even in Read-Only mode)."'}>Revoke All</button>
-            <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled ? ' disabled title="Enable MeshCentral Service first."' : ' data-tooltip="Restart only the MeshCentral child process (revokes active shares first)."'}>Restart MeshCentral</button>
+            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (always allowed even in Read-Only mode)."'}>Revoke All</button>
+            <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'Enable MeshCentral Service first.'}"` : ' data-tooltip="Restart only the MeshCentral child process (revokes active shares first)."'}>Restart MeshCentral</button>
           </div>
 
           <div id="mc-shares-panel" class="subpanel mt-10">
@@ -1173,7 +1184,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="subpanel-title">Active Remote Sessions</div>
                 <span class="pill" id="mc-shares-count">0</span>
               </div>
-              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ' disabled title="MeshCentral is not running."' : ' data-tooltip="Refresh active remote desktop share links for this host."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}"` : ' data-tooltip="Refresh active remote desktop share links for this host."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
             <div class="field-desc">Active guest sharing links on this host (metadata only — bearer URLs are never exposed). Revocation remains enabled even in Read-Only mode.</div>
             <div class="table-wrap mc-shares-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
@@ -1189,7 +1200,7 @@ export function renderDesktopDashboardView(state) {
                   </tr>
                 </thead>
                 <tbody id="mc-shares-tbody">
-                  <tr><td colspan="6" class="muted">${mcRunning ? 'Loading active sessions…' : 'MeshCentral is not running.'}</td></tr>
+                  <tr><td colspan="6" class="muted">${mcRunning ? 'Loading active sessions…' : mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}</td></tr>
                 </tbody>
               </table>
             </div>

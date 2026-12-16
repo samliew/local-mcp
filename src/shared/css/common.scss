@@ -2557,7 +2557,8 @@ select.w-auto,
   font-size: 13px;
 }
 
-.mc-status-bar {
+.mc-status-bar,
+.svc-status-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2566,14 +2567,16 @@ select.w-auto,
   margin-bottom: 10px;
 }
 
-.mc-status-badges {
+.mc-status-badges,
+.svc-status-badges {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.mc-note {
+.mc-note,
+.svc-note {
   margin: 0 0 12px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
@@ -2583,13 +2586,15 @@ select.w-auto,
   font-size: 12px;
   line-height: 1.5;
 
-  &.mc-note-error {
+  &.mc-note-error,
+  &.svc-note-error {
     border-color: rgba(239, 68, 68, 0.45);
     color: #fca5a5;
   }
 }
 
-.mc-action-bar {
+.mc-action-bar,
+.svc-action-bar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2597,7 +2602,8 @@ select.w-auto,
   margin-bottom: 12px;
 }
 
-.mc-subpanel-header {
+.mc-subpanel-header,
+.svc-subpanel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2606,7 +2612,8 @@ select.w-auto,
   margin-bottom: 6px;
 }
 
-.mc-subpanel-title-wrap {
+.mc-subpanel-title-wrap,
+.svc-subpanel-title-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2617,7 +2624,8 @@ select.w-auto,
   }
 }
 
-.mc-shares-table {
+.mc-shares-table,
+.svc-table {
   margin-top: 8px;
 
   td,
@@ -2626,7 +2634,8 @@ select.w-auto,
   }
 }
 
-.mc-log-viewer {
+.mc-log-viewer,
+.svc-log-viewer {
   margin-top: 8px;
   padding: 10px 12px;
   max-height: 260px;
@@ -2639,7 +2648,8 @@ select.w-auto,
   line-height: 1.5;
 }
 
-.mc-log-line {
+.mc-log-line,
+.svc-log-line {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -2648,12 +2658,14 @@ select.w-auto,
   padding: 1px 0;
 }
 
-.mc-log-ts {
+.mc-log-ts,
+.svc-log-ts {
   color: var(--muted);
   flex-shrink: 0;
 }
 
-.mc-log-stream {
+.mc-log-stream,
+.svc-log-stream {
   display: inline-block;
   min-width: 34px;
   text-align: center;
@@ -2679,7 +2691,8 @@ select.w-auto,
   }
 }
 
-.mc-log-empty {
+.mc-log-empty,
+.svc-log-empty {
   color: var(--muted);
   font-size: 12px;
 }
@@ -2768,7 +2781,9 @@ select.w-auto,
   }
 
   .mc-status-bar,
-  .mc-subpanel-header {
+  .mc-subpanel-header,
+  .svc-status-bar,
+  .svc-subpanel-header {
     flex-direction: column;
     align-items: flex-start;
   }

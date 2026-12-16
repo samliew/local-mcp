@@ -23,8 +23,11 @@ import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../share
 
 const execFileAsync = promisify(execFile);
 
+export const MESHCENTRAL_NOT_INSTALLED_MESSAGE =
+  'MeshCentral is not installed. Run npm install to install the meshcentral package.';
+
 /**
- * @typedef {'stopped' | 'starting' | 'running' | 'restarting' | 'crashed'} MeshCentralStatus
+ * @typedef {'not_installed' | 'stopped' | 'starting' | 'running' | 'restarting' | 'crashed'} MeshCentralStatus
  */
 
 /**
@@ -35,6 +38,7 @@ const execFileAsync = promisify(execFile);
  * @typedef {Object} MeshCentralSnapshot
  * @property {MeshCentralStatus} state
  * @property {boolean} enabled
+ * @property {boolean} installed
  * @property {number} port
  * @property {boolean} lanOnly
  * @property {string} externalHost
@@ -60,6 +64,7 @@ const execFileAsync = promisify(execFile);
  * @property {number} [crashBackoffBaseMs]
  * @property {string} [meshcentralEntry]
  * @property {string} [meshctrlEntry]
+ * @property {() => boolean} [isInstalledFn]
  * @property {string} [nodeExecPath]
  * @property {string} [tailscaleBin]
  * @property {(line: string) => void} [log]
@@ -403,6 +408,7 @@ export class MeshCentralManager extends EventEmitter {
       ? path.resolve(options.meshcentralEntry)
       : resolveMeshCentralEntry();
     this._meshctrlEntry = options.meshctrlEntry ? path.resolve(options.meshctrlEntry) : resolveMeshCtrlEntry();
+    this._isInstalledFn = options.isInstalledFn ?? null;
     this._nodeExecPath = options.nodeExecPath || process.execPath;
     this._tailscaleBin = options.tailscaleBin || 'tailscale';
     this._logFn = options.log ?? null;
@@ -427,14 +433,15 @@ export class MeshCentralManager extends EventEmitter {
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
     this._reachedRunning = false;
+    const initiallyInstalled = this._isInstalled();
     /** @type {number | null} */
     this._runningPort = null;
     /** @type {string | null} */
     this._runningLoginUser = null;
     /** @type {MeshCentralStatus} */
-    this._state = 'stopped';
+    this._state = initiallyInstalled ? 'stopped' : 'not_installed';
     /** @type {string | null} */
-    this._lastError = null;
+    this._lastError = initiallyInstalled ? null : MESHCENTRAL_NOT_INSTALLED_MESSAGE;
     /** @type {string | null} */
     this._localNodeId = null;
     /** @type {boolean} */
@@ -458,6 +465,17 @@ export class MeshCentralManager extends EventEmitter {
     this._lifecycleLock = Promise.resolve();
   }
 
+  /**
+   * Returns whether the MeshCentral server package is installed on disk.
+   *
+   * @returns {boolean}
+   */
+  _isInstalled() {
+    if (this._isInstalledFn) return Boolean(this._isInstalledFn());
+    if (this._hasCustomSpawn) return true;
+    return existsSync(this._meshcentralEntry);
+  }
+
   /** @returns {import('../shared/settings-store.js').MeshCentralSettings} */
   getSettings() {
     return { ...this._settings };
@@ -470,18 +488,20 @@ export class MeshCentralManager extends EventEmitter {
 
   /** @returns {MeshCentralSnapshot} */
   getSnapshot() {
+    const installed = this._isInstalled();
     return {
       state: this._state,
       enabled: this._settings.enabled,
+      installed,
       port: this._runningPort ?? this._settings.port,
       lanOnly: this._settings.lanOnly,
       externalHost: this._settings.externalHost,
       lastError: this._lastError,
       pid: this._child?.pid ?? null,
       restartCount: this._restartCount,
-      localNodeId: this._localNodeId,
-      agentEnrolled: this._agentEnrolled,
-      agentOnline: this._agentOnline,
+      localNodeId: installed ? this._localNodeId : null,
+      agentEnrolled: installed ? this._agentEnrolled : false,
+      agentOnline: installed ? this._agentOnline : false,
       baseDir: this._paths.baseDir,
       dataDir: this._paths.dataDir,
       loginKeyFile: this._paths.loginKeyFile,
@@ -838,7 +858,16 @@ export class MeshCentralManager extends EventEmitter {
       throw new Error('MeshCentral startup aborted due to stop request.');
     }
     if (!this._settings.enabled) {
-      this._setState('stopped', null);
+      if (this._isInstalled()) {
+        this._setState('stopped', null);
+      } else {
+        this._setState('not_installed', MESHCENTRAL_NOT_INSTALLED_MESSAGE);
+      }
+      return;
+    }
+    if (!this._isInstalled()) {
+      this._appendLog('system', MESHCENTRAL_NOT_INSTALLED_MESSAGE);
+      this._setState('not_installed', MESHCENTRAL_NOT_INSTALLED_MESSAGE);
       return;
     }
     if (this._child && (this._state === 'running' || this._state === 'starting')) {
@@ -1186,7 +1215,11 @@ export class MeshCentralManager extends EventEmitter {
         this._runningLoginUser = null;
         this._agentOnline = false;
         if (!this._startAbortRequested || intentionalStop) {
-          this._setState(intentionalStop ? 'stopped' : 'crashed', preserveError);
+          if (intentionalStop && !this._isInstalled()) {
+            this._setState('not_installed', MESHCENTRAL_NOT_INSTALLED_MESSAGE);
+          } else {
+            this._setState(intentionalStop ? 'stopped' : 'crashed', preserveError);
+          }
         }
         return;
       }
@@ -1251,7 +1284,11 @@ export class MeshCentralManager extends EventEmitter {
       this._runningPort = null;
       this._runningLoginUser = null;
       this._agentOnline = false;
-      this._setState(intentionalStop ? 'stopped' : 'crashed', preserveError);
+      if (intentionalStop && !this._isInstalled()) {
+        this._setState('not_installed', MESHCENTRAL_NOT_INSTALLED_MESSAGE);
+      } else {
+        this._setState(intentionalStop ? 'stopped' : 'crashed', preserveError);
+      }
     } finally {
       this._stopping = intentionalStop ? true : prevStopping;
       this._cleaningUpStartFailure = prevCleaningUp;

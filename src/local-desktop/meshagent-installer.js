@@ -215,6 +215,8 @@ export async function installLocalMeshAgent(opts) {
   } else {
     if (!snap?.enabled) {
       missing.push('MeshCentral Service is disabled — enable it in MeshCentral Server Settings first.');
+    } else if (snap.state === 'not_installed' || snap.installed === false) {
+      missing.push('MeshCentral package is not installed — run npm install first.');
     } else if (snap.state !== 'running') {
       missing.push(
         `MeshCentral Service is currently ${snap.state.toUpperCase()} — wait for RUNNING or click Restart MeshCentral.`

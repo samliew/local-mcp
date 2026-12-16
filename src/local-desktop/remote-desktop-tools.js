@@ -205,6 +205,11 @@ function assertMeshCentralRunning(manager) {
   if (!snap.enabled) {
     throw new Error('MeshCentral Remote Desktop is disabled in Local Desktop settings.');
   }
+  if (snap.state === 'not_installed' || snap.installed === false) {
+    throw new Error(
+      'MeshCentral Remote Desktop is not installed (run npm install to install the meshcentral package).'
+    );
+  }
   if (snap.state !== 'running') {
     const detail = snap.lastError ? ` (${snap.lastError})` : '';
     throw new Error(`MeshCentral Remote Desktop is not running (state: ${snap.state})${detail}.`);
@@ -443,6 +448,10 @@ export function createRemoteDesktopTools(deps) {
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
+        if (ctx.getDesktopSecurity().readOnly) {
+          throw new Error('Tool "remote_desktop_share_create" is blocked: Read-Only mode was enabled.');
+        }
+        assertMeshCentralRunning(deps.getManager());
 
         return client.createShare({
           guestName,
@@ -839,6 +848,10 @@ export function createRemoteDesktopTools(deps) {
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
+        if (ctx.getDesktopSecurity().readOnly) {
+          throw new Error('Tool "remote_desktop_handoff" is blocked: Read-Only mode was enabled.');
+        }
+        assertMeshCentralRunning(deps.getManager());
 
         let focusedWindow = false;
         if (args.windowId || args.windowTitle) {
@@ -997,6 +1010,10 @@ export function createRemoteDesktopTools(deps) {
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
+        if (ctx.getDesktopSecurity().readOnly) {
+          throw new Error('Tool "remote_desktop_open_url" is blocked: Read-Only mode was enabled.');
+        }
+        assertMeshCentralRunning(deps.getManager());
 
         return client.openUrl({ url: parsed.toString(), signal: ctx.signal });
       },
@@ -1057,6 +1074,19 @@ export function createRemoteDesktopTools(deps) {
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
+        if (ctx.getDesktopSecurity().readOnly) {
+          throw new Error('Tool "remote_desktop_power" is blocked: Read-Only mode was enabled.');
+        }
+        const latestSettings = mergeMeshCentralSettings(deps.getSettings(), DEFAULT_MESHCENTRAL_SETTINGS);
+        if (!latestSettings.allowPowerActions) {
+          throw new Error('Remote power actions were disabled in MeshCentral settings while approval was pending.');
+        }
+        if ((action === 'reset' || action === 'off') && !latestSettings.allowDestructivePower) {
+          throw new Error(
+            `Destructive power action "${action}" was disabled in MeshCentral settings while approval was pending.`
+          );
+        }
+        assertMeshCentralRunning(deps.getManager());
 
         return client.sendPowerAction({ action, signal: ctx.signal });
       },

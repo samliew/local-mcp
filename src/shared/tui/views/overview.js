@@ -75,17 +75,27 @@ export function renderOverviewView(status, opts = {}) {
           ? `${ANSI.green}RUNNING${ANSI.reset}`
           : mcState === 'starting' || mcState === 'restarting'
             ? `${ANSI.yellow}${mcState.toUpperCase()}${ANSI.reset}`
-            : mcState === 'crashed'
-              ? `${ANSI.red}CRASHED${ANSI.reset}`
-              : `${ANSI.dim}${mcState.toUpperCase()}${ANSI.reset}`;
+            : mcState === 'not_installed'
+              ? `${ANSI.dim}NOT INSTALLED${ANSI.reset}`
+              : mcState === 'crashed'
+                ? `${ANSI.red}CRASHED${ANSI.reset}`
+                : `${ANSI.dim}${mcState.toUpperCase()}${ANSI.reset}`;
       const mcPort = mc.port ?? 4430;
       const agentBadge = mc.agentOnline
         ? `${ANSI.green}agent=online${ANSI.reset}`
         : mc.agentEnrolled
           ? `${ANSI.yellow}agent=offline${ANSI.reset}`
           : `${ANSI.dim}agent=not-enrolled${ANSI.reset}`;
-      const errSuffix = mc.lastError ? `  ${ANSI.red}err=${String(mc.lastError)}${ANSI.reset}` : '';
-      lines.push(fitLine(`MeshCentral      : ${mcStateBadge}  :${mcPort}  ${agentBadge}${errSuffix}`, width));
+      const errSuffix =
+        mc.lastError && mcState !== 'not_installed' ? `  ${ANSI.red}err=${String(mc.lastError)}${ANSI.reset}` : '';
+      lines.push(
+        fitLine(
+          mcState === 'not_installed'
+            ? `MeshCentral      : ${mcStateBadge}`
+            : `MeshCentral      : ${mcStateBadge}  :${mcPort}  ${agentBadge}${errSuffix}`,
+          width
+        )
+      );
     }
   }
 

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import stripAnsi from 'strip-ansi';
 import { renderDesktopDashboardView } from '../../src/local-desktop/dashboard-view.js';
 import {
   buildWindowsElevatedCommand,
@@ -15,10 +16,15 @@ import {
 } from '../../src/local-desktop/meshagent-installer.js';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { MeshCtrlClient } from '../../src/local-desktop/meshctrl-client.js';
+import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import { parseConfig } from '../../src/shared/config.js';
+import { resolveServiceStatusPill } from '../../src/shared/dashboard-shell.js';
+import { DesktopTray } from '../../src/shared/desktop-tray.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS } from '../../src/shared/settings-store.js';
+import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
+import { renderOverviewView } from '../../src/shared/tui/views/overview.js';
 
 /**
  * Helper to build URLs dynamically in tests.
@@ -571,6 +577,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       meshcentral: {
         state: /** @type {'running'} */ ('running'),
         enabled: true,
+        installed: true,
         port: 4430,
         lanOnly: true,
         externalHost: '',
@@ -767,5 +774,135 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-allow-destructive-power">/
     );
     assert.match(powerOnHtml, /data-tool="remote_desktop_power"\s+checked\s*\/>/);
+  });
+
+  it('reports NOT INSTALLED for Remote Desktop parts while Local Desktop remains RUNNING across dashboards, TUI, and tray', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-dash-notinstalled-'));
+    try {
+      const notInstalledMc = new MeshCentralManager({
+        baseDir: tmpDir,
+        meshcentralEntry: path.join(tmpDir, 'missing', 'meshcentral.js'),
+      });
+      const svc = new LocalDesktopService({
+        enabled: true,
+        meshcentralManager: notInstalledMc,
+      });
+      await svc.start();
+      await svc._meshcentralStartPromise;
+
+      try {
+        const st = svc.getStatus();
+        assert.equal(st.state, 'running');
+        assert.deepEqual(resolveServiceStatusPill(st, false), { text: 'RUNNING', pillClass: 'ok' });
+
+        const mcSnap = notInstalledMc.getSnapshot();
+        assert.equal(mcSnap.state, 'not_installed');
+        assert.equal(mcSnap.installed, false);
+        assert.equal(mcSnap.agentEnrolled, false);
+        assert.equal(mcSnap.agentOnline, false);
+
+        // 1. Shared Dashboard (/): Local Desktop remains RUNNING and counted as active
+        const sharedHtml = renderSharedDashboardView(
+          /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
+            settings: {},
+            services: [st],
+            tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+            linkMode: 'oauth',
+            keys: [],
+            pendingOAuth: [],
+            oauthClients: [],
+            urls: {},
+            startup: { supported: false, enabled: false },
+            proxy: { paused: false, totalRequests: 0 },
+            agent: null,
+            audit: [],
+          })
+        );
+        assert.match(sharedHtml, /<span class="pill ok" data-nav-badge="desktop">RUNNING<\/span>/);
+        assert.match(sharedHtml, /data-service-card="desktop"[\s\S]*?<span class="pill ok">RUNNING<\/span>/);
+        assert.match(sharedHtml, /id="overview-services-count">1 \/ 1</);
+
+        // 2. /desktop Dashboard: Service Status stays RUNNING, while Remote Desktop card & section show NOT INSTALLED
+        const deskHtml = renderDesktopDashboardView({
+          services: [st],
+          readOnly: false,
+          allowScreenCapture: true,
+          allowClipboardWrite: false,
+          maxImageWidth: 1280,
+          imageQuality: 80,
+          meshcentral: mcSnap,
+          meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS },
+        });
+        assert.match(deskHtml, /<h2>Service Status<\/h2>\s*<div class="metric">RUNNING<\/div>/);
+
+        const rdCardStart = deskHtml.indexOf('<h2>Remote Desktop</h2>');
+        assert.notEqual(rdCardStart, -1);
+        const rdCardChunk = deskHtml.slice(rdCardStart, rdCardStart + 500);
+        assert.match(rdCardChunk, /<div class="metric">NOT INSTALLED<\/div>/);
+        assert.match(rdCardChunk, /MeshCentral package not installed/);
+        assert.doesNotMatch(rdCardChunk, /\b(RUNNING|ONLINE|ACTIVE|CONNECTED|CRASHED)\b/);
+
+        assert.match(deskHtml, /<span class="pill warn" id="mc-status-pill">MeshCentral: NOT INSTALLED<\/span>/);
+        assert.match(deskHtml, /<span class="pill " id="mc-agent-pill">Agent Not Enrolled<\/span>/);
+        assert.match(deskHtml, /<strong>MeshCentral Not Installed:<\/strong>/);
+        assert.doesNotMatch(deskHtml, /Last MeshCentral Error:/);
+        assert.match(deskHtml, /data-action="launch-remote-desktop"\s+disabled/);
+        assert.match(deskHtml, /data-action="install-meshagent"\s+disabled/);
+        assert.match(deskHtml, /data-action="revoke-all-remote-shares"\s+disabled/);
+        assert.match(deskHtml, /data-action="restart-meshcentral"\s+disabled/);
+        assert.match(deskHtml, /data-action="refresh-remote-shares"\s+disabled/);
+        assert.match(
+          deskHtml,
+          /<tbody id="mc-shares-tbody">\s*<tr><td colspan="6" class="muted">MeshCentral is not installed\.<\/td><\/tr>/
+        );
+
+        // 3. TUI Overview: Local Desktop row stays RUNNING while MeshCentral row shows NOT INSTALLED
+        const tuiText = stripAnsi(
+          renderOverviewView({ services: [st], settings: {}, proxy: { paused: false } }).join('\n')
+        );
+        assert.match(tuiText, /Local Desktop.*RUNNING/);
+        assert.match(tuiText, /MeshCentral\s+:\s+NOT INSTALLED/);
+        assert.doesNotMatch(tuiText, /MeshCentral.*(RUNNING|ONLINE|ACTIVE|CONNECTED|CRASHED|agent=)/);
+
+        // 4. System Tray: Local Desktop stays ACTIVE for its core desktop tools
+        const tray = new DesktopTray({
+          enabled: false,
+          serviceId: 'desktop',
+          serviceName: 'Local Desktop',
+          callbacks: {
+            onOpenDashboard: () => {},
+            onTogglePause: () => {},
+            onToggleReadOnly: () => {},
+            onToggleFunnel: () => {},
+            onQuit: () => {},
+          },
+        });
+        tray.updateState({
+          paused: false,
+          readOnlyMode: false,
+          serviceReadOnly: false,
+          serviceState: st.state,
+          funnelActive: false,
+        });
+        const statusTitle = /** @type {{ _statusItem: { title: string } }} */ (/** @type {unknown} */ (tray))
+          ._statusItem.title;
+        assert.match(statusTitle, /Local Desktop: ACTIVE/);
+
+        // 5. MeshAgent installer fails cleanly with 409 prerequisites_missing when MeshCentral is not installed
+        const installRes = await installLocalMeshAgent({
+          isLoopback: true,
+          manager: notInstalledMc,
+          client: /** @type {MeshCtrlClient} */ (svc.meshctrl),
+        });
+        assert.equal(installRes.ok, false);
+        assert.equal(installRes.statusCode, 409);
+        assert.equal(installRes.reason, 'prerequisites_missing');
+        assert.match(String(installRes.error), /not installed/i);
+      } finally {
+        await svc.stop();
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

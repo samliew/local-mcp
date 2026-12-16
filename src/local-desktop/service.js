@@ -187,6 +187,7 @@ export class LocalDesktopService extends McpServiceBase {
               meshcentral: {
                 state: mcSnap.state,
                 enabled: mcSnap.enabled,
+                installed: mcSnap.installed,
                 port: mcSnap.port,
                 lanOnly: mcSnap.lanOnly,
                 lastError: mcSnap.lastError,
