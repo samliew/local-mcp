@@ -34,7 +34,9 @@
 |   |   |-- cloudflare-manager.js   # Cloudflare Tunnel quick/named lifecycle
 |   |   |-- config.js               # CLI > env > config.json > defaults resolution
 |   |   |-- cursor.js               # Shared opaque pagination cursor helpers
-|   |   |-- dashboard-api-docs.js   # Read-only Dashboard API Documentation view (`/api-docs`)
+|   |   |-- dashboard-api-docs.js   # Reusable Dashboard API Reference parts (`renderApiDocsParts()`, embedded in `/hub?tab=api`)
+|   |   |-- dashboard-hub.js        # Unified Developer Hub (`/hub`: Documentation `README.md`, API Reference, Tool Playground)
+|   |   |-- dashboard-playground.js # Reusable MCP Tool Playground parts (`renderPlaygroundParts()`, embedded in `/hub?tab=playground`)
 |   |   |-- dashboard-server.js     # Hardened HTTP + SSE control/API/QR server (`127.0.0.1:8933`, opt-in LAN `0.0.0.0` with IP/CIDR allowlist)
 |   |   |-- dashboard-shell.js      # Shared HTML shell, nav switcher, global banners, `maskConnectorUrl()`
 |   |   |-- dashboard-ui.js         # Local Browser dashboard view (`/browser`)
@@ -44,6 +46,7 @@
 |   |   |-- keyring-store.js        # Master Keyring (`lmcp_…` keys, masking, scopes, services)
 |   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers, per-service fallback chains
 |   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
+|   |   |-- markdown-renderer.js    # Zero-dependency XSS-safe GFM Markdown-to-HTML renderer with `mtimeMs` cache for `README.md`
 |   |   |-- mcp-service-base.js     # Shared MCP protocol base (`McpServiceBase`, compression, negotiation)
 |   |   |-- notifier.js             # Throttled desktop toast wrapper
 |   |   |-- oauth-server.js         # OAuth 2.1 + PKCE + DCR provider

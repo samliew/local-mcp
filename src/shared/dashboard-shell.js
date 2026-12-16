@@ -101,12 +101,8 @@ export function buildServiceNavItems(services, paused = false) {
  */
 export function renderDashboardShell(options) {
   const baseNav = Array.isArray(options.navItems) ? [...options.navItems] : [];
-  if (!baseNav.some((n) => n.id === 'playground')) {
-    baseNav.push({ id: 'playground', label: 'Tool Playground', href: '/playground' });
-  }
-  if (!baseNav.some((n) => n.id === 'api-docs')) {
-    const pgIdx = baseNav.findIndex((n) => n.id === 'playground');
-    baseNav.splice(pgIdx + 1, 0, { id: 'api-docs', label: 'API Docs', href: '/api-docs' });
+  if (!baseNav.some((n) => n.id === 'hub')) {
+    baseNav.push({ id: 'hub', label: 'Developer Hub', href: '/hub' });
   }
   const navItems = baseNav;
   const activeItem = navItems.find((n) => n.id === options.activeId) ?? navItems[0];

@@ -3,22 +3,12 @@ import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 
 /**
- * Renders the read-only Dashboard API Documentation page (`/api-docs`).
+ * Renders the reusable body markup and client script for the API Reference view
+ * (embedded by the Developer Hub `/hub?tab=api` and standalone wrapper).
  *
- * @param {{
- *   services: import('./service-plugin.js').ServiceHealthStatus[],
- *   proxy?: { paused?: boolean },
- * }} state
- * @returns {string}
+ * @returns {{ bodyHtml: string, scriptHtml: string }}
  */
-export function renderApiDocsView(state) {
-  /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
-  const navItems = [
-    ...buildServiceNavItems(state.services, Boolean(state.proxy?.paused)),
-    { id: 'playground', label: 'Tool Playground', href: '/playground' },
-    { id: 'api-docs', label: 'API Docs', href: '/api-docs' },
-  ];
-
+export function renderApiDocsParts() {
   const categoriesJson = JSON.stringify(API_DOC_CATEGORIES).replace(/</g, '\\u003c');
   const endpointsJson = JSON.stringify(API_ENDPOINTS).replace(/</g, '\\u003c');
 
@@ -375,10 +365,24 @@ export function renderApiDocsView(state) {
 })();
 </script>`;
 
+  return { bodyHtml, scriptHtml };
+}
+
+/**
+ * Renders the standalone Dashboard API Documentation page (backward-compatible wrapper).
+ *
+ * @param {{
+ *   services: import('./service-plugin.js').ServiceHealthStatus[],
+ *   proxy?: { paused?: boolean },
+ * }} state
+ * @returns {string}
+ */
+export function renderApiDocsView(state) {
+  const { bodyHtml, scriptHtml } = renderApiDocsParts();
   return renderDashboardShell({
     title: 'API Docs',
-    activeId: 'api-docs',
-    navItems,
+    activeId: 'hub',
+    navItems: buildServiceNavItems(state.services, Boolean(state.proxy?.paused)),
     bodyHtml,
     scriptHtml,
     paused: state.proxy?.paused,

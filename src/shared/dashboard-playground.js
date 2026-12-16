@@ -2,30 +2,22 @@
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 
 /**
- * Renders the Interactive MCP Tool Playground (`/playground`).
+ * Renders the reusable body markup and client script for the MCP Tool Playground
+ * (embedded by the Developer Hub `/hub?tab=playground` and standalone wrapper).
  *
- * @param {{
- *   services: import('./service-plugin.js').ServiceHealthStatus[],
- *   tools: Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>,
- *   proxy?: { paused?: boolean },
- * }} state
- * @returns {string}
+ * @param {Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>} tools
+ * @returns {{ bodyHtml: string, scriptHtml: string }}
  */
-export function renderPlaygroundView(state) {
-  /** @type {import('./dashboard-shell.js').DashboardNavItem[]} */
-  const navItems = [
-    ...buildServiceNavItems(state.services, Boolean(state.proxy?.paused)),
-    { id: 'playground', label: 'Tool Playground', href: '/playground' },
-  ];
-
-  const toolsJson = JSON.stringify(state.tools || []).replace(/</g, '\\u003c');
-  const serviceOptions = Array.from(new Set((state.tools || []).map((t) => t.service))).sort();
+export function renderPlaygroundParts(tools) {
+  const safeTools = Array.isArray(tools) ? tools : [];
+  const toolsJson = JSON.stringify(safeTools).replace(/</g, '\\u003c');
+  const serviceOptions = Array.from(new Set(safeTools.map((t) => t.service))).sort();
 
   const bodyHtml = `
     <div class="playground-layout">
       <section class="panel playground-sidebar">
         <div class="section-head">
-          <h2>Tools (${state.tools.length})</h2>
+          <h2>Tools (${safeTools.length})</h2>
         </div>
         <div class="playground-filters">
           <select id="pg-service-filter" aria-label="Filter by service">
@@ -290,10 +282,25 @@ export function renderPlaygroundView(state) {
 })();
 </script>`;
 
+  return { bodyHtml, scriptHtml };
+}
+
+/**
+ * Renders the standalone Interactive MCP Tool Playground page (backward-compatible wrapper).
+ *
+ * @param {{
+ *   services: import('./service-plugin.js').ServiceHealthStatus[],
+ *   tools: Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>,
+ *   proxy?: { paused?: boolean },
+ * }} state
+ * @returns {string}
+ */
+export function renderPlaygroundView(state) {
+  const { bodyHtml, scriptHtml } = renderPlaygroundParts(state.tools || []);
   return renderDashboardShell({
     title: 'Tool Playground',
-    activeId: 'playground',
-    navItems,
+    activeId: 'hub',
+    navItems: buildServiceNavItems(state.services, Boolean(state.proxy?.paused)),
     bodyHtml,
     scriptHtml,
     paused: state.proxy?.paused,

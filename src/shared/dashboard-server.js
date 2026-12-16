@@ -12,19 +12,43 @@ import { renderDownloadDashboardView } from '../local-download/dashboard-view.js
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
-import { renderApiDocsView } from './dashboard-api-docs.js';
-import { renderPlaygroundView } from './dashboard-playground.js';
+import { normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
 import { buildServiceNavItems } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
+import { loadReadmeHtml } from './markdown-renderer.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
 
 const SHARED_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SHARED_DIR, '..', '..');
+const README_PATH = path.join(REPO_ROOT, 'README.md');
+const PACKAGE_JSON_PATH = path.join(REPO_ROOT, 'package.json');
 const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
 const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
 const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+
+/** @type {string | null} */
+let cachedPackageVersion = null;
+
+/**
+ * Reads and caches the Local MCP package version from `package.json`.
+ *
+ * @returns {Promise<string>}
+ */
+async function getPackageVersion() {
+  if (cachedPackageVersion !== null) return cachedPackageVersion;
+  try {
+    const raw = await readFile(PACKAGE_JSON_PATH, 'utf8');
+    const parsed = /** @type {{ version?: unknown }} */ (JSON.parse(raw));
+    cachedPackageVersion =
+      typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0';
+  } catch {
+    cachedPackageVersion = '0.0.0';
+  }
+  return cachedPackageVersion;
+}
 
 const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
 const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -867,14 +891,33 @@ export class DashboardServer {
         return;
       }
 
-      if (method === 'GET' && pathname === '/playground') {
+      if (method === 'GET' && pathname === '/hub') {
         const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
-        const tools = await this._collectPlaygroundTools();
-        const snapshot = await this._controller.getStatusSnapshot();
-        const html = renderPlaygroundView({
+        const [tools, snapshot, readme, version] = await Promise.all([
+          this._collectPlaygroundTools(),
+          this._controller.getStatusSnapshot(),
+          loadReadmeHtml(README_PATH),
+          getPackageVersion(),
+        ]);
+        const proxyObj = /** @type {{ paused?: boolean, port?: number } | undefined} */ (snapshot.proxy);
+        const activeTab = normalizeHubTab(parsedUrl.searchParams.get('tab'));
+        const html = renderDeveloperHubView({
           services,
           tools,
-          proxy: /** @type {{ paused?: boolean } | undefined} */ (snapshot.proxy),
+          activeTab,
+          readme,
+          runtime: {
+            version,
+            nodeVersion: process.version,
+            osPlatform: os.platform(),
+            osArch: os.arch(),
+            osRelease: os.release(),
+            dashboardPort: this.getPort(),
+            gatewayPort: typeof proxyObj?.port === 'number' ? proxyObj.port : null,
+            enabledServices: services.filter((s) => s.enabled !== false).map((s) => s.id),
+            totalServices: services.length,
+          },
+          proxy: proxyObj,
         });
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
@@ -888,22 +931,15 @@ export class DashboardServer {
         return;
       }
 
-      if (method === 'GET' && pathname === '/api-docs') {
-        const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
-        const snapshot = await this._controller.getStatusSnapshot();
-        const html = renderApiDocsView({
-          services,
-          proxy: /** @type {{ paused?: boolean } | undefined} */ (snapshot.proxy),
-        });
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
+      if (method === 'GET' && (pathname === '/playground' || pathname === '/api-docs' || pathname === '/docs')) {
+        const targetTab = pathname === '/playground' ? 'playground' : pathname === '/api-docs' ? 'api' : 'docs';
+        res.writeHead(302, {
+          location: `/hub?tab=${targetTab}`,
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
-          'content-security-policy': DASHBOARD_HTML_CSP,
         });
-        res.end(html);
+        res.end();
         return;
       }
 

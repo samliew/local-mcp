@@ -161,18 +161,10 @@ describe('Dashboard API Docs — HTTP Routes & Navigation', () => {
     await dashboard.stop();
   });
 
-  it('serves GET /api-docs with API Docs immediately after Tool Playground in the header menu', async () => {
+  it('redirects legacy GET /api-docs to /hub?tab=api', async () => {
     const res = await request(port, 'GET', '/api-docs');
-    assert.equal(res.statusCode, 200);
-    assert.match(String(res.headers['content-type'] || ''), /text\/html/);
-    assert.ok(res.body.includes('API Docs — Local MCP'));
-    assert.ok(res.body.includes('/api/docs?download=1'));
-
-    const menuHrefs = Array.from(res.body.matchAll(/class="brand-menu-item[^"]*"\s+href="([^"]+)"/g), (m) => m[1]);
-    const pgIdx = menuHrefs.indexOf('/playground');
-    const docsIdx = menuHrefs.indexOf('/api-docs');
-    assert.ok(pgIdx >= 0, 'Tool Playground link must be present in header menu');
-    assert.equal(docsIdx, pgIdx + 1, 'API Docs link must appear immediately after Tool Playground');
+    assert.equal(res.statusCode, 302);
+    assert.equal(res.headers.location, '/hub?tab=api');
   });
 
   it('serves GET /api/docs as JSON and attaches filename when ?download=1', async () => {

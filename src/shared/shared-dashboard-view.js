@@ -215,7 +215,7 @@ export function renderSharedDashboardView(state) {
           id: 'shared-client',
           title: '4. Connect MCP Client',
           descriptionHtml:
-            'Copy the <span class="mono">/mcp</span> URL or snippet from <strong>Connection</strong>, approve OAuth prompts in the header banner, or test tools in <a href="/playground">Tool Playground</a>.',
+            'Copy the <span class="mono">/mcp</span> URL or snippet from <strong>Connection</strong>, approve OAuth prompts in the header banner, or test tools in <a href="/hub?tab=playground">Tool Playground</a>.',
           href: '#sec-shared-connector',
           linkLabel: 'Open Connection',
           linkTooltip: 'Jump to Connection URLs, snippets, and QR code.',
