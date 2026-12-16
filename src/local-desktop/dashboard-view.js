@@ -319,17 +319,11 @@ function renderMeshCentralClientScript(opts) {
           confirmLabel: data.manualCommand ? 'Copy Command' : 'OK',
           cancelLabel: 'Close',
         });
-        if (confirmed && data.manualCommand) {
-          try {
-            await navigator.clipboard.writeText(String(data.manualCommand));
-            if (typeof window.showToast === 'function') {
-              window.showToast('Copied manual command to clipboard', { type: 'success' });
-            }
-          } catch {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Clipboard blocked; copy the command manually from the modal.', { type: 'error' });
-            }
-          }
+        if (confirmed && data.manualCommand && typeof window.lmcpCopyWithToast === 'function') {
+          await window.lmcpCopyWithToast(String(data.manualCommand), {
+            successMessage: 'Copied manual command to clipboard',
+            errorMessage: 'Clipboard blocked; copy the command manually from the modal.',
+          });
         }
       }
 
@@ -541,15 +535,11 @@ function renderMeshCentralClientScript(opts) {
             if (typeof window.showToast === 'function') window.showToast('No MeshCentral logs to copy');
             return;
           }
-          try {
-            await navigator.clipboard.writeText(lines.join('\\n'));
-            if (typeof window.showToast === 'function') {
-              window.showToast('Copied ' + lines.length + ' redacted log line(s)', { type: 'success' });
-            }
-          } catch {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Clipboard blocked; select and copy logs directly.', { type: 'error' });
-            }
+          if (typeof window.lmcpCopyWithToast === 'function') {
+            await window.lmcpCopyWithToast(lines.join('\\n'), {
+              successMessage: 'Copied ' + lines.length + ' redacted log line(s)',
+              errorMessage: 'Clipboard blocked; select and copy logs directly.',
+            });
           }
           return;
         }

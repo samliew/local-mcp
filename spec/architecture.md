@@ -35,6 +35,7 @@
 |   |   |-- config.js               # CLI > env > config.json > defaults resolution
 |   |   |-- cursor.js               # Shared opaque pagination cursor helpers
 |   |   |-- dashboard-api-docs.js   # Reusable Dashboard API Reference parts (`renderApiDocsParts()`, embedded in `/hub?tab=api`)
+|   |   |-- dashboard-clipboard.js  # Shared client-side clipboard helper (`window.lmcpCopyText` / `window.lmcpCopyWithToast` with `execCommand` + `<dialog open>` fallback)
 |   |   |-- dashboard-hub.js        # Unified Developer Hub (`/hub`: Documentation `README.md`, API Reference, Tool Playground)
 |   |   |-- dashboard-playground.js # Reusable MCP Tool Playground parts (`renderPlaygroundParts()`, embedded in `/hub?tab=playground`)
 |   |   |-- dashboard-server.js     # Hardened HTTP + SSE control/API/QR server (`127.0.0.1:8933`, opt-in LAN `0.0.0.0` with IP/CIDR allowlist)

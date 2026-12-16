@@ -1,5 +1,6 @@
 // @ts-check
 import { escapeHtml, getAuditClientScript } from './audit-formatter.js';
+import { getClipboardClientScript } from './dashboard-clipboard.js';
 
 export { escapeHtml };
 
@@ -283,52 +284,7 @@ export function renderDashboardShell(options) {
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         return data;
       };
-
-      window.lmcpCopyText = async function (text) {
-        const str = String(text ?? '');
-        if (!str) return false;
-        const copyViaExecCommand = () => {
-          const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          const ta = document.createElement('textarea');
-          ta.value = str;
-          ta.setAttribute('readonly', '');
-          ta.style.position = 'fixed';
-          ta.style.top = '0';
-          ta.style.left = '-9999px';
-          ta.style.opacity = '0';
-          ta.style.pointerEvents = 'none';
-          document.body.appendChild(ta);
-          let ok = false;
-          try {
-            ta.focus({ preventScroll: true });
-            ta.select();
-            ta.setSelectionRange(0, str.length);
-            ok = Boolean(document.execCommand && document.execCommand('copy'));
-          } catch {
-            ok = false;
-          } finally {
-            ta.remove();
-            if (prevFocus && document.contains(prevFocus)) {
-              try {
-                prevFocus.focus({ preventScroll: true });
-              } catch {
-                // ignore focus restoration errors
-              }
-            }
-          }
-          return ok;
-        };
-
-        if (window.isSecureContext !== false && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          try {
-            await navigator.clipboard.writeText(str);
-            return true;
-          } catch {
-            // Fall through to execCommand fallback (e.g. NotAllowedError or restricted iframe/webview)
-          }
-        }
-        return copyViaExecCommand();
-      };
+${getClipboardClientScript()}
 
       let activeModalClose = null;
       function openLmcpModal(opts) {
@@ -951,12 +907,7 @@ ${getAuditClientScript()}
         if (copyBtn) {
           const textToCopy = copyBtn.getAttribute('data-copy-text') || '';
           if (textToCopy) {
-            const copied = await window.lmcpCopyText(textToCopy);
-            if (copied) {
-              window.showToast('Copied to clipboard', { type: 'success' });
-            } else {
-              window.showToast('Failed to copy to clipboard', { type: 'error' });
-            }
+            await window.lmcpCopyWithToast(textToCopy);
           }
           return;
         }

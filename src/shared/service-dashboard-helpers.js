@@ -1392,24 +1392,22 @@ export function renderServiceClientScript(opts) {
         if (action === 'copy-url') {
           const kind = btn.getAttribute('data-url-kind');
           const raw = kind ? connectorUrls[kind] : '';
-          if (raw) {
-            try {
-              await navigator.clipboard.writeText(raw);
-              if (typeof window.showToast === 'function') window.showToast('Copied URL to clipboard', { type: 'success' });
-            } catch {
-              if (typeof window.showToast === 'function') window.showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' });
-            }
+          if (raw && typeof window.lmcpCopyWithToast === 'function') {
+            await window.lmcpCopyWithToast(raw, {
+              successMessage: 'Copied URL to clipboard',
+              errorMessage: 'Clipboard blocked; copy from the Shared Dashboard.',
+            });
           }
           return;
         }
         if (action === 'copy-snippet') {
           const kind = btn.getAttribute('data-snippet') || 'web';
           const label = (btn.textContent || 'Client').trim();
-          try {
-            await navigator.clipboard.writeText(buildSnippet(kind, true));
-            if (typeof window.showToast === 'function') window.showToast('Copied ' + label + ' snippet to clipboard', { type: 'success' });
-          } catch {
-            if (typeof window.showToast === 'function') window.showToast('Clipboard blocked; copy from the Shared Dashboard.', { type: 'error' });
+          if (typeof window.lmcpCopyWithToast === 'function') {
+            await window.lmcpCopyWithToast(buildSnippet(kind, true), {
+              successMessage: 'Copied ' + label + ' snippet to clipboard',
+              errorMessage: 'Clipboard blocked; copy from the Shared Dashboard.',
+            });
           }
           return;
         }

@@ -781,11 +781,11 @@ export function getAuditClientScript() {
         copyBtn.className = 'btn';
         copyBtn.textContent = 'Copy Payload';
         copyBtn.addEventListener('click', async () => {
-          try {
-            await navigator.clipboard.writeText(prettyText);
-            if (typeof window.showToast === 'function') window.showToast('Copied payload');
-          } catch {
-            if (typeof window.showToast === 'function') window.showToast('Failed to copy payload', { type: 'error' });
+          if (typeof window.lmcpCopyWithToast === 'function') {
+            await window.lmcpCopyWithToast(prettyText, {
+              successMessage: 'Copied payload',
+              errorMessage: 'Failed to copy payload',
+            });
           }
         });
         const doneForm = document.createElement('form');

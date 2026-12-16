@@ -574,8 +574,7 @@ export function renderSharedDashboardView(state) {
     (function () {
       async function copyText(text) {
         if (!text) return;
-        await navigator.clipboard.writeText(text);
-        window.showToast('Copied to clipboard');
+        await window.lmcpCopyWithToast(text);
       }
 
       async function refreshSharedView() {
@@ -987,12 +986,12 @@ export function renderSharedDashboardView(state) {
               window.showToast('URL is currently unavailable', { type: 'error' });
               return;
             }
-            await navigator.clipboard.writeText(val);
-            window.showToast('Copied ' + kind + ' URL');
+            await window.lmcpCopyWithToast(val, { successMessage: 'Copied ' + kind + ' URL' });
           } else if (action === 'copy-snippet') {
             const kind = el.getAttribute('data-snippet') || 'web';
-            await navigator.clipboard.writeText(buildSharedSnippet(kind));
-            window.showToast('Copied ' + kind + ' snippet');
+            await window.lmcpCopyWithToast(buildSharedSnippet(kind), {
+              successMessage: 'Copied ' + kind + ' snippet',
+            });
           } else if (action === 'reveal-qr') {
             sharedQrRevealUntil = Date.now() + 30000;
             renderSharedConnector();

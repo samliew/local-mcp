@@ -625,8 +625,7 @@ export function renderFolderDashboardView(state) {
           } else if (action === 'copy-text') {
             const text = el.getAttribute('data-copy') || '';
             if (!text) return;
-            await navigator.clipboard.writeText(text);
-            window.showToast('Copied to clipboard');
+            await window.lmcpCopyWithToast(text);
           } else if (action === 'pick-folder') {
             const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
             const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));

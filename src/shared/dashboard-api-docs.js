@@ -119,11 +119,11 @@ export function renderApiDocsParts() {
   }
 
   async function copyToClipboard(text, label) {
-    const copied = typeof window.lmcpCopyText === 'function' ? await window.lmcpCopyText(text) : false;
-    if (copied) {
-      if (typeof window.showToast === 'function') window.showToast(label + ' copied', { type: 'success' });
-    } else {
-      if (typeof window.showToast === 'function') window.showToast('Failed to copy to clipboard', { type: 'error' });
+    if (typeof window.lmcpCopyWithToast === 'function') {
+      await window.lmcpCopyWithToast(text, {
+        successMessage: label + ' copied',
+        errorMessage: 'Failed to copy to clipboard',
+      });
     }
   }
 

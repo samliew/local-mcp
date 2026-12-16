@@ -402,13 +402,11 @@ function renderDownloadClientScript(opts) {
           confirmLabel: 'Copy Command',
           cancelLabel: 'Close',
         });
-        if (confirmed) {
-          try {
-            await navigator.clipboard.writeText(cmd);
-            if (typeof window.showToast === 'function') {
-              window.showToast('Copied "' + cmd + '" to clipboard', { type: 'success' });
-            }
-          } catch {}
+        if (confirmed && typeof window.lmcpCopyWithToast === 'function') {
+          await window.lmcpCopyWithToast(cmd, {
+            successMessage: 'Copied "' + cmd + '" to clipboard',
+            errorMessage: 'Clipboard blocked; copy the command manually from the modal.',
+          });
         }
       }
 
@@ -766,12 +764,12 @@ function renderDownloadClientScript(opts) {
             if (typeof window.showToast === 'function') window.showToast('No MDM logs to copy');
             return;
           }
-          try {
-            await navigator.clipboard.writeText(lines.join('\\n'));
-            if (typeof window.showToast === 'function') {
-              window.showToast('Copied ' + lines.length + ' redacted log line(s)', { type: 'success' });
-            }
-          } catch {}
+          if (typeof window.lmcpCopyWithToast === 'function') {
+            await window.lmcpCopyWithToast(lines.join('\\n'), {
+              successMessage: 'Copied ' + lines.length + ' redacted log line(s)',
+              errorMessage: 'Clipboard blocked; select and copy logs directly.',
+            });
+          }
         }
       });
 
@@ -1248,7 +1246,12 @@ export function renderDownloadDashboardView(state) {
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
-          ${renderToolTogglesHtml(allRegistered, state.disabledTools ?? [], effectiveRo)}
+          ${renderToolTogglesHtml(allRegistered, state.disabledTools ?? [], effectiveRo, [
+            ...(dlSettings.allowTorrents ? [] : ['download_inspect_torrent']),
+            ...(dlSettings.allowMediaInspect ? [] : ['download_inspect_video']),
+            ...(dlSettings.allowMediaDownload ? [] : ['download_video']),
+            ...(dlSettings.allowArchiveExtract ? [] : ['download_extract_archive']),
+          ])}
           <script type="application/json" id="download-page-meta">${pageMetaJson}</script>
         </div>
       </details>
