@@ -276,6 +276,9 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP (stops, runs npm run build, and relaunches the daemon and dashboard).">
                   Restart Local MCP
                 </button>
+                <button type="button" class="btn" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and public tunnel and attempt bounded automated self-repair.">
+                  Run Self-Repair
+                </button>
               </div>
             </div>
             <div class="card overview-card">
@@ -1041,24 +1044,67 @@ export function renderSharedDashboardView(state) {
             } finally {
               if (el instanceof HTMLButtonElement) el.disabled = false;
             }
+          } else if (action === 'run-self-repair') {
+            if (el instanceof HTMLButtonElement) el.disabled = true;
+            const prevText = el.textContent;
+            el.textContent = 'Repairing...';
+            try {
+              const res = await window.lmcpPostJson('/api/self-repair', {});
+              const repairedCount = Array.isArray(res.repaired) ? res.repaired.length : 0;
+              const degradedCount = Array.isArray(res.degraded) ? res.degraded.length : 0;
+              if (res.ok) {
+                window.showToast(
+                  repairedCount > 0 ? 'Self-repair restored ' + repairedCount + ' item(s)' : 'All enabled services and tunnel are healthy',
+                  { type: 'success' }
+                );
+              } else {
+                window.showToast('Self-repair finished with ' + degradedCount + ' degraded item(s)', { type: 'error' });
+              }
+              await refreshSharedView();
+            } catch (err) {
+              window.showToast('Self-repair error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            } finally {
+              if (el instanceof HTMLButtonElement) el.disabled = false;
+              el.textContent = prevText || 'Run Self-Repair';
+            }
           } else if (action === 'restart-daemon') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
             el.textContent = 'Restarting...';
             try {
+              let previousStartedAt = null;
+              try {
+                const preRes = await fetch('/api/status', { cache: 'no-store' });
+                if (preRes.ok) {
+                  const preData = await preRes.json();
+                  if (preData && typeof preData.startedAt === 'string') {
+                    previousStartedAt = preData.startedAt;
+                  }
+                }
+              } catch {
+                // Ignore pre-restart status read error.
+              }
               await window.lmcpPostJson('/api/restart', {});
               window.showToast('Restarting global daemon and dashboard...');
-              await new Promise((r) => setTimeout(r, 800));
-              const deadline = Date.now() + 30000;
+              await new Promise((r) => setTimeout(r, 1200));
+              const deadline = Date.now() + 45000;
+              let sawOffline = false;
               while (Date.now() < deadline) {
                 try {
                   const probe = await fetch('/api/status', { cache: 'no-store' });
                   if (probe.ok) {
-                    window.showToast('Daemon and dashboard restarted');
-                    await refreshSharedView();
-                    return;
+                    const data = await probe.json().catch(() => null);
+                    const nextStartedAt = data && typeof data.startedAt === 'string' ? data.startedAt : null;
+                    const restarted =
+                      (previousStartedAt && nextStartedAt && nextStartedAt !== previousStartedAt) ||
+                      (!previousStartedAt && sawOffline);
+                    if (restarted) {
+                      window.showToast('Daemon and dashboard restarted', { type: 'success' });
+                      await refreshSharedView();
+                      return;
+                    }
                   }
                 } catch {
-                  // Dashboard is still restarting.
+                  sawOffline = true;
                 }
                 await new Promise((r) => setTimeout(r, 500));
               }

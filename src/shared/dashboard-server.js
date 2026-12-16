@@ -96,6 +96,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
  * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
  * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
+ * @property {() => Promise<Record<string, unknown>>} [runSelfRepair]
+ * @property {() => Record<string, unknown> | Promise<Record<string, unknown>>} [dismissDiagnostics]
  * @property {() => Promise<void>} requestShutdown
  * @property {() => Promise<void>} [requestRestart]
  */
@@ -2111,6 +2113,26 @@ export class DashboardServer {
         const payload = { ...result };
         delete payload.statusCode;
         sendJson(res, statusCode, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/self-repair') {
+        if (!this._controller.runSelfRepair) {
+          sendJson(res, 501, { error: 'Self-repair is not supported in this mode.' });
+          return;
+        }
+        const result = await this._controller.runSelfRepair();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/diagnostics/dismiss') {
+        if (!this._controller.dismissDiagnostics) {
+          sendJson(res, 501, { error: 'Diagnostics dismissal is not supported in this mode.' });
+          return;
+        }
+        const result = await this._controller.dismissDiagnostics();
+        sendJson(res, 200, result);
         return;
       }
 

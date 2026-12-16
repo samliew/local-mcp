@@ -10,6 +10,7 @@ import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
 import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
 import { forceKillPidIfNameMatches, forceKillPort } from '../src/shared/force-stop.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
+import { clearLastBuildError, writeLastBuildError } from '../src/shared/self-repair.js';
 import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
 import { KeyringStore, redactToken } from '../src/shared/keyring-store.js';
@@ -20,7 +21,7 @@ import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
  * Reads runtime state metadata if an instance is running.
  *
  * @param {string} stateFile
- * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null } | null>}
+ * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null } | null>}
  */
 async function readStateFile(stateFile) {
   try {
@@ -413,6 +414,16 @@ async function main() {
             killed.push(state.mdmPid);
           }
         }
+        if (
+          typeof state?.cloudflaredPid === 'number' &&
+          Number.isInteger(state.cloudflaredPid) &&
+          state.cloudflaredPid > 0 &&
+          !killed.includes(state.cloudflaredPid)
+        ) {
+          if (await forceKillPidIfNameMatches(state.cloudflaredPid, 'cloudflared')) {
+            killed.push(state.cloudflaredPid);
+          }
+        }
         if (killed.length === 0) {
           throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);
         }
@@ -431,6 +442,17 @@ async function main() {
           // Best-effort cleanup after force-kill.
         }
         return;
+      }
+      // Best-effort cleanup of any lingering sidecar or cloudflared PIDs after graceful shutdown
+      if (typeof state?.mdmPid === 'number' && Number.isInteger(state.mdmPid) && state.mdmPid > 0) {
+        await forceKillPidIfNameMatches(state.mdmPid, 'misterdownloadmanager').catch(() => false);
+      }
+      if (
+        typeof state?.cloudflaredPid === 'number' &&
+        Number.isInteger(state.cloudflaredPid) &&
+        state.cloudflaredPid > 0
+      ) {
+        await forceKillPidIfNameMatches(state.cloudflaredPid, 'cloudflared').catch(() => false);
       }
       console.log('Shutdown signal delivered to running Local MCP instance.');
       return;
@@ -482,7 +504,14 @@ async function main() {
     await stopRunningInstance(config);
     const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
     console.log('Rebuilding project assets (npm run build)...');
-    await runProjectBuild(projectRoot);
+    try {
+      await runProjectBuild(projectRoot);
+      await clearLastBuildError(config.dataDir);
+    } catch (buildErr) {
+      const msg = buildErr instanceof Error ? buildErr.message : String(buildErr);
+      console.warn(`Warning: npm run build failed (${msg}). Proceeding with last-built assets.`);
+      await writeLastBuildError(config.dataDir, { message: msg }).catch(() => {});
+    }
     const startArgv = rawArgv.map((a) => (a === 'restart' ? 'start' : a));
     await launchDaemon(config, startArgv);
     return;

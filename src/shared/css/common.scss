@@ -1571,6 +1571,46 @@ pre.snippet {
   &.banner-warn {
     border-color: var(--amber);
   }
+
+  &.banner-diagnostics {
+    font-size: 13px;
+
+    &.diag-degraded {
+      border-color: var(--red, #f87171);
+    }
+
+    &.diag-warning {
+      border-color: var(--amber);
+    }
+
+    &.diag-repaired {
+      border-color: var(--green, #4ade80);
+    }
+  }
+}
+
+.diag-header {
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.diag-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.diag-item {
+  font-size: 13px;
+}
+
+.diag-item-main {
+  line-height: 1.5;
+}
+
+.diag-action {
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 .banner-row {

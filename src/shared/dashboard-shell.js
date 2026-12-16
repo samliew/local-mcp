@@ -166,6 +166,7 @@ export function renderDashboardShell(options) {
       </div>
       <div id="global-oauth-banner" role="status" aria-live="polite" class="card banner-card banner-accent"></div>
       <div id="global-approval-banner" role="alert" class="card banner-card banner-warn"></div>
+      <div id="global-diagnostics-banner" role="status" aria-live="polite" class="card banner-card banner-diagnostics"></div>
       ${options.bodyHtml}
     </main>
   </div>
@@ -706,6 +707,65 @@ ${getAuditClientScript()}
 
       let pendingApprovals = [];
       let pendingOAuth = [];
+      let startupDiagnostics = [];
+
+      function renderGlobalDiagnosticsBanner() {
+        const box = document.getElementById('global-diagnostics-banner');
+        if (!box) return;
+        if (!Array.isArray(startupDiagnostics) || startupDiagnostics.length === 0) {
+          box.classList.remove('show', 'diag-degraded', 'diag-warning', 'diag-repaired');
+          box.innerHTML = '';
+          return;
+        }
+        const hasDegraded = startupDiagnostics.some((d) => d && d.severity === 'degraded');
+        const hasWarning = startupDiagnostics.some((d) => d && d.severity === 'warning');
+        box.classList.remove('diag-degraded', 'diag-warning', 'diag-repaired');
+        box.classList.add('show', hasDegraded ? 'diag-degraded' : hasWarning ? 'diag-warning' : 'diag-repaired');
+        const title = hasDegraded
+          ? 'Startup Diagnostics — Action Needed (' + startupDiagnostics.length + ')'
+          : hasWarning
+            ? 'Startup Diagnostics — Warnings (' + startupDiagnostics.length + ')'
+            : 'Startup Diagnostics — Auto-Repaired (' + startupDiagnostics.length + ')';
+        const itemsHtml = startupDiagnostics
+          .map((d) => {
+            const sev = String((d && d.severity) || 'warning');
+            const pillCls = sev === 'degraded' ? 'err' : sev === 'repaired' ? 'ok' : 'warn';
+            const comp = window.escapeHtml((d && d.component) || 'system');
+            const msg = window.escapeHtml((d && d.message) || '');
+            const actionHtml =
+              d && d.repairAction
+                ? '<div class="diag-action muted">' + window.escapeHtml(d.repairAction) + '</div>'
+                : '';
+            return (
+              '<div class="banner-row diag-item">' +
+              '<div class="diag-item-main">' +
+              '<span class="pill ' +
+              pillCls +
+              '">' +
+              window.escapeHtml(sev.toUpperCase()) +
+              '</span> ' +
+              '<strong class="mono">' +
+              comp +
+              '</strong> ' +
+              '<span>' +
+              msg +
+              '</span>' +
+              actionHtml +
+              '</div></div>'
+            );
+          })
+          .join('');
+        box.innerHTML =
+          '<div class="row diag-header">' +
+          '<h2 class="diag-title">' +
+          window.escapeHtml(title) +
+          '</h2>' +
+          '<div class="row">' +
+          '<button type="button" class="btn primary" data-global-diagnostics="repair" data-tooltip="Re-check degraded services and public tunnel and attempt bounded self-repair.">Run Self-Repair</button>' +
+          '<button type="button" class="btn" data-global-diagnostics="dismiss" data-tooltip="Dismiss current startup diagnostic notices.">Dismiss</button>' +
+          '</div></div>' +
+          itemsHtml;
+      }
 
       function renderGlobalOAuthBanner() {
         const box = document.getElementById('global-oauth-banner');
@@ -790,8 +850,33 @@ ${getAuditClientScript()}
       }
 
       document.addEventListener('click', async (ev) => {
-        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-copy-text]') : null;
+        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-global-diagnostics],[data-copy-text]') : null;
         if (!target) return;
+        const diagAction = target.getAttribute('data-global-diagnostics');
+        if (diagAction) {
+          if (target instanceof HTMLButtonElement) target.disabled = true;
+          try {
+            if (diagAction === 'repair') {
+              const res = await window.lmcpPostJson('/api/self-repair', {});
+              startupDiagnostics = Array.isArray(res.diagnostics) ? res.diagnostics : [];
+              renderGlobalDiagnosticsBanner();
+              window.showToast(
+                res.ok ? 'Self-repair complete' : 'Self-repair finished with degraded items',
+                { type: res.ok ? 'success' : 'error' }
+              );
+            } else if (diagAction === 'dismiss') {
+              await window.lmcpPostJson('/api/diagnostics/dismiss', {});
+              startupDiagnostics = [];
+              renderGlobalDiagnosticsBanner();
+              window.showToast('Diagnostics dismissed');
+            }
+          } catch (err) {
+            window.showToast('Error: ' + err.message, { type: 'error' });
+          } finally {
+            if (target instanceof HTMLButtonElement) target.disabled = false;
+          }
+          return;
+        }
         const oauthAction = target.getAttribute('data-global-oauth');
         if (oauthAction) {
           const requestId = target.getAttribute('data-request-id') || '';
@@ -865,6 +950,10 @@ ${getAuditClientScript()}
               pendingOAuth = data.pendingOAuth;
               renderGlobalOAuthBanner();
             }
+            if (Array.isArray(data.diagnostics)) {
+              startupDiagnostics = data.diagnostics;
+              renderGlobalDiagnosticsBanner();
+            }
           })
           .catch(() => {});
         fetch('/api/approvals')
@@ -929,6 +1018,10 @@ ${getAuditClientScript()}
           if (Array.isArray(detail.approvals)) {
             pendingApprovals = detail.approvals;
             renderGlobalApprovalBanner();
+          }
+          if (Array.isArray(detail.diagnostics)) {
+            startupDiagnostics = detail.diagnostics;
+            renderGlobalDiagnosticsBanner();
           }
           if (Array.isArray(detail.services)) {
             const paused = Boolean(detail.proxy && detail.proxy.paused);

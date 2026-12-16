@@ -12,6 +12,7 @@ import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
 import { CloudflareManager } from './cloudflare-manager.js';
 import { DashboardServer, getLanDashboardUrls } from './dashboard-server.js';
 import { GatewayServer } from './gateway-server.js';
+import { forceKillPort } from './force-stop.js';
 import { KeyringStore } from './keyring-store.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
@@ -23,7 +24,12 @@ import { MeshCentralManager, redactMeshCentralLog } from '../local-desktop/meshc
 import { LocalDesktopService } from '../local-desktop/service.js';
 import { installMdmPortable, runMdmSelfCheck } from '../local-download/mdm-installer.js';
 import { MdmManager, redactMdmLog } from '../local-download/mdm-manager.js';
-import { resolveAllowedDownloadDir, validateDownloadFilename, validateDownloadUrl } from '../local-download/policy.js';
+import {
+  checkMinFreeDisk,
+  resolveAllowedDownloadDir,
+  validateDownloadFilename,
+  validateDownloadUrl,
+} from '../local-download/policy.js';
 import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
@@ -38,6 +44,7 @@ import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { validateMountPathSafety } from './path-safety.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
+import { consumeLastBuildError, restoreTunnelWithRenewal, runBoundedStep } from './self-repair.js';
 import { ServiceRegistry } from './service-plugin.js';
 import { resolveTaskAgentSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
@@ -631,6 +638,7 @@ export class LocalBrowserMcpOrchestrator {
             proxy: this.proxy.getStats(),
             agent: await this.llmRouter.probeAll({ force: false }).catch(() => null),
             audit: this.auditLog.getRecent(50),
+            diagnostics: [...this._startupDiagnostics],
           };
         },
         getFolderDashboardState: async () => {
@@ -1409,6 +1417,17 @@ export class LocalBrowserMcpOrchestrator {
           if (!nameCheck.ok) {
             return { ok: false, statusCode: 400, error: nameCheck.reason };
           }
+          if (typeof dl.minFreeDiskBytes === 'number' && dl.minFreeDiskBytes > 0) {
+            try {
+              const listRes = await this.mdmManager.getIpcClient().list();
+              const diskCheck = checkMinFreeDisk(listRes.free, dl);
+              if (!diskCheck.ok) {
+                return { ok: false, statusCode: 400, error: diskCheck.reason };
+              }
+            } catch {
+              // Allow ipc.add() below to surface any IPC failure.
+            }
+          }
           const startedAt = Date.now();
           let res;
           try {
@@ -1931,6 +1950,12 @@ export class LocalBrowserMcpOrchestrator {
             verifyPath: (absPath, mountName) => this.folderService.mounts.verifyWithinMount(absPath, mountName),
           });
         },
+        runSelfRepair: async () => {
+          return this.runSelfRepair();
+        },
+        dismissDiagnostics: async () => {
+          return this.dismissDiagnostics();
+        },
         requestShutdown: async () => {
           try {
             await this.stop();
@@ -1958,6 +1983,8 @@ export class LocalBrowserMcpOrchestrator {
     this._funnelOwned = false;
     this._startedAt = '';
     this._stopping = false;
+    /** @type {import('./self-repair.js').DiagnosticEntry[]} */
+    this._startupDiagnostics = [];
     /** @type {Promise<void> | null} */
     this._stopPromise = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
@@ -2565,6 +2592,218 @@ export class LocalBrowserMcpOrchestrator {
       syntheticTools: this.proxy.getSyntheticToolsStatus(Boolean(agentSummary?.available)),
       urls: this._buildServiceUrls(activeSecret),
       audit: this.auditLog.getRecent(150),
+      diagnostics: [...this._startupDiagnostics],
+    };
+  }
+
+  /**
+   * Attempts to free a busy TCP port by force-killing stale listeners on that port.
+   *
+   * @param {number} port
+   * @param {string} label
+   * @returns {Promise<number[]>}
+   */
+  async _ensurePortFree(port, label) {
+    if (!Number.isInteger(port) || port <= 0) return [];
+    const killed = await forceKillPort(port).catch(() => []);
+    if (killed.length > 0) {
+      this._log(`[self-repair] Freed port ${port} for ${label} (killed PIDs: ${killed.join(', ')}).`);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return killed;
+  }
+
+  /**
+   * Starts a core HTTP server (`proxy`, `gateway`, `dashboard`) with single-retry `EADDRINUSE` self-repair.
+   *
+   * @template T
+   * @param {string} label
+   * @param {number} port
+   * @param {() => Promise<T>} startFn
+   * @returns {Promise<T>}
+   */
+  async _startServerWithPortRepair(label, port, startFn) {
+    try {
+      return await startFn();
+    } catch (err) {
+      const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+      if (code === 'EADDRINUSE' && Number.isInteger(port) && port > 0) {
+        const killed = await this._ensurePortFree(port, label);
+        const result = await startFn();
+        this._startupDiagnostics.push({
+          component: label,
+          severity: 'repaired',
+          message: `Port ${port} was occupied on startup; cleared stale listener and started ${label}.`,
+          repairAction:
+            killed.length > 0
+              ? `Force-stopped stale PID(s) ${killed.join(', ')} on port ${port} and retried.`
+              : `Retried binding ${label} on port ${port}.`,
+          timestamp: new Date().toISOString(),
+        });
+        return result;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Dismisses the current startup/self-repair diagnostics list and notifies connected dashboards.
+   *
+   * @returns {{ ok: boolean, diagnostics: import('./self-repair.js').DiagnosticEntry[] }}
+   */
+  dismissDiagnostics() {
+    this._startupDiagnostics = [];
+    this._scheduleStateBroadcast();
+    return { ok: true, diagnostics: [] };
+  }
+
+  /**
+   * Re-checks all enabled services that are not currently running and any enabled public tunnel
+   * that is inactive, running bounded self-repair for each.
+   *
+   * @returns {Promise<{ ok: boolean, repaired: import('./self-repair.js').DiagnosticEntry[], degraded: import('./self-repair.js').DiagnosticEntry[], diagnostics: import('./self-repair.js').DiagnosticEntry[] }>}
+   */
+  async runSelfRepair() {
+    const loadedSettings = this.settingsStore.get();
+    /** @type {import('./self-repair.js').DiagnosticEntry[]} */
+    const repaired = [];
+    /** @type {import('./self-repair.js').DiagnosticEntry[]} */
+    const degraded = [];
+    const preservedWarnings = this._startupDiagnostics.filter((d) => d.severity === 'warning');
+
+    /** @type {Array<{ id: string, enabled: boolean, needsRepair: () => boolean, startFn: () => Promise<unknown>, repairFn: () => Promise<string> }>} */
+    const serviceChecks = [
+      {
+        id: 'service:browser',
+        enabled: loadedSettings.services.browser.enabled,
+        needsRepair: () =>
+          this.browserService.getStatus().state !== 'running' || this.playwright.getSnapshot().status !== 'running',
+        startFn: async () => {
+          if (this.playwright.getSnapshot().status !== 'running') {
+            await this.playwright.start();
+          }
+          await this.browserService.start();
+        },
+        repairFn: async () => {
+          await this.browserService.stop().catch(() => {});
+          await this.playwright.stop().catch(() => {});
+          return 'Stopped Playwright/Local Browser service and retried startup.';
+        },
+      },
+      {
+        id: 'service:folder',
+        enabled: loadedSettings.services.folder.enabled,
+        needsRepair: () => this.folderService.getStatus().state !== 'running',
+        startFn: () => this.folderService.start(),
+        repairFn: async () => {
+          await this.folderService.stop().catch(() => {});
+          return 'Stopped Local Folder service and retried startup.';
+        },
+      },
+      {
+        id: 'service:terminal',
+        enabled: loadedSettings.services.terminal.enabled,
+        needsRepair: () => this.terminalService.getStatus().state !== 'running',
+        startFn: () => this.terminalService.start(),
+        repairFn: async () => {
+          await this.terminalService.stop().catch(() => {});
+          return 'Stopped Local Terminal service and retried startup.';
+        },
+      },
+      {
+        id: 'service:desktop',
+        enabled: loadedSettings.services.desktop.enabled,
+        needsRepair: () => this.desktopService.getStatus().state !== 'running',
+        startFn: async () => {
+          this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
+          await this.desktopService.start();
+        },
+        repairFn: async () => {
+          await this.desktopService.stop().catch(() => {});
+          return 'Stopped Local Desktop / MeshCentral service and retried startup.';
+        },
+      },
+      {
+        id: 'service:download',
+        enabled: loadedSettings.services.download.enabled,
+        needsRepair: () => this.downloadService.getStatus().state !== 'running',
+        startFn: async () => {
+          this.mdmManager.updateSettings(loadedSettings.services.download);
+          await this.downloadService.start();
+        },
+        repairFn: async () => {
+          await this.downloadService.stop().catch(() => {});
+          return 'Stopped Local Download / MDM sidecar and retried startup.';
+        },
+      },
+    ];
+
+    for (const check of serviceChecks) {
+      if (!check.enabled || !check.needsRepair()) continue;
+      const stepRes = await runBoundedStep({
+        component: check.id,
+        startFn: check.startFn,
+        repairFn: check.repairFn,
+        maxRetries: 1,
+        log: this._log,
+      });
+      if (stepRes.ok) {
+        const entry = stepRes.diagnostic ?? {
+          component: check.id,
+          severity: 'repaired',
+          message: `${check.id} restored to running state.`,
+          repairAction: `Restarted ${check.id}.`,
+          timestamp: new Date().toISOString(),
+        };
+        repaired.push(entry);
+      } else if (stepRes.diagnostic) {
+        degraded.push(stepRes.diagnostic);
+      }
+    }
+
+    if (this.config.funnelEnabled && loadedSettings.tunnelProvider !== 'none') {
+      const prov = loadedSettings.tunnelProvider || 'tailscale';
+      const curTunnel = this.tunnelManager.getStatus();
+      const healthState = /** @type {{ state?: string } | null} */ (curTunnel.details?.health ?? null)?.state;
+      const needsTunnelRepair = !curTunnel.active || healthState === 'unhealthy' || healthState === 'failed';
+      if (needsTunnelRepair) {
+        const tunnelRes = await restoreTunnelWithRenewal({
+          provider: prov,
+          tunnelManager: this.tunnelManager,
+          tailscale: this.tailscale,
+          cloudflare: this.cloudflare,
+          options: {
+            cloudflareToken: loadedSettings.tunnelSecrets.cloudflareToken,
+            cloudflareHostname: loadedSettings.cloudflareHostname || null,
+          },
+          log: this._log,
+        });
+        this._funnelOwned = prov === 'tailscale' && Boolean(tunnelRes.snapshot?.active);
+        if (tunnelRes.ok) {
+          const entry = tunnelRes.diagnostic ?? {
+            component: `tunnel:${prov}`,
+            severity: 'repaired',
+            message: `Public tunnel (${prov}) restored.`,
+            repairAction: `Re-enabled ${prov} tunnel.`,
+            timestamp: new Date().toISOString(),
+          };
+          repaired.push(entry);
+        } else if (tunnelRes.diagnostic) {
+          degraded.push(tunnelRes.diagnostic);
+        }
+      }
+    }
+
+    this._startupDiagnostics = [...preservedWarnings, ...repaired, ...degraded];
+    if (this._startedAt && !this._stopping) {
+      await this._writeStateFile().catch(() => {});
+    }
+    this._scheduleStateBroadcast();
+    return {
+      ok: degraded.length === 0,
+      repaired,
+      degraded,
+      diagnostics: [...this._startupDiagnostics],
     };
   }
 
@@ -2577,6 +2816,13 @@ export class LocalBrowserMcpOrchestrator {
     this._stopping = false;
     this._stopPromise = null;
     this._startedAt = new Date().toISOString();
+    this._startupDiagnostics = [];
+
+    const buildWarning = await consumeLastBuildError(this.config.dataDir);
+    if (buildWarning) {
+      this._startupDiagnostics.push(buildWarning);
+      this._log(`[build] WARNING: ${buildWarning.message}`);
+    }
 
     await this.auditLog.init();
     await this.recipeStore.load();
@@ -2620,37 +2866,122 @@ export class LocalBrowserMcpOrchestrator {
     };
 
     try {
+      const internalProxyPort = await this._startServerWithPortRepair('proxy', this.proxy.getPort(), () =>
+        this.proxy.start()
+      );
+      assertNotStopping();
+
       let pwSnap = null;
       if (loadedSettings.services.browser.enabled) {
-        await this.playwright.start();
-        assertNotStopping();
-        pwSnap = this.playwright.getSnapshot();
-        if (pwSnap.browserMode !== this.config.browserMode) {
-          this._log(
-            `[playwright] Bridge extension not detected; launched managed ${pwSnap.browserMode} browser window.`
-          );
+        const browserRes = await runBoundedStep({
+          component: 'service:browser',
+          startFn: async () => {
+            await this.playwright.start();
+            assertNotStopping();
+            await this.browserService.start();
+            return this.playwright.getSnapshot();
+          },
+          repairFn: async () => {
+            await this.browserService.stop().catch(() => {});
+            await this.playwright.stop().catch(() => {});
+            await this._ensurePortFree(this.config.playwrightPort, 'playwright');
+            return 'Cleared Playwright process/port and retried Local Browser startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (browserRes.diagnostic) this._startupDiagnostics.push(browserRes.diagnostic);
+        if (browserRes.ok) {
+          pwSnap = this.playwright.getSnapshot();
+          if (pwSnap.browserMode !== this.config.browserMode) {
+            this._log(
+              `[playwright] Bridge extension not detected; launched managed ${pwSnap.browserMode} browser window.`
+            );
+          }
+        } else {
+          this._log(`[startup] Local Browser degraded: ${browserRes.error?.message ?? 'unknown error'}`);
         }
       }
+      assertNotStopping();
 
-      const internalProxyPort = await this.proxy.start();
-      if (loadedSettings.services.browser.enabled) {
-        await this.browserService.start();
-      }
       if (loadedSettings.services.folder.enabled) {
-        await this.folderService.start();
+        const folderRes = await runBoundedStep({
+          component: 'service:folder',
+          startFn: () => this.folderService.start(),
+          repairFn: async () => {
+            await this.folderService.stop().catch(() => {});
+            return 'Stopped Local Folder service and retried startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (folderRes.diagnostic) this._startupDiagnostics.push(folderRes.diagnostic);
+        if (!folderRes.ok) {
+          this._log(`[startup] Local Folder degraded: ${folderRes.error?.message ?? 'unknown error'}`);
+        }
       }
+      assertNotStopping();
+
       if (loadedSettings.services.terminal.enabled) {
-        await this.terminalService.start();
+        const termRes = await runBoundedStep({
+          component: 'service:terminal',
+          startFn: () => this.terminalService.start(),
+          repairFn: async () => {
+            await this.terminalService.stop().catch(() => {});
+            return 'Stopped Local Terminal service and retried startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (termRes.diagnostic) this._startupDiagnostics.push(termRes.diagnostic);
+        if (!termRes.ok) {
+          this._log(`[startup] Local Terminal degraded: ${termRes.error?.message ?? 'unknown error'}`);
+        }
       }
+      assertNotStopping();
+
       if (loadedSettings.services.desktop.enabled) {
         this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
-        await this.desktopService.start();
+        const deskRes = await runBoundedStep({
+          component: 'service:desktop',
+          startFn: () => this.desktopService.start(),
+          repairFn: async () => {
+            await this.desktopService.stop().catch(() => {});
+            await this._ensurePortFree(this.meshcentral.getSnapshot().port, 'meshcentral');
+            return 'Cleared MeshCentral port and retried Local Desktop startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (deskRes.diagnostic) this._startupDiagnostics.push(deskRes.diagnostic);
+        if (!deskRes.ok) {
+          this._log(`[startup] Local Desktop degraded: ${deskRes.error?.message ?? 'unknown error'}`);
+        }
       }
+      assertNotStopping();
+
       if (loadedSettings.services.download.enabled) {
         this.mdmManager.updateSettings(loadedSettings.services.download);
-        await this.downloadService.start();
+        const dlRes = await runBoundedStep({
+          component: 'service:download',
+          startFn: () => this.downloadService.start(),
+          repairFn: async () => {
+            await this.downloadService.stop().catch(() => {});
+            return 'Stopped MDM sidecar and retried Local Download startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (dlRes.diagnostic) this._startupDiagnostics.push(dlRes.diagnostic);
+        if (!dlRes.ok) {
+          this._log(`[startup] Local Download degraded: ${dlRes.error?.message ?? 'unknown error'}`);
+        }
       }
-      const gatewayPort = await this.gateway.start();
+      assertNotStopping();
+
+      const gatewayPort = await this._startServerWithPortRepair('gateway', this.config.proxyPort, () =>
+        this.gateway.start()
+      );
       this._log(
         `[gateway] Multi-service gateway listening on http://127.0.0.1:${gatewayPort} (browser proxy internal :${internalProxyPort})`
       );
@@ -2661,7 +2992,9 @@ export class LocalBrowserMcpOrchestrator {
         enabled: loadedSettings.dashboardLanEnabled,
         allowlist: loadedSettings.dashboardLanAllowlist,
       });
-      const dashPort = await this.dashboard.start();
+      const dashPort = await this._startServerWithPortRepair('dashboard', this.config.dashboardPort, () =>
+        this.dashboard.start()
+      );
       this._log(
         `[dashboard] Unified dashboard listening on http://${this.dashboard.host}:${dashPort}${loadedSettings.dashboardLanEnabled ? ' (LAN enabled)' : ''}`
       );
@@ -2669,17 +3002,31 @@ export class LocalBrowserMcpOrchestrator {
 
       if (this.config.funnelEnabled && loadedSettings.tunnelProvider !== 'none') {
         const prov = loadedSettings.tunnelProvider || 'tailscale';
-        const tSnap = await this.tunnelManager.enable(prov, {
-          cloudflareToken: loadedSettings.tunnelSecrets.cloudflareToken,
-          cloudflareHostname: loadedSettings.cloudflareHostname || null,
+        const tunnelRes = await restoreTunnelWithRenewal({
+          provider: prov,
+          tunnelManager: this.tunnelManager,
+          tailscale: this.tailscale,
+          cloudflare: this.cloudflare,
+          options: {
+            cloudflareToken: loadedSettings.tunnelSecrets.cloudflareToken,
+            cloudflareHostname: loadedSettings.cloudflareHostname || null,
+          },
+          log: this._log,
         });
-        this._funnelOwned = prov === 'tailscale' && tSnap.active;
+        if (tunnelRes.diagnostic) this._startupDiagnostics.push(tunnelRes.diagnostic);
+        this._funnelOwned = prov === 'tailscale' && Boolean(tunnelRes.snapshot?.active);
         assertNotStopping();
-        this._log(
-          `[tunnel] ${prov} active at ${tSnap.publicBaseUrl ?? '<pending>'} -> http://127.0.0.1:${gatewayPort}`
-        );
+        if (tunnelRes.ok) {
+          this._log(
+            `[tunnel] ${prov} active at ${tunnelRes.snapshot?.publicBaseUrl ?? '<pending>'} -> http://127.0.0.1:${gatewayPort}`
+          );
+        } else {
+          this._log(
+            `[tunnel] Public tunnel (${prov}) degraded (${tunnelRes.diagnostic?.message ?? 'unavailable'}); daemon remains online locally.`
+          );
+        }
       } else {
-        await this.tailscale.getStatus();
+        await this.tailscale.getStatus().catch(() => {});
         assertNotStopping();
         this._log('[tunnel] Public tunnel skipped (--no-funnel or provider=none). Running in local-only mode.');
       }
@@ -2754,6 +3101,7 @@ export class LocalBrowserMcpOrchestrator {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await chmod(stateDir, 0o700).catch(() => {});
     const mdmSnap = this.mdmManager.getSnapshot();
+    const cfSnap = this.cloudflare.getStatus();
     const payload = {
       pid: process.pid,
       startedAt: this._startedAt,
@@ -2763,6 +3111,7 @@ export class LocalBrowserMcpOrchestrator {
       meshcentralPort: this.meshcentral.getSnapshot().port,
       mdmPid: mdmSnap.pid,
       mdmIpcPort: mdmSnap.ipcPort,
+      cloudflaredPid: cfSnap.pid,
     };
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
@@ -2892,10 +3241,18 @@ export class LocalBrowserMcpOrchestrator {
       ...extraArgs,
     ];
     const outFd = openSync(logFile, 'a', 0o600);
+    const errMarkerPath = path.join(this.config.dataDir, 'last-build-error.json');
+    const shellCmd =
+      'BUILD_ERR_FILE="$LMCP_BUILD_ERR_FILE"; ' +
+      'if npm run build; then rm -f "$BUILD_ERR_FILE"; ' +
+      'else CODE=$?; echo "[restart] WARNING: npm run build failed (exit $CODE). Continuing with last-built assets."; ' +
+      '"$0" -e "const fs=require(\'node:fs\'),p=require(\'node:path\');const f=process.env.LMCP_BUILD_ERR_FILE;fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify({timestamp:new Date().toISOString(),exitCode:Number(process.argv[1])||1,message:\'npm run build failed during restart\'},null,2));" "$CODE" || true; fi; ' +
+      'exec "$0" "$@"';
     try {
-      const child = spawn('/bin/sh', ['-c', 'npm run build && exec "$0" "$@"', process.execPath, ...childArgs], {
+      const child = spawn('/bin/sh', ['-c', shellCmd, process.execPath, ...childArgs], {
         cwd: projectRoot,
         detached: true,
+        env: { ...process.env, LMCP_BUILD_ERR_FILE: errMarkerPath },
         stdio: ['ignore', outFd, outFd],
         windowsHide: true,
       });

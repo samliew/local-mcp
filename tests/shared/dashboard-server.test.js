@@ -857,6 +857,96 @@ describe('DashboardServer', () => {
     }
   });
 
+  it('handles POST /api/self-repair and POST /api/diagnostics/dismiss (501 when unsupported, 200 when configured)', async () => {
+    const localAudit = new AuditLog(10);
+    const unsupportedDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: localAudit,
+      controller: {
+        getStatusSnapshot: async () => ({}),
+        setPaused: async () => ({}),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({}),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+      },
+    });
+    const unsupportedPort = await unsupportedDash.start();
+    try {
+      const repair501 = await rawReq(
+        unsupportedPort,
+        'POST',
+        '/api/self-repair',
+        { host: `127.0.0.1:${unsupportedPort}`, 'content-type': 'application/json' },
+        '{}'
+      );
+      assert.equal(repair501.statusCode, 501);
+      const dismiss501 = await rawReq(
+        unsupportedPort,
+        'POST',
+        '/api/diagnostics/dismiss',
+        { host: `127.0.0.1:${unsupportedPort}`, 'content-type': 'application/json' },
+        '{}'
+      );
+      assert.equal(dismiss501.statusCode, 501);
+    } finally {
+      await unsupportedDash.stop();
+    }
+
+    let repairCalls = 0;
+    let dismissCalls = 0;
+    const supportedDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: localAudit,
+      controller: {
+        getStatusSnapshot: async () => ({}),
+        setPaused: async () => ({}),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({}),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+        runSelfRepair: async () => {
+          repairCalls += 1;
+          return { ok: true, repaired: [], degraded: [], diagnostics: [] };
+        },
+        dismissDiagnostics: () => {
+          dismissCalls += 1;
+          return { ok: true, diagnostics: [] };
+        },
+      },
+    });
+    const supportedPort = await supportedDash.start();
+    try {
+      const repair200 = await rawReq(
+        supportedPort,
+        'POST',
+        '/api/self-repair',
+        { host: `127.0.0.1:${supportedPort}`, 'content-type': 'application/json' },
+        '{}'
+      );
+      assert.equal(repair200.statusCode, 200);
+      assert.equal(JSON.parse(repair200.body).ok, true);
+      assert.equal(repairCalls, 1);
+
+      const dismiss200 = await rawReq(
+        supportedPort,
+        'POST',
+        '/api/diagnostics/dismiss',
+        { host: `127.0.0.1:${supportedPort}`, 'content-type': 'application/json' },
+        '{}'
+      );
+      assert.equal(dismiss200.statusCode, 200);
+      assert.deepEqual(JSON.parse(dismiss200.body).diagnostics, []);
+      assert.equal(dismissCalls, 1);
+    } finally {
+      await supportedDash.stop();
+    }
+  });
+
   it('enforces LAN IP/CIDR allowlist, LAN Host/Origin rules, and live rebind()', async () => {
     assert.equal(isAllowedDashboardClientIp('127.0.0.1', false, ''), true);
     assert.equal(isAllowedDashboardClientIp('::ffff:127.0.0.1', false, ''), true);

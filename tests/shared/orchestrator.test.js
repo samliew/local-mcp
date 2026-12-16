@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
+import { writeLastBuildError } from '../../src/shared/self-repair.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 
 describe('LocalBrowserMcpOrchestrator end-to-end', () => {
@@ -338,6 +339,115 @@ server.listen(port, '127.0.0.1', () => {
     } finally {
       await orchestrator.stop();
       assert.equal(existsSync(config.stateFile), false);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('starts best-effort when one service and tunnel fail, surfaces last-build-error.json warning, and supports self-repair', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-degraded-'));
+    await writeLastBuildError(tmpDir, { exitCode: 1, message: 'synthetic scss failure' });
+
+    /** @type {import('../../src/shared/tailscale-manager.js').ExecFileRunner} */
+    const failingTailscaleExec = async (_file, args) => {
+      if (args[0] === 'funnel' && args[1] === 'status') {
+        return { stdout: JSON.stringify({ Web: {}, AllowFunnel: {} }), stderr: '' };
+      }
+      if (args[0] === 'status') {
+        return { stdout: JSON.stringify({ Self: { DNSName: 'sam-pc.pigeon-adelie.ts.net.' } }), stderr: '' };
+      }
+      throw new Error('tailscale funnel permission denied');
+    };
+
+    const config = parseConfig(
+      [
+        'start',
+        '--no-tray',
+        '--no-notify',
+        '--playwright-port',
+        '18951',
+        '--proxy-port',
+        '18952',
+        '--dashboard-port',
+        '18953',
+        '--data-dir',
+        tmpDir,
+      ],
+      {}
+    );
+    config.services.browser.enabled = false;
+    config.services.desktop.enabled = false;
+    config.services.download.enabled = false;
+
+    const tsMgr = new TailscaleManager({
+      httpsPort: 443,
+      funnelPath: '/browser',
+      proxyPort: 18952,
+      execFileFn: failingTailscaleExec,
+    });
+    const mcMgr = new MeshCentralManager({
+      baseDir: config.meshcentralDir,
+      settings: { enabled: false },
+      bootstrapFn: async () => ({ skipped: true }),
+    });
+
+    const orchestrator = new LocalBrowserMcpOrchestrator({
+      config,
+      tailscaleManager: tsMgr,
+      meshcentralManager: mcMgr,
+      llmFetchFn: async () => new Response('', { status: 404 }),
+      log: () => {},
+    });
+
+    // Simulate terminalService failing on startup while folderService stays healthy
+    let failTerminal = true;
+    const origTermStart = orchestrator.terminalService.start.bind(orchestrator.terminalService);
+    orchestrator.terminalService.start = async () => {
+      if (failTerminal) throw new Error('simulated terminal startup crash');
+      return origTermStart();
+    };
+
+    try {
+      const snap = await orchestrator.start();
+      const diagnostics = /** @type {Array<{ component: string, severity: string, message: string }>} */ (
+        snap.diagnostics
+      );
+      assert.ok(Array.isArray(diagnostics));
+      assert.ok(diagnostics.some((d) => d.component === 'build' && d.severity === 'warning'));
+      assert.ok(diagnostics.some((d) => d.component === 'service:terminal' && d.severity === 'degraded'));
+      assert.ok(diagnostics.some((d) => d.component === 'tunnel:tailscale' && d.severity === 'degraded'));
+
+      // Healthy services, gateway, and dashboard must still be online
+      assert.equal(orchestrator.folderService.getStatus().state, 'running');
+      const dashRes = await fetch('http://127.0.0.1:18953/api/status');
+      assert.equal(dashRes.status, 200);
+
+      // Now allow terminalService to recover and trigger POST /api/self-repair
+      failTerminal = false;
+      const repairRes = await fetch('http://127.0.0.1:18953/api/self-repair', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:18953' },
+        body: '{}',
+      });
+      assert.equal(repairRes.status, 200);
+      const repairJson =
+        /** @type {{ repaired: Array<{ component: string }>, degraded: Array<{ component: string }> }} */ (
+          await repairRes.json()
+        );
+      assert.ok(repairJson.repaired.some((d) => d.component === 'service:terminal'));
+      assert.equal(orchestrator.terminalService.getStatus().state, 'running');
+
+      // Dismiss diagnostics
+      const dismissRes = await fetch('http://127.0.0.1:18953/api/diagnostics/dismiss', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:18953' },
+        body: '{}',
+      });
+      assert.equal(dismissRes.status, 200);
+      const dismissJson = /** @type {{ ok: boolean, diagnostics: unknown[] }} */ (await dismissRes.json());
+      assert.equal(dismissJson.ok, true);
+      assert.deepEqual(dismissJson.diagnostics, []);
+    } finally {
+      await orchestrator.stop();
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
