@@ -67,6 +67,7 @@ import { extractClientIp, RateLimiter } from './rate-limiter.js';
 
 const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const REFRESH_ROTATION_GRACE_MS = 30 * 1000; // 30 seconds for concurrent multi-node refreshes
 const AUTH_CODE_TTL_MS = 60 * 1000; // 60 seconds
 const PENDING_AUTH_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const UNVERIFIED_CLIENT_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -236,6 +237,8 @@ export class OAuthServer {
     this.pendingAuths = new Map();
     /** @type {Map<string, AuthCodeRecord>} */
     this.authCodes = new Map();
+    /** @type {Map<string, { clientId: string, response: Record<string, unknown>, expiresAt: number }>} */
+    this._recentRefreshRotations = new Map();
     /** @type {Promise<void>} */
     this._persistQueue = Promise.resolve();
     this._lastUsedPersistAt = 0;
@@ -480,6 +483,9 @@ export class OAuthServer {
     for (const [tok, rec] of this.refreshTokens.entries()) {
       if (rec.clientId === clientId) this.refreshTokens.delete(tok);
     }
+    for (const [tok, rec] of this._recentRefreshRotations.entries()) {
+      if (rec.clientId === clientId) this._recentRefreshRotations.delete(tok);
+    }
     await this.persist();
   }
 
@@ -491,6 +497,7 @@ export class OAuthServer {
   async revokeAllSessions() {
     this.accessTokens.clear();
     this.refreshTokens.clear();
+    this._recentRefreshRotations.clear();
     this.authCodes.clear();
     await this.persist();
   }
@@ -515,6 +522,9 @@ export class OAuthServer {
     }
     for (const [tok, r] of this.refreshTokens.entries()) {
       if (r.expiresAt <= now) this.refreshTokens.delete(tok);
+    }
+    for (const [tok, r] of this._recentRefreshRotations.entries()) {
+      if (r.expiresAt <= now) this._recentRefreshRotations.delete(tok);
     }
   }
 
@@ -556,7 +566,7 @@ export class OAuthServer {
    * @param {import('node:http').IncomingMessage} req
    * @param {import('node:http').ServerResponse} res
    * @param {URL} url
-   * @param {{ publicBaseUrl?: string | null }} [opts]
+   * @param {{ publicBaseUrl?: string | null, auditLog?: import('./audit-log.js').AuditLog | null }} [opts]
    * @returns {Promise<boolean>} True if the request matched an OAuth route and was handled.
    */
   async handleRequest(req, res, url, opts = {}) {
@@ -903,9 +913,29 @@ export class OAuthServer {
     // 7. POST /oauth/token — Token exchange (authorization_code + refresh_token)
     if (method === 'POST' && pathname === '/oauth/token') {
       const clientIp = extractClientIp(req);
+      /** @param {number} statusCode @param {string} note */
+      const recordTokenFailure = (statusCode, note) => {
+        opts.auditLog?.record(
+          {
+            clientIp,
+            httpMethod: method,
+            transport: 'gateway',
+            path: pathname,
+            rpcMethod: null,
+            toolName: null,
+            argsSummary: null,
+            statusCode,
+            durationMs: 0,
+            outcome: statusCode === 429 ? 'rate_limited' : 'denied',
+            note,
+          },
+          this.keyring?.keys?.map((k) => k.secret).filter(Boolean)
+        );
+      };
       if (this.rateLimiter) {
         const lock = this.rateLimiter.check(clientIp);
         if (!lock.allowed) {
+          recordTokenFailure(429, 'OAuth token endpoint rate limited');
           this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
           return true;
         }
@@ -951,21 +981,25 @@ export class OAuthServer {
         this.authCodes.delete(code); // single-use
         if (!rec || rec.expiresAt <= Date.now()) {
           this.rateLimiter?.recordFailure(clientIp);
+          recordTokenFailure(400, 'OAuth authorization_code failed: Invalid or expired code');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired code' });
           return true;
         }
         if (rec.clientId !== clientId || rec.redirectUri !== redirectUri) {
           this.rateLimiter?.recordFailure(clientIp);
+          recordTokenFailure(400, 'OAuth authorization_code failed: Client or redirect_uri mismatch');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Client or redirect_uri mismatch' });
           return true;
         }
         if (!this.clients.has(rec.clientId) && !this.pendingClients.has(rec.clientId)) {
           this.rateLimiter?.recordFailure(clientIp);
+          recordTokenFailure(400, 'OAuth authorization_code failed: OAuth client has been revoked');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'OAuth client has been revoked' });
           return true;
         }
         if (!PKCE_VERIFIER_RE.test(verifier) || computePkceS256(verifier) !== rec.codeChallenge) {
           this.rateLimiter?.recordFailure(clientIp);
+          recordTokenFailure(400, 'OAuth authorization_code failed: PKCE verification failed');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
           return true;
         }
@@ -978,15 +1012,31 @@ export class OAuthServer {
 
       if (grantType === 'refresh_token') {
         const refreshToken = params.refresh_token || '';
+        const now = Date.now();
         const rec = this.refreshTokens.get(refreshToken);
-        if (!rec || rec.expiresAt <= Date.now()) {
+        if (!rec || rec.expiresAt <= now) {
           if (rec) this.refreshTokens.delete(refreshToken);
+          const recent = this._recentRefreshRotations.get(refreshToken);
+          if (recent && recent.expiresAt > now) {
+            if (params.client_id && params.client_id !== recent.clientId) {
+              this.rateLimiter?.recordFailure(clientIp);
+              recordTokenFailure(400, 'OAuth refresh_token failed: client_id mismatch');
+              this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });
+              return true;
+            }
+            this.rateLimiter?.recordSuccess(clientIp);
+            this._sendJson(res, 200, recent.response);
+            return true;
+          }
+          if (recent) this._recentRefreshRotations.delete(refreshToken);
           this.rateLimiter?.recordFailure(clientIp);
+          recordTokenFailure(400, 'OAuth refresh_token failed: Invalid or expired refresh_token');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' });
           return true;
         }
         if (params.client_id && params.client_id !== rec.clientId) {
           this.rateLimiter?.recordFailure(clientIp);
+          recordTokenFailure(400, 'OAuth refresh_token failed: client_id mismatch');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });
           return true;
         }
@@ -994,6 +1044,7 @@ export class OAuthServer {
         if (typeof params.scope === 'string' && params.scope.trim()) {
           const requested = params.scope.trim().split(/\s+/);
           if (requested.some((s) => !rec.scopes.includes(s))) {
+            recordTokenFailure(400, 'OAuth refresh_token failed: Requested scope exceeds original grant');
             this._sendJson(res, 400, {
               error: 'invalid_scope',
               error_description: 'Requested scope exceeds original grant',
@@ -1005,10 +1056,17 @@ export class OAuthServer {
         this.refreshTokens.delete(refreshToken);
         this.rateLimiter?.recordSuccess(clientIp);
         const issued = await this._issueTokenPair(rec.clientId, grantedScopes, rec.resource);
+        capMap(this._recentRefreshRotations, MAX_REFRESH_TOKENS);
+        this._recentRefreshRotations.set(refreshToken, {
+          clientId: rec.clientId,
+          response: issued,
+          expiresAt: Date.now() + REFRESH_ROTATION_GRACE_MS,
+        });
         this._sendJson(res, 200, issued);
         return true;
       }
 
+      recordTokenFailure(400, `OAuth token failed: unsupported_grant_type (${String(grantType || 'missing')})`);
       this._sendJson(res, 400, { error: 'unsupported_grant_type' });
       return true;
     }

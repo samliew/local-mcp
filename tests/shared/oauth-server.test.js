@@ -279,3 +279,93 @@ test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('OAuthServer refresh_token rotation supports 30s grace window for same client and rejects after revoke', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-grace-'));
+  const keysFile = path.join(tmpDir, 'keys.json');
+  const oauthFile = path.join(tmpDir, 'oauth.json');
+  try {
+    const keyring = new KeyringStore(keysFile);
+    const oauth = new OAuthServer({ oauthFile, keyring });
+    await oauth.load();
+    const initial = await oauth._issueTokenPair('lmcp_client_multi', ['folder:read', 'terminal:read'], null);
+
+    /** @type {Array<{ statusCode: number, note: string | null }>} */
+    const auditEntries = [];
+    const fakeAuditLog = /** @type {any} */ ({
+      record(/** @type {{ statusCode: number, note: string | null }} */ entry) {
+        auditEntries.push(entry);
+      },
+    });
+
+    const invokeToken = async (/** @type {Record<string, string>} */ body) => {
+      const payload = new URLSearchParams(body).toString();
+      const { EventEmitter } = await import('node:events');
+      const req = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        url: '/oauth/token',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', host: '127.0.0.1:8932' },
+        socket: { remoteAddress: '127.0.0.1' },
+      });
+      let status = 0;
+      let raw = '';
+      const res = {
+        writeHead(/** @type {number} */ code) {
+          status = code;
+        },
+        end(/** @type {string} */ chunk = '') {
+          raw += chunk;
+        },
+      };
+      const p = oauth.handleRequest(
+        /** @type {any} */ (req),
+        /** @type {any} */ (res),
+        new URL('http://127.0.0.1:8932/oauth/token'),
+        { auditLog: fakeAuditLog }
+      );
+      req.emit('data', Buffer.from(payload));
+      req.emit('end');
+      await p;
+      return { status, body: JSON.parse(raw) };
+    };
+
+    const first = await invokeToken({
+      grant_type: 'refresh_token',
+      refresh_token: initial.refresh_token,
+      client_id: 'lmcp_client_multi',
+    });
+    assert.equal(first.status, 200);
+    assert.ok(first.body.access_token);
+
+    // Concurrent retry from another node of the same client within 30s returns the same token pair
+    const retry = await invokeToken({
+      grant_type: 'refresh_token',
+      refresh_token: initial.refresh_token,
+      client_id: 'lmcp_client_multi',
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.access_token, first.body.access_token);
+    assert.equal(retry.body.refresh_token, first.body.refresh_token);
+
+    // Different client_id is rejected and audit-logged
+    const wrongClient = await invokeToken({
+      grant_type: 'refresh_token',
+      refresh_token: initial.refresh_token,
+      client_id: 'lmcp_client_other',
+    });
+    assert.equal(wrongClient.status, 400);
+    assert.equal(auditEntries.length, 1);
+    assert.equal(auditEntries[0].statusCode, 400);
+
+    // After client revocation, the grace entry is cleared
+    await oauth.revokeClient('lmcp_client_multi');
+    const afterRevoke = await invokeToken({
+      grant_type: 'refresh_token',
+      refresh_token: initial.refresh_token,
+      client_id: 'lmcp_client_multi',
+    });
+    assert.equal(afterRevoke.status, 400);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});

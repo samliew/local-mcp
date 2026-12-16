@@ -85,14 +85,32 @@ export class GatewayServer {
     if (this._server) return this.port;
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res).catch((err) => {
+        const msg = this.keyring.redact(err instanceof Error ? err.message : 'Internal gateway error');
+        this._auditLog?.record(
+          {
+            clientIp: extractClientIp(req),
+            httpMethod: req.method || 'GET',
+            transport: 'gateway',
+            path: this.keyring.redact(String(req.url || '/')),
+            rpcMethod: null,
+            toolName: null,
+            argsSummary: null,
+            statusCode: 500,
+            durationMs: 0,
+            outcome: 'error',
+            note: msg,
+          },
+          this.keyring.keys.map((k) => k.secret).filter(Boolean)
+        );
         if (!res.headersSent) {
-          const msg = this.keyring.redact(err instanceof Error ? err.message : 'Internal gateway error');
           res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: msg }));
         }
       });
     });
     server.requestTimeout = 0;
+    server.keepAliveTimeout = 300_000;
+    server.headersTimeout = 305_000;
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(this.port, this.host, () => {
@@ -149,7 +167,9 @@ export class GatewayServer {
       /** @type {Record<string, string>} */
       const headers = {
         'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-        'access-control-allow-headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
+        'access-control-allow-headers':
+          'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID',
+        'access-control-expose-headers': 'Mcp-Session-Id, Mcp-Protocol-Version',
         'access-control-max-age': '86400',
       };
       if (!isSensitiveOAuth) {
@@ -164,6 +184,7 @@ export class GatewayServer {
     if (pathname.startsWith('/.well-known/') || pathname.startsWith('/oauth/')) {
       const handled = await this.oauth.handleRequest(req, res, url, {
         publicBaseUrl: this._getPublicBaseUrl(),
+        auditLog: this._auditLog,
       });
       if (handled) return;
     }
@@ -172,6 +193,22 @@ export class GatewayServer {
     const rootEpMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(pathname);
     if (rootEpMatch) {
       if (this._isPaused()) {
+        this._auditLog?.record(
+          {
+            clientIp: extractClientIp(req),
+            httpMethod: req.method || 'GET',
+            transport: 'gateway',
+            path: this.keyring.redact(pathname),
+            rpcMethod: null,
+            toolName: null,
+            argsSummary: null,
+            statusCode: 503,
+            durationMs: 0,
+            outcome: 'error',
+            note: 'Server is paused by operator.',
+          },
+          this.keyring.keys.map((k) => k.secret).filter(Boolean)
+        );
         res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
         res.end(
           JSON.stringify({
@@ -187,6 +224,22 @@ export class GatewayServer {
         return st.enabled && st.state !== 'stopped' && st.state !== 'paused';
       });
       if (enabledPlugins.length === 0) {
+        this._auditLog?.record(
+          {
+            clientIp: extractClientIp(req),
+            httpMethod: req.method || 'GET',
+            transport: 'gateway',
+            path: this.keyring.redact(pathname),
+            rpcMethod: null,
+            toolName: null,
+            argsSummary: null,
+            statusCode: 503,
+            durationMs: 0,
+            outcome: 'error',
+            note: 'No enabled MCP services are currently running.',
+          },
+          this.keyring.keys.map((k) => k.secret).filter(Boolean)
+        );
         res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'No enabled MCP services are currently running.' }));
         return;

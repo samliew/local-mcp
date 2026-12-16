@@ -236,6 +236,15 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
       wrongOAuthScope.headers.get('www-authenticate') || '',
       /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/mcp"/
     );
+
+    // GatewayServer sets 300s keepAliveTimeout / 305s headersTimeout and exposes Mcp-Protocol-Version on CORS
+    assert.equal(gateway._server?.keepAliveTimeout, 300_000);
+    assert.equal(gateway._server?.headersTimeout, 305_000);
+    assert.equal(gateway.getUnifiedMcp().toolsPageSize, 500);
+    const corsRes = await fetch(`${base}/mcp`, { method: 'OPTIONS' });
+    assert.equal(corsRes.status, 204);
+    assert.match(corsRes.headers.get('access-control-allow-headers') || '', /Mcp-Protocol-Version/);
+    assert.match(corsRes.headers.get('access-control-expose-headers') || '', /Mcp-Session-Id/);
   } finally {
     if (gateway) await gateway.stop();
     await rm(tmpDir, { recursive: true, force: true });

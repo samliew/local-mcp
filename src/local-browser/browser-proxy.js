@@ -556,7 +556,8 @@ export class AuthProxyServer {
       void this._handleRequest(req, res);
     });
     server.requestTimeout = 0;
-    server.headersTimeout = 30_000;
+    server.keepAliveTimeout = 300_000;
+    server.headersTimeout = 305_000;
     server.on('connection', (socket) => {
       this._sockets.add(socket);
       socket.on('close', () => {

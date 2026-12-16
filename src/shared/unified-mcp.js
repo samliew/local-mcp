@@ -13,6 +13,16 @@ const MAX_DECOMPRESSED_BYTES = 10 * 1024 * 1024;
 const MAX_RESOURCE_OWNERS = 2000;
 const ROUTE_CACHE_TTL_MS = 30_000;
 const MAX_ROUTE_CACHE_ENTRIES = 100;
+const UNIFIED_TOOLS_PAGE_SIZE = 500;
+const DISCOVERY_BRIDGE_TIMEOUT_MS = 5_000;
+const DISCOVERY_RPC_METHODS = new Set([
+  'initialize',
+  'notifications/initialized',
+  'tools/list',
+  'resources/list',
+  'resources/templates/list',
+  'prompts/list',
+]);
 
 const CORE_MINIMAL_TOOLS = new Set([
   'browser_navigate',
@@ -183,9 +193,10 @@ async function parseBridgedMcpResponse(rawBuf, headers, expectedId) {
  * @param {Record<string, unknown>} rpc
  * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} authContext
  * @param {string | null} sessionId
+ * @param {number} [timeoutMs]
  * @returns {Promise<{ statusCode: number, headers: Record<string, string | string[] | undefined>, body: Record<string, unknown> | null }>}
  */
-async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId) {
+async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, timeoutMs = 0) {
   const payload = JSON.stringify(rpc);
   const reqStream = new PassThrough();
   const req = /** @type {import('node:http').IncomingMessage & PassThrough} */ (/** @type {unknown} */ (reqStream));
@@ -252,7 +263,27 @@ async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId) {
 
   const reqPromise = Promise.resolve(plugin.handleMcpRequest(req, res, '/mcp', authContext));
   reqStream.end(payload);
-  await reqPromise;
+  if (timeoutMs > 0) {
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null;
+    try {
+      await Promise.race([
+        reqPromise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            res.destroyed = true;
+            resEmitter.emit('close');
+            reject(new Error(`Plugin "${plugin.id}" timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } else {
+    await reqPromise;
+  }
 
   const expectedId = rpc.id === undefined ? null : /** @type {string | number | null} */ (rpc.id);
   const body = await parseBridgedMcpResponse(Buffer.concat(chunks), resHeaders, expectedId);
@@ -283,6 +314,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
       scopes: [],
       auditLog: options.auditLog ?? null,
       version: options.serverVersion ?? '1.0.0',
+      toolsPageSize: UNIFIED_TOOLS_PAGE_SIZE,
     });
     this._registry = options.registry;
     /** @type {Map<string, string>} */
@@ -419,7 +451,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
             },
           },
           svcAuthContext,
-          null
+          null,
+          DISCOVERY_BRIDGE_TIMEOUT_MS
         );
         const rawSid = initRes.headers['mcp-session-id'];
         const sid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? null);
@@ -429,7 +462,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
             plugin,
             { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
             svcAuthContext,
-            sid
+            sid,
+            DISCOVERY_BRIDGE_TIMEOUT_MS
           ).catch(() => {});
         }
         return sid;
@@ -440,13 +474,14 @@ export class UnifiedMcpGateway extends McpServiceBase {
       return initPromise;
     };
 
+    const bridgeTimeoutMs = DISCOVERY_RPC_METHODS.has(String(rpc.method || '')) ? DISCOVERY_BRIDGE_TIMEOUT_MS : 0;
     let sid = await ensureSession();
-    let resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid);
+    let resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs);
     const errMsg = String(/** @type {Record<string, unknown> | undefined} */ (resp.body?.error)?.message ?? '');
     if (resp.statusCode === 404 || /session|not initialized/i.test(errMsg)) {
       this._bridgeSessions.delete(sessionCacheKey);
       sid = await ensureSession();
-      resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid);
+      resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs);
     }
     return resp.body;
   }
@@ -690,7 +725,14 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/list') {
       try {
-        const { tools } = await this._collectTools(authContext, clientIp, rpcCtx);
+        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}`;
+        const cached = this._toolsCache.get(cacheKey);
+        let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
+        if (!collected) {
+          collected = await this._collectTools(authContext, clientIp, rpcCtx);
+          setBoundedRouteCache(this._toolsCache, cacheKey, collected);
+        }
+        const { tools } = collected;
         let visibleTools = tools;
         if (authContext.dynamicTools) {
           const sessionId = rpcCtx.sessionKey || authContext.keyId || 'default';

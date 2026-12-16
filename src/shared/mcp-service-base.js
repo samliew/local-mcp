@@ -858,6 +858,7 @@ export class McpServiceBase {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
         connection: 'keep-alive',
+        'x-accel-buffering': 'no',
         'x-content-type-options': 'nosniff',
       });
       if (!isStreamableGet) {
@@ -971,6 +972,7 @@ export class McpServiceBase {
           res.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
             'cache-control': 'no-store',
+            'x-accel-buffering': 'no',
             'x-content-type-options': 'nosniff',
           });
         }
