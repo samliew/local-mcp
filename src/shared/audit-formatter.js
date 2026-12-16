@@ -360,7 +360,7 @@ export function renderAuditRowHtml(e, idx) {
       }`;
 
   return `<tr>
-              <td class="mono nowrap" data-tooltip="${escapeHtml(fullTs)}" title="${escapeHtml(fullTs)}">${escapeHtml(shortTs)}</td>
+              <td class="mono nowrap" data-audit-ts="${escapeHtml(fullTs)}" data-tooltip="${escapeHtml(fullTs)}" title="${escapeHtml(fullTs)}">${escapeHtml(shortTs)}</td>
               <td class="nowrap"><span class="pill ${outcomeClass}" data-tooltip="${escapeHtml(outcome)}" title="${escapeHtml(outcome)}">${escapeHtml(statusCode || outcome)}</span></td>
               <td class="mono nowrap">${escapeHtml(String(e.clientIp ?? ''))}</td>
               <td class="mono nowrap">${escapeHtml(String(e.transport ?? ''))}</td>
@@ -398,6 +398,44 @@ export function getAuditClientScript() {
   return `
       const AUDIT_ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
       const auditTableRegistry = new WeakMap();
+
+      function pad2(n) {
+        return String(n).padStart(2, '0');
+      }
+
+      function formatAuditLocalTime(ts) {
+        const raw = String(ts ?? '');
+        if (!raw) return { short: '', full: '' };
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return { short: raw.slice(11, 19), full: raw };
+        const short = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+        const datePart = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+        const offMin = -d.getTimezoneOffset();
+        const sign = offMin >= 0 ? '+' : '-';
+        const absMin = Math.abs(offMin);
+        const offStr = sign + pad2(Math.floor(absMin / 60)) + ':' + pad2(absMin % 60);
+        return { short, full: datePart + ' ' + short + ' (' + offStr + ')' };
+      }
+
+      function localizeAuditTimestamps(root) {
+        const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+        const cells = scope.querySelectorAll('td[data-audit-ts]');
+        for (let i = 0; i < cells.length; i++) {
+          const cell = cells[i];
+          const raw = cell.getAttribute('data-audit-ts') || '';
+          const fmt = formatAuditLocalTime(raw);
+          cell.textContent = fmt.short;
+          cell.setAttribute('data-tooltip', fmt.full);
+          cell.setAttribute('title', fmt.full);
+        }
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => localizeAuditTimestamps(document));
+      } else {
+        localizeAuditTimestamps(document);
+      }
+      window.addEventListener('lmcp:view-refreshed', () => localizeAuditTimestamps(document));
 
       function auditClip(str, maxLen) {
         const clean = String(str ?? '').replace(/\\s+/g, ' ').trim();
@@ -605,6 +643,7 @@ export function getAuditClientScript() {
       window.lmcpRegisterAuditEntries = function lmcpRegisterAuditEntries(tbody, entries) {
         if (!tbody) return;
         auditTableRegistry.set(tbody, Array.isArray(entries) ? entries.slice(0, 150) : []);
+        localizeAuditTimestamps(tbody);
       };
 
       window.lmcpRenderAuditRows = function lmcpRenderAuditRows(tbody, entries, emptyMsg) {
@@ -624,7 +663,7 @@ export function getAuditClientScript() {
             ? '<strong>' + escapeHtml(toolName) + '</strong> <span class="text-muted">(' + escapeHtml(rpcMethod) + ')</span>'
             : escapeHtml(rpcMethod || ((e.httpMethod || '') + ' ' + (e.path || '')).trim());
           const fullTs = String(e.timestamp || '');
-          const shortTs = fullTs.slice(11, 19);
+          const fmtTs = formatAuditLocalTime(fullTs);
           const statusCode = String(e.statusCode ?? '');
           const durationMs = String(e.durationMs ?? 0);
           const info = summarizeAuditEntryClient(e);
@@ -635,7 +674,7 @@ export function getAuditClientScript() {
             : escapeHtml(info.summary)
               + (info.noteText ? '<div class="audit-note-text text-muted">' + escapeHtml(auditClip(info.noteText, 96)) + '</div>' : '');
           return '<tr>'
-            + '<td class="mono nowrap" data-tooltip="' + escapeHtml(fullTs) + '" title="' + escapeHtml(fullTs) + '">' + escapeHtml(shortTs) + '</td>'
+            + '<td class="mono nowrap" data-audit-ts="' + escapeHtml(fullTs) + '" data-tooltip="' + escapeHtml(fmtTs.full) + '" title="' + escapeHtml(fmtTs.full) + '">' + escapeHtml(fmtTs.short) + '</td>'
             + '<td class="nowrap"><span class="pill ' + oc + '" data-tooltip="' + escapeHtml(outcome) + '" title="' + escapeHtml(outcome) + '">' + escapeHtml(statusCode || outcome) + '</span></td>'
             + '<td class="mono nowrap">' + escapeHtml(e.clientIp || '') + '</td>'
             + '<td class="mono nowrap">' + escapeHtml(e.transport || '') + '</td>'
@@ -710,7 +749,7 @@ export function getAuditClientScript() {
         statusPill.textContent = String(entry.statusCode ?? '') + (outcome ? ' · ' + outcome : '');
         meta.appendChild(statusPill);
         const metaParts = [
-          entry.timestamp ? String(entry.timestamp) : '',
+          entry.timestamp ? formatAuditLocalTime(entry.timestamp).full : '',
           entry.clientIp ? 'IP: ' + String(entry.clientIp) : '',
           entry.transport ? String(entry.transport) : '',
           entry.durationMs !== undefined ? String(entry.durationMs) + 'ms' : '',

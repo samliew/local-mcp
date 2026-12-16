@@ -177,7 +177,10 @@ describe('audit-formatter & full payload storage', () => {
       },
       0
     );
-    assert.match(row, /class="mono nowrap"[^>]*title="2026-12-15T11:22:33\.000Z">11:22:33<\/td>/);
+    assert.match(
+      row,
+      /class="mono nowrap"[^>]*data-audit-ts="2026-12-15T11:22:33\.000Z"[^>]*title="2026-12-15T11:22:33\.000Z">11:22:33<\/td>/
+    );
     assert.match(row, /<span class="pill allowed"[^>]*title="allowed">200<\/span>/);
     assert.match(row, /<td class="mono nowrap">127\.0\.0\.1<\/td>/);
     assert.match(row, /<div class="audit-summary-text">2 files edited<\/div>/);
@@ -219,6 +222,8 @@ describe('audit-formatter & full payload storage', () => {
     assert.match(html, /ran git status/);
     assert.match(html, /View payload/);
     assert.match(html, /window\.openAuditPayloadModal/);
+    assert.match(html, /formatAuditLocalTime/);
+    assert.match(html, /localizeAuditTimestamps/);
     assert.match(html, /closedby/);
     assert.match(html, /class="pill policy_blocked"[^>]*>403<\/span>/);
   });
