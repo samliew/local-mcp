@@ -163,9 +163,16 @@ export class LocalDownloadService extends McpServiceBase {
 
   /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
   getStatus() {
+    const base = super.getStatus();
     const mdmSnap = this._mdm?.getSnapshot() ?? null;
+    /** @type {import('../shared/service-plugin.js').ServiceHealthStatus['state']} */
+    let effectiveState = base.state;
+    if (base.enabled && base.state === 'running' && mdmSnap && !mdmSnap.installed) {
+      effectiveState = 'not_installed';
+    }
     return {
-      ...super.getStatus(),
+      ...base,
+      state: effectiveState,
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         mdm: mdmSnap,

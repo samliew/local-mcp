@@ -252,7 +252,10 @@ export function createDownloadTools(deps) {
       throw new Error(diskCheck.reason);
     }
 
-    if ((urlCheck.isMagnet || settings.requireApprovalForAdd) && ctx?.requestApproval) {
+    if (urlCheck.isMagnet || settings.requireApprovalForAdd) {
+      if (!ctx?.requestApproval) {
+        throw new Error('Operator approval queue is required for download_add.');
+      }
       const approval = await ctx.requestApproval('download_add', {
         url: urlCheck.url,
         dir: dirRes.dir,
@@ -669,7 +672,10 @@ export function createDownloadTools(deps) {
         const ids = /** @type {number[]} */ (args.ids);
         const deleteFiles = args.delete_files === true;
 
-        if (deleteFiles && ctx?.requestApproval) {
+        if (deleteFiles) {
+          if (!ctx?.requestApproval) {
+            throw new Error('Operator approval queue is required for download_remove with delete_files=true.');
+          }
           const approval = await ctx.requestApproval('download_remove', {
             ids,
             delete_files: true,
@@ -1041,7 +1047,10 @@ export function createDownloadTools(deps) {
         }
 
         const hasMagnet = validItems.some((item) => item.isMagnet);
-        if (validItems.length > 0 && (hasMagnet || settings.requireApprovalForAdd) && ctx?.requestApproval) {
+        if (validItems.length > 0 && (hasMagnet || settings.requireApprovalForAdd)) {
+          if (!ctx?.requestApproval) {
+            throw new Error('Operator approval queue is required for download_add_batch.');
+          }
           const approval = await ctx.requestApproval('download_add_batch', {
             urls: validItems.map((i) => i.validatedUrl),
             dir: dirRes.dir,
@@ -1392,7 +1401,10 @@ export function createDownloadTools(deps) {
           }
         }
 
-        if (settings.requireApprovalForAdd && ctx?.requestApproval) {
+        if (settings.requireApprovalForAdd) {
+          if (!ctx?.requestApproval) {
+            throw new Error('Operator approval queue is required for download_video.');
+          }
           const approval = await ctx.requestApproval('download_video', {
             url: urlCheck.url,
             dir: dirRes.dir,
@@ -1561,17 +1573,18 @@ export function createDownloadTools(deps) {
           throw new Error(targetDirRes.reason);
         }
 
-        if (ctx?.requestApproval) {
-          const approval = await ctx.requestApproval('download_extract_archive', {
-            id: item.id,
-            archive: path.basename(fileCheck.filePath),
-            dest_dir: targetDirRes.dir,
-          });
-          if (!approval?.approved) {
-            throw new Error(
-              `Approval denied for download_extract_archive${approval?.reason ? `: ${approval.reason}` : '.'}`
-            );
-          }
+        if (!ctx?.requestApproval) {
+          throw new Error('Operator approval queue is required for download_extract_archive.');
+        }
+        const approval = await ctx.requestApproval('download_extract_archive', {
+          id: item.id,
+          archive: path.basename(fileCheck.filePath),
+          dest_dir: targetDirRes.dir,
+        });
+        if (!approval?.approved) {
+          throw new Error(
+            `Approval denied for download_extract_archive${approval?.reason ? `: ${approval.reason}` : '.'}`
+          );
         }
 
         const extracted = await extractArchiveSafely(fileCheck.filePath, targetDirRes.dir, {

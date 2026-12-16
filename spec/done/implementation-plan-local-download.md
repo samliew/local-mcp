@@ -391,3 +391,70 @@ The following 4 value-add tools (plus global/per-download bandwidth capping) are
 | `download_verify_file` | `read` (`download:read`) | IPC `list` + native `node:crypto` streaming hash | Computes `sha256`, `sha512`, `sha1`, or `md5` of a completed download (by `id`, checking `exists === true` and allowed-dir confinement) and compares against an optional `expected_hash` or companion checksum line. |
 | `download_playlist` | `write` (`download:write`) | CLI `--json playlist-get` + MCP `notifications/progress` | Downloads a video/audio playlist or channel slice via MDM with mandatory `count` cap (e.g. `<= 25`), `from`, `name_template`, quality preset, and subtitle/container options. Gated by `allowMediaDownload`, SSRF guard, Read-Only mode, and `ApprovalQueue` for multi-item runs. |
 | **Bandwidth Cap (`speedLimitBytesPerSec`)** | Dashboard / Sidecar setting | MDM settings / CLI speed limit | Optional global transfer-rate ceiling so agent-initiated downloads cannot saturate the host's uplink or Tailscale tunnel. |
+
+---
+
+## Post-Implementation Audit: Findings & Remediation Plan
+
+**Audited at:** Commit `6ab0d6b` (`00144`) on `2026-12-16`
+**Implementation status:** All 5 phases of this plan are implemented on `main`. `npm run build:check`, `npm run lint`, `npm run format:check`, `npm run typecheck` (`173` files), and targeted Local Download / Local Desktop / shared test suites (`68/68`) pass.
+
+### Summary of Findings
+
+| ID | Severity | Area | Finding | Remediation Priority |
+| --- | --- | --- | --- | --- |
+| **F-1** | **High** | `src/local-download/tools.js` | Five approval-gated paths check `&& ctx?.requestApproval` and fail open if `approvalQueue` is absent. | **Resolved** |
+| **F-2** | **Medium** | `src/local-download/task-agent.js` | `download_run_task` passes `requestApproval: undefined` on `innerCtx`, bypassing inner approval for high-risk actions (`magnet:` additions, `download_video`) and conflicting with F-1 fail-closed checks. | **Resolved** |
+| **F-3** | **Medium** | `src/local-download/dashboard-view.js` | `renderToolTogglesHtml()` is called without `blockedTools`, so tools gated by disabled feature toggles still appear enabled in `/download`. | **Resolved** |
+| **F-4** | **Low** | `src/shared/orchestrator.js` | `addDownloadFromDashboard()` (`POST /api/download/add`) skips `checkMinFreeDisk()`. | **Resolved** |
+| **F-5** | **Low** | `tests/integration/local-download.test.js` | Opt-in live MDM harness (`LOCAL_MCP_TEST_MDM=1`) does not yet verify `--headless` `magnet:` behaviour noted in Phase 3. | Next live MDM run |
+
+---
+
+### Remediation Plan
+
+#### 1. Fail-Closed `ApprovalQueue` Gates (`F-1`) & Coordinated Inner Task Agent Approval (`F-2`)
+* **Files:** `src/local-download/tools.js`, `src/local-download/task-agent.js`, `tests/local-download/download-tools.test.js`
+* **Changes in `src/local-download/tools.js`:**
+  * Replace fail-open `&& ctx?.requestApproval` checks with explicit fail-closed guards (`if (!ctx?.requestApproval) throw new Error('Operator approval queue is required for <tool>.');`) across all five approval-gated paths:
+    1. `download_remove` when `delete_files === true`
+    2. `download_extract_archive` (always)
+    3. `executeSingleAdd` (`download_add` and `download_and_wait`) when `urlCheck.isMagnet || settings.requireApprovalForAdd`
+    4. `download_add_batch` when `validItems.length > 0 && (hasMagnet || settings.requireApprovalForAdd)`
+    5. `download_video` when `settings.requireApprovalForAdd`
+* **Changes in `src/local-download/task-agent.js`:**
+  * Because `F-1` fails closed whenever `ctx.requestApproval` is undefined, replace `requestApproval: undefined` on `innerCtx` with a selective approval wrapper:
+    * Auto-approve routine inner `download_add` calls (non-magnet) because the operator already approved the outer `download_run_task` goal.
+    * Forward high-risk inner actions (`magnet:` additions where `approvalArgs.protocol === 'magnet:'`, and `download_video`) to the outer `ctx.requestApproval`, racing against `signal` with `finally` listener cleanup so cancelled tasks never leak listeners.
+* **Tests:**
+  * Add unit tests in `tests/local-download/download-tools.test.js` verifying each of the five gated paths throws when `LocalDownloadService` is constructed with `approvalQueue: null`.
+  * Update the `download_run_task` approval test to confirm routine `download_add` does not double-prompt while inner `magnet:` / `download_video` calls still invoke `ctx.requestApproval`.
+
+#### 2. Reflect Disabled Feature Toggles in `/download` Per-Tool Access Pills (`F-3`)
+* **Files:** `src/local-download/dashboard-view.js`, `tests/local-download/download-dashboard.test.js`
+* **Changes:**
+  * Compute `blockedTools` from `dlSettings` and pass it as the fourth argument to `renderToolTogglesHtml(allRegistered, state.disabledTools ?? [], effectiveRo, blockedTools)` (matching `src/local-desktop/dashboard-view.js`):
+    * `!dlSettings.allowTorrents` -> `'download_inspect_torrent'`
+    * `!dlSettings.allowMediaInspect` -> `'download_inspect_video'`
+    * `!dlSettings.allowMediaDownload` -> `'download_video'`
+    * `!dlSettings.allowArchiveExtract` -> `'download_extract_archive'`
+* **Tests:**
+  * Extend `tests/local-download/download-dashboard.test.js` to assert that disabled feature toggles render their corresponding tool pills with `disabled` / `.pill.disabled` and re-enable them when toggled on.
+
+#### 3. Enforce `minFreeDiskBytes` Floor on Dashboard Submissions (`F-4`)
+* **Files:** `src/shared/orchestrator.js`, `tests/local-download/download-dashboard.test.js`
+* **Changes:**
+  * In `addDownloadFromDashboard()`, when `dl.minFreeDiskBytes > 0`, query `this.mdmManager.getIpcClient().list()` and enforce `checkMinFreeDisk(listRes.free, dl)`, returning HTTP `400` with the policy reason if free space is below the configured floor.
+* **Tests:**
+  * Add a test case in `tests/local-download/download-dashboard.test.js` verifying `POST /api/download/add` returns `400` when free disk bytes fall below `minFreeDiskBytes`.
+
+#### 4. Verify `--headless` `magnet:` Handling in Live Integration Harness (`F-5`)
+* **Files:** `tests/integration/local-download.test.js` (and `src/local-download/tools.js` only if a fallback is needed)
+* **Changes:**
+  * Add an assertion block inside the opt-in `LOCAL_MCP_TEST_MDM=1` test that submits a synthetic `magnet:` URI via `ipc.add({ url, dir: dlDir, later: true, silent: true })`, verifies whether MDM accepts and queues it headlessly without blocking on a GUI dialog, and immediately removes the test entry.
+  * If MDM v0.6.0 defers or rejects `magnet:` over headless IPC, document the exact behaviour in Section 3.2 or add a clean `misterdownloadmanager-cli --json torrent-get` fallback.
+
+### Verification & Exit Criteria
+1. Run `npm run build && npm run format && npm run ci` (`build:check`, `lint`, `format:check`, `typecheck`, `test`) and confirm zero errors.
+2. Run `LOCAL_MCP_TEST_MDM=1 npm run test:integration` locally to verify `F-5` against the real MDM v0.6.0 binary.
+

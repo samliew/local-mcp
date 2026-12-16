@@ -139,6 +139,7 @@ export function buildIcoBase64(lightIcon = true, iconKind = 'browser') {
  * @property {boolean} paused
  * @property {boolean} readOnlyMode
  * @property {boolean} [serviceReadOnly]
+ * @property {string} [serviceState]
  * @property {boolean} funnelActive
  */
 
@@ -372,7 +373,14 @@ export class DesktopTray {
    */
   _syncMenuLabels() {
     const effectiveReadOnly = Boolean(this._state.serviceReadOnly || this._state.readOnlyMode);
-    const modeLabel = this._state.paused ? 'STOPPED' : effectiveReadOnly ? 'READ-ONLY' : 'ACTIVE';
+    const isNotInstalled = this._state.serviceState === 'not_installed';
+    const modeLabel = this._state.paused
+      ? 'STOPPED'
+      : isNotInstalled
+        ? 'NOT INSTALLED'
+        : effectiveReadOnly
+          ? 'READ-ONLY'
+          : 'ACTIVE';
     const funnelLabel = this._state.funnelActive ? 'Tunnel ON' : 'Local Only';
     this._statusItem.title = `${this.serviceName}: ${modeLabel} • ${funnelLabel}`;
     this._serviceReadOnlyItem.checked = effectiveReadOnly;

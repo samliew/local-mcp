@@ -53,11 +53,14 @@ export function maskConnectorUrl(url) {
 export function resolveServiceStatusPill(svc, paused = false) {
   if (paused) return { text: 'STOPPED', pillClass: 'warn' };
   if (svc.enabled === false) return { text: 'DISABLED', pillClass: 'warn' };
+  if (svc.state === 'not_installed') return { text: 'NOT INSTALLED', pillClass: 'warn' };
   if (svc.state === 'running') {
     return svc.details?.readOnly ? { text: 'READ-ONLY', pillClass: 'warn' } : { text: 'RUNNING', pillClass: 'ok' };
   }
   return {
-    text: String(svc.state || 'stopped').toUpperCase(),
+    text: String(svc.state || 'stopped')
+      .toUpperCase()
+      .replace(/_/g, ' '),
     pillClass: svc.state === 'error' ? 'err' : 'warn',
   };
 }
@@ -1034,9 +1037,11 @@ ${getAuditClientScript()}
                 ? 'STOPPED'
                 : !enabled
                   ? 'DISABLED'
-                  : rawState === 'RUNNING' && isReadOnly
-                    ? 'READ-ONLY'
-                    : rawState;
+                  : rawState === 'NOT_INSTALLED'
+                    ? 'NOT INSTALLED'
+                    : rawState === 'RUNNING' && isReadOnly
+                      ? 'READ-ONLY'
+                      : rawState.replace(/_/g, ' ');
               const pillClass =
                 !paused && enabled && rawState === 'RUNNING' && !isReadOnly
                   ? 'ok'

@@ -29,13 +29,15 @@ export function renderOverviewView(status, opts = {}) {
     const isRo = Boolean(svc.details?.readOnly || globalRo);
     const stateBadge = !enabled
       ? `${ANSI.dim}DISABLED${ANSI.reset}`
-      : state === 'running'
-        ? isRo
-          ? `${ANSI.yellow}READ-ONLY${ANSI.reset}`
-          : `${ANSI.green}RUNNING${ANSI.reset}`
-        : state === 'paused'
-          ? `${ANSI.red}PAUSED${ANSI.reset}`
-          : `${ANSI.red}${state.toUpperCase()}${ANSI.reset}`;
+      : state === 'not_installed'
+        ? `${ANSI.dim}NOT INSTALLED${ANSI.reset}`
+        : state === 'running'
+          ? isRo
+            ? `${ANSI.yellow}READ-ONLY${ANSI.reset}`
+            : `${ANSI.green}RUNNING${ANSI.reset}`
+          : state === 'paused'
+            ? `${ANSI.red}PAUSED${ANSI.reset}`
+            : `${ANSI.red}${state.toUpperCase().replace(/_/g, ' ')}${ANSI.reset}`;
 
     const reqs = typeof svc.totalRequests === 'number' ? svc.totalRequests : 0;
     const sessions = typeof svc.activeSessions === 'number' ? svc.activeSessions : 0;

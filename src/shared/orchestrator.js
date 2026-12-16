@@ -2006,6 +2006,7 @@ export class LocalBrowserMcpOrchestrator {
       this.notifier.notify('mc_restart', 'MeshCentral Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
     this.mdmManager.on('state', () => {
+      this._syncTray();
       this._scheduleStateBroadcast();
       if (this._startedAt && !this._stopping) {
         void this._writeStateFile().catch(() => {});
@@ -2181,7 +2182,7 @@ export class LocalBrowserMcpOrchestrator {
       this.downloadService.readOnly = updated.services.download.readOnly;
       this.downloadService.disabledTools = new Set(updated.services.download.disabledTools);
       const { runtimeSettingsChanged: mdmSettingsChanged } = this.mdmManager.updateSettings(updated.services.download);
-      const dlWasRunning = this.downloadService.getStatus().state === 'running';
+      const dlWasRunning = this.downloadService.state !== 'stopped';
       if (updated.services.download.enabled && !dlWasRunning) {
         await this.downloadService.start().catch(() => {});
       } else if (!updated.services.download.enabled && dlWasRunning) {
@@ -2507,6 +2508,7 @@ export class LocalBrowserMcpOrchestrator {
               : svcId === 'download'
                 ? this.downloadService.readOnly
                 : Boolean(s.services?.browser?.readOnly),
+      serviceState: this.registry.get(svcId)?.getStatus().state,
       funnelActive: tunnelActive,
     }));
   }

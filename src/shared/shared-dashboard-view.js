@@ -857,9 +857,11 @@ export function renderSharedDashboardView(state) {
                 ? 'STOPPED'
                 : s.enabled === false
                   ? 'DISABLED'
-                  : rawState === 'RUNNING' && isReadOnly
-                    ? 'READ-ONLY'
-                    : rawState;
+                  : rawState === 'NOT_INSTALLED'
+                    ? 'NOT INSTALLED'
+                    : rawState === 'RUNNING' && isReadOnly
+                      ? 'READ-ONLY'
+                      : rawState.replace(/_/g, ' ');
               pill.className =
                 'pill ' +
                 (!paused && s.enabled !== false && rawState === 'RUNNING' && !isReadOnly

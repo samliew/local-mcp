@@ -6,9 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
+import { LocalDownloadService } from '../../src/local-download/service.js';
+import { parseConfig } from '../../src/shared/config.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
+import { resolveServiceStatusPill } from '../../src/shared/dashboard-shell.js';
+import { DesktopTray } from '../../src/shared/desktop-tray.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
+import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
+import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
+import { renderOverviewView } from '../../src/shared/tui/views/overview.js';
 
 const LOCAL_HOST = '127.0.0.1';
 
@@ -299,6 +306,220 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
     } finally {
       await server.stop();
       await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reflects disabled feature toggles as disabled Per-Tool Access pills in /download SSR', () => {
+    const featureTools = [
+      { name: 'download_inspect_torrent', category: 'read' },
+      { name: 'download_inspect_video', category: 'read' },
+      { name: 'download_video', category: 'write' },
+      { name: 'download_extract_archive', category: 'write' },
+      { name: 'download_status', category: 'read' },
+    ];
+
+    const offHtml = renderDownloadDashboardView({
+      services: [],
+      readOnly: false,
+      disabledTools: [],
+      registeredTools: featureTools,
+      downloadSettings: {
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        allowTorrents: false,
+        allowMediaInspect: false,
+        allowMediaDownload: false,
+        allowArchiveExtract: false,
+      },
+    });
+    assert.match(offHtml, /data-tool="download_inspect_torrent"\s+disabled/);
+    assert.match(offHtml, /data-tool="download_inspect_video"\s+disabled/);
+    assert.match(offHtml, /data-tool="download_video"\s+disabled/);
+    assert.match(offHtml, /data-tool="download_extract_archive"\s+disabled/);
+    assert.match(offHtml, /data-tool="download_status"\s+checked\s*\/>/);
+
+    const onHtml = renderDownloadDashboardView({
+      services: [],
+      readOnly: false,
+      disabledTools: [],
+      registeredTools: featureTools,
+      downloadSettings: {
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        allowTorrents: true,
+        allowMediaInspect: true,
+        allowMediaDownload: true,
+        allowArchiveExtract: true,
+      },
+    });
+    assert.match(onHtml, /data-tool="download_inspect_torrent"\s+checked\s*\/>/);
+    assert.match(onHtml, /data-tool="download_inspect_video"\s+checked\s*\/>/);
+    assert.match(onHtml, /data-tool="download_video"\s+checked\s*\/>/);
+    assert.match(onHtml, /data-tool="download_extract_archive"\s+checked\s*\/>/);
+  });
+
+  it('enforces minFreeDiskBytes floor in Orchestrator addDownloadFromDashboard()', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-disk-'));
+    const dlDir = path.join(tmpDir, 'Downloads');
+    const config = parseConfig(['--data-dir', tmpDir, '--no-funnel'], {});
+    const mockMdm = /** @type {any} */ ({
+      on: () => {},
+      getSnapshot: () => ({
+        state: 'running',
+        enabled: true,
+        installed: true,
+        version: '0.6.0',
+        appBin: '/bin/mdm',
+        cliBin: '/bin/mdm-cli',
+        pid: 123,
+        ipcPort: 51000,
+        dataDir: tmpDir,
+        downloadDir: dlDir,
+        downloadDirValid: true,
+        configWarning: null,
+        lastError: null,
+        restartCount: 0,
+      }),
+      getSettings: () => ({
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        defaultDownloadDir: dlDir,
+        blockInternalUrls: false,
+        minFreeDiskBytes: 1024 * 1024 * 1024,
+      }),
+      getIpcClient: () => ({
+        list: async () => ({ downloads: [], speed: 0, queues: ['main'], categories: [], free: 1024 }),
+        add: async () => ({ ok: true, id: 1 }),
+      }),
+      getCliClient: () => ({}),
+      getLogs: () => [],
+      stop: async () => {},
+    });
+
+    const orchestrator = new LocalBrowserMcpOrchestrator({
+      config,
+      mdmManager: mockMdm,
+    });
+    try {
+      await orchestrator.settingsStore.update({
+        services: /** @type {any} */ ({
+          download: {
+            defaultDownloadDir: dlDir,
+            blockInternalUrls: false,
+            minFreeDiskBytes: 1024 * 1024 * 1024,
+          },
+        }),
+      });
+      const ctrl = /** @type {any} */ (orchestrator.dashboard)._controller;
+      const res = await ctrl.addDownloadFromDashboard({
+        url: 'https://downloads.test/large.iso',
+        clientIp: LOCAL_HOST,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.statusCode, 400);
+      assert.match(String(res.error), /Insufficient free disk space/i);
+    } finally {
+      await orchestrator.downloadService.stop().catch(() => {});
+      await orchestrator.folderService.stop().catch(() => {});
+      orchestrator.auditLog.close?.();
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('reports NOT INSTALLED (never RUNNING/ONLINE/ACTIVE/CONNECTED) across service status, dashboards, TUI, and tray when MDM is not installed', async () => {
+    const notInstalledMdm = /** @type {any} */ ({
+      getSnapshot: () => ({
+        state: 'not_installed',
+        enabled: true,
+        installed: false,
+        version: null,
+        appBin: null,
+        cliBin: null,
+        pid: null,
+        ipcPort: null,
+        dataDir: '/tmp/dl/data',
+        downloadDir: '/tmp/Downloads',
+        downloadDirValid: true,
+        configWarning: null,
+        lastError: 'Mister Download Manager is not installed.',
+        restartCount: 0,
+      }),
+      getSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS }),
+      getIpcClient: () => ({}),
+      getCliClient: () => ({}),
+      start: async () => {},
+      stop: async () => {},
+    });
+
+    const svc = new LocalDownloadService({
+      enabled: true,
+      mdmManager: notInstalledMdm,
+    });
+    await svc.start();
+
+    try {
+      const st = svc.getStatus();
+      assert.equal(st.state, 'not_installed');
+      assert.deepEqual(resolveServiceStatusPill(st, false), { text: 'NOT INSTALLED', pillClass: 'warn' });
+
+      // Shared Dashboard: card shows NOT INSTALLED (warn), nav badge shows NOT INSTALLED, active count excludes it
+      const sharedHtml = renderSharedDashboardView(
+        /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
+          settings: {},
+          services: [st],
+          tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+          linkMode: 'oauth',
+          keys: [],
+          pendingOAuth: [],
+          oauthClients: [],
+          urls: {},
+          startup: { supported: false, enabled: false },
+          proxy: { paused: false, totalRequests: 0 },
+          agent: null,
+          audit: [],
+        })
+      );
+      assert.match(sharedHtml, /<span class="pill warn" data-nav-badge="download">NOT INSTALLED<\/span>/);
+      assert.match(sharedHtml, /data-service-card="download"[\s\S]*?<span class="pill warn">NOT INSTALLED<\/span>/);
+      assert.match(sharedHtml, /id="overview-services-count">0 \/ 1</);
+
+      // /download Dashboard: Service Status and MDM Sidecar both show NOT INSTALLED
+      const dlHtml = renderDownloadDashboardView({
+        services: [st],
+        readOnly: false,
+        mdm: notInstalledMdm.getSnapshot(),
+      });
+      assert.match(dlHtml, /<h2>Service Status<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
+      assert.match(dlHtml, /<h2>MDM Sidecar<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
+
+      // TUI Overview: service row shows NOT INSTALLED (not RUNNING)
+      const tuiText = renderOverviewView({ services: [st], settings: {}, proxy: { paused: false } }).join('\n');
+      assert.match(tuiText, /Local Download.*NOT INSTALLED/);
+      assert.doesNotMatch(tuiText, /Local Download.*RUNNING/);
+
+      // System Tray: shows NOT INSTALLED (not ACTIVE)
+      const tray = new DesktopTray({
+        enabled: false,
+        serviceId: 'download',
+        serviceName: 'Local Download',
+        callbacks: {
+          onOpenDashboard: () => {},
+          onTogglePause: () => {},
+          onToggleReadOnly: () => {},
+          onToggleFunnel: () => {},
+          onQuit: () => {},
+        },
+      });
+      tray.updateState({
+        paused: false,
+        readOnlyMode: false,
+        serviceReadOnly: false,
+        serviceState: st.state,
+        funnelActive: false,
+      });
+      const statusTitle = /** @type {{ _statusItem: { title: string } }} */ (/** @type {unknown} */ (tray))._statusItem
+        .title;
+      assert.match(statusTitle, /Local Download: NOT INSTALLED/);
+      assert.doesNotMatch(statusTitle, /ACTIVE|ONLINE|RUNNING|CONNECTED/);
+    } finally {
+      await svc.stop();
     }
   });
 });

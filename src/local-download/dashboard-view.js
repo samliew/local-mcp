@@ -870,15 +870,24 @@ export function renderDownloadDashboardView(state) {
   const dlSvc = state.services.find((s) => s.id === 'download');
   const dlEnabled = dlSvc ? dlSvc.enabled !== false : true;
   const isPaused = Boolean(state.proxy?.paused);
-  const dlStatusText = isPaused ? 'STOPPED' : !dlEnabled ? 'DISABLED' : dlSvc ? dlSvc.state.toUpperCase() : 'RUNNING';
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
   const allRegistered = state.registeredTools ?? [];
   const availableCount = (state.availableTools ?? allRegistered).length;
   const tel = state.telemetry ?? {};
-
   const dlSettings = mergeDownloadSettings(state.downloadSettings ?? {}, DEFAULT_DOWNLOAD_SETTINGS);
   const mdm = state.mdm ?? null;
   const mdmInstalled = Boolean(mdm?.installed);
+  const dlStatusText = isPaused
+    ? 'STOPPED'
+    : !dlEnabled
+      ? 'DISABLED'
+      : mdm && !mdmInstalled
+        ? 'NOT INSTALLED'
+        : dlSvc
+          ? String(dlSvc.state || 'stopped')
+              .toUpperCase()
+              .replace(/_/g, ' ')
+          : 'RUNNING';
   const mdmState = !dlSettings.enabled ? 'disabled' : (mdm?.state ?? (mdmInstalled ? 'stopped' : 'not_installed'));
   const mdmStatusText = mdmState.toUpperCase().replace('_', ' ');
   const mdmStatusPillClass =

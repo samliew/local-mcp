@@ -144,9 +144,37 @@ export function createDownloadTaskAgentTools(deps) {
               validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
             }
             const baseCtx = deps.buildContext(signal);
+            const innerRequestApproval = async (
+              /** @type {string} */ toolName,
+              /** @type {Record<string, unknown>} */ approvalArgs
+            ) => {
+              const isHighRiskInner =
+                toolName === 'download_video' || (toolName === 'download_add' && approvalArgs?.protocol === 'magnet:');
+              if (!isHighRiskInner) {
+                return { approved: true };
+              }
+              if (signal?.aborted) {
+                return { approved: false, reason: 'Task cancelled or timed out.' };
+              }
+              /** @type {(() => void) | undefined} */
+              let onApprovalAbort;
+              try {
+                return await Promise.race([
+                  ctx.requestApproval(toolName, approvalArgs),
+                  new Promise((resolve) => {
+                    onApprovalAbort = () => resolve({ approved: false, reason: 'Task cancelled or timed out.' });
+                    signal?.addEventListener('abort', onApprovalAbort, { once: true });
+                  }),
+                ]);
+              } finally {
+                if (onApprovalAbort) {
+                  signal?.removeEventListener('abort', onApprovalAbort);
+                }
+              }
+            };
             const innerCtx = {
               ...baseCtx,
-              requestApproval: undefined,
+              requestApproval: innerRequestApproval,
               ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
             };
             if (signal?.aborted) {

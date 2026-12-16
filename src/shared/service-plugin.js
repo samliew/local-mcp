@@ -11,7 +11,7 @@
  * @property {string} id - Stable service ID (e.g. 'browser', 'folder').
  * @property {string} name - Human-readable display name (e.g. 'Local Browser', 'Local Folder').
  * @property {boolean} enabled - Whether the service is enabled in shared settings.
- * @property {'running' | 'stopped' | 'starting' | 'error' | 'paused'} state - Current runtime state.
+ * @property {'running' | 'stopped' | 'starting' | 'error' | 'paused' | 'not_installed'} state - Current runtime state.
  * @property {number | null} port - Local loopback port if listening on its own HTTP server, or null if in-process.
  * @property {string} routePrefix - Public gateway prefix (e.g. '/browser', '/folder').
  * @property {string} dashboardPath - Unified dashboard route (e.g. '/browser', '/folder').
