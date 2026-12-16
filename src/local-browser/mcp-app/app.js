@@ -36,7 +36,7 @@ import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextp
  * @property {Array<{ id: string, timestamp: string, toolName: string, mimeType: string, optimizedBytes: number }>} [screenshots]
  */
 
-const app = new App({ name: 'Local Browser MCP Inspector', version: '0.5.0' }, {});
+const app = new App({ name: 'Local Browser MCP Inspector', version: '0.10.0' }, {});
 
 /** @type {StructuredToolData | null} */
 let currentResultData = null;

@@ -220,7 +220,7 @@ export class McpServiceBase {
     this.routePrefix = options.routePrefix;
     this.dashboardPath = options.dashboardPath ?? options.routePrefix;
     this.scopes = [...options.scopes];
-    this.serverVersion = options.version ?? '0.5.0';
+    this.serverVersion = options.version ?? '0.10.0';
 
     this.enabled = options.enabled ?? true;
     this.trayEnabled = options.trayEnabled ?? true;

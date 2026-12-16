@@ -845,7 +845,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
  */
 export function formatHelpText() {
   return [
-    'local-mcp — Multi-Service Local MCP Gateway (v0.5.0)',
+    'local-mcp — Multi-Service Local MCP Gateway (v0.10.0)',
     '',
     'Usage:',
     '  local-mcp [command] [options] [-- <extra @playwright/mcp args>]',

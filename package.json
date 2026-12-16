@@ -1,7 +1,7 @@
 {
   "name": "local-mcp",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.10.0",
   "description": "Extensible multi-service local MCP gateway (local-browser, local-folder, and future services) with root OAuth 2.1, Master Keyring, Tailscale/Cloudflare tunnels, per-service trays, and a unified loopback dashboard.",
   "type": "module",
   "engines": {
