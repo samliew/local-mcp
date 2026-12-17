@@ -461,7 +461,8 @@ export function renderExtraToolsCardHtml(extraTools) {
   });
   const activeCount = items.filter((t) => (typeof t.active === 'boolean' ? t.active : Boolean(t.injected))).length;
   const inactiveCount = items.length - activeCount;
-  const rowsHtml = items
+  const sortedItems = [...items].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
+  const rowsHtml = sortedItems
     .map((t) => {
       const isActive = typeof t.active === 'boolean' ? t.active : Boolean(t.injected);
       const dotClass = isActive ? 'dot ok' : 'dot';
@@ -774,7 +775,9 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
   ];
   const groupsHtml = groups
     .map((g) => {
-      const items = registeredTools.filter((t) => (t.category || 'read') === g.key);
+      const items = registeredTools
+        .filter((t) => (t.category || 'read') === g.key)
+        .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
       if (items.length === 0) return '';
       const chips = items
         .map((t) => {

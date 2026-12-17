@@ -703,5 +703,6 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.doesNotMatch(cardHtml, />Control</);
     assert.doesNotMatch(cardHtml, /\bclass="pill\b/);
     assert.doesNotMatch(cardHtml, /\bInjected\b/);
+    assert.ok(cardHtml.indexOf('terminal_run_task') < cardHtml.indexOf('terminal_watch_until'));
   });
 });

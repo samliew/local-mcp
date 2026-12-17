@@ -1004,7 +1004,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         ];
         const groupsHtml = groups
           .map((g) => {
-            const items = tools.filter((t) => (t.category || 'read') === g.key);
+            const items = tools
+              .filter((t) => (t.category || 'read') === g.key)
+              .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
             if (!items.length) return '';
             const chips = items
               .map((t) => {
@@ -1075,13 +1077,14 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const activeCount = items.filter((t) => t.injected).length;
         const inactiveCount = items.length - activeCount;
+        const sortedItems = [...items].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
         countEl.textContent = activeCount + ' / ' + items.length;
         metaEl.textContent = inactiveCount > 0 ? inactiveCount + ' inactive' : 'All extra tools active';
-        const sig = JSON.stringify(items.map((t) => [t.name, t.injected, t.category, t.reason]));
+        const sig = JSON.stringify(sortedItems.map((t) => [t.name, t.injected, t.category, t.reason]));
         if (sig === lastSyntheticToolsKey) return;
         lastSyntheticToolsKey = sig;
         const typeLabels = { combo: 'Helper', agent: 'Task Agent' };
-        const rowsHtml = items.map((t) => {
+        const rowsHtml = sortedItems.map((t) => {
           const isActive = Boolean(t.injected);
           const dotClass = isActive ? 'dot ok' : 'dot';
           const typeLabel = typeLabels[String(t.category || '')] || 'Tool';

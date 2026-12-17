@@ -245,6 +245,10 @@ a {
   border: 1px solid var(--border);
   color: var(--text);
 
+  .mono {
+    font-size: 12px;
+  }
+
   &.err,
   &.denied,
   &.policy_blocked,
@@ -303,7 +307,7 @@ button {
   color: var(--text);
   font-family: inherit;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   transition:
     background 0.15s ease,
