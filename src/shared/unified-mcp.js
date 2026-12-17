@@ -992,25 +992,12 @@ export class UnifiedMcpGateway extends McpServiceBase {
   }
 
   /**
-   * Returns gateway-level extra tools (localhost operator controls)
-   * for display in the Shared Dashboard Overview card.
+   * Returns gateway-level extra tools for display in the Shared Dashboard Overview card.
    *
-   * @returns {Array<{ name: string, title: string, category: 'operator', active: boolean, reason: string }>}
+   * @returns {Array<{ name: string, title: string, category: 'combo' | 'agent', active: boolean, reason: string }>}
    */
   getExtraToolsStatus() {
-    const hasOperator = Boolean(this._operatorController);
-    /** @type {Array<{ name: string, title: string, category: 'operator', active: boolean, reason: string }>} */
-    const out = [];
-    for (const t of LOCALHOST_OPERATOR_TOOLS) {
-      out.push({
-        name: t.name,
-        title: t.title || t.name,
-        category: 'operator',
-        active: hasOperator,
-        reason: hasOperator ? 'Active (localhost only)' : 'Operator controller disabled',
-      });
-    }
-    return out;
+    return [];
   }
 
   /**

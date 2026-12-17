@@ -676,11 +676,11 @@ describe('Dashboard UI markup and inline script contract', () => {
     }
   });
 
-  it('renders Extra Tools as a table without Injected labels, pills, or Panel tools across dashboards', () => {
+  it('renders Extra Tools as a table without Injected labels, pills, or Panel/Control tools across dashboards', () => {
     const browserHtml = renderDashboardHtml();
     assert.match(browserHtml, /<h2>Extra Tools<\/h2>/);
     assert.match(browserHtml, /<table class="synthetic-tools-table">/);
-    assert.match(browserHtml, /String\(t\?\.category \|\| ''\) !== 'app'/);
+    assert.match(browserHtml, /cat !== 'app' && cat !== 'operator'/);
     assert.doesNotMatch(browserHtml, /' \+ items\.length \+ ' Injected'/);
     assert.doesNotMatch(browserHtml, /const label = t\.injected \? 'Injected'/);
     assert.doesNotMatch(browserHtml, /pill paused">Off/);
@@ -689,6 +689,7 @@ describe('Dashboard UI markup and inline script contract', () => {
       { name: 'terminal_run_task', title: 'Run Terminal Task', category: 'agent', active: true, reason: 'Active' },
       { name: 'terminal_watch_until', title: 'Watch Terminal', category: 'agent', active: false, reason: 'Disabled' },
       { name: 'terminal_open_panel', title: 'Local Terminal', category: 'app', active: true, reason: 'Active' },
+      { name: 'lmcp_operator_status', title: 'Operator Status', category: 'operator', active: true, reason: 'Active' },
     ]);
     assert.match(cardHtml, /<h2>Extra Tools<\/h2>/);
     assert.match(cardHtml, /<div class="metric">1 \/ 2<\/div>/);
@@ -697,7 +698,9 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(cardHtml, /terminal_watch_until/);
     assert.match(cardHtml, /Task Agent/);
     assert.doesNotMatch(cardHtml, /terminal_open_panel/);
+    assert.doesNotMatch(cardHtml, /lmcp_operator_status/);
     assert.doesNotMatch(cardHtml, />Panel</);
+    assert.doesNotMatch(cardHtml, />Control</);
     assert.doesNotMatch(cardHtml, /\bclass="pill\b/);
     assert.doesNotMatch(cardHtml, /\bInjected\b/);
   });

@@ -443,7 +443,10 @@ export function renderTopToolsHtml(topTools) {
  * @returns {string}
  */
 export function renderExtraToolsCardHtml(extraTools) {
-  const items = (Array.isArray(extraTools) ? extraTools : []).filter((t) => String(t?.category || '') !== 'app');
+  const items = (Array.isArray(extraTools) ? extraTools : []).filter((t) => {
+    const cat = String(t?.category || '');
+    return cat !== 'app' && cat !== 'operator';
+  });
   if (items.length === 0) {
     return `<div class="card overview-card">
               <h2>Extra Tools</h2>
@@ -455,7 +458,6 @@ export function renderExtraToolsCardHtml(extraTools) {
   const typeLabels = /** @type {Record<string, string>} */ ({
     combo: 'Helper',
     agent: 'Task Agent',
-    operator: 'Control',
   });
   const activeCount = items.filter((t) => (typeof t.active === 'boolean' ? t.active : Boolean(t.injected))).length;
   const inactiveCount = items.length - activeCount;
