@@ -520,6 +520,42 @@ export class McpServiceBase {
   }
 
   /**
+   * Returns extra (Task Agent & MCP App panel) tools and whether each is currently active.
+   *
+   * @returns {Array<{ name: string, title: string, category: 'combo' | 'agent' | 'app' | 'operator', active: boolean, reason: string }>}
+   */
+  getExtraToolsStatus() {
+    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
+    /** @type {Array<{ name: string, title: string, category: 'combo' | 'agent' | 'app' | 'operator', active: boolean, reason: string }>} */
+    const out = [];
+    for (const t of this._tools.values()) {
+      const isAgent = Boolean(t.isTaskAgentTool);
+      const isApp = Boolean(t._meta && typeof t._meta === 'object' && 'ui' in t._meta);
+      if (!isAgent && !isApp) continue;
+      const disabledByToggle = this.disabledTools.has(t.name);
+      const blockedByReadOnly =
+        effectiveReadOnly && t.category !== 'read' && t.category !== 'web' && !t.readOnlyAllowed;
+      const agentUnavailable = isAgent && !this._taskAgentAvailable;
+      const active = !disabledByToggle && !blockedByReadOnly && !agentUnavailable;
+      const reason = disabledByToggle
+        ? 'Disabled in Per-Tool Access'
+        : blockedByReadOnly
+          ? 'Disabled in Read-Only Mode'
+          : agentUnavailable
+            ? 'No enabled AI provider'
+            : 'Active';
+      out.push({
+        name: t.name,
+        title: t.title || t.name,
+        category: isAgent ? 'agent' : 'app',
+        active,
+        reason,
+      });
+    }
+    return out;
+  }
+
+  /**
    * Refreshes cached Task Agent availability prior to `tools/list`.
    *
    * @returns {Promise<void>}

@@ -2,6 +2,7 @@
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderSetupSection,
@@ -26,6 +27,7 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   disabledTools?: string[],
  *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
+ *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   jobs?: Array<{ id: string, command: string, cwd: string, status: string, startedAt?: string }>,
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: { dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean>, dashboardCollapsedSections?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> },
@@ -312,6 +314,7 @@ export function renderFolderDashboardView(state) {
               <div class="metric" id="folder-mounts-count">${state.mounts.length}</div>
               <div class="meta">${state.mounts.length - readOnlyMountCount} read/write • ${readOnlyMountCount} read-only</div>
             </div>
+            ${renderExtraToolsCardHtml(state.extraTools)}
           </div>
         </div>
       </details>

@@ -992,6 +992,39 @@ export class UnifiedMcpGateway extends McpServiceBase {
   }
 
   /**
+   * Returns gateway-level extra tools (Control Center panel & localhost operator controls)
+   * for display in the Shared Dashboard Overview card.
+   *
+   * @returns {Array<{ name: string, title: string, category: 'app' | 'operator', active: boolean, reason: string }>}
+   */
+  getExtraToolsStatus() {
+    const hasOperator = Boolean(this._operatorController);
+    const hasPanelHtml = Boolean(loadControlCenterHtml());
+    /** @type {Array<{ name: string, title: string, category: 'app' | 'operator', active: boolean, reason: string }>} */
+    const out = [];
+    for (const t of CONTROL_CENTER_PANEL_TOOLS) {
+      const active = hasOperator && hasPanelHtml;
+      out.push({
+        name: t.name,
+        title: t.title || t.name,
+        category: 'app',
+        active,
+        reason: active ? 'Active' : !hasOperator ? 'Operator controller disabled' : 'Panel bundle not built',
+      });
+    }
+    for (const t of LOCALHOST_OPERATOR_TOOLS) {
+      out.push({
+        name: t.name,
+        title: t.title || t.name,
+        category: 'operator',
+        active: hasOperator,
+        reason: hasOperator ? 'Active (localhost only)' : 'Operator controller disabled',
+      });
+    }
+    return out;
+  }
+
+  /**
    * Returns the localhost-only operator tools visible for this caller.
    *
    * @param {UnifiedAuthContext} authContext

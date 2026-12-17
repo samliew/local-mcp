@@ -1522,29 +1522,34 @@ pre.snippet {
 }
 
 .synthetic-tools-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
   margin-top: 8px;
 }
 
-.synthetic-tool-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+.synthetic-tools-table-wrap {
+  margin-top: 8px;
+  max-height: 220px;
+}
+
+.synthetic-tools-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 12px;
 
-  &.excluded {
-    color: var(--muted);
+  th,
+  td {
+    padding: 5px 8px;
+    font-size: 12px;
+    vertical-align: middle;
   }
 
-  .pill {
-    font-size: 12px;
+  tr.synthetic-tool-row {
+    &.excluded {
+      color: var(--muted);
+    }
+
+    .pill {
+      font-size: 12px;
+    }
   }
 }
 

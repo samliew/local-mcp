@@ -7,7 +7,12 @@ import {
   renderDashboardShell,
   resolveServiceStatusPill,
 } from './dashboard-shell.js';
-import { renderConnectionSection, renderReopenSetupButton, renderSetupSection } from './service-dashboard-helpers.js';
+import {
+  renderConnectionSection,
+  renderExtraToolsCardHtml,
+  renderReopenSetupButton,
+  renderSetupSection,
+} from './service-dashboard-helpers.js';
 import { resolvePageSetupDismissed } from './settings-store.js';
 
 /**
@@ -54,6 +59,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *   startup?: { supported?: boolean, enabled?: boolean },
  *   proxy?: { paused?: boolean, totalRequests?: number },
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
+ *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   audit?: Array<Record<string, unknown>>,
  * }} state
  * @returns {string}
@@ -314,6 +320,7 @@ export function renderSharedDashboardView(state) {
               <div class="metric" id="overview-auth-count">${state.keys.length} / ${state.oauthClients.length}</div>
               <div class="meta" id="overview-auth-meta">Pending OAuth: ${state.pendingOAuth.length} • Mode: ${escapeHtml(state.linkMode.toUpperCase())}</div>
             </div>
+            ${renderExtraToolsCardHtml(state.extraTools)}
           </div>
         </div>
       </details>

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
-import { renderTopToolsHtml } from '../../src/shared/service-dashboard-helpers.js';
+import { renderExtraToolsCardHtml, renderTopToolsHtml } from '../../src/shared/service-dashboard-helpers.js';
 
 describe('Dashboard UI markup and inline script contract', () => {
   it('renders valid HTML with syntax-checked inline JavaScript and required operator controls', () => {
@@ -674,5 +674,26 @@ describe('Dashboard UI markup and inline script contract', () => {
         assert.ok(Number(m[1]) <= 500, `Expected font-weight <= 500 in ${relPath}, found ${m[0]}`);
       }
     }
+  });
+
+  it('renders Extra Tools as a table without the Injected label across dashboards', () => {
+    const browserHtml = renderDashboardHtml();
+    assert.match(browserHtml, /<h2>Extra Tools<\/h2>/);
+    assert.match(browserHtml, /<table class="synthetic-tools-table">/);
+    assert.doesNotMatch(browserHtml, /' \+ items\.length \+ ' Injected'/);
+    assert.doesNotMatch(browserHtml, /const label = t\.injected \? 'Injected'/);
+
+    const cardHtml = renderExtraToolsCardHtml([
+      { name: 'terminal_run_task', title: 'Run Terminal Task', category: 'agent', active: true, reason: 'Active' },
+      { name: 'terminal_open_panel', title: 'Local Terminal', category: 'app', active: false, reason: 'Disabled' },
+    ]);
+    assert.match(cardHtml, /<h2>Extra Tools<\/h2>/);
+    assert.match(cardHtml, /<div class="metric">1 \/ 2<\/div>/);
+    assert.match(cardHtml, /<table class="synthetic-tools-table">/);
+    assert.match(cardHtml, /terminal_run_task/);
+    assert.match(cardHtml, /Task Agent/);
+    assert.match(cardHtml, /terminal_open_panel/);
+    assert.match(cardHtml, />Off<\/span>/);
+    assert.doesNotMatch(cardHtml, /\bInjected\b/);
   });
 });

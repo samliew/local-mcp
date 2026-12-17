@@ -1063,31 +1063,39 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const items = Array.isArray(state?.syntheticTools) ? state.syntheticTools : [];
         if (!items.length) {
           countEl.textContent = '—';
-          metaEl.textContent = 'No synthetic tools reported';
+          metaEl.textContent = 'Built-in helper tools';
           if (lastSyntheticToolsKey !== 'empty') {
             lastSyntheticToolsKey = 'empty';
-            listEl.innerHTML = '<div class="meta">Waiting for proxy status...</div>';
+            listEl.innerHTML = '<div class="meta">Waiting for status...</div>';
           }
           return;
         }
-        const injectedCount = items.filter((t) => t.injected).length;
-        const excludedCount = items.length - injectedCount;
-        countEl.textContent = injectedCount + ' / ' + items.length + ' Injected';
-        metaEl.textContent = excludedCount > 0 ? excludedCount + ' excluded from tools/list' : 'All synthetic tools active in tools/list';
-        const sig = JSON.stringify(items.map((t) => [t.name, t.injected, t.reason]));
+        const activeCount = items.filter((t) => t.injected).length;
+        const inactiveCount = items.length - activeCount;
+        countEl.textContent = activeCount + ' / ' + items.length;
+        metaEl.textContent = inactiveCount > 0 ? inactiveCount + ' inactive' : 'All extra tools active';
+        const sig = JSON.stringify(items.map((t) => [t.name, t.injected, t.category, t.reason]));
         if (sig === lastSyntheticToolsKey) return;
         lastSyntheticToolsKey = sig;
-        listEl.setAttribute('role', 'list');
-        listEl.innerHTML = items.map((t) => {
-          const dotClass = t.injected ? 'dot ok' : 'dot';
-          const pillClass = t.injected ? 'pill allowed' : 'pill paused';
-          const label = t.injected ? 'Injected' : 'Excluded';
-          const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || label));
-          return '<div class="synthetic-tool-row' + (t.injected ? '' : ' excluded') + '" role="listitem" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
-            + '<span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span>'
-            + '<span class="' + pillClass + '">' + label + '</span>'
-            + '</div>';
+        const typeLabels = { combo: 'Helper', agent: 'Task Agent', app: 'Panel', operator: 'Control' };
+        const rowsHtml = items.map((t) => {
+          const isActive = Boolean(t.injected);
+          const dotClass = isActive ? 'dot ok' : 'dot';
+          const typeLabel = typeLabels[String(t.category || '')] || 'Tool';
+          const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || (isActive ? 'Active' : 'Inactive')));
+          const statusCell = isActive
+            ? '<span class="muted">' + escapeHtml(typeLabel) + '</span>'
+            : '<span class="pill paused">Off</span>';
+          return '<tr class="synthetic-tool-row' + (isActive ? '' : ' excluded') + '" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
+            + '<td><span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span></td>'
+            + '<td class="nowrap text-right">' + statusCell + '</td>'
+            + '</tr>';
         }).join('');
+        listEl.innerHTML = '<div class="table-wrap synthetic-tools-table-wrap">'
+          + '<table class="synthetic-tools-table">'
+          + '<thead><tr><th>Tool</th><th class="nowrap text-right">Type</th></tr></thead>'
+          + '<tbody>' + rowsHtml + '</tbody>'
+          + '</table></div>';
       }
 
       function renderAudit() {

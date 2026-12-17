@@ -2734,7 +2734,7 @@ export class AuthProxyServer {
         : blockedByReadOnly
           ? 'Excluded in Read-Only Mode'
           : injected
-            ? 'Injected'
+            ? 'Active'
             : offReason;
       return {
         name: tool.name,

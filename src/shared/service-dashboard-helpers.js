@@ -437,6 +437,64 @@ export function renderTopToolsHtml(topTools) {
 }
 
 /**
+ * Renders the standardised Extra Tools Overview card as a compact table without an "Injected" label.
+ *
+ * @param {Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }> | undefined} extraTools
+ * @returns {string}
+ */
+export function renderExtraToolsCardHtml(extraTools) {
+  const items = Array.isArray(extraTools) ? extraTools : [];
+  if (items.length === 0) {
+    return `<div class="card overview-card">
+              <h2>Extra Tools</h2>
+              <div class="metric">0 / 0</div>
+              <div class="meta">Built-in helper tools</div>
+              <p class="muted mt-8 mb-0">No extra tools configured.</p>
+            </div>`;
+  }
+  const typeLabels = /** @type {Record<string, string>} */ ({
+    combo: 'Helper',
+    agent: 'Task Agent',
+    app: 'Panel',
+    operator: 'Control',
+  });
+  const activeCount = items.filter((t) => (typeof t.active === 'boolean' ? t.active : Boolean(t.injected))).length;
+  const inactiveCount = items.length - activeCount;
+  const rowsHtml = items
+    .map((t) => {
+      const isActive = typeof t.active === 'boolean' ? t.active : Boolean(t.injected);
+      const dotClass = isActive ? 'dot ok' : 'dot';
+      const typeLabel = typeLabels[String(t.category || '')] || 'Tool';
+      const tooltip = escapeHtml((t.title ? `${t.title} — ` : '') + (t.reason || (isActive ? 'Active' : 'Inactive')));
+      const statusCell = isActive
+        ? `<span class="muted">${escapeHtml(typeLabel)}</span>`
+        : '<span class="pill paused">Off</span>';
+      return `<tr class="synthetic-tool-row${isActive ? '' : ' excluded'}" tabindex="0" title="${tooltip}" data-tooltip="${tooltip}">
+                  <td><span class="synthetic-tool-name"><span class="${dotClass}"></span><span>${escapeHtml(t.name)}</span></span></td>
+                  <td class="nowrap text-right">${statusCell}</td>
+                </tr>`;
+    })
+    .join('\n');
+
+  return `<div class="card overview-card">
+              <h2>Extra Tools</h2>
+              <div class="metric">${activeCount} / ${items.length}</div>
+              <div class="meta">${inactiveCount > 0 ? `${inactiveCount} inactive` : 'All extra tools active'}</div>
+              <div class="table-wrap synthetic-tools-table-wrap">
+                <table class="synthetic-tools-table">
+                  <thead>
+                    <tr>
+                      <th>Tool</th>
+                      <th class="nowrap text-right">Type</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>
+            </div>`;
+}
+
+/**
  * Renders the header "Show Setup Guide" button for a dashboard page.
  *
  * @param {boolean} setupDismissed

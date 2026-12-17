@@ -700,6 +700,7 @@ export class LocalBrowserMcpOrchestrator {
             dashboardLanUrls: s.dashboardLanEnabled ? getLanDashboardUrls(this.dashboard.getPort()) : [],
             proxy: this.proxy.getStats(),
             agent: await this.llmRouter.probeAll({ force: false }).catch(() => null),
+            extraTools: this.gateway.getUnifiedMcp().getExtraToolsStatus(),
             audit: this.auditLog.getRecent(50),
             diagnostics: [...this._startupDiagnostics],
           };
@@ -722,6 +723,7 @@ export class LocalBrowserMcpOrchestrator {
             disabledTools: Array.from(this.folderService.disabledTools),
             availableTools: this.folderService.listActiveTools(),
             registeredTools: this.folderService.listRegisteredTools(),
+            extraTools: this.folderService.getExtraToolsStatus(),
             jobs: this.folderService.listJobs(),
             audit: this.auditLog.getRecent(80).filter((e) => e.transport === 'folder'),
             urls: {
@@ -760,6 +762,7 @@ export class LocalBrowserMcpOrchestrator {
             disabledTools: Array.from(this.terminalService.disabledTools),
             availableTools: this.terminalService.listActiveTools(),
             registeredTools: this.terminalService.listRegisteredTools(),
+            extraTools: this.terminalService.getExtraToolsStatus(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'terminal'),
             urls: {
               sharedPublicMcp: allUrls.sharedPublicMcp,
@@ -829,6 +832,7 @@ export class LocalBrowserMcpOrchestrator {
             disabledTools: Array.from(this.desktopService.disabledTools),
             availableTools: this.desktopService.listActiveTools(),
             registeredTools: this.desktopService.listRegisteredTools(),
+            extraTools: this.desktopService.getExtraToolsStatus(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'desktop'),
             urls: {
               sharedPublicMcp: allUrls.sharedPublicMcp,
@@ -1248,6 +1252,7 @@ export class LocalBrowserMcpOrchestrator {
             disabledTools: Array.from(this.downloadService.disabledTools),
             availableTools: this.downloadService.listActiveTools(),
             registeredTools: this.downloadService.listRegisteredTools(),
+            extraTools: this.downloadService.getExtraToolsStatus(),
             audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'download'),
             urls: {
               sharedPublicMcp: allUrls.sharedPublicMcp,

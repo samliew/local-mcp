@@ -2,6 +2,7 @@
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderServiceClientScript,
@@ -29,6 +30,7 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   disabledTools?: string[],
  *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string }>,
+ *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: {
  *     dashboardSetupDismissed?: boolean,
@@ -158,6 +160,7 @@ export function renderTerminalDashboardView(state) {
               <div class="metric">${aliveCount} / ${state.maxSessions}</div>
               <div class="meta">${state.sessions.length - aliveCount} exited • Idle timeout: ${idleMinutes}m</div>
             </div>
+            ${renderExtraToolsCardHtml(state.extraTools)}
           </div>
         </div>
       </details>

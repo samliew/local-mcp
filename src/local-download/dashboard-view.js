@@ -18,6 +18,7 @@ import {
 } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderExtraToolsCardHtml,
   renderLogLinesHtml,
   renderLogViewerClientScript,
   renderOpenApiToggleHtml,
@@ -387,7 +388,7 @@ function renderDownloadWidgetsScript(opts) {
 /**
  * Renders the `Local Download` dashboard view (`/download`).
  *
- * @param {{ services: import('../shared/service-plugin.js').ServiceHealthStatus[], readOnly: boolean, globalReadOnly?: boolean, enableOpenApi?: boolean, disabledTools?: string[], availableTools?: Array<string | { name: string }>, registeredTools?: Array<{ name: string, category?: string, readOnlyAllowed?: boolean }>, audit?: Array<Record<string, unknown>>, settings?: { dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>, dashboardCollapsedSections?: Record<string, boolean> }, telemetry?: { totalRequests?: number, downloadsAdded?: number, downloadsPaused?: number, downloadsRemoved?: number, inspectionsRun?: number, archivesExtracted?: number, sampleCount?: number, p50Ms?: number, p95Ms?: number, topTools?: Array<{ tool: string, count: number }> }, urls?: { sharedPublicMcp?: string | null, sharedLocalMcp?: string, openApiUrl?: string | null }, proxy?: { paused?: boolean }, downloadSettings?: Partial<import('../shared/settings-store.js').DownloadServiceSettings> | null, mdm?: import('./mdm-manager.js').MdmSnapshot | null, downloads?: Array<Record<string, unknown>>, speed?: number, queues?: string[], categories?: string[], freeDiskBytes?: number, mdmLogs?: Array<{ timestamp: string, stream: string, text: string }>, taskAgent?: import('../shared/settings-store.js').TaskAgentSettings, agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null }} state
+ * @param {{ services: import('../shared/service-plugin.js').ServiceHealthStatus[], readOnly: boolean, globalReadOnly?: boolean, enableOpenApi?: boolean, disabledTools?: string[], availableTools?: Array<string | { name: string }>, registeredTools?: Array<{ name: string, category?: string, readOnlyAllowed?: boolean }>, extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>, audit?: Array<Record<string, unknown>>, settings?: { dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>, dashboardCollapsedSections?: Record<string, boolean> }, telemetry?: { totalRequests?: number, downloadsAdded?: number, downloadsPaused?: number, downloadsRemoved?: number, inspectionsRun?: number, archivesExtracted?: number, sampleCount?: number, p50Ms?: number, p95Ms?: number, topTools?: Array<{ tool: string, count: number }> }, urls?: { sharedPublicMcp?: string | null, sharedLocalMcp?: string, openApiUrl?: string | null }, proxy?: { paused?: boolean }, downloadSettings?: Partial<import('../shared/settings-store.js').DownloadServiceSettings> | null, mdm?: import('./mdm-manager.js').MdmSnapshot | null, downloads?: Array<Record<string, unknown>>, speed?: number, queues?: string[], categories?: string[], freeDiskBytes?: number, mdmLogs?: Array<{ timestamp: string, stream: string, text: string }>, taskAgent?: import('../shared/settings-store.js').TaskAgentSettings, agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null }} state
  * @returns {string}
  */
 export function renderDownloadDashboardView(state) {
@@ -533,6 +534,7 @@ export function renderDownloadDashboardView(state) {
                 }
               </div>
             </div>
+            ${renderExtraToolsCardHtml(state.extraTools)}
           </div>
         </div>
       </details>

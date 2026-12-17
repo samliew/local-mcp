@@ -8,6 +8,7 @@ import {
 } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderExtraToolsCardHtml,
   renderLogLinesHtml,
   renderLogViewerClientScript,
   renderOpenApiToggleHtml,
@@ -358,6 +359,7 @@ function renderDesktopWidgetsScript(opts) {
  *   disabledTools?: string[],
  *   availableTools?: Array<string | { name: string }>,
  *   registeredTools?: Array<{ name: string, category?: string, readOnlyAllowed?: boolean }>,
+ *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: {
  *     dashboardSetupDismissed?: boolean,
@@ -563,6 +565,7 @@ export function renderDesktopDashboardView(state) {
                 <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Remote Desktop</button>
               </div>
             </div>
+            ${renderExtraToolsCardHtml(state.extraTools)}
           </div>
         </div>
       </details>
