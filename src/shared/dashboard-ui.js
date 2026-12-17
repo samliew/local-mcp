@@ -31,7 +31,7 @@ export function renderDashboardHtml(navItems) {
     ${renderSetupSection({
       pageId: 'browser',
       subtitle:
-        'Attach your browser or profile, configure guardrails, and connect your AI client via <span class="mono">/mcp</span>.',
+        'Connect your browser, review security settings, and link your AI services via <span class="mono">/mcp</span>.',
       setupDismissed: false,
       steps: [],
       stepsListId: 'setup-steps-list',
@@ -48,9 +48,9 @@ export function renderDashboardHtml(navItems) {
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric" id="browser-sec-posture">—</div>
-              <div class="meta" id="browser-sec-meta">SSRF Guard: ON • Approvals: OFF</div>
+              <div class="meta" id="browser-sec-meta">Block Internal URLs: ON • Approvals: OFF</div>
               <div class="controls">
-                <button type="button" id="btn-readonly" class="btn" data-tooltip="Toggle Read-Only mode for Local Browser (blocks clicks, typing, uploads, and JS eval).">Read-Only: OFF</button>
+                <button type="button" id="btn-readonly" class="btn" data-tooltip="Toggle Read-Only mode for Local Browser (blocks clicks, typing, uploads, and page scripts).">Read-Only: OFF</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -63,22 +63,22 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
             <div class="card overview-card">
-              <h2>Playwright MCP</h2>
+              <h2>Browser Engine</h2>
               <div class="metric" id="pw-status">—</div>
               <div class="meta" id="pw-meta">127.0.0.1:—</div>
-              <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window (profile) if not installed.</div>
+              <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Uses the Bridge extension when installed, or opens a managed browser window otherwise.</div>
               <div class="controls">
-                <a class="btn primary" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Playwright Bridge extension to reuse existing browser logins.">Install Bridge Extension ↗</a>
-                <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the @playwright/mcp browser process.">Restart Playwright</button>
+                <a class="btn primary" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">Install Bridge Extension ↗</a>
+                <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the browser engine.">Restart Browser</button>
               </div>
             </div>
             <div class="card overview-card">
-              <h2>Task Agent (LLM)</h2>
+              <h2>Task Agent</h2>
               <div class="metric" id="agent-status">—</div>
-              <div class="meta" id="agent-meta">Scanning local &amp; cloud runners...</div>
+              <div class="meta" id="agent-meta">Scanning local &amp; cloud AI providers...</div>
               <div class="controls">
-                <button type="button" id="btn-agent-probe" class="btn primary" data-tooltip="Re-scan local LLM runners (Ollama, LM Studio, etc.) and cloud providers.">Re-scan Runners</button>
-                <button type="button" id="btn-agent-test" class="btn" data-tooltip="Send a quick test prompt to verify the active LLM provider.">Test LLM</button>
+                <button type="button" id="btn-agent-probe" class="btn primary" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">Scan Local AI</button>
+                <button type="button" id="btn-agent-test" class="btn" data-tooltip="Send a quick test prompt to check the active AI provider.">Test AI</button>
               </div>
               <div id="agent-test-result" class="inline-test-result" role="status">
                 <span id="agent-test-result-text"></span>
@@ -86,9 +86,9 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
             <div class="card overview-card">
-              <h2>Synthetic MCP Tools</h2>
+              <h2>Extra Tools</h2>
               <div class="metric" id="synthetic-tools-count">—</div>
-              <div class="meta" id="synthetic-tools-meta">Injected into tools/list</div>
+              <div class="meta" id="synthetic-tools-meta">Built-in helper tools</div>
               <div id="synthetic-tools-list" class="synthetic-tools-list"></div>
             </div>
           </div>
@@ -109,7 +109,7 @@ export function renderDashboardHtml(navItems) {
               <div class="meta" id="tel-outcomes">Allowed: 0 • Err: 0 • Blk: 0 • 429: 0</div>
             </div>
             <div>
-              <div class="meta">Latency (p50 / p95)</div>
+              <div class="meta">Response Time (Median / p95)</div>
               <div class="metric" id="tel-latency">—</div>
               <div class="meta" id="tel-stability">Cancelled: 0 • Restarts: 0</div>
             </div>
@@ -129,7 +129,7 @@ export function renderDashboardHtml(navItems) {
               <div class="meta" id="tel-agent-detail">Fast: 0 • Recipe: 0 • LLM: 0 • Vis: 0 • H/O: 0</div>
             </div>
             <div>
-              <div class="meta">Top MCP Tools</div>
+              <div class="meta">Most Used Tools</div>
               <div id="tel-tools" class="tool-chips"><span class="meta">No tool calls yet</span></div>
             </div>
           </div>
@@ -153,7 +153,7 @@ export function renderDashboardHtml(navItems) {
         </summary>
         <div class="sec-body">
           <div class="subpanel" style="border-top:0;margin-top:0;padding-top:0;">
-            <div class="subpanel-title">Access, Network &amp; Funnel Guardrails</div>
+            <div class="subpanel-title">Access &amp; Network Safety</div>
             <div class="settings-grid">
               <div class="field">
                 <div class="toggle-list">
@@ -162,28 +162,28 @@ export function renderDashboardHtml(navItems) {
                       <span class="toggle-title">Read-Only Mode</span>
                       <span class="switch"><input id="set-readonly" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Blocks mutating Playwright actions (clicks, typing, uploads, JS eval) and hides them from tools/list.</div>
+                    <div class="field-desc">Blocks clicks, typing, uploads, and page scripts.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-ssrf">
-                      <span class="toggle-title">Block Internal / SSRF URLs</span>
+                      <span class="toggle-title">Block Internal Network URLs</span>
                       <span class="switch"><input id="set-ssrf" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Prevents navigation to localhost, 127.0.0.1, private RFC1918 networks, *.ts.net, and file:// URLs.</div>
+                    <div class="field-desc">Blocks opening localhost, private network addresses, Tailscale links, and local files.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-approval">
-                      <span class="toggle-title">Interactive Approval Queue</span>
+                      <span class="toggle-title">Require Approval for High-Risk Actions</span>
                       <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Pauses high-risk tool calls until you manually approve or deny them from this dashboard.</div>
+                    <div class="field-desc">Pauses high-risk actions until you approve or deny them in this dashboard.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-browser-openapi">
                       <span class="toggle-title">Enable OpenAPI / REST Actions</span>
                       <span class="switch"><input id="set-browser-openapi" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Exposes <code>/browser/openapi.json</code> and <code>/browser/call</code> behind gateway auth, policy, and ApprovalQueue.</div>
+                    <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
                     <div id="browser-openapi-url-row" class="mt-6 row-inline" style="gap:8px;align-items:center;" hidden>
                       <span class="muted">Schema URL:</span>
                       <code id="browser-openapi-url-masked" class="mono" style="font-size:12px;"></code>
@@ -210,17 +210,17 @@ export function renderDashboardHtml(navItems) {
                 <div class="toggle-list">
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-shot-opt">
-                      <span class="toggle-title">Optimize Screenshots with sharp</span>
+                      <span class="toggle-title">Compress Screenshots</span>
                       <span class="switch"><input id="set-shot-opt" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Resizes and compresses PNG screenshots to JPEG/WebP to reduce bandwidth and token usage.</div>
+                    <div class="field-desc">Resizes and compresses screenshots to reduce bandwidth and speed up responses.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-session-rec">
-                      <span class="toggle-title">Transparent Stale-Session Auto-Recovery</span>
+                      <span class="toggle-title">Auto-Recover Expired Sessions</span>
                       <span class="switch"><input id="set-session-rec" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Automatically re-initializes and replays requests if an MCP client session expires.</div>
+                    <div class="field-desc">Automatically reconnects and retries if a session with an AI service expires.</div>
                   </div>
                 </div>
               </div>
@@ -228,10 +228,10 @@ export function renderDashboardHtml(navItems) {
                 <div class="toggle-list">
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-autorestart">
-                      <span class="toggle-title">Auto-Restart Playwright MCP</span>
+                      <span class="toggle-title">Auto-Restart Browser Engine</span>
                       <span class="switch"><input id="set-autorestart" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Automatically restarts @playwright/mcp with exponential backoff if the browser process crashes.</div>
+                    <div class="field-desc">Automatically restarts the browser engine if it crashes.</div>
                   </div>
                 </div>
               </div>
@@ -354,24 +354,24 @@ export function renderDashboardHtml(navItems) {
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-agent-enabled">
-                    <span class="toggle-title">Enable browser_run_task MCP Tool</span>
+                    <span class="toggle-title">Enable Browser Task Agent</span>
                     <span class="switch"><input id="set-agent-enabled" type="checkbox" /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Exposes the autonomous browser task sub-agent tool to connected MCP clients.</div>
+                  <div class="field-desc">Allows AI services to run multi-step browser tasks automatically.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-agent-fallback">
-                    <span class="toggle-title">Auto-Fallback to Cloud on Local Failure/Offline</span>
+                    <span class="toggle-title">Fallback to Cloud AI</span>
                     <span class="switch"><input id="set-agent-fallback" type="checkbox" /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Automatically fails over to enabled cloud providers when local runners are offline or return an error.</div>
+                  <div class="field-desc">Automatically switches to enabled cloud AI providers if local AI is offline or returns an error.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-agent-vision">
-                    <span class="toggle-title">Vision Screenshot Fallback for Sparse Pages</span>
+                    <span class="toggle-title">Vision Fallback</span>
                     <span class="switch"><input id="set-agent-vision" type="checkbox" /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Captures a compressed screenshot for the LLM when a page's accessibility tree is sparse.</div>
+                  <div class="field-desc">Sends a compressed screenshot to the AI when a page has limited readable text.</div>
                 </div>
               </div>
             </div>
@@ -403,7 +403,7 @@ export function renderDashboardHtml(navItems) {
           </div>
 
           ${renderFallbackOrderListsHtml()}
-          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → Local &amp; Cloud LLM Providers</a>.</div>
+          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>
         </div>
       </details>
     </div>
@@ -448,32 +448,32 @@ export function renderDashboardHtml(navItems) {
             id: 'install_extension',
             title: '1. Bridge Extension or Profile',
             descriptionHtml: isExtension
-              ? 'Playwright MCP Bridge is active (<span class="mono">extension</span> mode), reusing your Chrome/Edge logins.'
-              : 'Install <strong>Playwright MCP Bridge</strong> and click <strong>Restart Playwright</strong> to reuse logins, or keep the managed <span class="mono">profile</span> window.',
+              ? 'Bridge extension is active (<span class="mono">extension</span> mode), reusing your Chrome/Edge logins.'
+              : 'Install the <strong>Bridge Extension</strong> and click <strong>Restart Browser</strong> to reuse logins, or keep the managed browser window.',
             actionHtml:
               (isExtension
                 ? ''
                 : '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>')
-              + '<button type="button" class="btn" data-setup-action="restart-pw" data-tooltip="Restart Playwright MCP to detect the Bridge extension.">Restart Playwright</button>',
+              + '<button type="button" class="btn" data-setup-action="restart-pw" data-tooltip="Restart the browser engine to detect the Bridge extension.">Restart Browser</button>',
             autoDone: isExtension,
           },
           {
             id: 'configure_guardrails',
-            title: '2. Review Security & Guardrails',
+            title: '2. Review Security Settings',
             descriptionHtml:
-              'Verify <strong>Read-Only Mode</strong>, <strong>Block Internal / SSRF URLs</strong>, <strong>Blocked / Allowed Domains Allowlist</strong>, <strong>Interactive Approval Queue</strong>, and <strong>Extension Token</strong>.',
-            actionHtml: '<a class="btn" href="#sec-security" data-tooltip="Jump to Security Settings.">Guardrails</a>',
+              'Check <strong>Read-Only Mode</strong>, <strong>Block Internal Network URLs</strong>, <strong>Blocked / Allowed Domains</strong>, <strong>Require Approval for High-Risk Actions</strong>, and <strong>Extension Token</strong>.',
+            actionHtml: '<a class="btn" href="#sec-security" data-tooltip="Jump to Security Settings.">Security Settings</a>',
             autoDone: false,
           },
           {
             id: 'browser_connect_agent',
-            title: '3. Task Agent & Connect Client',
+            title: '3. Task Agent & Connect AI Services',
             descriptionHtml:
-              'Tune <strong>Task Agent</strong> fallback order (configure local runners &amp; API keys on Shared) and connect via <span class="mono">/mcp</span> in <strong>Connection</strong>.',
+              'Set <strong>Task Agent</strong> priority (configure AI providers on Shared) and connect your AI services via <span class="mono">/mcp</span> in <strong>Connection</strong>.',
             actionHtml:
               '<a class="btn" href="#sec-agent" data-tooltip="Jump to Browser Task Agent settings.">Task Agent</a>'
-              + '<a class="btn" href="/#sec-shared-providers" data-tooltip="Configure local runners and cloud API keys on Shared.">LLM Providers</a>'
-              + '<a class="btn" href="/#sec-shared-connector" data-tooltip="Open Shared Connection URLs and client snippets.">Connection</a>',
+              + '<a class="btn" href="/#sec-shared-providers" data-tooltip="Configure local and cloud AI providers on Shared.">AI Providers</a>'
+              + '<a class="btn" href="/#sec-shared-connector" data-tooltip="Open Shared Connection links and setup snippets.">Connection</a>',
             autoDone: agentReady,
           },
         ];
@@ -902,7 +902,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const postureMetaEl = $('browser-sec-meta');
         if (postureMetaEl) {
-          postureMetaEl.textContent = 'SSRF Guard: ' + (s.blockInternalUrls !== false ? 'ON' : 'OFF') + ' • Approvals: ' + (s.approvalEnabled ? 'ON' : 'OFF');
+          postureMetaEl.textContent = 'Block Internal URLs: ' + (s.blockInternalUrls !== false ? 'ON' : 'OFF') + ' • Approvals: ' + (s.approvalEnabled ? 'ON' : 'OFF');
         }
 
         const pw = state.playwright || {};
@@ -1025,7 +1025,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           .filter(Boolean)
           .join('');
         host.innerHTML = '<div class="subpanel-title">Per-Tool Access</div>'
-          + '<div class="field-desc">Disable individual MCP tools immediately without stopping the service.</div>'
+          + '<div class="field-desc">Turn individual tools on or off without restarting the service.</div>'
           + groupsHtml;
       }
 
@@ -1182,7 +1182,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('btn-restart-pw').addEventListener('click', async () => {
         const btn = $('btn-restart-pw');
         if (btn) btn.disabled = true;
-        try { showToast('Restarting Playwright MCP...'); await apiPost('/api/playwright/restart'); showToast('Playwright MCP restarted', { type: 'success' }); }
+        try { showToast('Restarting browser engine...'); await apiPost('/api/playwright/restart'); showToast('Browser engine restarted', { type: 'success' }); }
         catch (err) { showToast('Restart failed: ' + err.message, { type: 'error' }); }
         finally { if (btn) btn.disabled = false; }
       });
@@ -1242,7 +1242,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('btn-agent-probe').addEventListener('click', async () => {
         const btn = $('btn-agent-probe');
         if (btn) btn.disabled = true;
-        try { showToast('Scanning local & cloud LLM runners...'); await apiPost('/api/agent/probe'); showToast('Runner scan complete', { type: 'success' }); }
+        try { showToast('Scanning local & cloud AI providers...'); await apiPost('/api/agent/probe'); showToast('AI provider scan complete', { type: 'success' }); }
         catch (err) { showToast('Probe error: ' + err.message, { type: 'error' }); }
         finally { if (btn) btn.disabled = false; }
       });
@@ -1250,7 +1250,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const btn = $('btn-agent-test');
         btn.disabled = true;
         try {
-          showToast('Testing active LLM provider...');
+          showToast('Testing active AI provider...');
           const res = await apiPost('/api/agent/test', {});
           if (res.ok) {
             const msg = 'LLM OK (' + res.providerId + ' / ' + res.model + ' in ' + res.latencyMs + 'ms): ' + res.reply;

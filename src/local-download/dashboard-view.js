@@ -63,10 +63,10 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
   if (list.length === 0) {
     const emptyMsg =
       mdmState === 'running'
-        ? 'No downloads in MDM list yet.'
+        ? 'No downloads yet.'
         : mdmState === 'not_installed'
-          ? 'Mister Download Manager is not installed.'
-          : 'MDM sidecar is not running.';
+          ? 'Downloader Plugin is not installed.'
+          : 'Downloader Plugin is not running.';
     return `<tr><td colspan="6" class="muted">${emptyMsg}</td></tr>`;
   }
   return list
@@ -117,7 +117,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
           <div class="controls mt-0">
             ${isDownloading ? `<button type="button" class="btn" data-action="download-item-action" data-dl-act="pause" data-dl-id="${id}" data-tooltip="Pause this download (allowed even in Read-Only mode).">Pause</button>` : ''}
             ${!isDownloading && !isComplete ? `<button type="button" class="btn" data-action="download-item-action" data-dl-act="start" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Start or resume this download.">Resume</button>` : ''}
-            <button type="button" class="btn" data-action="download-item-action" data-dl-act="remove" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry from MDM list (keeps file on disk).">Remove</button>
+            <button type="button" class="btn" data-action="download-item-action" data-dl-act="remove" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove from the download list (keeps file on disk).">Remove</button>
             <button type="button" class="btn danger" data-action="download-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete File</button>
           </div>
         </td>
@@ -177,10 +177,10 @@ function renderDownloadWidgetsScript(opts) {
         if (list.length === 0) {
           const emptyMsg =
             activeState === 'running'
-              ? 'No downloads in MDM list yet.'
+              ? 'No downloads yet.'
               : activeState === 'not_installed'
-                ? 'Mister Download Manager is not installed.'
-                : 'MDM sidecar is not running.';
+                ? 'Downloader Plugin is not installed.'
+                : 'Downloader Plugin is not running.';
           tbody.innerHTML = '<tr><td colspan="6" class="muted">' + esc(emptyMsg) + '</td></tr>';
           return;
         }
@@ -361,8 +361,8 @@ function renderDownloadWidgetsScript(opts) {
           const titleEl = field ? field.querySelector('.toggle-title') : null;
           if (titleEl) {
             titleEl.textContent = el.checked
-              ? 'SSRF Protection (Block Internal URLs)'
-              : 'SSRF Protection (Block Internal URLs) (OFF — Risk)';
+              ? 'Block Internal Network URLs'
+              : 'Block Internal Network URLs (OFF — Risk)';
           }
         }
       });
@@ -444,49 +444,48 @@ export function renderDownloadDashboardView(state) {
     ${renderSetupSection({
       pageId: 'download',
       subtitle:
-        'Install and verify Mister Download Manager, configure your confined download folder and protocol guardrails, and connect your AI client via <span class="mono">/mcp</span>.',
+        'Install the Downloader Plugin, choose allowed download folders and safety rules, and connect your AI services via <span class="mono">/mcp</span>.',
       setupDismissed,
       setupSteps,
       steps: [
         {
           id: 'download-install',
-          title: '1. Install & Verify MDM Sidecar',
-          descriptionHtml:
-            'Download the checksum-verified portable <strong>Mister Download Manager</strong> binary and run <span class="mono">--self-check</span>.',
+          title: '1. Install & Check Downloader Plugin',
+          descriptionHtml: 'Install the verified <strong>Downloader Plugin</strong> and run a quick health check.',
           href: '#sec-download-sidecar',
-          linkLabel: 'Sidecar Runtime',
-          linkTooltip: 'Jump to Sidecar Runtime & Logs.',
-          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, SHA-256 verify, and install Mister Download Manager (loopback only).">${mdmInstalled ? 'Reinstall / Update MDM' : 'Install MDM'}</button>`,
+          linkLabel: 'Downloader Plugin',
+          linkTooltip: 'Jump to Downloader Plugin.',
+          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${mdmInstalled ? 'Update Downloader Plugin' : 'Install Downloader Plugin'}</button>`,
           autoDone: mdmInstalled,
         },
         {
-          id: 'download-folder',
-          title: '2. Configure Download Folder & Guardrails',
+          id: 'download-connect',
+          title: '2. Connect AI Services',
           descriptionHtml:
-            'Verify your <strong>Default Download Folder</strong>, <strong>SSRF Protection</strong>, and opt-in <strong>Torrents / FTP / Media</strong> toggles.',
+            'Copy the shared <span class="mono">/mcp</span> link from <strong>Connection</strong> on Shared into your AI services.',
+          href: '/#sec-shared-connector',
+          linkLabel: 'Connection',
+          linkTooltip: 'Open Connection links and setup snippets on Shared.',
+          autoDone: (tel.totalRequests ?? 0) > 0,
+        },
+        {
+          id: 'download-folder',
+          title: '3. Set Allowed Folders & Safety',
+          descriptionHtml:
+            'Check your <strong>Default Download Folder</strong>, <strong>Block Internal Network URLs</strong>, and optional <strong>Torrents / FTP / Media</strong> toggles.',
           links: [
             {
               href: '#sec-download-sidecar',
               label: 'Download Folder',
-              tooltip: 'Jump to Sidecar Runtime & Folder settings.',
+              tooltip: 'Jump to Downloader Plugin folder settings.',
             },
             {
               href: '#sec-download-security',
-              label: 'Guardrails',
+              label: 'Security Settings',
               tooltip: 'Jump to Security Settings.',
             },
           ],
           autoDone: mdm?.downloadDirValid !== false,
-        },
-        {
-          id: 'download-connect',
-          title: '3. Connect MCP Client',
-          descriptionHtml:
-            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
-          href: '/#sec-shared-connector',
-          linkLabel: 'Connection',
-          linkTooltip: 'Open Connection URLs and snippets on Shared.',
-          autoDone: (tel.totalRequests ?? 0) > 0,
         },
       ],
     })}
@@ -501,7 +500,7 @@ export function renderDownloadDashboardView(state) {
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
-              <div class="meta">SSRF: ${dlSettings.blockInternalUrls ? 'ON' : 'OFF'} • Torrents: ${dlSettings.allowTorrents ? 'ON' : 'OFF'} • FTP: ${dlSettings.allowFtp ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
+              <div class="meta">Block Internal URLs: ${dlSettings.blockInternalUrls ? 'ON' : 'OFF'} • Torrents: ${dlSettings.allowTorrents ? 'ON' : 'OFF'} • FTP: ${dlSettings.allowFtp ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Download (pause kill switches stay enabled)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
@@ -516,15 +515,21 @@ export function renderDownloadDashboardView(state) {
               </div>
             </div>
             <div class="card overview-card">
-              <h2>MDM Sidecar</h2>
+              <h2>Downloader Plugin</h2>
               <div class="metric">${escapeHtml(mdmStatusText)}</div>
-              <div class="meta">${escapeHtml(mdmVersionLabel)} • Active: ${activeCount} • Speed: ${escapeHtml(formatBytes(speedBytes))}/s${freeBytes > 0 ? ` • Free: ${escapeHtml(formatBytes(freeBytes))}` : ''}</div>
+              <div class="meta">${
+                mdmState === 'not_installed'
+                  ? 'Downloader Plugin not installed'
+                  : !mdmRunning
+                    ? `Downloader Plugin not running • ${escapeHtml(mdmVersionLabel)}`
+                    : `${escapeHtml(mdmVersionLabel)} • Active: ${activeCount} • Speed: ${escapeHtml(formatBytes(speedBytes))}/s${freeBytes > 0 ? ` • Free: ${escapeHtml(formatBytes(freeBytes))}` : ''}`
+              }</div>
               <div class="controls">
                 ${
                   !mdmInstalled
-                    ? `<button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, SHA-256 verify, and install Mister Download Manager (loopback only).">Install MDM</button>`
+                    ? `<button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">Install Downloader Plugin</button>`
                     : `<button type="button" class="btn danger" data-action="pause-all-downloads"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the active download queue immediately (allowed even in Read-Only mode).">Pause All</button>
-                       <button type="button" class="btn" data-action="restart-mdm" data-tooltip="Restart the headless MDM sidecar process.">Restart MDM</button>`
+                       <button type="button" class="btn" data-action="restart-mdm" data-tooltip="Restart the Downloader Plugin background process.">Restart</button>`
                 }
               </div>
             </div>
@@ -563,21 +568,21 @@ export function renderDownloadDashboardView(state) {
                     <span class="toggle-title">Read-Only Mode</span>
                     <span class="switch"><input id="set-dl-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks mutating download tools while keeping emergency pause and queue stop kill switches active.</div>
+                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks adding, pausing, deleting, or changing downloads.</div>
                 </div>
                 <div class="toggle-field${dlSettings.blockInternalUrls ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-dl-ssrf">
-                    <span class="toggle-title">SSRF Protection (Block Internal URLs)${dlSettings.blockInternalUrls ? '' : ' (OFF — Risk)'}</span>
+                    <span class="toggle-title">Block Internal Network URLs${dlSettings.blockInternalUrls ? '' : ' (OFF — Risk)'}</span>
                     <span class="switch"><input id="set-dl-ssrf" type="checkbox" data-autosave-key="blockInternalUrls" ${dlSettings.blockInternalUrls ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Validates DNS and pre-resolves HTTP redirects to block loopback, RFC 1918, metadata, and Tailscale IPs.</div>
+                  <div class="field-desc">Blocks downloads from localhost, private networks, and local IP addresses.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-redact">
-                    <span class="toggle-title">Redact Query Strings in Audit Logs</span>
+                    <span class="toggle-title">Hide URL Secrets in Audit Logs</span>
                     <span class="switch"><input id="set-dl-redact" type="checkbox" data-autosave-key="redactUrlsInAudit" ${dlSettings.redactUrlsInAudit ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Strips pre-signed download tokens and embedded URL credentials from audit logs and approval feeds.</div>
+                  <div class="field-desc">Removes download tokens and login details from URLs in audit logs and approval prompts.</div>
                 </div>
               </div>
             </div>
@@ -589,21 +594,21 @@ export function renderDownloadDashboardView(state) {
                     <span class="toggle-title">Allow FTP / FTPS</span>
                     <span class="switch"><input id="set-dl-ftp" type="checkbox" data-autosave-key="allowFtp" ${dlSettings.allowFtp ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Permits public <span class="mono">ftp://</span> and <span class="mono">ftps://</span> download URLs.</div>
+                  <div class="field-desc">Allows public <span class="mono">ftp://</span> and <span class="mono">ftps://</span> download links.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-torrents">
-                    <span class="toggle-title">Allow Torrents / Magnet Links</span>
+                    <span class="toggle-title">Allow Torrent &amp; Magnet Links</span>
                     <span class="switch"><input id="set-dl-torrents" type="checkbox" data-autosave-key="allowTorrents" ${dlSettings.allowTorrents ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Permits <span class="mono">download_inspect_torrent</span> and ApprovalQueue-gated <span class="mono">magnet:</span> additions.</div>
+                  <div class="field-desc">Allows inspecting torrent files and adding <span class="mono">magnet:</span> links (requires approval).</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-approval-add">
                     <span class="toggle-title">Require Approval for All New Downloads</span>
                     <span class="switch"><input id="set-dl-approval-add" type="checkbox" data-autosave-key="requireApprovalForAdd" ${dlSettings.requireApprovalForAdd ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Holds all MCP download additions in the Dashboard Approval Queue before starting.</div>
+                  <div class="field-desc">Asks for your approval in the dashboard before starting any new download from AI services.</div>
                 </div>
               </div>
             </div>
@@ -612,31 +617,31 @@ export function renderDownloadDashboardView(state) {
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-media-inspect">
-                    <span class="toggle-title">Allow Video Inspection (yt-dlp)</span>
+                    <span class="toggle-title">Allow Video &amp; Audio Inspection</span>
                     <span class="switch"><input id="set-dl-media-inspect" type="checkbox" data-autosave-key="allowMediaInspect" ${dlSettings.allowMediaInspect ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Allows <span class="mono">download_inspect_video</span> to query video and playlist metadata.</div>
+                  <div class="field-desc">Lets AI services check video and playlist details before downloading.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-media-dl">
-                    <span class="toggle-title">Allow Video Downloads (yt-dlp / ffmpeg)</span>
+                    <span class="toggle-title">Allow Video &amp; Audio Downloads</span>
                     <span class="switch"><input id="set-dl-media-dl" type="checkbox" data-autosave-key="allowMediaDownload" ${dlSettings.allowMediaDownload ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Permits <span class="mono">download_video</span> to download media streams and subtitles.</div>
+                  <div class="field-desc">Lets AI services download video, audio, and subtitles.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-archive">
                     <span class="toggle-title">Allow Safe Archive Extraction</span>
                     <span class="switch"><input id="set-dl-archive" type="checkbox" data-autosave-key="allowArchiveExtract" ${dlSettings.allowArchiveExtract ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Permits ApprovalQueue-gated <span class="mono">download_extract_archive</span> with Zip-Slip and bomb protection.</div>
+                  <div class="field-desc">Lets AI services unpack zip and archive files with safety checks (requires approval).</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-headers">
                     <span class="toggle-title">Allow Custom Request Headers</span>
                     <span class="switch"><input id="set-dl-headers" type="checkbox" data-autosave-key="allowCustomHeaders" ${dlSettings.allowCustomHeaders ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Permits CRLF-validated <span class="mono">referer</span> and <span class="mono">user_agent</span> headers on MCP additions.</div>
+                  <div class="field-desc">Allows custom <span class="mono">referer</span> and <span class="mono">user_agent</span> headers on new downloads.</div>
                 </div>
               </div>
             </div>
@@ -672,7 +677,7 @@ export function renderDownloadDashboardView(state) {
               <span class="switch switch-sm"><input id="dl-add-later" type="checkbox" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} /><span class="slider"></span></span>
               <span>Queue Later</span>
             </label>
-            <button type="button" class="btn primary" data-action="add-download"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Validate URL and add download to MDM.">Download</button>
+            <button type="button" class="btn primary" data-action="add-download"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Check link and add to the Downloader Plugin.">Add</button>
           </div>
 
           <div class="svc-subpanel-header mt-10">
@@ -711,61 +716,61 @@ export function renderDownloadDashboardView(state) {
     <div id="sec-download-sidecar" class="card section">
       <details class="sec-details" data-section-id="sec-download-sidecar"${sectionOpenAttr(collapsed, 'sec-download-sidecar')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Sidecar Runtime &amp; Logs</span>
+          <span class="summary-left"><span class="chevron">▾</span>Downloader Plugin</span>
         </summary>
         <div class="sec-body">
           <div class="svc-status-bar">
             <div class="svc-status-badges">
-              <span class="pill ${mdmStatusPillClass}" id="dl-mdm-status-pill">MDM: ${escapeHtml(mdmStatusText)}</span>
+              <span class="pill ${mdmStatusPillClass}" id="dl-mdm-status-pill">Plugin: ${escapeHtml(mdmStatusText)}</span>
               <span class="pill ${mdmInstalled ? 'ok' : ''}" id="dl-mdm-ver-pill">${escapeHtml(mdmVersionLabel)}</span>
-              ${mdm?.ipcPort ? `<span class="meta mono">IPC 127.0.0.1:${mdm.ipcPort}</span>` : ''}
+              ${mdm?.ipcPort ? `<span class="meta mono">Local port ${mdm.ipcPort}</span>` : ''}
             </div>
             <div class="controls mt-0">
-              <button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, SHA-256 verify, and install Mister Download Manager (loopback only).">${mdmInstalled ? 'Install / Update MDM' : 'Install MDM'}</button>
-              <button type="button" class="btn" data-action="mdm-self-check"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Run misterdownloadmanager --self-check diagnostics.">Run Self-Check</button>
-              <button type="button" class="btn" data-action="mdm-update-helpers"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Update yt-dlp and ffmpeg media helpers (loopback only).">Update Helpers</button>
-              <button type="button" class="btn" data-action="restart-mdm"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Restart the headless MDM sidecar.">Restart MDM</button>
+              <button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${mdmInstalled ? 'Update' : 'Install'}</button>
+              <button type="button" class="btn" data-action="mdm-self-check"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Run a quick health check on the Downloader Plugin.">Health Check</button>
+              <button type="button" class="btn" data-action="mdm-update-helpers"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Update video and audio download tools (this computer only).">Update Tools</button>
+              <button type="button" class="btn" data-action="restart-mdm"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Restart the Downloader Plugin.">Restart</button>
             </div>
           </div>
 
           ${mdm?.configWarning ? `<div class="svc-note svc-note-error"><strong>Download Folder Warning:</strong> ${escapeHtml(mdm.configWarning)}</div>` : ''}
-          ${mdm?.lastError ? `<div class="svc-note svc-note-error"><strong>Sidecar Notice:</strong> ${escapeHtml(mdm.lastError)}</div>` : ''}
+          ${mdm?.lastError ? `<div class="svc-note svc-note-error"><strong>Plugin Notice:</strong> ${escapeHtml(mdm.lastError)}</div>` : ''}
 
           <div class="row mt-10">
             <div class="field">
               <label for="set-dl-default-dir">Default Download Folder</label>
               <div class="row-inline">
                 <input id="set-dl-default-dir" type="text" data-autosave-key="defaultDownloadDir" placeholder="Default: ~/Downloads" value="${escapeHtml(dlSettings.defaultDownloadDir)}" />
-                <button type="button" class="btn" data-action="pick-download-folder" data-tooltip="Browse for a local download folder (loopback only).">Browse…</button>
+                <button type="button" class="btn" data-action="pick-download-folder" data-tooltip="Browse for a local download folder.">Browse…</button>
               </div>
-              <div class="field-desc">Validated with path safety rules; MCP callers cannot save outside allowed roots.</div>
+              <div class="field-desc">Downloads from AI services are restricted to this folder and any extra allowed folders below.</div>
             </div>
             <div class="field">
               <label for="set-dl-allowed-dirs">Extra Allowed Download Folders (comma-separated)</label>
               <input id="set-dl-allowed-dirs" type="text" data-no-autosave="true" placeholder="e.g. D:\\Media, D:\\Archives" value="${escapeHtml((dlSettings.allowedDownloadDirs ?? []).join(', '))}" />
-              <div class="field-desc">Optional additional root directories permitted for MCP downloads.</div>
+              <div class="field-desc">Optional extra folders where AI services are allowed to save downloads.</div>
             </div>
           </div>
 
           <div class="row mt-10">
             <div class="field">
-              <label for="set-dl-min-free-mib">Minimum Free Disk Space Floor (MiB)</label>
+              <label for="set-dl-min-free-mib">Minimum Free Disk Space (MiB)</label>
               <input id="set-dl-min-free-mib" type="number" min="0" data-no-autosave="true" value="${minFreeMiB}" />
-              <div class="field-desc">Blocks new downloads when free disk space drops below this floor (default 1024 MiB; 0 disables).</div>
+              <div class="field-desc">Blocks new downloads when free disk space drops below this limit (default 1024 MiB; 0 disables).</div>
             </div>
             <div class="field">
-              <label for="set-dl-bin-path">Custom MDM Binary Path Override (Optional)</label>
-              <input id="set-dl-bin-path" type="text" data-autosave-key="binaryPath" placeholder="Leave blank to use ~/.local-mcp/bin/mdm/" value="${escapeHtml(dlSettings.binaryPath)}" />
-              <div class="field-desc">Optional path to a manually installed <span class="mono">misterdownloadmanager</span> executable.</div>
+              <label for="set-dl-bin-path">Custom Plugin Path (Optional)</label>
+              <input id="set-dl-bin-path" type="text" data-autosave-key="binaryPath" placeholder="Leave blank to use default install folder" value="${escapeHtml(dlSettings.binaryPath)}" />
+              <div class="field-desc">Optional path to a manually installed Downloader Plugin executable.</div>
             </div>
             <div class="field">
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-autostart">
-                    <span class="toggle-title">Auto-Start Sidecar</span>
+                    <span class="toggle-title">Auto-Start Plugin</span>
                     <span class="switch"><input id="set-dl-autostart" type="checkbox" data-autosave-key="autoStartSidecar" ${dlSettings.autoStartSidecar ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Starts MDM in <span class="mono">--headless</span> loopback mode when Local Download starts.</div>
+                  <div class="field-desc">Starts the Downloader Plugin automatically in the background when Local Download starts.</div>
                 </div>
               </div>
             </div>
@@ -774,22 +779,22 @@ export function renderDownloadDashboardView(state) {
           <div id="dl-logs-panel" class="subpanel mt-10">
             <div class="svc-subpanel-header">
               <div class="svc-subpanel-title-wrap">
-                <div class="subpanel-title">Sidecar Logs (Redacted)</div>
+                <div class="subpanel-title">Plugin Logs</div>
                 <span class="pill" id="dl-logs-count">${Array.isArray(state.mdmLogs) ? state.mdmLogs.length : 0}</span>
               </div>
               <div class="controls mt-0">
-                <select id="dl-logs-stream" class="w-auto" aria-label="Filter MDM log stream" data-no-autosave="true">
+                <select id="dl-logs-stream" class="w-auto" aria-label="Filter plugin log stream" data-no-autosave="true">
                   <option value="all">All streams</option>
                   <option value="stdout">stdout</option>
                   <option value="stderr">stderr</option>
                   <option value="system">system</option>
                 </select>
-                <button type="button" class="btn" aria-label="Refresh MDM logs" data-action="refresh-mdm-logs" data-tooltip="Reload recent redacted MDM sidecar logs.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
-                <button type="button" class="btn btn-icon" aria-label="Copy MDM logs" data-action="copy-mdm-logs" data-tooltip="Copy visible redacted MDM log lines to clipboard.">${COPY_ICON_SVG}</button>
+                <button type="button" class="btn" aria-label="Refresh plugin logs" data-action="refresh-mdm-logs" data-tooltip="Reload recent Downloader Plugin logs.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+                <button type="button" class="btn btn-icon" aria-label="Copy plugin logs" data-action="copy-mdm-logs" data-tooltip="Copy visible plugin log lines to clipboard.">${COPY_ICON_SVG}</button>
               </div>
             </div>
-            <div class="field-desc">Recent MDM stdout, stderr, and lifecycle events with IPC tokens, cookies, and query signatures redacted.</div>
-            <div id="dl-logs-box" class="svc-log-viewer mono" role="log" aria-live="off">${renderLogLinesHtml(state.mdmLogs ?? [], 'No MDM sidecar log entries captured yet.')}</div>
+            <div class="field-desc">Recent plugin output and lifecycle events. Sensitive tokens and cookies are hidden automatically.</div>
+            <div id="dl-logs-box" class="svc-log-viewer mono" role="log" aria-live="off">${renderLogLinesHtml(state.mdmLogs ?? [], 'No Downloader Plugin log entries yet.')}</div>
           </div>
         </div>
       </details>
@@ -799,7 +804,7 @@ export function renderDownloadDashboardView(state) {
       serviceId: 'download',
       sectionId: 'sec-download-agent',
       enabledLabel: 'Enable Download Task Agent Tool',
-      enabledDesc: 'Exposes ApprovalQueue-gated download_run_task when an LLM provider is ready.',
+      enabledDesc: 'Enables download_run_task (requires approval) when an AI provider is ready.',
       taskAgent: state.taskAgent,
       agentProbe: state.agent,
       collapsed,
@@ -835,7 +840,7 @@ export function renderDownloadDashboardView(state) {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           if (typeof window.showToast === 'function') {
-            window.showToast('Downloading and verifying Mister Download Manager...');
+            window.showToast('Downloading and verifying Downloader Plugin...');
           }
           const r = await fetch('/api/download/install', {
             method: 'POST',
@@ -847,8 +852,8 @@ export function renderDownloadDashboardView(state) {
             if (data.reason === 'loopback_required' || data.manualCommand) {
               const cmd = String(data.manualCommand || 'npm run setup:mdm');
               const confirmed = await window.lmcpConfirm({
-                title: 'Install Mister Download Manager',
-                message: String(data.error || 'One-click MDM download is restricted to loopback (127.0.0.1).'),
+                title: 'Install Downloader Plugin',
+                message: String(data.error || 'One-click installation is only allowed on this computer.'),
                 details: 'Run this command in your local terminal:\\n\\n' + cmd,
                 confirmLabel: 'Copy Command',
                 cancelLabel: 'Close',
@@ -866,7 +871,7 @@ export function renderDownloadDashboardView(state) {
           }
           if (typeof window.showToast === 'function') {
             const ver = data.install && data.install.version ? 'v' + String(data.install.version) : '';
-            window.showToast('Mister Download Manager ' + ver + ' installed & verified', { type: 'success' });
+            window.showToast('Downloader Plugin ' + ver + ' installed and verified', { type: 'success' });
           }
           await refreshView();
         } catch (err) {
@@ -897,7 +902,7 @@ export function renderDownloadDashboardView(state) {
           }
           const warn = data.selfCheck && data.selfCheck.warning ? ' (' + data.selfCheck.warning + ')' : '';
           if (typeof window.showToast === 'function') {
-            window.showToast('MDM --self-check passed' + warn, { type: 'success' });
+            window.showToast('Downloader Plugin health check passed' + warn, { type: 'success' });
           }
         } catch (err) {
           if (typeof window.showToast === 'function') {
@@ -915,7 +920,7 @@ export function renderDownloadDashboardView(state) {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           if (typeof window.showToast === 'function') {
-            window.showToast('Updating yt-dlp / ffmpeg helpers...');
+            window.showToast('Updating video and audio tools...');
           }
           const r = await fetch('/api/download/update-helpers', {
             method: 'POST',
@@ -925,12 +930,12 @@ export function renderDownloadDashboardView(state) {
           const data = await r.json().catch(() => ({}));
           if (!r.ok || !data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Helper update failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Tool update failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
             }
             return;
           }
           if (typeof window.showToast === 'function') {
-            window.showToast('MDM media helpers updated', { type: 'success' });
+            window.showToast('Downloader Plugin tools updated', { type: 'success' });
           }
           await window.lmcpLogViewers?.dl?.load();
         } catch (err) {
@@ -961,7 +966,7 @@ export function renderDownloadDashboardView(state) {
             return;
           }
           if (typeof window.showToast === 'function') {
-            window.showToast('MDM sidecar restarted', { type: 'success' });
+            window.showToast('Downloader Plugin restarted', { type: 'success' });
           }
           await refreshView();
         } catch (err) {
@@ -1126,7 +1131,7 @@ export function renderDownloadDashboardView(state) {
         if (dlAct === 'delete') {
           const confirmed = await window.lmcpConfirm({
             title: 'Delete Downloaded File',
-            message: 'Remove "' + dlName + '" from MDM AND delete the file from disk?',
+            message: 'Remove "' + dlName + '" from the download list AND delete the file from disk?',
             details: 'This permanently deletes the downloaded file on disk.',
             confirmLabel: 'Delete File',
             cancelLabel: 'Cancel',
@@ -1211,9 +1216,9 @@ export function renderDownloadDashboardView(state) {
         countId: 'dl-logs-count',
         streamSelectId: 'dl-logs-stream',
         logsEndpoint: '/api/download/logs?limit=100',
-        emptyMessage: 'No MDM sidecar log entries captured yet.',
-        errorLabel: 'MDM logs',
-        noLogsMessage: 'No MDM logs to copy',
+        emptyMessage: 'No Downloader Plugin log entries yet.',
+        errorLabel: 'plugin logs',
+        noLogsMessage: 'No plugin logs to copy',
         initialLogs: state.mdmLogs ?? [],
         quietInitialLoad: true,
       }),

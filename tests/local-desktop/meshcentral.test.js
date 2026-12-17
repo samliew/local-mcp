@@ -593,8 +593,8 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
 
         const globalRoPage = await rawReq(dashPort, 'GET', '/desktop', { host: `127.0.0.1:${dashPort}` });
         assert.equal(globalRoPage.statusCode, 200);
-        assert.match(globalRoPage.body, /4\. Install Local MeshAgent/);
-        assert.match(globalRoPage.body, /<h2>Remote Desktop<\/h2>/);
+        assert.match(globalRoPage.body, /4\. Install Remote Agent/);
+        assert.match(globalRoPage.body, /<h2>Remote Plugin<\/h2>/);
         assert.match(globalRoPage.body, /id="sec-desktop-meshcentral"/);
         assert.match(globalRoPage.body, /data-action="launch-remote-desktop"\s+disabled/);
         assert.match(globalRoPage.body, /data-tool="remote_desktop_share_create"\s+disabled/);

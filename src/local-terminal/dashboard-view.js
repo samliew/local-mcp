@@ -76,7 +76,7 @@ export function renderTerminalDashboardView(state) {
 
   const sessionsHtml =
     state.sessions.length === 0
-      ? '<p class="muted">No active PTY sessions.</p>'
+      ? '<p class="muted">No active terminal sessions.</p>'
       : `<div class="table-wrap"><table>
           <thead><tr><th class="nowrap">ID</th><th class="col-sm">Shell</th><th class="col-lg">CWD</th><th class="col-md">Backend (PID)</th><th class="nowrap">Status</th><th class="text-right nowrap">Action</th></tr></thead>
           <tbody>${state.sessions
@@ -91,37 +91,37 @@ export function renderTerminalDashboardView(state) {
     ${renderSetupSection({
       pageId: 'terminal',
       subtitle:
-        'Configure shell guardrails, connect your AI client via <span class="mono">/mcp</span>, and monitor PTY sessions.',
+        'Set terminal safety rules, connect your AI services via <span class="mono">/mcp</span>, and monitor live terminal sessions.',
       setupDismissed,
       setupSteps,
       steps: [
         {
           id: 'terminal-security',
-          title: '1. Review Security & Guardrails',
+          title: '1. Review Security Settings',
           descriptionHtml:
-            'Keep <strong>Disable Approval Queue</strong> OFF (approval required by default) or toggle <strong>Read-Only Mode</strong> before exposing shell access.',
+            'Keep <strong>Skip Approval Prompts</strong> OFF (approval required by default) or turn on <strong>Read-Only Mode</strong> before allowing terminal access.',
           href: '#sec-terminal-security',
-          linkLabel: 'Guardrails',
+          linkLabel: 'Security Settings',
           linkTooltip: 'Jump to Security Settings.',
           autoDone: false,
         },
         {
           id: 'terminal-connect',
-          title: '2. Connect MCP Client',
+          title: '2. Connect AI Services',
           descriptionHtml:
-            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
+            'Copy the shared <span class="mono">/mcp</span> link from <strong>Connection</strong> on Shared into your AI services.',
           href: '/#sec-shared-connector',
           linkLabel: 'Connection',
-          linkTooltip: 'Open Connection URLs and snippets on Shared.',
+          linkTooltip: 'Open Connection links and setup snippets on Shared.',
           autoDone: (tel.totalRequests ?? 0) > 0,
         },
         {
           id: 'terminal-sessions',
-          title: '3. Monitor PTY & Live Terminal',
+          title: '3. Monitor Sessions & Live Terminal',
           descriptionHtml:
-            'Inspect running shells in <strong>Active PTY Sessions</strong> or attach interactively in <strong>Live Terminal</strong>.',
+            'Inspect running shells in <strong>Terminal Sessions</strong> or connect interactively in <strong>Live Terminal</strong>.',
           links: [
-            { href: '#sec-terminal-sessions', label: 'View Sessions', tooltip: 'Jump to Active PTY Sessions.' },
+            { href: '#sec-terminal-sessions', label: 'View Sessions', tooltip: 'Jump to Terminal Sessions.' },
             { href: '#sec-terminal-live', label: 'Live Terminal', tooltip: 'Jump to Live Terminal.' },
           ],
           autoDone: state.sessions.length > 0,
@@ -139,7 +139,7 @@ export function renderTerminalDashboardView(state) {
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'GATED' : 'STANDARD'}</div>
-              <div class="meta">Approval Queue: ${state.approvalRequired ? 'ON' : 'OFF'} • Active Tools: ${availableCount}</div>
+              <div class="meta">Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'} • Active Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
@@ -154,7 +154,7 @@ export function renderTerminalDashboardView(state) {
               </div>
             </div>
             <div class="card overview-card">
-              <h2>Active PTY Sessions</h2>
+              <h2>Terminal Sessions</h2>
               <div class="metric">${aliveCount} / ${state.maxSessions}</div>
               <div class="meta">${state.sessions.length - aliveCount} exited • Idle timeout: ${idleMinutes}m</div>
             </div>
@@ -191,7 +191,7 @@ export function renderTerminalDashboardView(state) {
                     <span class="toggle-title">Read-Only Mode</span>
                     <span class="switch"><input id="set-term-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Blocks terminal_create, terminal_write, terminal_resize, terminal_kill, and terminal_exec.</div>
+                  <div class="field-desc">Blocks creating terminals or running commands.</div>
                 </div>
               </div>
             </div>
@@ -199,17 +199,17 @@ export function renderTerminalDashboardView(state) {
               <div class="toggle-list">
                 <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
-                    <span class="toggle-title">Disable Approval Queue${state.approvalRequired ? '' : ' (ON — Auto-Execute)'}</span>
+                    <span class="toggle-title">Skip Approval Prompts${state.approvalRequired ? '' : ' (ON — Auto-Run)'}</span>
                     <span class="switch"><input id="set-term-approval" type="checkbox" data-autosave-key="approvalRequired" data-autosave-invert="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">When off (default), prompts the operator in the dashboard before creating PTY sessions or executing commands.</div>
+                  <div class="field-desc">When off (default), asks for your approval in the dashboard before creating terminal sessions or running commands.</div>
                 </div>
               </div>
             </div>
             <div class="field">
               <label for="set-term-max">Max Concurrent Sessions</label>
               <input id="set-term-max" type="number" min="1" max="32" data-autosave-key="maxSessions" value="${state.maxSessions}" />
-              <div class="field-desc">Upper bound on simultaneous PTY processes (1–32). Auto-saves on change.</div>
+              <div class="field-desc">Maximum number of simultaneous terminal sessions (1–32).</div>
             </div>
           </div>
           ${renderOpenApiToggleHtml({
@@ -226,7 +226,7 @@ export function renderTerminalDashboardView(state) {
     <div id="sec-terminal-sessions" class="card section">
       <details class="sec-details" data-section-id="sec-terminal-sessions"${sectionOpenAttr(collapsed, 'sec-terminal-sessions')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Active PTY Sessions (${state.sessions.length})</span>
+          <span class="summary-left"><span class="chevron">▾</span>Terminal Sessions (${state.sessions.length})</span>
         </summary>
         <div class="sec-body">${sessionsHtml}</div>
       </details>
@@ -255,7 +255,7 @@ export function renderTerminalDashboardView(state) {
       sectionId: 'sec-terminal-agent',
       enabledLabel: 'Enable Terminal Task Agent Tools',
       enabledDesc:
-        'Exposes terminal_run_task, terminal_watch_until, and terminal_diagnose_failure when an LLM provider is ready.',
+        'Enables terminal_run_task, terminal_watch_until, and terminal_diagnose_failure when an AI provider is ready.',
       taskAgent: state.taskAgent,
       agentProbe: state.agent,
       collapsed,
@@ -290,10 +290,10 @@ export function renderTerminalDashboardView(state) {
         const sid = btn.getAttribute('data-sid');
         if (!sid) return;
         const confirmed = await window.lmcpConfirm({
-          title: 'Kill PTY Session',
-          message: 'Terminate active PTY session "' + sid + '"?',
-          details: 'Any running process inside this terminal session will be killed immediately.',
-          confirmLabel: 'Kill Session',
+          title: 'End Terminal Session',
+          message: 'End active terminal session "' + sid + '"?',
+          details: 'Any running process inside this terminal session will be stopped immediately.',
+          confirmLabel: 'End Session',
           cancelLabel: 'Cancel',
           danger: true,
         });

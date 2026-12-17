@@ -166,8 +166,8 @@ export function renderDashboardShell(options) {
     </header>
     <main>
       <div id="global-paused-banner" role="alert" class="banner${options.paused ? ' show' : ''}">
-        <span>Local MCP is stopped — incoming MCP requests are blocked (HTTP 503) while background services remain running.</span>
-        <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Resume the proxy and accept incoming MCP requests.">Resume Proxy</button>
+        <span>Local MCP is paused — incoming requests from AI services are blocked while background services stay running.</span>
+        <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Resume accepting requests from AI services.">Resume</button>
       </div>
       <div id="global-oauth-banner" role="status" aria-live="polite" class="card banner-card banner-accent"></div>
       <div id="global-approval-banner" role="alert" class="card banner-card banner-warn"></div>
@@ -767,8 +767,8 @@ ${getAuditClientScript()}
           window.escapeHtml(title) +
           '</h2>' +
           '<div class="row">' +
-          '<button type="button" class="btn primary" data-global-diagnostics="repair" data-tooltip="Re-check degraded services and public tunnel and attempt bounded self-repair.">Run Self-Repair</button>' +
-          '<button type="button" class="btn" data-global-diagnostics="dismiss" data-tooltip="Dismiss current startup diagnostic notices.">Dismiss</button>' +
+          '<button type="button" class="btn primary" data-global-diagnostics="repair" data-tooltip="Re-check services and connection and attempt automatic fixes.">Run Self-Repair</button>' +
+          '<button type="button" class="btn" data-global-diagnostics="dismiss" data-tooltip="Dismiss current startup notices.">Dismiss</button>' +
           '</div></div>' +
           itemsHtml;
       }
@@ -783,7 +783,7 @@ ${getAuditClientScript()}
         }
         box.classList.add('show');
         box.innerHTML =
-          '<h2 class="text-accent">Pending OAuth 2.1 Sign-In Requests (' + pendingOAuth.length + ')</h2>' +
+          '<h2 class="text-accent">Pending Sign-In Requests (' + pendingOAuth.length + ')</h2>' +
           pendingOAuth
             .map((p) => {
               const reqId = window.escapeHtml(p.requestId);

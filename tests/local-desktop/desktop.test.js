@@ -119,9 +119,9 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
     audit: [],
   });
   assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="desktop"/);
-  assert.match(html, /1\. Configure Capture &amp; Read-Only Guardrails/);
-  assert.match(html, /2\. Tune Screenshot Profile &amp; Task Agent/);
-  assert.match(html, /3\. Connect MCP Client/);
+  assert.match(html, /1\. Review Capture &amp; Read-Only Safety/);
+  assert.match(html, /2\. Tune Screenshot Quality &amp; Task Agent/);
+  assert.match(html, /3\. Connect AI Services/);
   assert.match(html, /href="\/#sec-shared-connector"/);
   assert.match(html, /href="#sec-desktop-agent"/);
   assert.match(html, /fetch\('\/api\/settings'/);

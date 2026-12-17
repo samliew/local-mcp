@@ -129,9 +129,9 @@ function renderDesktopWidgetsScript(opts) {
             data.ok === false && data.error
               ? 'Unable to load active sessions: ' + String(data.error)
               : data.meshcentralState === 'not_installed'
-                ? 'MeshCentral is not installed.'
+                ? 'Remote Plugin is not installed.'
                 : data.meshcentralState && data.meshcentralState !== 'running'
-                  ? 'MeshCentral is not running.'
+                  ? 'Remote Plugin is not running.'
                   : 'No active remote desktop share sessions.';
           renderSharesTable(cachedShares, msg);
         } catch (err) {
@@ -247,11 +247,11 @@ function renderDesktopWidgetsScript(opts) {
             const confirmed = await window.lmcpConfirm({
               title: isSleepToggle ? 'Enable Remote Power Actions (Sleep)?' : 'Enable Remote Reboot / Shutdown?',
               message: isSleepToggle
-                ? 'Allow approved MCP clients to put this computer to sleep via remote_desktop_power?'
-                : 'Allow approved MCP clients to reboot or shut down this computer via remote_desktop_power?',
+                ? 'Allow approved AI services to put this computer to sleep?'
+                : 'Allow approved AI services to reboot or shut down this computer?',
               details: isSleepToggle
-                ? 'Every remote_desktop_power call still requires explicit operator approval via ApprovalQueue and a matching confirmAction.'
-                : 'Rebooting or shutting down this computer will disconnect active sessions and background services. ApprovalQueue is still required.',
+                ? 'Every sleep request still requires your approval in the dashboard before running.'
+                : 'Rebooting or shutting down this computer will disconnect active sessions and background services. Your approval is still required before running.',
               confirmLabel: isSleepToggle ? 'Enable Sleep Actions' : 'Enable Reboot / Shutdown',
               cancelLabel: 'Cancel',
               danger: true,
@@ -430,22 +430,22 @@ export function renderDesktopDashboardView(state) {
   const mcAgentEnrolled = mcInstalled && Boolean(mc?.agentEnrolled);
   const mcAgentOnline = mcInstalled && Boolean(mc?.agentOnline);
   const mcAgentLabel = mcAgentOnline
-    ? 'Enrolled (Online)'
+    ? 'Remote Agent: Online'
     : mcAgentEnrolled
-      ? 'Enrolled (Offline)'
-      : 'Agent Not Enrolled';
+      ? 'Remote Agent: Offline'
+      : 'Remote Agent: Not Installed';
   const mcAgentPillClass = mcAgentOnline ? 'ok' : mcAgentEnrolled ? 'warn' : '';
   const mcRunning = mcState === 'running';
   const launchDisabled = effectiveRo || !mcRunning || !mcAgentOnline;
   const launchTooltip = effectiveRo
     ? 'Disabled while Read-Only mode is active.'
     : mcState === 'not_installed'
-      ? 'MeshCentral is not installed (run npm install).'
+      ? 'Remote Plugin is not installed (run npm install).'
       : !mcRunning
-        ? 'MeshCentral is not running.'
+        ? 'Remote Plugin is not running.'
         : !mcAgentOnline
-          ? 'Local MeshAgent is not enrolled or online.'
-          : 'Open an interactive remote desktop session in a new browser window.';
+          ? 'Remote Agent is not installed or online.'
+          : 'Open a Remote Desktop session in a new browser window.';
 
   const mcCertExpDate = mcCert?.validTo ? mcCert.validTo.slice(0, 10) : '';
   const mcTlsPillHtml = mcCert?.isTailscale
@@ -456,12 +456,12 @@ export function renderDesktopDashboardView(state) {
         ? `<span class="pill" id="mc-tls-pill">TLS: Self-Signed</span>`
         : '';
   const mcTlsNoteHtml = mcCert?.isTailscale
-    ? `Trusted Tailscale TLS certificate active for <span class="mono">${escapeHtml(mcCert.commonName || 'ts.net')}</span>${mcCertExpDate ? ` (valid until <span class="mono">${escapeHtml(mcCertExpDate)}</span>)` : ''}. ${
+    ? `Trusted Tailscale HTTPS certificate active for <span class="mono">${escapeHtml(mcCert.commonName || 'ts.net')}</span>${mcCertExpDate ? ` (valid until <span class="mono">${escapeHtml(mcCertExpDate)}</span>)` : ''}. ${
         mcSettings.externalHost.trim().toLowerCase() === (mcCert.commonName || '').toLowerCase()
-          ? 'Connections use this MagicDNS hostname with zero browser certificate warnings.'
-          : `Set <strong>External / LAN Host Override</strong> to <span class="mono">${escapeHtml(mcCert.commonName || '')}</span> to connect with zero browser certificate warnings.`
-      } Auto-renewed on setup and MeshAgent reinstall.`
-    : `MeshCentral serves its browser viewer over local self-signed HTTPS on port <span class="mono">${mcPort}</span>. Accept the one-time browser certificate warning on LAN, or enable Tailscale HTTPS to auto-provision a trusted TLS certificate on setup and MeshAgent reinstall.`;
+          ? 'Connections use this address with no browser certificate warnings.'
+          : `Set <strong>External / LAN Host</strong> to <span class="mono">${escapeHtml(mcCert.commonName || '')}</span> to connect with no browser certificate warnings.`
+      } Renewed automatically during setup and Remote Agent reinstall.`
+    : `Serves the browser viewer over local HTTPS on port <span class="mono">${mcPort}</span>. Accept the one-time browser security warning on your local network, or enable Tailscale HTTPS for a trusted certificate.`;
 
   const mcMetaJson = JSON.stringify({
     port: mcPort,
@@ -473,23 +473,23 @@ export function renderDesktopDashboardView(state) {
     ${renderSetupSection({
       pageId: 'desktop',
       subtitle:
-        'Configure screen capture and clipboard guardrails, tune image quality, enroll the local MeshAgent for remote desktop access, and connect your AI client via <span class="mono">/mcp</span>.',
+        'Configure screen capture and clipboard safety, tune image quality, set up Remote Agent, and connect your AI services.',
       setupDismissed,
       setupSteps,
       steps: [
         {
           id: 'desktop-security',
-          title: '1. Configure Capture & Read-Only Guardrails',
+          title: '1. Review Capture & Read-Only Safety',
           descriptionHtml:
-            'Verify <strong>Allow Screen Capture</strong> and <strong>Read-Only Mode</strong> (blocks clipboard writes) in Security Settings.',
+            'Check <strong>Allow Screen Capture</strong> and <strong>Read-Only Mode</strong> (blocks clipboard writes) in Security Settings.',
           href: '#sec-desktop-security',
-          linkLabel: 'Guardrails',
+          linkLabel: 'Security Settings',
           linkTooltip: 'Jump to Security Settings.',
           autoDone: false,
         },
         {
           id: 'desktop-profile',
-          title: '2. Tune Screenshot Profile & Task Agent',
+          title: '2. Tune Screenshot Quality & Task Agent',
           descriptionHtml:
             'Adjust <strong>Max Screenshot Width</strong> and <strong>JPEG Quality</strong>, and optionally configure <strong>Task Agent</strong> vision fallback.',
           links: [
@@ -504,23 +504,23 @@ export function renderDesktopDashboardView(state) {
         },
         {
           id: 'desktop-connect',
-          title: '3. Connect MCP Client',
+          title: '3. Connect AI Services',
           descriptionHtml:
-            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
+            'Copy the shared <span class="mono">/mcp</span> link from <strong>Connection</strong> on Shared into your AI services.',
           href: '/#sec-shared-connector',
           linkLabel: 'Connection',
-          linkTooltip: 'Open Connection URLs and snippets on Shared.',
+          linkTooltip: 'Open Connection links and setup snippets on Shared.',
           autoDone: (tel.totalRequests ?? 0) > 0,
         },
         {
           id: 'desktop-meshagent',
-          title: '4. Install Local MeshAgent',
+          title: '4. Install Remote Agent',
           descriptionHtml:
-            'Enroll this computer with <strong>MeshCentral</strong> for one-click browser Remote Desktop access (auto-creates the <strong>Local MCP</strong> group and installs the local service).',
+            'Install the <strong>Remote Agent</strong> on this computer to enable one-click browser Remote Desktop access.',
           href: '#sec-desktop-meshcentral',
-          linkLabel: 'Remote Desktop',
-          linkTooltip: 'Jump to Remote Desktop (MeshCentral) section.',
-          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the MeshCentral package first (npm install)."' : ' data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only)."'}>Install MeshAgent</button>`,
+          linkLabel: 'Remote Plugin',
+          linkTooltip: 'Jump to Remote Plugin section.',
+          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Remote Agent</button>`,
           autoDone: mcAgentOnline,
         },
       ],
@@ -553,14 +553,14 @@ export function renderDesktopDashboardView(state) {
             <div class="card overview-card">
               <h2>Capture Profile</h2>
               <div class="metric">${state.maxImageWidth}px</div>
-              <div class="meta">JPEG Quality: ${state.imageQuality}% • Sharp optimization ON</div>
+              <div class="meta">JPEG Quality: ${state.imageQuality}% • Image optimization ON</div>
             </div>
             <div class="card overview-card">
-              <h2>Remote Desktop</h2>
+              <h2>Remote Plugin</h2>
               <div class="metric">${escapeHtml(mcStatusText)}</div>
-              <div class="meta">${mcState === 'not_installed' ? 'MeshCentral package not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
+              <div class="meta">${mcState === 'not_installed' ? 'Remote Plugin not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
-                <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Launch Remote Desktop</button>
+                <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Remote Desktop</button>
               </div>
             </div>
           </div>
@@ -607,7 +607,7 @@ export function renderDesktopDashboardView(state) {
                     <span class="toggle-title">Read-Only Mode</span>
                     <span class="switch"><input id="set-desk-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Blocks mutating clipboard writes and hides write tools from tools/list.</div>
+                  <div class="field-desc">Blocks writing to the system clipboard.</div>
                 </div>
               </div>
             </div>
@@ -618,7 +618,7 @@ export function renderDesktopDashboardView(state) {
                     <span class="toggle-title">Allow Screen Capture</span>
                     <span class="switch"><input id="set-desk-screen" type="checkbox" data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Allows screen_displays and screen_capture to snapshot displays.</div>
+                  <div class="field-desc">Lets AI services take screenshots and read text from your screen.</div>
                 </div>
               </div>
             </div>
@@ -629,7 +629,7 @@ export function renderDesktopDashboardView(state) {
                     <span class="toggle-title">Allow Clipboard Write</span>
                     <span class="switch"><input id="set-desk-clip-write" type="checkbox" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Allows clipboard_write and clipboard_transform(writeBack=true) to modify the system clipboard.</div>
+                  <div class="field-desc">Lets AI services update your system clipboard.</div>
                 </div>
               </div>
             </div>
@@ -638,12 +638,12 @@ export function renderDesktopDashboardView(state) {
             <div class="field">
               <label for="set-desk-width">Max Screenshot Width (px)</label>
               <input id="set-desk-width" type="number" min="320" max="3840" data-autosave-key="maxImageWidth" value="${state.maxImageWidth}" />
-              <div class="field-desc">Downscales captured displays via sharp (320–3840). Auto-saves on change.</div>
+              <div class="field-desc">Resizes captured screenshots to this maximum width (320–3840).</div>
             </div>
             <div class="field">
               <label for="set-desk-quality">JPEG Quality (20–100)</label>
               <input id="set-desk-quality" type="number" min="20" max="100" data-autosave-key="imageQuality" value="${state.imageQuality}" />
-              <div class="field-desc">Compression quality for JPEG captures (20–100). Auto-saves on change.</div>
+              <div class="field-desc">Compression quality for JPEG screenshots (20–100).</div>
             </div>
           </div>
           ${renderOpenApiToggleHtml({
@@ -665,12 +665,12 @@ export function renderDesktopDashboardView(state) {
     <div id="sec-desktop-meshcentral" class="card section">
       <details class="sec-details" data-section-id="sec-desktop-meshcentral"${sectionOpenAttr(collapsed, 'sec-desktop-meshcentral')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Remote Desktop (MeshCentral)</span>
+          <span class="summary-left"><span class="chevron">▾</span>Remote Plugin</span>
         </summary>
         <div class="sec-body">
           <div class="svc-status-bar">
             <div class="svc-status-badges">
-              <span class="pill ${mcStatusPillClass}" id="mc-status-pill">MeshCentral: ${escapeHtml(mcStatusText)}</span>
+              <span class="pill ${mcStatusPillClass}" id="mc-status-pill">Remote Plugin: ${escapeHtml(mcStatusText)}</span>
               <span class="pill ${mcAgentPillClass}" id="mc-agent-pill">${escapeHtml(mcAgentLabel)}</span>
               ${mcTlsPillHtml}
               <span class="meta mono">HTTPS :${mcPort}${mcSettings.lanOnly ? ' (LAN)' : ''}</span>
@@ -678,18 +678,18 @@ export function renderDesktopDashboardView(state) {
             <div class="controls mt-0">
               ${
                 mcAgentEnrolled
-                  ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the local MeshAgent (loopback only).">Reinstall MeshAgent</button>
-                     <button type="button" class="btn danger" data-action="uninstall-meshagent" data-tooltip="Uninstall the local MeshAgent service (loopback only).">Uninstall MeshAgent</button>`
-                  : `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the MeshCentral package first (npm install)."' : ' data-tooltip="Download and install the local MeshAgent with elevated privileges (loopback only)."'}>Install MeshAgent</button>`
+                  ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the Remote Agent on this computer.">Reinstall</button>
+                     <button type="button" class="btn danger" data-action="uninstall-meshagent" data-tooltip="Uninstall the Remote Agent from this computer.">Uninstall</button>`
+                  : `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`
               }
             </div>
           </div>
 
           ${
             mc?.lastError && mcState !== 'not_installed'
-              ? `<div class="svc-note svc-note-error"><strong>Last MeshCentral Error:</strong> ${escapeHtml(mc.lastError)}</div>`
+              ? `<div class="svc-note svc-note-error"><strong>Last Plugin Error:</strong> ${escapeHtml(mc.lastError)}</div>`
               : mcState === 'not_installed'
-                ? `<div class="svc-note"><strong>MeshCentral Not Installed:</strong> Run <span class="mono">npm install</span> to install the <span class="mono">meshcentral</span> package, then restart Local MCP.</div>`
+                ? `<div class="svc-note"><strong>Remote Plugin Not Installed:</strong> Run <span class="mono">npm install</span> to install the Remote Plugin package, then restart Local MCP.</div>`
                 : ''
           }
 
@@ -698,9 +698,9 @@ export function renderDesktopDashboardView(state) {
           </div>
 
           <div class="svc-action-bar">
-            <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Launch Remote Desktop</button>
-            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (always allowed even in Read-Only mode)."'}>Revoke All</button>
-            <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'Enable MeshCentral Service first.'}"` : ' data-tooltip="Restart only the MeshCentral child process (revokes active shares first)."'}>Restart MeshCentral</button>
+            <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Desktop</button>
+            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (allowed even in Read-Only mode)."'}>Revoke All</button>
+            <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Enable Remote Plugin first.'}"` : ' data-tooltip="Restart the Remote Plugin background process (revokes active shares first)."'}>Restart</button>
           </div>
 
           <div id="mc-shares-panel" class="subpanel mt-10">
@@ -709,9 +709,9 @@ export function renderDesktopDashboardView(state) {
                 <div class="subpanel-title">Active Remote Sessions</div>
                 <span class="pill" id="mc-shares-count">0</span>
               </div>
-              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}"` : ' data-tooltip="Refresh active remote desktop share links for this host."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Refresh active remote desktop share links for this computer."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
-            <div class="field-desc">Active guest sharing links on this host (metadata only — bearer URLs are never exposed). Revocation remains enabled even in Read-Only mode.</div>
+            <div class="field-desc">Active guest sharing links on this computer (share URLs are never shown). You can revoke sessions even in Read-Only mode.</div>
             <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
               <table>
                 <thead>
@@ -719,43 +719,43 @@ export function renderDesktopDashboardView(state) {
                     <th class="col-md">Guest</th>
                     <th class="nowrap">Share ID</th>
                     <th class="col-md">Access</th>
-                    <th class="col-sm">Consent</th>
+                    <th class="col-sm">Approval</th>
                     <th class="col-md">Expires</th>
                     <th class="nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="mc-shares-tbody">
-                  <tr><td colspan="6" class="muted">${mcRunning ? 'Loading active sessions…' : mcState === 'not_installed' ? 'MeshCentral is not installed.' : 'MeshCentral is not running.'}</td></tr>
+                  <tr><td colspan="6" class="muted">${mcRunning ? 'Loading active sessions…' : mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}</td></tr>
                 </tbody>
               </table>
             </div>
           </div>
 
           <div class="subpanel mt-10">
-            <div class="subpanel-title">Session Defaults (Auto-Saved)</div>
-            <div class="field-desc">Changes take effect immediately for new sessions without restarting MeshCentral.</div>
+            <div class="subpanel-title">Session Defaults</div>
+            <div class="field-desc">Changes apply to new sessions immediately.</div>
             <div class="row mt-10">
               <div class="field">
                 <label for="set-mc-duration">Default Session Duration (minutes)</label>
                 <input id="set-mc-duration" type="number" min="5" max="480" data-autosave-key="meshcentral.defaultDurationMinutes" value="${mcSettings.defaultDurationMinutes}" />
-                <div class="field-desc">Auto-expiring guest share duration (5–480 minutes, default 60).</div>
+                <div class="field-desc">How long guest share links stay active before expiring (5–480 minutes, default 60).</div>
               </div>
               <div class="field">
-                <label for="set-mc-consent">Consent Mode</label>
+                <label for="set-mc-consent">Connection Approval</label>
                 <select id="set-mc-consent" data-autosave-key="meshcentral.consentMode">
                   <option value="notify"${mcSettings.consentMode === 'notify' ? ' selected' : ''}>Notify (desktop banner)</option>
                   <option value="prompt"${mcSettings.consentMode === 'prompt' ? ' selected' : ''}>Prompt (ask before connecting)</option>
-                  <option value="none" disabled>None (silent — permanently disallowed)</option>
+                  <option value="none" disabled>None (silent — disabled)</option>
                 </select>
-                <div class="field-desc">Silent unnotified access ("none") is permanently disallowed.</div>
+                <div class="field-desc">Silent connections without notice are permanently disabled.</div>
               </div>
               <div class="field">
-                <label for="set-mc-target-device">Target Device (Pinned to This Host)</label>
+                <label for="set-mc-target-device">Target Device</label>
                 <select id="set-mc-target-device" data-autosave-key="meshcentral.defaultNodeId">
-                  <option value=""${!mcSettings.defaultNodeId ? ' selected' : ''}>Auto-match this host (recommended)</option>
+                  <option value=""${!mcSettings.defaultNodeId ? ' selected' : ''}>Auto-match this computer (recommended)</option>
                   ${mcSettings.defaultNodeId ? `<option value="${escapeHtml(mcSettings.defaultNodeId)}" selected>${escapeHtml(mcSettings.defaultNodeId)}</option>` : ''}
                 </select>
-                <div class="field-desc">Pinned strictly to this host's online MeshAgent; never falls back to another computer.</div>
+                <div class="field-desc">Pinned to this computer's online Remote Agent.</div>
               </div>
             </div>
             <div class="row mt-10">
@@ -766,7 +766,7 @@ export function renderDesktopDashboardView(state) {
                       <span class="toggle-title">Interactive Control</span>
                       <span class="switch"><input id="set-mc-interactive" type="checkbox" data-autosave-key="meshcentral.interactiveControl" ${mcSettings.interactiveControl ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Allows mouse and keyboard input by default (turn OFF for view-only sessions).</div>
+                    <div class="field-desc">Allows mouse and keyboard control by default (turn OFF for view-only sessions).</div>
                   </div>
                 </div>
               </div>
@@ -777,7 +777,7 @@ export function renderDesktopDashboardView(state) {
                       <span class="toggle-title">Enable File Sharing</span>
                       <span class="switch"><input id="set-mc-files" type="checkbox" data-autosave-key="meshcentral.allowFileSharing" ${mcSettings.allowFileSharing ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Enables Desktop + Files (<span class="mono">desktop,files</span>). Shell/terminal access is always disabled for guest shares.</div>
+                    <div class="field-desc">Allows file transfers alongside remote desktop. Terminal access is always disabled for guest shares.</div>
                   </div>
                 </div>
               </div>
@@ -790,7 +790,7 @@ export function renderDesktopDashboardView(state) {
                       <span class="toggle-title">Allow Remote Power Actions (Sleep)</span>
                       <span class="switch"><input id="set-mc-allow-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Opt-in gate for <span class="mono">remote_desktop_power</span> (<span class="mono">sleep</span>). Still requires ApprovalQueue and matching confirmation.</div>
+                    <div class="field-desc">Lets AI services request putting this computer to sleep. Requires your approval before running.</div>
                   </div>
                 </div>
               </div>
@@ -801,7 +801,7 @@ export function renderDesktopDashboardView(state) {
                       <span class="toggle-title">Allow Reboot / Shutdown</span>
                       <span class="switch"><input id="set-mc-allow-destructive-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''}${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''} /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Allows <span class="mono">reset</span> (reboot) and <span class="mono">off</span> (shutdown) in <span class="mono">remote_desktop_power</span>. Requires Sleep power actions enabled first.</div>
+                    <div class="field-desc">Lets AI services request restarting or shutting down this computer. Requires your approval before running.</div>
                   </div>
                 </div>
               </div>
@@ -809,17 +809,17 @@ export function renderDesktopDashboardView(state) {
           </div>
 
           <div class="subpanel mt-10">
-            <div class="subpanel-title">Server Settings (Explicit Save &amp; Restart)</div>
-            <div class="field-desc">Server-level settings are applied only when you click <strong>Save &amp; Restart MeshCentral</strong>.</div>
+            <div class="subpanel-title">Plugin Settings</div>
+            <div class="field-desc">Applied when you click <strong>Save &amp; Restart</strong>.</div>
             <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
                   <div class="toggle-field${mcSettings.enabled ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-enabled">
-                      <span class="toggle-title">Enable MeshCentral Service</span>
+                      <span class="toggle-title">Enable Remote Plugin</span>
                       <span class="switch"><input id="set-mc-enabled" type="checkbox" data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Starts MeshCentral in the background when Local MCP starts.</div>
+                    <div class="field-desc">Starts the Remote Plugin in the background when Local MCP starts.</div>
                   </div>
                 </div>
               </div>
@@ -830,7 +830,7 @@ export function renderDesktopDashboardView(state) {
                       <span class="toggle-title">LAN-Only Mode</span>
                       <span class="switch"><input id="set-mc-lan-only" type="checkbox" data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Runs MeshCentral in local/intranet mode without public WAN discovery.</div>
+                    <div class="field-desc">Keeps the Remote Plugin on your local network only.</div>
                   </div>
                 </div>
               </div>
@@ -839,38 +839,38 @@ export function renderDesktopDashboardView(state) {
               <div class="field">
                 <label for="set-mc-port">HTTPS Port (1024–65535)</label>
                 <input id="set-mc-port" type="number" min="1024" max="65535" data-no-autosave="true" data-mc-server-field="port" value="${mcSettings.port}" />
-                <div class="field-desc">Default 4430. Changing the port while an agent is enrolled requires reinstalling the MeshAgent.</div>
+                <div class="field-desc">Default 4430. Changing the port requires reinstalling the Remote Agent.</div>
               </div>
               <div class="field">
-                <label for="set-mc-external-host">External / LAN Host Override (Optional)</label>
+                <label for="set-mc-external-host">External / LAN Host (Optional)</label>
                 <input id="set-mc-external-host" type="text" data-no-autosave="true" data-mc-server-field="externalHost" placeholder="e.g. 192.168.1.50 or host.tailnet.ts.net" value="${escapeHtml(mcSettings.externalHost)}" />
-                <div class="field-desc">Optional LAN IP or Tailscale MagicDNS hostname. Note: Tailscale Funnel does not proxy port 4430.</div>
+                <div class="field-desc">Optional local network IP or Tailscale hostname.</div>
               </div>
             </div>
             <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="save-meshcentral-server" data-tooltip="Save MeshCentral server settings and restart MeshCentral.">Save &amp; Restart MeshCentral</button>
+              <button type="button" class="btn primary" data-action="save-meshcentral-server" data-tooltip="Save Remote Plugin settings and restart.">Save &amp; Restart</button>
             </div>
           </div>
 
           <div id="mc-logs-panel" class="subpanel mt-10">
             <div class="svc-subpanel-header">
               <div class="svc-subpanel-title-wrap">
-                <div class="subpanel-title">MeshCentral Logs (Redacted)</div>
+                <div class="subpanel-title">Plugin Logs</div>
                 <span class="pill" id="mc-logs-count">${Array.isArray(state.meshcentralLogs) ? state.meshcentralLogs.length : 0}</span>
               </div>
               <div class="controls mt-0">
-                <select id="mc-logs-stream" class="w-auto" aria-label="Filter MeshCentral log stream" data-no-autosave="true">
+                <select id="mc-logs-stream" class="w-auto" aria-label="Filter plugin log stream" data-no-autosave="true">
                   <option value="all">All streams</option>
                   <option value="stdout">stdout</option>
                   <option value="stderr">stderr</option>
                   <option value="system">system</option>
                 </select>
-                <button type="button" class="btn" aria-label="Refresh MeshCentral logs" data-action="refresh-mc-logs" data-tooltip="Reload recent redacted MeshCentral process logs.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
-                <button type="button" class="btn btn-icon" aria-label="Copy MeshCentral logs" data-action="copy-mc-logs" data-tooltip="Copy visible redacted MeshCentral log lines to clipboard.">${COPY_ICON_SVG}</button>
+                <button type="button" class="btn" aria-label="Refresh plugin logs" data-action="refresh-mc-logs" data-tooltip="Reload recent Remote Plugin logs.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+                <button type="button" class="btn btn-icon" aria-label="Copy plugin logs" data-action="copy-mc-logs" data-tooltip="Copy visible plugin log lines to clipboard.">${COPY_ICON_SVG}</button>
               </div>
             </div>
-            <div class="field-desc">Recent MeshCentral stdout, stderr, and lifecycle events with login keys, tokens, and share URLs redacted.</div>
-            <div id="mc-logs-box" class="svc-log-viewer mono" role="log" aria-live="off">${renderLogLinesHtml(state.meshcentralLogs ?? [], 'No MeshCentral log entries captured yet.')}</div>
+            <div class="field-desc">Recent plugin output and lifecycle events. Login keys, tokens, and share links are hidden automatically.</div>
+            <div id="mc-logs-box" class="svc-log-viewer mono" role="log" aria-live="off">${renderLogLinesHtml(state.meshcentralLogs ?? [], 'No Remote Plugin log entries yet.')}</div>
           </div>
 
           ${
@@ -893,7 +893,7 @@ export function renderDesktopDashboardView(state) {
       sectionId: 'sec-desktop-agent',
       enabledLabel: 'Enable Desktop Task Agent Tools',
       enabledDesc:
-        'Exposes desktop_analyze_screen, desktop_watch_screen, clipboard_transform, remote_desktop_guided_handoff, and remote_desktop_diagnose when an LLM provider is ready.',
+        'Enables desktop_analyze_screen, desktop_watch_screen, clipboard_transform, remote_desktop_guided_handoff, and remote_desktop_diagnose when an AI provider is ready.',
       showVisionToggle: true,
       taskAgent: state.taskAgent,
       agentProbe: state.agent,
@@ -976,27 +976,27 @@ export function renderDesktopDashboardView(state) {
         const isReinstall = isInstall && btn.getAttribute('data-reinstall') === 'true';
         if (isReinstall) {
           const confirmed = await window.lmcpConfirm({
-            title: 'Reinstall Local MeshAgent',
-            message: 'Reinstall the local MeshAgent service on this computer?',
-            details: 'This downloads the current MeshAgent installer and overwrites/restarts the existing service.',
-            confirmLabel: 'Reinstall MeshAgent',
+            title: 'Reinstall Remote Agent',
+            message: 'Reinstall the Remote Agent on this computer?',
+            details: 'This downloads the current Remote Agent installer and replaces the existing background service.',
+            confirmLabel: 'Reinstall',
             cancelLabel: 'Cancel',
             danger: true,
           });
           if (!confirmed) return;
         } else if (!isInstall) {
           const confirmed = await window.lmcpConfirm({
-            title: 'Uninstall Local MeshAgent',
-            message: 'Uninstall the local MeshAgent service from this computer?',
-            details: 'Remote desktop access to this host will stop working until MeshAgent is reinstalled.',
-            confirmLabel: 'Uninstall MeshAgent',
+            title: 'Uninstall Remote Agent',
+            message: 'Uninstall the Remote Agent from this computer?',
+            details: 'Remote desktop access to this computer will stop working until Remote Agent is reinstalled.',
+            confirmLabel: 'Uninstall',
             cancelLabel: 'Cancel',
             danger: true,
           });
           if (!confirmed) return;
         }
         const endpoint = isInstall ? '/api/desktop/remote/install-agent' : '/api/desktop/remote/uninstall-agent';
-        const modalTitle = isInstall ? 'Install Local MeshAgent' : 'Uninstall Local MeshAgent';
+        const modalTitle = isInstall ? 'Install Remote Agent' : 'Uninstall Remote Agent';
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           const r = await fetch(endpoint, {
@@ -1026,9 +1026,9 @@ export function renderDesktopDashboardView(state) {
             window.showToast(
               isInstall
                 ? (data.agentOnline
-                    ? 'Local MeshAgent installed and online'
-                    : 'MeshAgent installed (waiting for agent connection)') + certNote
-                : 'Local MeshAgent uninstalled',
+                    ? 'Remote Agent installed and online'
+                    : 'Remote Agent installed (waiting for connection)') + certNote
+                : 'Remote Agent uninstalled',
               { type: 'success' }
             );
           }
@@ -1180,7 +1180,7 @@ export function renderDesktopDashboardView(state) {
           if (typeof window.showToast === 'function') {
             const st = data.status && typeof data.status.state === 'string' ? data.status.state : '';
             window.showToast(
-              st === 'stopped' ? 'MeshCentral is disabled (stopped)' : 'MeshCentral restarted',
+              st === 'stopped' ? 'Remote Plugin is disabled (stopped)' : 'Remote Plugin restarted',
               { type: st === 'stopped' ? 'info' : 'success' }
             );
           }
@@ -1218,14 +1218,14 @@ export function renderDesktopDashboardView(state) {
 
         if (typeof patch.port === 'number' && patch.port !== mcMeta.port && mcMeta.agentEnrolled) {
           const ok = await window.lmcpConfirm({
-            title: 'Change MeshCentral HTTPS Port?',
+            title: 'Change Remote Plugin HTTPS Port?',
             message:
-              'A local MeshAgent is currently enrolled on port ' +
+              'Remote Agent is currently connected on port ' +
               mcMeta.port +
               '. Changing the port to ' +
               patch.port +
-              ' will disconnect the current agent.',
-            details: 'After MeshCentral restarts on port ' + patch.port + ', click "Reinstall MeshAgent" to reconnect it.',
+              ' will disconnect it.',
+            details: 'After Remote Plugin restarts on port ' + patch.port + ', click "Reinstall" to reconnect Remote Agent.',
             confirmLabel: 'Save & Restart',
             cancelLabel: 'Cancel',
             danger: true,
@@ -1250,11 +1250,11 @@ export function renderDesktopDashboardView(state) {
           if (typeof window.showToast === 'function') {
             const warning = data.result && typeof data.result.warning === 'string' ? data.result.warning : '';
             if (warning) {
-              window.showToast('Saved, but MeshCentral restart failed: ' + warning, { type: 'error' });
+              window.showToast('Saved, but Remote Plugin restart failed: ' + warning, { type: 'error' });
             } else if (patch.enabled === false) {
-              window.showToast('MeshCentral server settings saved & stopped', { type: 'success' });
+              window.showToast('Remote Plugin settings saved and stopped', { type: 'success' });
             } else {
-              window.showToast('MeshCentral server settings saved & restarted', { type: 'success' });
+              window.showToast('Remote Plugin settings saved and restarted', { type: 'success' });
             }
           }
           await refreshView();
@@ -1292,9 +1292,9 @@ export function renderDesktopDashboardView(state) {
         countId: 'mc-logs-count',
         streamSelectId: 'mc-logs-stream',
         logsEndpoint: '/api/desktop/remote/logs?limit=100',
-        emptyMessage: 'No MeshCentral log entries captured yet.',
-        errorLabel: 'MeshCentral logs',
-        noLogsMessage: 'No MeshCentral logs to copy',
+        emptyMessage: 'No Remote Plugin log entries yet.',
+        errorLabel: 'plugin logs',
+        noLogsMessage: 'No plugin logs to copy',
         initialLogs: state.meshcentralLogs ?? [],
       }) +
       renderTaskAgentClientScript({

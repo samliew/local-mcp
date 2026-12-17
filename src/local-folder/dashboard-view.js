@@ -208,7 +208,7 @@ export function renderFolderDashboardView(state) {
       ? ''
       : `<div style="margin-top:12px;">
           <div class="subpanel-title">Per-Tool Access</div>
-          <div class="field-desc">Disable individual MCP tools immediately without stopping the service.</div>
+          <div class="field-desc">Turn individual tools on or off without restarting the service.</div>
           ${toolGroups
             .map(
               (g) => `<div class="subpanel" style="margin-top:10px;">
@@ -245,7 +245,7 @@ export function renderFolderDashboardView(state) {
     ${renderSetupSection({
       pageId: 'folder',
       subtitle:
-        'Mount a workspace, review security guardrails &amp; command presets, and connect your AI client via <span class="mono">/mcp</span>.',
+        'Choose allowed folders, review security settings &amp; command presets, and connect your AI services via <span class="mono">/mcp</span>.',
       setupDismissed,
       setupSteps: setupStepStates,
       steps: [
@@ -253,7 +253,7 @@ export function renderFolderDashboardView(state) {
           id: 'folder-mount',
           title: '1. Mount a Local Folder',
           descriptionHtml:
-            'Use <strong>Pick Folder…</strong> or enter a path in <strong>Mounted Folders</strong> to expose a workspace to MCP tools.',
+            'Use <strong>Pick Folder…</strong> or enter a path in <strong>Mounted Folders</strong> to make a folder available to AI services.',
           href: '#sec-folder-mounts',
           linkLabel: 'Mount Folder',
           linkTooltip: 'Jump to Mounted Folders.',
@@ -272,12 +272,12 @@ export function renderFolderDashboardView(state) {
         },
         {
           id: 'folder-connect',
-          title: '3. Connect MCP Client',
+          title: '3. Connect AI Services',
           descriptionHtml:
-            'Copy the shared <span class="mono">/mcp</span> connector URL from <strong>Connection</strong> on Shared into Claude, Cursor, or Antigravity.',
+            'Copy the shared <span class="mono">/mcp</span> link from <strong>Connection</strong> on Shared into your AI services.',
           href: '/#sec-shared-connector',
           linkLabel: 'Connection',
-          linkTooltip: 'Open Connection URLs and snippets on Shared.',
+          linkTooltip: 'Open Connection links and setup snippets on Shared.',
           autoDone: tel.totalRequests > 0,
         },
       ],
@@ -329,7 +329,7 @@ export function renderFolderDashboardView(state) {
               <div class="metric" id="tel-total-requests">${tel.totalRequests}</div>
             </div>
             <div>
-              <div class="meta">Latency (p50 / p95)</div>
+              <div class="meta">Response Time (Median / p95)</div>
               <div class="metric" id="tel-folder-latency">${tel.sampleCount ? `${tel.p50Ms}ms / ${tel.p95Ms}ms` : '—'}</div>
             </div>
             <div>
@@ -357,7 +357,7 @@ export function renderFolderDashboardView(state) {
               <div class="metric" id="tel-jobs">${runningJobsCount} / ${jobs.length}</div>
             </div>
             <div>
-              <div class="meta">Top MCP Tools</div>
+              <div class="meta">Most Used Tools</div>
               <div id="tel-folder-tools" class="tool-chips">${topToolsHtml}</div>
             </div>
           </div>
@@ -396,7 +396,7 @@ export function renderFolderDashboardView(state) {
                     <span class="toggle-title">Read-Only Mode</span>
                     <span class="switch"><input id="set-folder-readonly" type="checkbox" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly || state.globalReadOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks mutating file writes, command presets, and shell tools and hides them from tools/list.</div>
+                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks creating, editing, or deleting files and running commands.</div>
                 </div>
               </div>
             </div>
@@ -407,7 +407,7 @@ export function renderFolderDashboardView(state) {
                     <span class="toggle-title">Secret Guard${secretGuardEnabled ? '' : ' (OFF — Risk)'}</span>
                     <span class="switch"><input id="set-folder-secret-guard" type="checkbox" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Blocks reading .env, keyfiles, and files matching secret patterns to prevent credential leaks.</div>
+                  <div class="field-desc">Blocks reading .env files, private keys, and other sensitive files.</div>
                 </div>
               </div>
             </div>
@@ -418,7 +418,7 @@ export function renderFolderDashboardView(state) {
                     <span class="toggle-title">Shell Execution${state.shellEnabled ? ' (ON — High Risk)' : ''}</span>
                     <span class="switch"><input id="set-folder-shell" type="checkbox" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Allows run_command and background jobs inside mounted folders (disabled by default).</div>
+                  <div class="field-desc">Allows running shell commands and background jobs inside allowed folders.</div>
                 </div>
               </div>
             </div>
@@ -479,7 +479,7 @@ export function renderFolderDashboardView(state) {
       serviceId: 'folder',
       sectionId: 'sec-folder-agent',
       enabledLabel: 'Enable Folder Task Agent Tools',
-      enabledDesc: 'Exposes folder_run_task and folder_review_diff when an LLM provider is ready.',
+      enabledDesc: 'Enables folder_run_task and folder_review_diff when an AI provider is ready.',
       taskAgent: state.taskAgent,
       agentProbe: state.agent,
       collapsed: collapsedSections,
@@ -557,9 +557,9 @@ export function renderFolderDashboardView(state) {
       async function confirmFolderSecurityChange(key, value) {
         if (key === 'shellEnabled' && value) {
           return window.lmcpConfirm({
-            title: 'Enable Unrestricted Shell Tool',
-            message: 'Enable the unrestricted shell tool (run_command) for Local Folder?',
-            details: 'Allows AI clients to execute arbitrary shell commands inside mounted workspace directories.',
+            title: 'Enable Shell Execution',
+            message: 'Enable shell command execution for Local Folder?',
+            details: 'Allows AI services to run shell commands inside allowed folders.',
             confirmLabel: 'Enable Shell',
             cancelLabel: 'Cancel',
             danger: true,
@@ -569,7 +569,7 @@ export function renderFolderDashboardView(state) {
           return window.lmcpConfirm({
             title: 'Disable Secret Guard',
             message: 'Disable Secret Guard protection for Local Folder?',
-            details: 'AI clients will be able to read and search sensitive files such as .env, .git, and .ssh.',
+            details: 'AI services will be able to read and search sensitive files such as .env, .git, and .ssh.',
             confirmLabel: 'Disable Guard',
             cancelLabel: 'Cancel',
             danger: true,
@@ -649,7 +649,7 @@ export function renderFolderDashboardView(state) {
             const confirmed = await window.lmcpConfirm({
               title: 'Unmount Folder',
               message: 'Unmount folder "' + name + '" from Local Folder?',
-              details: 'AI clients will no longer be able to access files in this mount until it is re-added.',
+              details: 'AI services will no longer be able to access files in this folder until it is added again.',
               confirmLabel: 'Unmount',
               cancelLabel: 'Cancel',
               danger: true,

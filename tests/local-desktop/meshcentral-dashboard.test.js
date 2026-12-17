@@ -602,12 +602,12 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.equal(/<style\b/i.test(html), false, 'Dashboard view must not contain inline <style>');
 
     // 1. Setup Guide step 4
-    assert.match(html, /4\. Install Local MeshAgent/);
+    assert.match(html, /4\. Install Remote Agent/);
     assert.match(html, /data-action="install-meshagent"/);
 
-    // 2. Overview compact Remote Desktop card + Launch button enabled when running + online + writable
-    assert.match(html, /<h2>Remote Desktop<\/h2>/);
-    assert.match(html, /data-action="launch-remote-desktop"[^>]*>Launch Remote Desktop<\/button>/);
+    // 2. Overview compact Remote Plugin card + Open button enabled when running + online + writable
+    assert.match(html, /<h2>Remote Plugin<\/h2>/);
+    assert.match(html, /data-action="launch-remote-desktop"[^>]*>Open Remote Desktop<\/button>/);
     assert.doesNotMatch(html, /data-action="launch-remote-desktop"\s+disabled/);
 
     // 3. #sec-desktop-security MUST exclude remote_desktop_* tools, while #sec-desktop-meshcentral MUST include them
@@ -643,8 +643,8 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       mcChunk,
       /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/
     );
-    assert.match(html, /title: 'Reinstall Local MeshAgent'/);
-    assert.match(html, /title: 'Uninstall Local MeshAgent'/);
+    assert.match(html, /title: 'Reinstall Remote Agent'/);
+    assert.match(html, /title: 'Uninstall Remote Agent'/);
     assert.match(html, /title: 'Revoke All Active Sessions'/);
     assert.match(html, /title: 'Revoke Remote Session'/);
     assert.match(mcChunk, /id="mc-shares-panel"/);
@@ -712,10 +712,10 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       },
     });
     assert.match(tsCertHtml, /id="mc-tls-pill">TLS: Tailscale<\/span>/);
-    assert.match(tsCertHtml, /Trusted Tailscale TLS certificate active/);
+    assert.match(tsCertHtml, /Trusted Tailscale HTTPS certificate active/);
     assert.match(tsCertHtml, /sam-pc\.tail\.ts\.net/);
     assert.match(tsCertHtml, /2027-02-12/);
-    assert.match(tsCertHtml, /zero browser certificate warnings/);
+    assert.match(tsCertHtml, /no browser certificate warnings/);
 
     const selfCertHtml = renderDesktopDashboardView({
       ...baseState,
@@ -730,7 +730,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       },
     });
     assert.match(selfCertHtml, /id="mc-tls-pill">TLS: Self-Signed<\/span>/);
-    assert.match(selfCertHtml, /auto-provision a trusted TLS certificate on setup and MeshAgent reinstall/);
+    assert.match(selfCertHtml, /Serves the browser viewer over local HTTPS on port/);
 
     // 9. Remote power toggles (#set-mc-allow-power, #set-mc-allow-destructive-power) & remote_desktop_power blocking
     const toolsWithPower = [
@@ -835,17 +835,17 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         });
         assert.match(deskHtml, /<h2>Service Status<\/h2>\s*<div class="metric">RUNNING<\/div>/);
 
-        const rdCardStart = deskHtml.indexOf('<h2>Remote Desktop</h2>');
+        const rdCardStart = deskHtml.indexOf('<h2>Remote Plugin</h2>');
         assert.notEqual(rdCardStart, -1);
         const rdCardChunk = deskHtml.slice(rdCardStart, rdCardStart + 500);
         assert.match(rdCardChunk, /<div class="metric">NOT INSTALLED<\/div>/);
-        assert.match(rdCardChunk, /MeshCentral package not installed/);
+        assert.match(rdCardChunk, /Remote Plugin not installed/);
         assert.doesNotMatch(rdCardChunk, /\b(RUNNING|ONLINE|ACTIVE|CONNECTED|CRASHED)\b/);
 
-        assert.match(deskHtml, /<span class="pill warn" id="mc-status-pill">MeshCentral: NOT INSTALLED<\/span>/);
-        assert.match(deskHtml, /<span class="pill " id="mc-agent-pill">Agent Not Enrolled<\/span>/);
-        assert.match(deskHtml, /<strong>MeshCentral Not Installed:<\/strong>/);
-        assert.doesNotMatch(deskHtml, /Last MeshCentral Error:/);
+        assert.match(deskHtml, /<span class="pill warn" id="mc-status-pill">Remote Plugin: NOT INSTALLED<\/span>/);
+        assert.match(deskHtml, /<span class="pill " id="mc-agent-pill">Remote Agent: Not Installed<\/span>/);
+        assert.match(deskHtml, /<strong>Remote Plugin Not Installed:<\/strong>/);
+        assert.doesNotMatch(deskHtml, /Last Plugin Error:/);
         assert.match(deskHtml, /data-action="launch-remote-desktop"\s+disabled/);
         assert.match(deskHtml, /data-action="install-meshagent"\s+disabled/);
         assert.match(deskHtml, /data-action="revoke-all-remote-shares"\s+disabled/);
@@ -853,7 +853,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         assert.match(deskHtml, /data-action="refresh-remote-shares"\s+disabled/);
         assert.match(
           deskHtml,
-          /<tbody id="mc-shares-tbody">\s*<tr><td colspan="6" class="muted">MeshCentral is not installed\.<\/td><\/tr>/
+          /<tbody id="mc-shares-tbody">\s*<tr><td colspan="6" class="muted">Remote Plugin is not installed\.<\/td><\/tr>/
         );
 
         // 3. TUI Overview: Local Desktop row stays RUNNING while MeshCentral row shows NOT INSTALLED

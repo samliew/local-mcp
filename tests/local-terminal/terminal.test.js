@@ -116,9 +116,9 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
     audit: [],
   });
   assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="terminal"/);
-  assert.match(html, /1\. Review Security &amp; Guardrails/);
-  assert.match(html, /2\. Connect MCP Client/);
-  assert.match(html, /3\. Monitor PTY &amp; Live Terminal/);
+  assert.match(html, /1\. Review Security Settings/);
+  assert.match(html, /2\. Connect AI Services/);
+  assert.match(html, /3\. Monitor Sessions &amp; Live Terminal/);
   assert.match(html, /href="\/#sec-shared-connector"/);
   assert.match(html, /href="#sec-terminal-live"/);
   assert.match(html, /fetch\('\/api\/settings'/);
@@ -128,14 +128,14 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.equal(/Security &amp; Terminal Controls/.test(html), false);
   assert.match(html, /Telemetry/);
   assert.doesNotMatch(html, /id="sec-terminal-connector"/);
-  assert.match(html, /Disable Approval Queue/);
+  assert.match(html, /Skip Approval Prompts/);
   assert.match(html, /data-autosave-invert="true"/);
   assert.match(html, /sec-terminal-security/);
   assert.equal(/sec-terminal-settings/.test(html), false);
   const defaultSvc = new LocalTerminalService({});
   assert.equal(defaultSvc.approvalRequired, true);
   assert.match(html, /Per-Tool Access/);
-  assert.match(html, /Active PTY Sessions/);
+  assert.match(html, /Terminal Sessions/);
   assert.match(html, /Audit Log/);
   assert.match(html, /data-autosave-key="readOnly"/);
   assert.match(html, /id="sec-terminal-agent"/);

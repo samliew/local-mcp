@@ -332,7 +332,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="folder"/);
   assert.match(html, /1\. Mount a Local Folder/);
   assert.match(html, /2\. Review Security &amp; Presets/);
-  assert.match(html, /3\. Connect MCP Client/);
+  assert.match(html, /3\. Connect AI Services/);
   assert.match(html, /href="\/#sec-shared-connector"/);
   assert.match(html, /dashboardSetupDismissedPages/);
   assert.match(html, /id="sec-overview"/);
@@ -385,7 +385,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(roHtml, /data-tool="write_file"[^>]*disabled/);
   assert.match(roHtml, /data-tool="edit_file"[^>]*disabled/);
   assert.match(roHtml, /Per-Tool Access/);
-  assert.match(roHtml, /Disable individual MCP tools immediately without stopping the service\./);
+  assert.match(roHtml, /Turn individual tools on or off without restarting the service\./);
   assert.match(roHtml, />Read \(\d+\)<\/div>/);
   assert.match(roHtml, />Write \(\d+\)<\/div>/);
   assert.match(roHtml, /toggle-field danger-state[\s\S]*?id="set-folder-secret-guard"/);

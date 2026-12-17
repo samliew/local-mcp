@@ -119,7 +119,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     oauthClients: [],
   });
   assert.ok(
-    sharedHtml.indexOf('<h2>Security Posture</h2>') < sharedHtml.indexOf('Auth Reverse Proxy'),
+    sharedHtml.indexOf('<h2>Security Posture</h2>') < sharedHtml.indexOf('Access Gateway'),
     'Shared Overview must place Security Posture first'
   );
   assert.match(sharedHtml, /id="btn-overview-global-readonly"/);
@@ -182,10 +182,10 @@ test('All three dashboards place Security Posture first, simplify titles, and in
     /<th class="col-md">RPC Method \/ Tool<\/th>\s*<th class="col-lg">Args \/ Note<\/th>\s*<th class="nowrap text-right">Latency<\/th>/
   );
   assert.doesNotMatch(sharedHtml, /<th>Outcome<\/th>/);
-  assert.match(sharedHtml, /Pause Proxy/);
+  assert.match(sharedHtml, /Pause Access/);
   assert.match(sharedHtml, /Enable Public Access/);
-  assert.match(sharedHtml, /Authenticates incoming MCP requests and enforces global security guardrails\./);
-  assert.match(sharedHtml, /Exposes enabled MCP services to cloud AI clients over HTTPS\./);
+  assert.match(sharedHtml, /Handles sign-in and enforces global security rules for AI services\./);
+  assert.match(sharedHtml, /Connects enabled services to cloud AI services over HTTPS\./);
   assert.match(browserHtml, /id="btn-browser-toggle"/);
   assert.match(browserHtml, /id="btn-browser-quick-restart"/);
   assert.match(browserHtml, /id="btn-browser-full-restart"/);
@@ -206,7 +206,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(folderStoppedHtml, /id="global-paused-banner"[^>]*class="banner show"/);
   assert.match(sharedHtml, /id="global-paused-banner"/);
   assert.match(browserHtml, /id="global-paused-banner"/);
-  assert.match(browserHtml, /Local MCP is stopped/);
+  assert.match(browserHtml, /Local MCP is paused/);
   assert.doesNotMatch(browserHtml, /KILL-SWITCH ENGAGED/);
 });
 

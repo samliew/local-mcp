@@ -176,7 +176,8 @@ export function renderSharedDashboardView(state) {
   const bodyHtml = `
     ${renderSetupSection({
       pageId: 'shared',
-      subtitle: 'Follow these steps to configure your Local MCP gateway, services, LLM providers, and clients.',
+      subtitle:
+        'Follow these steps to set up your Local MCP gateway, services, AI providers, and connected AI services.',
       setupDismissed,
       setupSteps: setupStepStates,
       steps: [
@@ -184,7 +185,7 @@ export function renderSharedDashboardView(state) {
           id: 'shared-tunnel',
           title: '1. Tunnel Provider',
           descriptionHtml:
-            'Select Tailscale Funnel (<span class="mono">:443 /</span>), Cloudflare Quick/Named Tunnel, or Local-Only mode.',
+            'Choose Tailscale Funnel (<span class="mono">:443 /</span>), Cloudflare Quick/Named Tunnel, or Local-Only mode.',
           href: '#sec-tunnel-link',
           linkLabel: 'Configure Tunnel',
           linkTooltip: 'Jump to Tunnel & Auth settings.',
@@ -194,7 +195,7 @@ export function renderSharedDashboardView(state) {
           id: 'shared-keys',
           title: '2. Link Mode & Master Keyring',
           descriptionHtml:
-            'Choose <strong>URL Only (OAuth 2.1)</strong> or <strong>URL + Token</strong> in Tunnel &amp; Auth, and manage scoped bearer keys.',
+            'Choose <strong>URL Only (OAuth 2.1)</strong> or <strong>URL + Token</strong> in Tunnel &amp; Auth, and manage access keys.',
           links: [
             { href: '#sec-tunnel-link', label: 'Link Mode', tooltip: 'Jump to Link Mode in Tunnel & Auth.' },
             { href: '#sec-keyring', label: 'Manage Keyring', tooltip: 'Jump to Master Keyring management.' },
@@ -205,37 +206,36 @@ export function renderSharedDashboardView(state) {
           id: 'shared-services',
           title: '3. Enable & Configure Services',
           descriptionHtml:
-            'Review enabled MCP services (Browser, Folder, Terminal, Desktop) and open each dashboard to customize tools.',
+            'Review enabled services (Browser, Folder, Terminal, Desktop, Download) and open each page to adjust tools.',
           href: '#shared-services-grid',
           linkLabel: 'View Services',
-          linkTooltip: 'Jump to registered MCP services.',
+          linkTooltip: 'Jump to registered services.',
           autoDone: false,
         },
         {
           id: 'shared-client',
-          title: '4. Connect MCP Client',
+          title: '4. Connect AI Services',
           descriptionHtml:
-            'Copy the <span class="mono">/mcp</span> URL or snippet from <strong>Connection</strong>, approve OAuth prompts in the header banner, or test tools in <a href="/hub?tab=playground">Tool Playground</a>.',
+            'Copy the <span class="mono">/mcp</span> link or setup snippet from <strong>Connection</strong>, approve sign-in prompts in the top banner, or test tools in <a href="/hub?tab=playground">Tool Playground</a>.',
           href: '#sec-shared-connector',
           linkLabel: 'Open Connection',
-          linkTooltip: 'Jump to Connection URLs, snippets, and QR code.',
+          linkTooltip: 'Jump to Connection links, setup snippets, and QR code.',
           autoDone: state.oauthClients.length > 0 || totalRequests > 0,
         },
         {
           id: 'shared-providers',
-          title: '5. Local & Cloud LLM Providers',
-          descriptionHtml:
-            'Enable local runners (LM Studio, Ollama) or add cloud API keys to power sub-service Task Agents.',
+          title: '5. AI Providers',
+          descriptionHtml: 'Enable local AI apps (LM Studio, Ollama) or add cloud API keys to power Task Agents.',
           href: '#sec-shared-providers',
-          linkLabel: 'Configure LLMs',
-          linkTooltip: 'Jump to Local & Cloud LLM Providers.',
+          linkLabel: 'AI Providers',
+          linkTooltip: 'Jump to AI Providers.',
           autoDone: Boolean(state.agent?.available),
         },
         {
           id: 'shared-security',
           title: '6. Global Security Defaults',
           descriptionHtml:
-            'Review <strong>Global Read-Only</strong> and <strong>Pause Proxy</strong> in Overview, plus <strong>Desktop Toast Notifications</strong> and Windows Startup in Shared Settings.',
+            'Review <strong>Global Read-Only</strong> and <strong>Pause Access</strong> in Overview, plus <strong>Desktop Notifications</strong> and Windows Startup in Shared Settings.',
           links: [
             { href: '#sec-overview', label: 'Overview Controls', tooltip: 'Jump to Overview security controls.' },
             { href: '#sec-shared-settings', label: 'Shared Settings', tooltip: 'Jump to Shared Settings.' },
@@ -264,19 +264,19 @@ export function renderSharedDashboardView(state) {
             </div>
             <div class="card overview-card">
               <h2>
-                <span>Auth Reverse Proxy</span>
+                <span>Access Gateway</span>
                 <span id="overview-proxy-status"><span class="pill ${isPaused ? 'err' : 'ok'}">${isPaused ? 'STOPPED' : 'ACTIVE'}</span></span>
               </h2>
               <div class="meta" id="overview-proxy-requests">Total requests: ${totalRequests}</div>
-              <div class="field-desc" style="margin-top:6px;">Authenticates incoming MCP requests and enforces global security guardrails.</div>
+              <div class="field-desc" style="margin-top:6px;">Handles sign-in and enforces global security rules for AI services.</div>
               <div class="controls">
-                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately stop or start all incoming Local MCP proxy traffic.">
-                  ${isPaused ? 'Resume Proxy' : 'Pause Proxy'}
+                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately pause or resume all incoming requests from AI services.">
+                  ${isPaused ? 'Resume Access' : 'Pause Access'}
                 </button>
-                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP (stops, runs npm run build, and relaunches the daemon and dashboard).">
+                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
                   Restart Local MCP
                 </button>
-                <button type="button" class="btn" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and public tunnel and attempt bounded automated self-repair.">
+                <button type="button" class="btn" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
                   Run Self-Repair
                 </button>
               </div>
@@ -290,7 +290,7 @@ export function renderSharedDashboardView(state) {
               <div class="mt-6" id="overview-tunnel-health"${isQuickTunnel && tunnelHealthState ? '' : ' hidden'}>
                 ${isQuickTunnel && tunnelHealthState ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
               </div>
-              <div class="field-desc" style="margin-top:6px;">Exposes enabled MCP services to cloud AI clients over HTTPS.</div>
+              <div class="field-desc" style="margin-top:6px;">Connects enabled services to cloud AI services over HTTPS.</div>
               <div class="controls">
                 <button type="button" class="btn ${tunnelOnline ? 'danger' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
                   ${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}
@@ -384,18 +384,18 @@ export function renderSharedDashboardView(state) {
               <div class="toggle-list">
                 <div class="toggle-field${dashboardLanEnabled ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-shared-lan">
-                    <span class="toggle-title">Expose Dashboard to Intranet (LAN)</span>
+                    <span class="toggle-title">Allow Local Network (LAN) Access</span>
                     <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Binds the dashboard to <code>0.0.0.0</code> so devices on your private LAN/intranet can access it without login. Keep OFF on untrusted networks.</div>
-                  <div id="shared-lan-urls" class="field-desc mono" style="margin-top:6px;${dashboardLanEnabled ? '' : 'display:none;'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no non-internal IPv4 interface detected).') : ''}</div>
+                  <div class="field-desc">Lets other devices on your local network open this dashboard without signing in. Keep OFF on untrusted networks.</div>
+                  <div id="shared-lan-urls" class="field-desc mono" style="margin-top:6px;${dashboardLanEnabled ? '' : 'display:none;'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no local network IP detected).') : ''}</div>
                 </div>
               </div>
             </div>
             <div class="field">
-              <label for="set-shared-lan-allowlist">Intranet IP/CIDR Allowlist (Optional)</label>
+              <label for="set-shared-lan-allowlist">Allowed Local Network IPs (Optional)</label>
               <input id="set-shared-lan-allowlist" type="text" placeholder="192.168.4.0/24, 192.168.4.50" data-shared-setting="dashboardLanAllowlist" value="${escapeHtml(dashboardLanAllowlist)}" />
-              <div class="field-desc" style="margin-top:6px;">Comma-separated IPs or IPv4 CIDRs allowed when LAN exposure is ON. Leave blank to allow all private/intranet subnets (RFC1918, Tailscale 100.64/10, link-local). Loopback is always allowed.</div>
+              <div class="field-desc" style="margin-top:6px;">Comma-separated IP addresses or ranges allowed when local network access is ON. Leave blank to allow all private network devices. This computer is always allowed.</div>
             </div>
           </div>
         </div>
@@ -405,19 +405,19 @@ export function renderSharedDashboardView(state) {
     <div class="card section" id="sec-shared-providers">
       <details class="sec-details" data-section-id="sec-shared-providers"${secOpen('sec-shared-providers')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Local &amp; Cloud LLM Providers</span>
+          <span class="summary-left"><span class="chevron">▾</span>AI Providers</span>
         </summary>
         <div class="sec-body">
           <div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-            <div id="shared-agent-summary" class="muted">Configure local runners and cloud providers used by all sub-service Task Agents.</div>
+            <div id="shared-agent-summary" class="muted">Configure local AI apps and cloud providers used by Task Agents.</div>
             <div class="row" style="gap:8px;">
-              <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Re-scan 127.0.0.1 local LLM runner ports.">Re-scan Local Runners</button>
-              <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready provider.">Test Active Provider</button>
+              <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Scan this computer for running local AI apps.">Scan Local AI</button>
+              <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready AI provider.">Test AI</button>
             </div>
           </div>
-          <h3 style="margin:0 0 6px;font-size:14px;color:var(--text);">Local LLM Runners (Auto-Detected — Toggle On/Off &amp; Select Model per Card)</h3>
+          <h3 style="margin:0 0 6px;font-size:14px;color:var(--text);">Local AI Providers (Auto-Detected — Toggle On/Off &amp; Select Model)</h3>
           <div id="local-runners-grid" class="provider-grid"></div>
-          <h3 style="margin:14px 0 6px;font-size:14px;color:var(--text);">Cloud Fallback Providers (Configure Model &amp; API Key per Card)</h3>
+          <h3 style="margin:14px 0 6px;font-size:14px;color:var(--text);">Cloud AI Providers (Select Model &amp; Add API Key)</h3>
           <div id="cloud-providers-grid" class="provider-grid"></div>
         </div>
       </details>
@@ -519,7 +519,7 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="controls audit-controls">
-            <input id="search-shared-audit" type="text" aria-label="Search audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <input id="search-shared-audit" type="text" aria-label="Search audit log" placeholder="Search tool, details, or IP..." class="w-auto search-input" />
             <select id="filter-shared-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
@@ -532,7 +532,7 @@ export function renderSharedDashboardView(state) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-shared-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button" id="btn-clear-shared-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
             <table class="audit-table">
@@ -795,7 +795,7 @@ export function renderSharedDashboardView(state) {
         }
         const pauseBtn = document.getElementById('btn-global-pause');
         if (pauseBtn) {
-          pauseBtn.textContent = paused ? 'Resume Proxy' : 'Pause Proxy';
+          pauseBtn.textContent = paused ? 'Resume Access' : 'Pause Access';
           pauseBtn.setAttribute('data-paused', paused ? 'false' : 'true');
           pauseBtn.className = 'btn ' + (paused ? 'primary' : 'danger');
         }

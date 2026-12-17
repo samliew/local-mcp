@@ -87,7 +87,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.doesNotMatch(html, /id="sec-connector"/);
     assert.doesNotMatch(html, /id="qr-placeholder"/);
     assert.doesNotMatch(html, /id="snippet-box"/);
-    assert.ok(viewScript.includes('Disable individual MCP tools immediately without stopping the service.'));
+    assert.ok(viewScript.includes('Turn individual tools on or off without restarting the service.'));
 
     // Verify removed legacy IDs and shared settings moved out of Browser are absent
     for (const removed of [
@@ -145,8 +145,8 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /data-section-id="sec-security"/);
     assert.match(html, /mmlmfjhmonkocbjadbfplnigmagldckm/);
     assert.match(html, /1\. Bridge Extension or Profile/);
-    assert.match(html, /2\. Review Security & Guardrails/);
-    assert.match(html, /3\. Task Agent & Connect Client/);
+    assert.match(html, /2\. Review Security Settings/);
+    assert.match(html, /3\. Task Agent & Connect AI Services/);
     assert.match(html, /\/#sec-shared-providers/);
     assert.match(html, /\/#sec-shared-connector/);
     assert.ok(!html.includes('Setup Tailscale Funnel'), 'Obsolete Tailscale :8443 step should be removed');
@@ -181,7 +181,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(html, /id="shots-empty" class="meta"/);
     assert.match(html, /grid-template-columns:repeat\(auto-fit, minmax\(160px, 1fr\)\)/);
 
-    assert.match(html, /<h2>Synthetic MCP Tools<\/h2>/);
+    assert.match(html, /<h2>Extra Tools<\/h2>/);
     assert.match(html, /id="set-humanize-mode"/);
     assert.match(html, /value="careful"/);
 

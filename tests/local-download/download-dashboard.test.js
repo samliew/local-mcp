@@ -487,7 +487,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
         mdm: notInstalledMdm.getSnapshot(),
       });
       assert.match(dlHtml, /<h2>Service Status<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
-      assert.match(dlHtml, /<h2>MDM Sidecar<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
+      assert.match(dlHtml, /<h2>Downloader Plugin<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
 
       // TUI Overview: service row shows NOT INSTALLED (not RUNNING)
       const tuiText = renderOverviewView({ services: [st], settings: {}, proxy: { paused: false } }).join('\n');

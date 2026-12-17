@@ -518,7 +518,7 @@ export function renderSetupSection(opts) {
           </div>
           <div class="setup-step-actions">
             ${s.extraActionsHtml ?? ''}${linksHtml}
-            <button type="button" class="btn ${s.done ? '' : 'success'}" data-action="setup-step" data-step-id="${escapeHtml(s.id)}" data-step-val="${s.done ? 'pending' : 'done'}" data-tooltip="${s.done ? 'Mark this setup step as pending.' : 'Mark this setup step as done.'}">${s.done ? 'Undo' : 'Done'}</button>
+            <button type="button" class="btn ${s.done ? '' : 'success'}" data-action="setup-step" data-step-id="${escapeHtml(s.id)}" data-step-val="${s.done ? 'pending' : 'done'}" data-tooltip="${s.done ? 'Mark this step as not done.' : 'Mark this step as done.'}">${s.done ? 'Undo' : 'Mark Done'}</button>
           </div>
         </div>`;
     })
@@ -531,7 +531,7 @@ export function renderSetupSection(opts) {
           <span id="setup-progress" class="pill setup-progress-pill">${doneCount} / ${totalCount}</span>
           <div class="setup-subtitle">${opts.subtitle}</div>
         </div>
-        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide the Setup Guide (re-open anytime from the header).">Hide</button>
+        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide Setup Guide. You can reopen it anytime from the top bar.">Hide</button>
       </div>
       <div${listIdAttr} class="setup-steps">${stepsHtml}</div>
     </section>`;
@@ -574,12 +574,12 @@ export function renderTelemetrySection(opts) {
               <div class="metric">${opts.totalRequests}</div>
             </div>
             <div>
-              <div class="meta">Latency (p50 / p95)</div>
+              <div class="meta">Response Time (Median / p95)</div>
               <div class="metric">${opts.sampleCount ? `${opts.p50Ms}ms / ${opts.p95Ms}ms` : '—'}</div>
             </div>
             ${metricsHtml}
             <div>
-              <div class="meta">Top MCP Tools</div>
+              <div class="meta">Most Used Tools</div>
               <div class="tool-chips">${renderTopToolsHtml(opts.topTools)}</div>
             </div>
           </div>
@@ -693,7 +693,7 @@ export function renderOpenApiToggleHtml(opts) {
           <span class="toggle-title">Enable OpenAPI / REST Actions</span>
           <span class="switch"><input id="${escapeHtml(inputId)}" type="checkbox" ${attr} ${enableOpenApi ? 'checked' : ''} /><span class="slider"></span></span>
         </label>
-        <div class="field-desc">Exposes <code>/${escapeHtml(serviceId)}/openapi.json</code> and <code>/${escapeHtml(serviceId)}/call</code> behind gateway auth, policy, and ApprovalQueue.</div>
+        <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
         ${urlRow}
       </div>
     </div>
@@ -740,7 +740,7 @@ export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, 
 
   return `<div style="margin-top:12px;">
     <div class="subpanel-title">Per-Tool Access</div>
-    <div class="field-desc">Disable individual MCP tools immediately without stopping the service.</div>
+    <div class="field-desc">Turn individual tools on or off without restarting the service.</div>
     ${groupsHtml}
   </div>`;
 }
@@ -779,7 +779,7 @@ export function renderAuditSection(opts) {
         </summary>
         <div class="sec-body">
           <div class="controls audit-controls">
-            <input id="${searchId}" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, args, IP..." class="w-auto search-input" />
+            <input id="${searchId}" type="text" aria-label="Search ${idPrefix} audit log" placeholder="Search tool, details, or IP..." class="w-auto search-input" />
             <select id="${filterId}" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
@@ -792,7 +792,7 @@ export function renderAuditSection(opts) {
             </select>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button"${clearBtnIdAttr} class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log view.">Clear Log</button>
+            <button type="button"${clearBtnIdAttr} class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
             <table class="audit-table">
@@ -817,13 +817,13 @@ export function renderFallbackOrderListsHtml(opts = {}) {
   const cloudId = escapeHtml(opts.cloudListId || 'cloud-fallback-order');
   return `<div class="fallback-lists" style="margin-top:14px;margin-bottom:14px;">
             <div class="fallback-box">
-              <div class="fallback-box-title">Local Fallback Order (Enabled Runners Only)</div>
-              <div class="field-desc">Drag and drop (or use arrows) to set auto-detection priority across enabled local runners.</div>
+              <div class="fallback-box-title">Local AI Priority</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set the order for trying enabled local AI providers.</div>
               <div id="${localId}" class="fallback-list"></div>
             </div>
             <div class="fallback-box">
-              <div class="fallback-box-title">Cloud Fallback Order (Enabled Providers Only)</div>
-              <div class="field-desc">Drag and drop (or use arrows) to set failover order across enabled cloud providers.</div>
+              <div class="fallback-box-title">Cloud AI Priority</div>
+              <div class="field-desc">Drag and drop (or use arrows) to set the order for trying enabled cloud AI providers.</div>
               <div id="${cloudId}" class="fallback-list"></div>
             </div>
           </div>`;
@@ -869,15 +869,15 @@ export function renderTaskAgentSectionHtml(opts) {
     ? 'Task Agent tools are turned off in settings'
     : probe?.available && probe.activeProvider
       ? `Model: ${probe.activeModel || 'default'} • Online local: ${(probe.localRunners || []).filter((r) => r.online && r.enabled).length}`
-      : 'No enabled runner or cloud key detected (tools hidden)';
+      : 'No enabled local or cloud AI provider found (tools hidden)';
 
   const visionHtml = opts.showVisionToggle
     ? `<div class="toggle-field">
                   <label class="toggle-row" for="set-${sid}-agent-vision">
-                    <span class="toggle-title">Vision Screenshot Fallback</span>
+                    <span class="toggle-title">Vision Fallback</span>
                     <span class="switch"><input id="set-${sid}-agent-vision" type="checkbox" data-no-autosave="true" data-task-agent-field="visionFallback"${ta.visionFallback ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Allows vision-capable LLM providers to inspect compressed screenshots.</div>
+                  <div class="field-desc">Allows vision-capable AI providers to inspect compressed screenshots.</div>
                 </div>`
     : '';
 
@@ -905,10 +905,10 @@ export function renderTaskAgentSectionHtml(opts) {
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-${sid}-agent-fallback">
-                    <span class="toggle-title">Auto-Fallback to Cloud on Local Failure/Offline</span>
+                    <span class="toggle-title">Fallback to Cloud AI</span>
                     <span class="switch"><input id="set-${sid}-agent-fallback" type="checkbox" data-no-autosave="true" data-task-agent-field="fallbackEnabled"${ta.fallbackEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Automatically fails over to enabled cloud providers when local runners are offline or return an error.</div>
+                  <div class="field-desc">Automatically switches to enabled cloud AI providers if local AI is offline or returns an error.</div>
                 </div>
                 ${visionHtml}
               </div>
@@ -931,7 +931,7 @@ export function renderTaskAgentSectionHtml(opts) {
             </div>
           </div>
           ${renderFallbackOrderListsHtml({ localListId: `${sid}-local-fallback-order`, cloudListId: `${sid}-cloud-fallback-order` })}
-          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → Local &amp; Cloud LLM Providers</a>.</div>
+          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>
         </div>
       </details>
     </div>`;

@@ -124,8 +124,8 @@ describe('Shared Dashboard View', () => {
     assert.match(html, /1\. Tunnel Provider/);
     assert.match(html, /2\. Link Mode &amp; Master Keyring/);
     assert.match(html, /3\. Enable &amp; Configure Services/);
-    assert.match(html, /4\. Connect MCP Client/);
-    assert.match(html, /5\. Local &amp; Cloud LLM Providers/);
+    assert.match(html, /4\. Connect AI Services/);
+    assert.match(html, /5\. AI Providers/);
     assert.match(html, /6\. Global Security Defaults/);
     assert.match(html, /id="btn-dismiss-setup"/);
     assert.match(html, /id="btn-reopen-setup"/);
@@ -135,7 +135,7 @@ describe('Shared Dashboard View', () => {
 
     // Overview metrics (#sec-overview)
     assert.match(html, /id="sec-overview"/);
-    assert.match(html, /<h2>[\s\S]*?Auth Reverse Proxy[\s\S]*?id="overview-proxy-status"[\s\S]*?ACTIVE[\s\S]*?<\/h2>/);
+    assert.match(html, /<h2>[\s\S]*?Access Gateway[\s\S]*?id="overview-proxy-status"[\s\S]*?ACTIVE[\s\S]*?<\/h2>/);
     assert.match(html, /id="btn-global-pause"/);
     assert.match(html, /id="btn-restart-daemon"/);
     assert.match(html, /data-action="restart-daemon"/);
