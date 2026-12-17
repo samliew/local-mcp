@@ -556,6 +556,55 @@ export function renderDownloadDashboardView(state) {
       topTools: tel.topTools,
     })}
 
+    <div id="sec-download-queue" class="card section">
+      <details class="sec-details" data-section-id="sec-download-queue"${sectionOpenAttr(collapsed, 'sec-download-queue')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Downloads &amp; Queue</span>
+        </summary>
+        <div class="sec-body">
+          <div class="dl-add-bar">
+            <input id="dl-add-url" type="text" placeholder="https://example.com/archive.zip or magnet:?xt=..." aria-label="Download URL" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
+            <input id="dl-add-name" type="text" placeholder="Optional filename" aria-label="Optional filename" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
+            <label class="inline-toggle">
+              <span class="switch switch-sm"><input id="dl-add-later" type="checkbox" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} /><span class="slider"></span></span>
+              <span>Queue Later</span>
+            </label>
+            <button type="button" class="btn primary" data-action="add-download"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Check link and add to the Downloader Plugin.">Add</button>
+          </div>
+
+          <div class="svc-subpanel-header mt-10">
+            <div class="svc-subpanel-title-wrap">
+              <div class="subpanel-title">Active &amp; Recent Transfers</div>
+              <span class="pill" id="dl-queue-count">${downloads.length}</span>
+            </div>
+            <div class="controls mt-0">
+              <button type="button" class="btn" data-action="control-download-queue" data-queue-act="start_queue"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Start processing the main download queue.">Start Main Queue</button>
+              <button type="button" class="btn danger" data-action="control-download-queue" data-queue-act="stop_queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the main download queue immediately (always allowed even in Read-Only mode).">Stop Main Queue</button>
+              <button type="button" class="btn" aria-label="Refresh download queue" data-action="refresh-download-queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Refresh download queue status.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+            </div>
+          </div>
+
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Downloads and Queue">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-xl">File</th>
+                  <th class="nowrap">Status</th>
+                  <th class="col-md">Progress</th>
+                  <th class="nowrap">Speed</th>
+                  <th class="col-md">Category / Queue</th>
+                  <th class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="dl-queue-tbody">
+                ${renderDownloadRowsHtml(downloads, effectiveRo, mdmState)}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </div>
+
     <div id="sec-download-security" class="card section">
       <details class="sec-details" data-section-id="sec-download-security"${sectionOpenAttr(collapsed, 'sec-download-security')}>
         <summary class="section-summary">
@@ -662,55 +711,6 @@ export function renderDownloadDashboardView(state) {
             ...(dlSettings.allowArchiveExtract ? [] : ['download_extract_archive']),
           ])}
           <script type="application/json" id="download-page-meta">${pageMetaJson}</script>
-        </div>
-      </details>
-    </div>
-
-    <div id="sec-download-queue" class="card section">
-      <details class="sec-details" data-section-id="sec-download-queue"${sectionOpenAttr(collapsed, 'sec-download-queue')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Downloads &amp; Queue</span>
-        </summary>
-        <div class="sec-body">
-          <div class="dl-add-bar">
-            <input id="dl-add-url" type="text" placeholder="https://example.com/archive.zip or magnet:?xt=..." aria-label="Download URL" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
-            <input id="dl-add-name" type="text" placeholder="Optional filename" aria-label="Optional filename" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
-            <label class="inline-toggle">
-              <span class="switch switch-sm"><input id="dl-add-later" type="checkbox" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} /><span class="slider"></span></span>
-              <span>Queue Later</span>
-            </label>
-            <button type="button" class="btn primary" data-action="add-download"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Check link and add to the Downloader Plugin.">Add</button>
-          </div>
-
-          <div class="svc-subpanel-header mt-10">
-            <div class="svc-subpanel-title-wrap">
-              <div class="subpanel-title">Active &amp; Recent Transfers</div>
-              <span class="pill" id="dl-queue-count">${downloads.length}</span>
-            </div>
-            <div class="controls mt-0">
-              <button type="button" class="btn" data-action="control-download-queue" data-queue-act="start_queue"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Start processing the main download queue.">Start Main Queue</button>
-              <button type="button" class="btn danger" data-action="control-download-queue" data-queue-act="stop_queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the main download queue immediately (always allowed even in Read-Only mode).">Stop Main Queue</button>
-              <button type="button" class="btn" aria-label="Refresh download queue" data-action="refresh-download-queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Refresh download queue status.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
-            </div>
-          </div>
-
-          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Downloads and Queue">
-            <table>
-              <thead>
-                <tr>
-                  <th class="col-xl">File</th>
-                  <th class="nowrap">Status</th>
-                  <th class="col-md">Progress</th>
-                  <th class="nowrap">Speed</th>
-                  <th class="col-md">Category / Queue</th>
-                  <th class="text-right nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody id="dl-queue-tbody">
-                ${renderDownloadRowsHtml(downloads, effectiveRo, mdmState)}
-              </tbody>
-            </table>
-          </div>
         </div>
       </details>
     </div>

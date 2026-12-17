@@ -430,42 +430,6 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
-    <div class="card section" id="sec-keyring">
-      <details class="sec-details" data-section-id="sec-keyring"${secOpen('sec-keyring')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Master Keyring</span>
-        </summary>
-        <div class="sec-body">
-          <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
-          <div class="table-wrap"><table>
-            <thead>
-              <tr><th class="col-md">Key Name</th><th class="col-md">Key</th><th class="col-lg">Allowed Services</th><th class="nowrap">Actions</th></tr>
-            </thead>
-            <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
-            <tfoot>
-              <tr>
-                <td><input type="text" id="new-key-name" aria-label="New key label" placeholder="Key label (e.g. Claude Desktop)" style="max-width:260px;" /></td>
-                <td class="muted">—</td>
-                <td>
-                  <div class="row">
-                    ${state.services
-                      .map(
-                        (svc) =>
-                          `<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
-                      )
-                      .join('')}
-                  </div>
-                </td>
-                <td>
-                  <button type="button" class="btn primary" data-action="add-key" data-tooltip="Generate a new scoped bearer key in the Master Keyring.">Add Key</button>
-                </td>
-              </tr>
-            </tfoot>
-          </table></div>
-        </div>
-      </details>
-    </div>
-
     ${renderConnectionSection({
       serviceId: 'shared',
       serviceLabel: 'Shared (All Services)',
@@ -511,10 +475,46 @@ export function renderSharedDashboardView(state) {
     <div class="card section" id="sec-oauth-clients">
       <details class="sec-details" data-section-id="sec-oauth-clients"${secOpen('sec-oauth-clients')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>OAuth Clients (<span id="oauth-clients-count">${state.oauthClients.length}</span>)</span>
+          <span class="summary-left"><span class="chevron">▾</span><span>OAuth Clients (<span id="oauth-clients-count">${state.oauthClients.length}</span>)</span></span>
         </summary>
         <div class="sec-body">
           <div id="oauth-clients-wrap">${oauthClientsHtml}</div>
+        </div>
+      </details>
+    </div>
+
+    <div class="card section" id="sec-keyring">
+      <details class="sec-details" data-section-id="sec-keyring"${secOpen('sec-keyring')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Master Keyring</span>
+        </summary>
+        <div class="sec-body">
+          <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
+          <div class="table-wrap"><table>
+            <thead>
+              <tr><th class="col-md">Key Name</th><th class="col-md">Key</th><th class="col-lg">Allowed Services</th><th class="nowrap">Actions</th></tr>
+            </thead>
+            <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
+            <tfoot>
+              <tr>
+                <td><input type="text" id="new-key-name" aria-label="New key label" placeholder="Key label (e.g. Claude Desktop)" style="max-width:260px;" /></td>
+                <td class="muted">—</td>
+                <td>
+                  <div class="row">
+                    ${state.services
+                      .map(
+                        (svc) =>
+                          `<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
+                      )
+                      .join('')}
+                  </div>
+                </td>
+                <td>
+                  <button type="button" class="btn primary" data-action="add-key" data-tooltip="Generate a new scoped bearer key in the Master Keyring.">Add Key</button>
+                </td>
+              </tr>
+            </tfoot>
+          </table></div>
         </div>
       </details>
     </div>

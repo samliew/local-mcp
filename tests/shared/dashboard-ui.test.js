@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
+import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderExtraToolsCardHtml, renderTopToolsHtml } from '../../src/shared/service-dashboard-helpers.js';
+import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 
 describe('Dashboard UI markup and inline script contract', () => {
   it('renders valid HTML with syntax-checked inline JavaScript and required operator controls', () => {
@@ -704,5 +706,45 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.doesNotMatch(cardHtml, /\bclass="pill\b/);
     assert.doesNotMatch(cardHtml, /\bInjected\b/);
     assert.ok(cardHtml.indexOf('terminal_run_task') < cardHtml.indexOf('terminal_watch_until'));
+  });
+
+  it('orders sections and wraps OAuth Clients title cleanly on Local Download and Shared dashboards', () => {
+    const dlHtml = renderDownloadDashboardView({
+      services: [],
+      readOnly: false,
+      downloads: [],
+      mdm: {
+        state: 'stopped',
+        enabled: true,
+        installed: true,
+        version: '0.6.0',
+        appBin: '/bin/mdm',
+        cliBin: '/bin/mdm-cli',
+        pid: null,
+        ipcPort: null,
+        dataDir: '/tmp/dl',
+        downloadDir: '/tmp/Downloads',
+        downloadDirValid: true,
+        configWarning: null,
+        lastError: null,
+        restartCount: 0,
+      },
+    });
+    assert.ok(dlHtml.indexOf('id="sec-download-telemetry"') < dlHtml.indexOf('id="sec-download-queue"'));
+    assert.ok(dlHtml.indexOf('id="sec-download-queue"') < dlHtml.indexOf('id="sec-download-security"'));
+
+    const sharedHtml = renderSharedDashboardView({
+      services: [],
+      tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+      linkMode: 'oauth',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+    });
+    assert.ok(sharedHtml.indexOf('id="sec-oauth-clients"') < sharedHtml.indexOf('id="sec-keyring"'));
+    assert.match(
+      sharedHtml,
+      /<span class="summary-left"><span class="chevron">▾<\/span><span>OAuth Clients \(<span id="oauth-clients-count">0<\/span>\)<\/span><\/span>/
+    );
   });
 });
