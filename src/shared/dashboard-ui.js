@@ -1060,7 +1060,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const countEl = $('synthetic-tools-count');
         const metaEl = $('synthetic-tools-meta');
         if (!listEl || !countEl || !metaEl) return;
-        const items = Array.isArray(state?.syntheticTools) ? state.syntheticTools : [];
+        const items = (Array.isArray(state?.syntheticTools) ? state.syntheticTools : []).filter(
+          (t) => String(t?.category || '') !== 'app'
+        );
         if (!items.length) {
           countEl.textContent = '—';
           metaEl.textContent = 'Built-in helper tools';
@@ -1077,7 +1079,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const sig = JSON.stringify(items.map((t) => [t.name, t.injected, t.category, t.reason]));
         if (sig === lastSyntheticToolsKey) return;
         lastSyntheticToolsKey = sig;
-        const typeLabels = { combo: 'Helper', agent: 'Task Agent', app: 'Panel', operator: 'Control' };
+        const typeLabels = { combo: 'Helper', agent: 'Task Agent', operator: 'Control' };
         const rowsHtml = items.map((t) => {
           const isActive = Boolean(t.injected);
           const dotClass = isActive ? 'dot ok' : 'dot';

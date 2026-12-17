@@ -676,25 +676,28 @@ describe('Dashboard UI markup and inline script contract', () => {
     }
   });
 
-  it('renders Extra Tools as a table without the Injected label or pills across dashboards', () => {
+  it('renders Extra Tools as a table without Injected labels, pills, or Panel tools across dashboards', () => {
     const browserHtml = renderDashboardHtml();
     assert.match(browserHtml, /<h2>Extra Tools<\/h2>/);
     assert.match(browserHtml, /<table class="synthetic-tools-table">/);
+    assert.match(browserHtml, /String\(t\?\.category \|\| ''\) !== 'app'/);
     assert.doesNotMatch(browserHtml, /' \+ items\.length \+ ' Injected'/);
     assert.doesNotMatch(browserHtml, /const label = t\.injected \? 'Injected'/);
     assert.doesNotMatch(browserHtml, /pill paused">Off/);
 
     const cardHtml = renderExtraToolsCardHtml([
       { name: 'terminal_run_task', title: 'Run Terminal Task', category: 'agent', active: true, reason: 'Active' },
-      { name: 'terminal_open_panel', title: 'Local Terminal', category: 'app', active: false, reason: 'Disabled' },
+      { name: 'terminal_watch_until', title: 'Watch Terminal', category: 'agent', active: false, reason: 'Disabled' },
+      { name: 'terminal_open_panel', title: 'Local Terminal', category: 'app', active: true, reason: 'Active' },
     ]);
     assert.match(cardHtml, /<h2>Extra Tools<\/h2>/);
     assert.match(cardHtml, /<div class="metric">1 \/ 2<\/div>/);
     assert.match(cardHtml, /<table class="synthetic-tools-table">/);
     assert.match(cardHtml, /terminal_run_task/);
+    assert.match(cardHtml, /terminal_watch_until/);
     assert.match(cardHtml, /Task Agent/);
-    assert.match(cardHtml, /terminal_open_panel/);
-    assert.match(cardHtml, /Panel/);
+    assert.doesNotMatch(cardHtml, /terminal_open_panel/);
+    assert.doesNotMatch(cardHtml, />Panel</);
     assert.doesNotMatch(cardHtml, /\bclass="pill\b/);
     assert.doesNotMatch(cardHtml, /\bInjected\b/);
   });
