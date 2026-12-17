@@ -466,12 +466,9 @@ export function renderExtraToolsCardHtml(extraTools) {
       const dotClass = isActive ? 'dot ok' : 'dot';
       const typeLabel = typeLabels[String(t.category || '')] || 'Tool';
       const tooltip = escapeHtml((t.title ? `${t.title} — ` : '') + (t.reason || (isActive ? 'Active' : 'Inactive')));
-      const statusCell = isActive
-        ? `<span class="muted">${escapeHtml(typeLabel)}</span>`
-        : '<span class="pill paused">Off</span>';
       return `<tr class="synthetic-tool-row${isActive ? '' : ' excluded'}" tabindex="0" title="${tooltip}" data-tooltip="${tooltip}">
                   <td><span class="synthetic-tool-name"><span class="${dotClass}"></span><span>${escapeHtml(t.name)}</span></span></td>
-                  <td class="nowrap text-right">${statusCell}</td>
+                  <td class="nowrap text-right"><span class="muted">${escapeHtml(typeLabel)}</span></td>
                 </tr>`;
     })
     .join('\n');

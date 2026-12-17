@@ -1083,12 +1083,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const dotClass = isActive ? 'dot ok' : 'dot';
           const typeLabel = typeLabels[String(t.category || '')] || 'Tool';
           const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || (isActive ? 'Active' : 'Inactive')));
-          const statusCell = isActive
-            ? '<span class="muted">' + escapeHtml(typeLabel) + '</span>'
-            : '<span class="pill paused">Off</span>';
           return '<tr class="synthetic-tool-row' + (isActive ? '' : ' excluded') + '" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
             + '<td><span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span></td>'
-            + '<td class="nowrap text-right">' + statusCell + '</td>'
+            + '<td class="nowrap text-right"><span class="muted">' + escapeHtml(typeLabel) + '</span></td>'
             + '</tr>';
         }).join('');
         listEl.innerHTML = '<div class="table-wrap synthetic-tools-table-wrap">'
