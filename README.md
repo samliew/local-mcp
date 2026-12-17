@@ -33,11 +33,19 @@ Cross-cutting:
 
 - **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
+- **Antigravity MCP App Panels**: 6 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, and **Local Desktop & Remote Access**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
 - **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
 
 ## Tools
 
 Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** = passed through from the pinned `@playwright/mcp` (subject to `local-mcp` guardrails). 🤖 **Task agent** = requires a [configured LLM](#configuring-llms-for-task-agents). Every tool can be toggled under **Per-Tool Access** in its dashboard view.
+
+### Unified Gateway (`/mcp`) — Control Center & Localhost Operator
+
+| Group | Tools |
+| --- | --- |
+| MCP App Panel | `lmcp_open_control_center`, `lmcp_control_center_get_state` (internal `app` state) |
+| Same-machine Operator (`localhost` only) | `lmcp_operator_status`, `lmcp_decide_approval`, `lmcp_update_settings`, `lmcp_set_service_enabled` |
 
 ### Local Browser (`/browser/mcp`)
 
@@ -63,6 +71,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches` |
 | Shell & jobs | `run_preset`, `execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs` |
 | Web | `fetch_url` |
+| MCP App Panel | `folder_open_panel`, `folder_app_get_state`, `folder_app_list_dir` |
 | 🤖 Task agent | `folder_run_task`, `folder_review_diff` |
 
 ### Local Terminal (`/terminal/mcp`) — all ⭐ native
@@ -70,6 +79,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Group | Tools |
 | --- | --- |
 | Sessions | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_write`, `terminal_resize`, `terminal_kill`, `terminal_exec` |
+| MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
 
 ### Local Desktop (`/desktop/mcp`) — all ⭐ native
@@ -78,6 +88,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | --- | --- |
 | System | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize` |
 | Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_inspect_host`, `remote_desktop_events`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` & `remote_desktop_revoke_all` (allowed in Read-Only mode), `remote_desktop_handoff` (ApprovalQueue gated), `remote_desktop_toast`, `remote_desktop_message`, `remote_desktop_open_url` (SSRF + ApprovalQueue gated), `remote_desktop_power` (opt-in OFF by default, ApprovalQueue gated) |
+| MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
 
 ### Local Download (`/download/mcp`) — all ⭐ native
@@ -86,6 +97,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | --- | --- |
 | Core MDM | `download_status`, `download_list`, `download_add`, `download_pause` (allowed in Read-Only mode), `download_resume`, `download_remove` (`ApprovalQueue` on `delete_files: true`), `download_queue_control` (`stop` allowed in Read-Only mode), `download_inspect_video`, `download_inspect_torrent` |
 | Synthetic workflows | `download_probe_url`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_retry_failed`, `download_cleanup`, `download_video`, `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
+| MCP App Panel | `download_open_panel`, `download_app_get_state` |
 | 🤖 Task agent | `download_run_task` (`ApprovalQueue` gated) |
 
 ## Configuring LLMs for Task Agents

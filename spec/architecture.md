@@ -48,7 +48,10 @@
 |   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers, per-service fallback chains
 |   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
 |   |   |-- markdown-renderer.js    # Zero-dependency XSS-safe GFM Markdown-to-HTML renderer with `mtimeMs` cache for `README.md`
-|   |   |-- mcp-service-base.js     # Shared MCP protocol base (`McpServiceBase`, compression, negotiation)
+|   |   |-- mcp-app/                # Control Center MCP App (`app.js`, `template.html`, `control-center.html`)
+|   |   |-- mcp-app-base.css        # Shared MCP App base stylesheet using Antigravity host CSS variables
+|   |   |-- mcp-app-shell.js        # Shared `@modelcontextprotocol/ext-apps` bootstrap, `canMutate()`, tabs & DOM helpers
+|   |   |-- mcp-service-base.js     # Shared MCP protocol base (`McpServiceBase`, `registerUiResource()`, `isLocalhost`/`toolProfile` context, compression, negotiation)
 |   |   |-- notifier.js             # Throttled desktop toast wrapper
 |   |   |-- oauth-server.js         # OAuth 2.1 + PKCE + DCR provider
 |   |   |-- openapi-generator.js    # Dynamic OpenAPI 3.1 schema generator from live MCP tools
@@ -90,6 +93,7 @@
 |   |   |-- folder-picker.js        # Native OS folder picker helper
 |   |   |-- mount-manager.js        # Multi-root path validation & symlink guard
 |   |   |-- prompts.js, resources.js# MCP prompts & filesystem resources
+|   |   |-- mcp-app/                # Local Folder & Mounts MCP App (`app.js`, `template.html`, `panel.html`)
 |   |   |-- secret-guard.js         # Sensitive file/pattern redaction & blocking
 |   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
 |   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
@@ -97,12 +101,14 @@
 |   |   `-- tools/                  # `fs-tools.js`, `git-tools.js`, `code-intel.js`, `batch-tools.js`, `preset-shell-tools.js`, `web-tools.js`, `output-schemas.js`
 |   |-- local-terminal/
 |   |   |-- dashboard-view.js       # `/terminal` dashboard view
+|   |   |-- mcp-app/                # Local Terminal MCP App (`app.js`, `template.html`, `panel.html`; `hideFloatingComposer`)
 |   |   |-- pty-manager.js          # `node-pty` + `spawn` fallback, `strip-ansi`, `tree-kill`
 |   |   |-- service.js              # `LocalTerminalService` (`extends McpServiceBase`)
 |   |   |-- task-agent.js           # `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure`
 |   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
 |   |-- local-desktop/
 |   |   |-- dashboard-view.js       # `/desktop` dashboard view (`#sec-desktop-meshcentral`, Overview card, Setup Guide)
+|   |   |-- mcp-app/                # Local Desktop & Remote Access MCP App (`app.js`, `template.html`, `panel.html`)
 |   |   |-- meshagent-installer.js  # Loopback-only one-click MeshAgent `-fullinstall`/`-fulluninstall` & manual guidance
 |   |   |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
 |   |   |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, LAN URL rewriting, redaction)
@@ -113,6 +119,7 @@
 |   `-- local-download/
 |       |-- archive.js              # Cross-platform pure-JS ZIP + verbose `tar -tvf` safe archive inspection & extraction
 |       |-- dashboard-view.js       # `/download` dashboard view (Setup Guide, Overview, Downloads & Queue, Sidecar & Logs, Security, Task Agent, Audit)
+|       |-- mcp-app/                # Local Download Queue MCP App (`app.js`, `template.html`, `panel.html`)
 |       |-- mdm-client.js           # Native `node:net` TCP JSON-line IPC client (`MdmIpcClient`) & bounded/streaming JSON CLI runner (`MdmCliClient`)
 |       |-- mdm-installer.js        # Checksum-verified (`SHA256SUMS.txt`) portable MDM downloader, binary resolver & `--self-check`
 |       |-- mdm-manager.js          # Headless MDM sidecar process supervisor (`MdmManager`, orphan recovery, redacted logs, crash backoff)
