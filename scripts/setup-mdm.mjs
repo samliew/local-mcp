@@ -37,9 +37,11 @@ export function parseSetupMdmArgs(argv = process.argv.slice(2), env = process.en
       checkOnly = true;
     } else if (arg === '--latest') {
       version = 'latest';
-    } else if (arg === '--version' && argv[i + 1]) {
+    } else if (arg === '--version') {
+      if (!argv[i + 1]) throw new Error('Missing value for --version.');
       version = argv[++i];
-    } else if (arg === '--bin-dir' && argv[i + 1]) {
+    } else if (arg === '--bin-dir') {
+      if (!argv[i + 1]) throw new Error('Missing value for --bin-dir.');
       binDir = path.resolve(argv[++i]);
     } else if (arg === '--help' || arg === '-h') {
       console.log(

@@ -143,12 +143,13 @@ export async function searchWithRipgrep(opts) {
     let stdoutBuf = '';
     let stderrBuf = '';
     const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     /** @type {Array<{ rel: string, type: 'match' | 'context', line: number, text: string }>} */
     const events = [];
     let matchCount = 0;
 
-    child.stdout.on('data', (chunk) => {
-      stdoutBuf += Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk);
+    const processStdoutText = (/** @type {string} */ chunkStr, /** @type {boolean} */ flush) => {
+      stdoutBuf += chunkStr;
       let nlIdx = stdoutBuf.indexOf('\n');
       while (nlIdx !== -1) {
         const line = stdoutBuf.slice(0, nlIdx).trim();
@@ -181,16 +182,43 @@ export async function searchWithRipgrep(opts) {
           // Ignore malformed JSON lines.
         }
       }
+      if (flush && stdoutBuf.trim()) {
+        const line = stdoutBuf.trim();
+        stdoutBuf = '';
+        try {
+          const msg = JSON.parse(line);
+          if (msg.type === 'match' || msg.type === 'context') {
+            const rawRel = String(msg.data?.path?.text || '')
+              .replace(/\\/g, '/')
+              .replace(/^\.\//, '');
+            const lineNum = Number(msg.data?.line_number) || 0;
+            const text = String(msg.data?.lines?.text || '').replace(/\r?\n$/, '');
+            if (rawRel && lineNum > 0) {
+              events.push({ rel: rawRel, type: msg.type, line: lineNum, text });
+            }
+          }
+        } catch {
+          // Ignore malformed JSON lines.
+        }
+      }
+    };
+
+    child.stdout.on('data', (chunk) => {
+      processStdoutText(Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk), false);
     });
 
     child.stderr.on('data', (chunk) => {
-      if (stderrBuf.length < 2048) stderrBuf += chunk.toString('utf8');
+      if (stderrBuf.length < 2048) {
+        stderrBuf += Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk);
+      }
     });
 
     child.on('error', () => finish(null));
 
     child.on('close', async (code) => {
       clearTimeout(timer);
+      processStdoutText(stdoutDecoder.end(), true);
+      if (stderrBuf.length < 2048) stderrBuf += stderrDecoder.end();
       if (settled) return;
       if (code === 2 && events.length === 0) {
         if (/regex parse error/i.test(stderrBuf)) {
@@ -683,6 +711,7 @@ export function createAstTools() {
           const updated = root.commitEdits(edits);
           if (updated !== content) {
             if (!dryRun) {
+              await writeFile(realFile, updated, 'utf8');
               ctx.snapshots?.record?.({
                 tool: 'ast_replace',
                 mountName: mount.name,
@@ -692,7 +721,6 @@ export function createAstTools() {
                 beforeContent: content,
                 afterContent: updated,
               });
-              await writeFile(realFile, updated, 'utf8');
             }
             changedFiles.push({ path: rel || relPath, replacements: nodes.length });
           }

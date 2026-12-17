@@ -30,7 +30,7 @@ const INNER_DOWNLOAD_TOOLS = [
 /**
  * Creates the `download_run_task` Task Agent tool for `LocalDownloadService`.
  *
- * @param {{ getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null, getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings, getReadOnly: () => boolean, getDisabledTools?: () => Set<string>, getToolsMap: () => Map<string, McpToolEntry>, buildContext: (signal?: AbortSignal) => Record<string, unknown> }} deps
+ * @param {{ getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null, getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings, getSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getReadOnly: () => boolean, getDisabledTools?: () => Set<string>, getToolsMap: () => Map<string, McpToolEntry>, buildContext: (signal?: AbortSignal) => Record<string, unknown> }} deps
  * @returns {McpToolEntry[]}
  */
 export function createDownloadTaskAgentTools(deps) {

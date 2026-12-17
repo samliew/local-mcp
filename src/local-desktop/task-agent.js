@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { inspectMeshCentralWebCert } from '../../scripts/setup-meshcentral.mjs';
 import { FrameDeduplicator } from '../shared/perf.js';
@@ -243,7 +244,7 @@ export function createDesktopTaskAgentTools(deps) {
         const startedAt = Date.now();
         let lastObservation = '';
         let lastActiveWin = null;
-        const watchKey = `desktop:${String(args.screen ?? 'default')}:${startedAt}`;
+        const watchKey = `desktop:${String(args.screen ?? 'default')}:${startedAt}:${crypto.randomUUID()}`;
 
         while (Date.now() - startedAt < maxWait) {
           const toolCtx = deps.buildContext(ctx?.signal);
@@ -555,7 +556,8 @@ export function createDesktopTaskAgentTools(deps) {
           .then(() => {
             toastSent = true;
           })
-          .catch(() => {
+          .catch((err) => {
+            if (ctx?.signal?.aborted) throw err;
             toastSent = false;
           });
 
@@ -628,7 +630,10 @@ export function createDesktopTaskAgentTools(deps) {
         let events = [];
 
         if (client && state === 'running') {
-          const devList = await client.listDevices({ signal: ctx?.signal }).catch(() => []);
+          const devList = await client.listDevices({ signal: ctx?.signal }).catch((err) => {
+            if (ctx?.signal?.aborted) throw err;
+            return [];
+          });
           const localList = devList.filter((d) => d.isLocalHost);
           foreignDeviceCount = devList.length - localList.length;
           localDevicesSummary = localList.map((d) => ({

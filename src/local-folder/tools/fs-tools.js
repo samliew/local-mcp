@@ -352,7 +352,11 @@ export function createFsTools() {
         if (st.size > MAX_SAFE_READ_BYTES) {
           throw new Error(`File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).`);
         }
-        const raw = await readFile(absPath, 'utf8');
+        const rawBuf = await readFile(absPath);
+        if (rawBuf.includes(0)) {
+          throw new Error(`Binary file detected: ${relPath}`);
+        }
+        const raw = rawBuf.toString('utf8');
         const lines = raw.split(/\r?\n/);
         let start = 1;
         if (args.startLine !== undefined) {
@@ -987,8 +991,14 @@ export function createFsTools() {
         const sec = ctx.getSecurity();
         if (sec.readOnly) throw new Error('Local Folder is in Read-Only mode.');
         const files = Array.isArray(args.files) ? args.files : [];
+        if (files.length > 20) {
+          throw new Error(`write_files accepts at most 20 files per call (received ${files.length}).`);
+        }
         const written = [];
-        for (const item of files.slice(0, 20)) {
+        for (const item of files) {
+          if (ctx.signal?.aborted) {
+            throw new Error('write_files aborted by caller.');
+          }
           const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
             mount: typeof args.mount === 'string' ? args.mount : undefined,
             path: String(item.path || ''),

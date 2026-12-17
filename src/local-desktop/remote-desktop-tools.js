@@ -873,7 +873,8 @@ export function createRemoteDesktopTools(deps) {
                   focusRes && typeof focusRes === 'object' && /** @type {{ focused?: unknown }} */ (focusRes).focused
                 );
               })
-              .catch(() => {
+              .catch((err) => {
+                if (ctx.signal?.aborted) throw err;
                 focusedWindow = false;
               });
           }
@@ -892,7 +893,8 @@ export function createRemoteDesktopTools(deps) {
           .then(() => {
             toastSent = true;
           })
-          .catch(() => {
+          .catch((err) => {
+            if (ctx.signal?.aborted) throw err;
             toastSent = false;
           });
 

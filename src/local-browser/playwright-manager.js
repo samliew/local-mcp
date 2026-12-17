@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { redactToken } from '../shared/keyring-store.js';
 
@@ -752,12 +753,35 @@ export class PlaywrightManager extends EventEmitter {
     let exited = false;
     let reachedRunning = false;
 
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    /** @param {'stdout' | 'stderr'} stream @param {string} chunkStr @param {boolean} flush */
+    const pushLines = (stream, chunkStr, flush) => {
+      if (stream === 'stdout') {
+        stdoutBuf += chunkStr;
+        const parts = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = flush ? '' : (parts.pop() ?? '');
+        const text = parts.join('\n').trim();
+        if (text) this._appendLog('stdout', text);
+      } else {
+        stderrBuf += chunkStr;
+        const parts = stderrBuf.split(/\r?\n/);
+        stderrBuf = flush ? '' : (parts.pop() ?? '');
+        const text = parts.join('\n').trim();
+        if (text) this._appendLog('stderr', text);
+      }
+    };
+
     child.stdout?.on('data', (chunk) => {
-      this._appendLog('stdout', Buffer.from(chunk).toString('utf8'));
+      pushLines('stdout', stdoutDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)), false);
     });
     child.stderr?.on('data', (chunk) => {
-      this._appendLog('stderr', Buffer.from(chunk).toString('utf8'));
+      pushLines('stderr', stderrDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)), false);
     });
+    child.stdout?.on('close', () => pushLines('stdout', stdoutDecoder.end(), true));
+    child.stderr?.on('close', () => pushLines('stderr', stderrDecoder.end(), true));
 
     child.on('error', (err) => {
       exited = true;

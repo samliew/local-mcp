@@ -75,7 +75,11 @@ export function buildManualAgentCommand(opts) {
     return `powershell -NoProfile -Command "${buildWindowsElevatedCommand(exe, flag)}"`;
   }
   const bin = opts.filePath || path.join(opts.installersDir, 'meshagent');
-  return `chmod +x "${bin}" && sudo "${bin}" ${flag}`;
+  if (/[\r\n\0]/.test(bin)) {
+    throw new Error('Invalid MeshAgent binary path.');
+  }
+  const quoted = `'${bin.replace(/'/g, "'\\''")}'`;
+  return `chmod +x ${quoted} && sudo ${quoted} ${flag}`;
 }
 
 /**

@@ -274,6 +274,9 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, reason: `Blocked URL protocol "${parsed.protocol}" (only http/https allowed).` };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'Blocked URL with embedded credentials.' };
+  }
 
   const hostname = parsed.hostname
     .toLowerCase()

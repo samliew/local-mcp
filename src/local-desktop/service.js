@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { MeshCtrlClient } from './meshctrl-client.js';
 import { createRemoteDesktopTools } from './remote-desktop-tools.js';
@@ -205,6 +206,9 @@ export class LocalDesktopService extends McpServiceBase {
           ],
         },
       },
+      zodSchema: z.object({
+        tab: z.enum(['overview', 'clipboard', 'remote']).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -235,6 +239,7 @@ export class LocalDesktopService extends McpServiceBase {
       _meta: {
         ui: { visibility: ['app'] },
       },
+      zodSchema: z.object({}),
       inputSchema: {
         type: 'object',
         properties: {},
@@ -420,7 +425,10 @@ export class LocalDesktopService extends McpServiceBase {
     if (toolName === 'remote_desktop_open_url' && typeof next.url === 'string') {
       next.url = scrubUrl(next.url);
     }
-    for (const key of ['reason', 'context', 'question', 'instruction', 'condition', 'message']) {
+    if (toolName === 'clipboard_write' && typeof next.text === 'string') {
+      next.text = `[REDACTED_CLIPBOARD_TEXT (${next.text.length} chars)]`;
+    }
+    for (const key of ['reason', 'context', 'question', 'instruction', 'condition', 'message', 'title', 'guestName']) {
       if (typeof next[key] === 'string') {
         next[key] = scrubTextUrls(/** @type {string} */ (next[key]));
       }

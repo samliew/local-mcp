@@ -122,7 +122,15 @@ export function detectArchiveFormat(archivePath) {
  */
 export function validateArchiveEntryPath(rawPath) {
   const raw = String(rawPath ?? '');
-  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) {
+  let hasCtrl = false;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      hasCtrl = true;
+      break;
+    }
+  }
+  if (!raw || hasCtrl) {
     return { safe: false, normalized: raw, reason: 'Archive entry path contains empty or control characters.' };
   }
   if (raw.length > 1024) {
@@ -526,7 +534,7 @@ export async function listArchiveEntries(archivePath, options = {}) {
   } else {
     const execFn = options.execFileFn ?? defaultExecFile;
     const listFlag = format === 'tar.gz' ? '-tvzf' : '-tvf';
-    const { stdout } = await execFn('tar', [listFlag, archivePath], {
+    const { stdout } = await execFn('tar', [listFlag, path.resolve(archivePath)], {
       timeout: TAR_EXEC_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: TAR_MAX_BUFFER,

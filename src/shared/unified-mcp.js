@@ -183,7 +183,7 @@ const LOCALHOST_OPERATOR_TOOLS = [
       type: 'object',
       properties: {
         readOnlyMode: { type: 'boolean', description: 'Global Read-Only Mode across all services.' },
-        humanizeMode: { type: 'string', enum: ['off', 'default', 'cautious'], description: 'Browser humanize mode.' },
+        humanizeMode: { type: 'string', enum: ['off', 'default', 'careful'], description: 'Browser humanize mode.' },
         blockInternalUrls: { type: 'boolean', description: 'Block internal/localhost/file:// URLs in browser.' },
         approvalTimeoutMs: { type: 'number', description: 'Approval timeout in ms (5000-300000).' },
         service: {
@@ -1008,7 +1008,9 @@ export class UnifiedMcpGateway extends McpServiceBase {
    */
   _getLocalhostOperatorTools(authContext) {
     if (!this._operatorController) return [];
-    const panelTools = loadControlCenterHtml() ? CONTROL_CENTER_PANEL_TOOLS : [];
+    const panelTools = (loadControlCenterHtml() ? CONTROL_CENTER_PANEL_TOOLS : []).filter((t) =>
+      this._isToolAllowedByProfile(t.name, t.name, 'gateway', authContext, t)
+    );
     if (!authContext.isLocalhost) return panelTools;
     if (authContext.toolProfile === 'readonly') {
       return [...panelTools, ...LOCALHOST_OPERATOR_TOOLS.filter((t) => t.name === 'lmcp_operator_status')];
@@ -1033,8 +1035,9 @@ export class UnifiedMcpGateway extends McpServiceBase {
     }
     try {
       const status = await this._operatorController.getOperatorStatus();
+      const safeStatus = authContext.isLocalhost ? status : { ...status, pendingApprovals: [] };
       const payload = {
-        ...status,
+        ...safeStatus,
         isLocalhost: Boolean(authContext.isLocalhost),
         ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
         dashboardUrl: 'http://127.0.0.1:8933',

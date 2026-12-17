@@ -605,6 +605,7 @@ export class AuthProxyServer {
       socket.destroy();
     }
     this._sockets.clear();
+    this._legacySseSessions.clear();
 
     await new Promise((resolve) => {
       server.close(() => resolve(undefined));
@@ -1123,7 +1124,36 @@ export class AuthProxyServer {
         return;
       }
 
-      if (decision.action === 'require_approval' && this._approvalQueue) {
+      if (decision.action === 'require_approval') {
+        if (!this._approvalQueue) {
+          this._telemetry?.recordOutcome('blocked');
+          sendJson(res, 403, {
+            jsonrpc: '2.0',
+            id: rpcInfo.rpcId,
+            error: {
+              code: -32002,
+              message: `Tool "${rpcInfo.toolName}" requires operator approval, but approval queue is unavailable.`,
+            },
+          });
+          this._auditLog.record(
+            {
+              clientIp,
+              httpMethod,
+              transport: parsed.endpoint,
+              path: rawUrl,
+              rpcMethod: rpcInfo.rpcMethod,
+              toolName: rpcInfo.toolName,
+              argsSummary: rpcInfo.argsSummary,
+              argsPayload: rpcInfo.argsPayload,
+              statusCode: 403,
+              durationMs: Date.now() - startedAt,
+              outcome: 'approval_denied',
+              note: 'Approval queue unavailable (fail closed)',
+            },
+            activeToken
+          );
+          return;
+        }
         const toolsToApprove =
           decision.approvalTools && decision.approvalTools.length > 0
             ? decision.approvalTools
@@ -1632,8 +1662,15 @@ export class AuthProxyServer {
                   : sseDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
               sseRemainder += str;
               if (sseRemainder.length > MAX_TRANSFORM_RESPONSE_BYTES) {
-                msgTransformer.push(sseRemainder, 'utf8');
+                const overflow = sseRemainder;
                 sseRemainder = '';
+                sseQueue = sseQueue
+                  .then(() => {
+                    if (!msgTransformer.destroyed) {
+                      msgTransformer.push(overflow, 'utf8');
+                    }
+                  })
+                  .catch(() => {});
                 cb();
                 return;
               }

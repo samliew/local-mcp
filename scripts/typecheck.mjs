@@ -210,7 +210,7 @@ export async function typecheckRepository(repoRoot = path.resolve(path.dirname(f
     }
 
     const codeWithoutTemplates = source.replace(/`(?:\\[\s\S]|[^`])*`/g, (m) => m.replace(/[^\r\n]/g, ' '));
-    const staticSpecRegex = /(?:^|\n)\s*(?:import|export)\s+(?:[^;\n]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+    const staticSpecRegex = /(?:^|\n)\s*(?:import|export)\s+(?:[^;]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
     /** @type {RegExpExecArray | null} */
     let specMatch;
     while ((specMatch = staticSpecRegex.exec(codeWithoutTemplates)) !== null) {

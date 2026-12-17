@@ -1052,9 +1052,9 @@ export function createDownloadTools(deps) {
             throw new Error('Operator approval queue is required for download_add_batch.');
           }
           const approval = await ctx.requestApproval('download_add_batch', {
-            urls: validItems.map((i) => i.validatedUrl),
-            dir: dirRes.dir,
             count: validItems.length,
+            dir: dirRes.dir,
+            urls: validItems.map((i) => i.validatedUrl),
           });
           if (!approval?.approved) {
             throw new Error(`Approval denied for download_add_batch${approval?.reason ? `: ${approval.reason}` : '.'}`);

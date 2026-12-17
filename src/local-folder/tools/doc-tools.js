@@ -44,7 +44,8 @@ export function createDocTools() {
           mount: String(args.mount || ''),
           path: String(args.path || ''),
         });
-        if (ctx.secretGuardEnabled !== false) {
+        const sec = typeof ctx.getSecurity === 'function' ? ctx.getSecurity() : {};
+        if (sec.secretGuardEnabled !== false) {
           const guard = checkSecretGuard(relPath);
           if (guard.blocked) {
             throw new Error(`Access blocked by Secret Guard: ${guard.reason || relPath}`);
@@ -61,7 +62,11 @@ export function createDocTools() {
         const maxChars = Number(args.maxChars ?? 30_000);
         const ext = path.extname(absPath).toLowerCase();
         if (ext !== '.pdf') {
-          const raw = await readFile(absPath, 'utf8');
+          const rawBuf = await readFile(absPath);
+          if (rawBuf.includes(0)) {
+            throw new Error(`Binary file detected: ${relPath}`);
+          }
+          const raw = rawBuf.toString('utf8');
           const truncated = raw.length > maxChars;
           return {
             mount: mount.name,
@@ -83,6 +88,9 @@ export function createDocTools() {
         const pageList = Array.isArray(pages) ? pages : [String(pages || '')];
         const pStart = Math.max(1, Number(args.pageStart ?? 1));
         const pEnd = Math.min(totalPages || pageList.length, Number(args.pageEnd ?? pageList.length));
+        if (args.pageStart !== undefined && args.pageEnd !== undefined && pStart > pEnd) {
+          throw new Error(`Invalid page range: pageStart (${pStart}) > pageEnd (${pEnd}).`);
+        }
         const selected = pageList.slice(pStart - 1, Math.max(pStart - 1, pEnd));
         const joined = selected
           .map((pageText, idx) => `--- Page ${pStart + idx} ---\n${String(pageText || '').trim()}`)

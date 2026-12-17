@@ -402,7 +402,11 @@ export class AuditLog extends EventEmitter {
     if (this._entries.length > this.maxEntries) {
       this._entries.splice(0, this._entries.length - this.maxEntries);
     }
-    this._store?.insert(entry);
+    try {
+      this._store?.insert(entry);
+    } catch {
+      // Best-effort SQLite persistence; do not abort audit emission or request handling.
+    }
 
     if (this.logDir) {
       const logDir = this.logDir;

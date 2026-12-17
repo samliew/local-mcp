@@ -431,6 +431,11 @@ async function main() {
           }
         }
         if (killed.length === 0) {
+          const finalProbe = await callDashboardApi(dashPort, '/api/status', 'GET');
+          if (!finalProbe.reachable) {
+            console.log(`Local MCP on port ${dashPort} stopped.`);
+            return;
+          }
           throw new Error(`Timed out waiting for Local MCP on port ${dashPort} to shut down.`);
         }
         console.log(`Force-killed PID(s): ${[...new Set(killed)].join(', ')}`);
@@ -579,7 +584,13 @@ async function main() {
     handleShutdown('unhandledRejection', 1);
   });
 
-  const snap = await orchestrator.start();
+  let snap;
+  try {
+    snap = await orchestrator.start();
+  } catch (err) {
+    await orchestrator.stop().catch(() => {});
+    throw err;
+  }
   if (config.tui && !config.daemon && !config.daemonChild && process.stdout.isTTY) {
     await runTui({
       port: orchestrator.dashboard.getPort(),

@@ -1232,6 +1232,8 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/audit') {
         const sp = parsedUrl.searchParams;
+        const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : undefined;
+        const rawOffset = sp.has('offset') ? Number(sp.get('offset')) : undefined;
         const result = this._auditLog.query({
           service: sp.get('service') || undefined,
           tool: sp.get('tool') || undefined,
@@ -1240,8 +1242,8 @@ export class DashboardServer {
           q: sp.get('q') || undefined,
           from: sp.get('from') || undefined,
           to: sp.get('to') || undefined,
-          limit: sp.has('limit') ? Number(sp.get('limit')) : undefined,
-          offset: sp.has('offset') ? Number(sp.get('offset')) : undefined,
+          limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined,
+          offset: rawOffset !== undefined && Number.isFinite(rawOffset) ? rawOffset : undefined,
         });
         sendJson(res, 200, result);
         return;

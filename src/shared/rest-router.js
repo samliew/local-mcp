@@ -182,6 +182,7 @@ export class RestRouter {
       keyId: auth.keyId,
       clientId: auth.clientId,
       pathToken: auth.pathToken,
+      isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
     };
 
     const tools = await this._listServiceTools(plugin, svcAuthContext);
@@ -194,7 +195,7 @@ export class RestRouter {
       serverUrl,
       tools,
       readOnly,
-      isToolAllowed: (tool) => this._unifiedMcp._isToolAllowedByProfile(tool.name, tool.name, plugin.id, auth),
+      isToolAllowed: (tool) => this._unifiedMcp._isToolAllowedByProfile(tool.name, tool.name, plugin.id, auth, tool),
     });
 
     sendJson(res, 200, spec);
@@ -273,7 +274,22 @@ export class RestRouter {
       toolArgs = /** @type {Record<string, unknown>} */ (body.arguments ?? {});
     }
 
-    if (!this._unifiedMcp._isToolAllowedByProfile(toolName, toolName, plugin.id, auth)) {
+    const svcAuthContext = {
+      method: auth.method,
+      scopes: plugin.scopes.filter((s) => auth.scopes.includes(s)),
+      keyId: auth.keyId,
+      clientId: auth.clientId,
+      pathToken: auth.pathToken,
+      isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
+    };
+
+    let matchedTool;
+    if (auth.toolProfile === 'readonly') {
+      const tools = await this._listServiceTools(plugin, svcAuthContext);
+      matchedTool = tools.find((t) => t.name === toolName);
+    }
+
+    if (!this._unifiedMcp._isToolAllowedByProfile(toolName, toolName, plugin.id, auth, matchedTool)) {
       this._recordRestAudit(
         req,
         pathname,
@@ -289,14 +305,6 @@ export class RestRouter {
     }
 
     if (this._onActivity) this._onActivity();
-
-    const svcAuthContext = {
-      method: auth.method,
-      scopes: plugin.scopes.filter((s) => auth.scopes.includes(s)),
-      keyId: auth.keyId,
-      clientId: auth.clientId,
-      pathToken: auth.pathToken,
-    };
 
     const clientIp = extractClientIp(req);
     const reply = await this._unifiedMcp._invokePluginRpc(

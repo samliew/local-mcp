@@ -582,9 +582,13 @@ export function redactSecretsInText(text, secrets, activeToken = '') {
   for (const val of Object.values(secrets)) {
     if (typeof val === 'string' && val.length >= 2) {
       out = out.split(val).join('[REDACTED]');
-      const encoded = encodeURIComponent(val);
-      if (encoded !== val) {
-        out = out.split(encoded).join('[REDACTED]');
+      try {
+        const encoded = encodeURIComponent(val);
+        if (encoded !== val) {
+          out = out.split(encoded).join('[REDACTED]');
+        }
+      } catch {
+        // Ignore lone-surrogate secrets that cannot be URI-encoded.
       }
     }
   }
@@ -962,6 +966,14 @@ export class BrowserTaskAgent {
             if (!lastRes.ok) return lastRes;
           }
 
+          const pressPolicy = this._getEffectivePolicy();
+          const pressBlocked =
+            pressPolicy.disabledTools?.includes('browser_press_key') ||
+            (pressPolicy.approvalEnabled && pressPolicy.approvalTools.includes('browser_press_key'));
+          if (pressBlocked) {
+            buffer += act.text;
+            continue;
+          }
           const typoRes = await this._executeGuardedTool(
             {
               ...ctx,
@@ -1137,7 +1149,34 @@ export class BrowserTaskAgent {
       };
     }
 
-    if (decision.action === 'require_approval' && this._approvalQueue) {
+    if (decision.action === 'require_approval') {
+      if (!this._approvalQueue) {
+        this._auditLog.record(
+          {
+            clientIp,
+            httpMethod: 'POST',
+            transport: transportLabel,
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: redactedSummary,
+            statusCode: 403,
+            durationMs: Date.now() - startedAt,
+            outcome: 'approval_denied',
+            note: 'Approval queue unavailable (fail closed)',
+          },
+          activeToken
+        );
+        return {
+          authorized: false,
+          result: {
+            ok: false,
+            outcome: 'approval_denied',
+            text: `Tool "${toolName}" requires operator approval, but approval queue is unavailable.`,
+            images: [],
+          },
+        };
+      }
       const approval = await this._approvalQueue.requestApproval({
         toolName,
         argsSummary: redactedSummary,
@@ -1825,6 +1864,7 @@ export class BrowserTaskAgent {
       planOut.failedAtIndex !== null &&
       !ctx.signal?.aborted &&
       !this._isPaused() &&
+      this._getSettings()?.agentEnabled !== false &&
       (await this._llmRouter.hasAvailableProvider().catch(() => false))
     ) {
       const remaining = steps.slice(planOut.failedAtIndex).map((s) => ({
@@ -2074,9 +2114,18 @@ export class BrowserTaskAgent {
       includeNetwork ? callSimple('browser_network_requests') : Promise.resolve(null),
     ]);
 
+    const anyRequested = includeSnapshot || includeScreenshot || includeConsole || includeNetwork;
+    const allFailed =
+      anyRequested &&
+      (!includeSnapshot || !snapRes?.ok) &&
+      (!includeScreenshot || !imgBlock) &&
+      (!includeConsole || !consoleRes?.ok) &&
+      (!includeNetwork || !networkRes?.ok);
+    const status = allFailed ? 'error' : 'completed';
+
     const report = redactSecretsInValue(
       {
-        status: 'completed',
+        status,
         ...(url ? { url } : {}),
         ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
         ...(consoleRes ? { console: consoleRes.text.slice(0, 6000) } : {}),
@@ -2091,11 +2140,11 @@ export class BrowserTaskAgent {
     if (imgBlock) content.push(imgBlock);
 
     return {
-      isError: false,
+      isError: allFailed,
       content,
       structuredContent: {
         kind: 'inspect_page',
-        status: 'completed',
+        status,
         url: url ?? undefined,
         hasScreenshot: Boolean(imgBlock),
       },
@@ -2227,12 +2276,50 @@ export class BrowserTaskAgent {
     const evalStartedAt = Date.now();
     const policy = this._getEffectivePolicy();
     if (policy.disabledTools?.includes('browser_evaluate')) {
+      this._auditLog.record(
+        {
+          clientIp: ctx.clientIp,
+          httpMethod: 'POST',
+          transport: 'synthetic',
+          path: '/mcp',
+          rpcMethod: 'tools/call',
+          toolName: 'browser_evaluate',
+          argsSummary: 'browser_extract DOM extractor',
+          statusCode: 403,
+          durationMs: Date.now() - evalStartedAt,
+          outcome: 'policy_blocked',
+          note: 'Tool "browser_evaluate" is disabled in Local Browser settings.',
+        },
+        ctx.activeToken
+      );
       return {
         isError: true,
         content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
       };
     }
-    if (policy.approvalEnabled && policy.approvalTools.includes('browser_evaluate') && this._approvalQueue) {
+    if (policy.approvalEnabled && policy.approvalTools.includes('browser_evaluate')) {
+      if (!this._approvalQueue) {
+        this._auditLog.record(
+          {
+            clientIp: ctx.clientIp,
+            httpMethod: 'POST',
+            transport: 'synthetic',
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName: 'browser_evaluate',
+            argsSummary: 'browser_extract DOM extractor',
+            statusCode: 403,
+            durationMs: Date.now() - evalStartedAt,
+            outcome: 'approval_denied',
+            note: 'Approval queue unavailable (fail closed)',
+          },
+          ctx.activeToken
+        );
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'browser_extract requires approval, but approval queue is unavailable.' }],
+        };
+      }
       const approvalRes = await this._approvalQueue.requestApproval({
         toolName: 'browser_evaluate',
         argsSummary: 'browser_extract DOM extractor',
@@ -2241,6 +2328,22 @@ export class BrowserTaskAgent {
         signal: ctx.signal,
       });
       if (!approvalRes.approved) {
+        this._auditLog.record(
+          {
+            clientIp: ctx.clientIp,
+            httpMethod: 'POST',
+            transport: 'synthetic',
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName: 'browser_evaluate',
+            argsSummary: 'browser_extract DOM extractor',
+            statusCode: 403,
+            durationMs: Date.now() - evalStartedAt,
+            outcome: 'approval_denied',
+            note: approvalRes.reason || 'browser_extract denied by operator.',
+          },
+          ctx.activeToken
+        );
         return {
           isError: true,
           content: [{ type: 'text', text: approvalRes.reason || 'browser_extract denied by operator.' }],
@@ -2381,16 +2484,52 @@ export class BrowserTaskAgent {
     const scrollStartedAt = Date.now();
     const scrollPolicy = this._getEffectivePolicy();
     if (scrollPolicy.disabledTools?.includes('browser_evaluate')) {
+      this._auditLog.record(
+        {
+          clientIp: ctx.clientIp,
+          httpMethod: 'POST',
+          transport: 'synthetic',
+          path: '/mcp',
+          rpcMethod: 'tools/call',
+          toolName: 'browser_evaluate',
+          argsSummary: `browser_scroll_capture (${steps} steps)`,
+          statusCode: 403,
+          durationMs: Date.now() - scrollStartedAt,
+          outcome: 'policy_blocked',
+          note: 'Tool "browser_evaluate" is disabled in Local Browser settings.',
+        },
+        ctx.activeToken
+      );
       return {
         isError: true,
         content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
       };
     }
-    if (
-      scrollPolicy.approvalEnabled &&
-      scrollPolicy.approvalTools.includes('browser_evaluate') &&
-      this._approvalQueue
-    ) {
+    if (scrollPolicy.approvalEnabled && scrollPolicy.approvalTools.includes('browser_evaluate')) {
+      if (!this._approvalQueue) {
+        this._auditLog.record(
+          {
+            clientIp: ctx.clientIp,
+            httpMethod: 'POST',
+            transport: 'synthetic',
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName: 'browser_evaluate',
+            argsSummary: `browser_scroll_capture (${steps} steps)`,
+            statusCode: 403,
+            durationMs: Date.now() - scrollStartedAt,
+            outcome: 'approval_denied',
+            note: 'Approval queue unavailable (fail closed)',
+          },
+          ctx.activeToken
+        );
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: 'browser_scroll_capture requires approval, but approval queue is unavailable.' },
+          ],
+        };
+      }
       const approvalRes = await this._approvalQueue.requestApproval({
         toolName: 'browser_evaluate',
         argsSummary: `browser_scroll_capture (${steps} steps)`,
@@ -2399,6 +2538,22 @@ export class BrowserTaskAgent {
         signal: ctx.signal,
       });
       if (!approvalRes.approved) {
+        this._auditLog.record(
+          {
+            clientIp: ctx.clientIp,
+            httpMethod: 'POST',
+            transport: 'synthetic',
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName: 'browser_evaluate',
+            argsSummary: `browser_scroll_capture (${steps} steps)`,
+            statusCode: 403,
+            durationMs: Date.now() - scrollStartedAt,
+            outcome: 'approval_denied',
+            note: approvalRes.reason || 'browser_scroll_capture denied by operator.',
+          },
+          ctx.activeToken
+        );
         return {
           isError: true,
           content: [{ type: 'text', text: approvalRes.reason || 'browser_scroll_capture denied by operator.' }],
@@ -2489,9 +2644,12 @@ export class BrowserTaskAgent {
         : Promise.resolve(null),
     ]);
 
+    const scrollFailed = !imgBlock && (!includeSnapshot || !snapRes?.ok);
+    const scrollStatus = scrollFailed ? 'error' : 'completed';
+
     const payload = redactSecretsInValue(
       {
-        status: 'completed',
+        status: scrollStatus,
         scrollSteps: steps,
         fullPage,
         ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
@@ -2505,11 +2663,11 @@ export class BrowserTaskAgent {
     if (imgBlock) content.push(imgBlock);
 
     return {
-      isError: false,
+      isError: scrollFailed,
       content,
       structuredContent: {
         kind: 'scroll_capture',
-        status: 'completed',
+        status: scrollStatus,
         scrollSteps: steps,
         hasScreenshot: Boolean(imgBlock),
       },
@@ -2723,7 +2881,7 @@ export class BrowserTaskAgent {
           }
           if (replay.allOk) {
             await this._recipeStore.recordHit(cachedRecipe.key).catch(() => {});
-            return formatOutcome(
+            return await formatOutcome(
               'completed',
               `Completed via cached semantic recipe (${replay.results.length} steps, 0 LLM calls).`,
               {
@@ -2733,10 +2891,13 @@ export class BrowserTaskAgent {
             );
           }
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
+            return await formatOutcome(
+              'timeout',
+              `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`
+            );
           }
           if (taskSignal.aborted || this._isPaused()) {
-            return formatOutcome(
+            return await formatOutcome(
               'aborted',
               this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.'
             );
@@ -2745,7 +2906,7 @@ export class BrowserTaskAgent {
             (r) => !r.ok && (r.outcome === 'policy_blocked' || r.outcome === 'approval_denied')
           );
           if (blockedReplay) {
-            return formatOutcome('handoff', blockedReplay.output, {
+            return await formatOutcome('handoff', blockedReplay.output, {
               executionMode: 'recipe_cache',
               ...(lastSnapshot ? { snapshotExcerpt: truncateText(lastSnapshot, 4000) } : {}),
             });
@@ -2802,7 +2963,7 @@ export class BrowserTaskAgent {
             lastSnapshot = fastOut.lastSnapshot;
           }
           if (fastOut.allOk) {
-            return formatOutcome(
+            return await formatOutcome(
               'completed',
               `Completed via deterministic fast-path (${fastOut.results.length} steps, 0 LLM calls).`,
               {
@@ -2812,10 +2973,13 @@ export class BrowserTaskAgent {
             );
           }
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
+            return await formatOutcome(
+              'timeout',
+              `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`
+            );
           }
           if (taskSignal.aborted || this._isPaused()) {
-            return formatOutcome(
+            return await formatOutcome(
               'aborted',
               this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.'
             );
@@ -2824,7 +2988,7 @@ export class BrowserTaskAgent {
             (r) => !r.ok && (r.outcome === 'policy_blocked' || r.outcome === 'approval_denied')
           );
           if (blockedFast) {
-            return formatOutcome('handoff', blockedFast.output, {
+            return await formatOutcome('handoff', blockedFast.output, {
               executionMode: 'deterministic_fast_path',
               ...(lastSnapshot ? { snapshotExcerpt: truncateText(lastSnapshot, 4000) } : {}),
             });
@@ -2870,7 +3034,7 @@ export class BrowserTaskAgent {
           latencyMs: Date.now() - navStart,
         });
         if (!navRes.ok) {
-          return formatOutcome(
+          return await formatOutcome(
             navRes.outcome === 'policy_blocked' || navRes.outcome === 'approval_denied' ? 'handoff' : 'error',
             `Initial navigation failed: ${navRes.text}`
           );
@@ -2985,10 +3149,13 @@ export class BrowserTaskAgent {
 
       for (let step = 1; step <= maxSteps; step++) {
         if (timedOut || Date.now() >= deadlineMs) {
-          return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
+          return await formatOutcome(
+            'timeout',
+            `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`
+          );
         }
         if (taskSignal.aborted || this._isPaused()) {
-          return formatOutcome(
+          return await formatOutcome(
             'aborted',
             this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.'
           );
@@ -3029,7 +3196,7 @@ export class BrowserTaskAgent {
               captureVisionImage(),
             ]);
             if (!snapRes.ok) {
-              return formatOutcome('error', `Failed to inspect page snapshot: ${snapRes.text}`);
+              return await formatOutcome('error', `Failed to inspect page snapshot: ${snapRes.text}`);
             }
             lastSnapshot = compactAriaSnapshot(snapRes.text, MAX_SNAPSHOT_CHARS);
             if (img) {
@@ -3047,7 +3214,7 @@ export class BrowserTaskAgent {
               signal: taskSignal,
             });
             if (!snapRes.ok) {
-              return formatOutcome('error', `Failed to inspect page snapshot: ${snapRes.text}`);
+              return await formatOutcome('error', `Failed to inspect page snapshot: ${snapRes.text}`);
             }
             lastSnapshot = compactAriaSnapshot(snapRes.text, MAX_SNAPSHOT_CHARS);
             if (canUseVision && taSettings.visionFallback && isSnapshotSparseForVision(lastSnapshot)) {
@@ -3107,15 +3274,21 @@ export class BrowserTaskAgent {
           );
         } catch (err) {
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
+            return await formatOutcome(
+              'timeout',
+              `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`
+            );
           }
           if (taskSignal.aborted || this._isPaused()) {
-            return formatOutcome(
+            return await formatOutcome(
               'aborted',
               this._isPaused() ? 'Task aborted: proxy Kill-Switch paused.' : 'Task aborted by client disconnect.'
             );
           }
-          return formatOutcome('error', `LLM routing failed: ${err instanceof Error ? err.message : String(err)}`);
+          return await formatOutcome(
+            'error',
+            `LLM routing failed: ${err instanceof Error ? err.message : String(err)}`
+          );
         }
 
         lastProvider = llmResp.providerId;
@@ -3127,7 +3300,7 @@ export class BrowserTaskAgent {
           const textMsg = llmResp.text.trim() || 'Model returned no tool call.';
           conversation.push({ role: 'assistant', content: truncateText(textMsg, 300) });
           if (step === maxSteps) {
-            return formatOutcome('max_steps_reached', textMsg);
+            return await formatOutcome('max_steps_reached', textMsg);
           }
           continue;
         }
@@ -3137,10 +3310,13 @@ export class BrowserTaskAgent {
 
         for (const call of llmResp.toolCalls) {
           if (timedOut || Date.now() >= deadlineMs) {
-            return formatOutcome('timeout', `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`);
+            return await formatOutcome(
+              'timeout',
+              `Task exceeded time budget (${Math.round(taSettings.timeoutMs / 1000)}s).`
+            );
           }
           if (taskSignal.aborted || this._isPaused()) {
-            return formatOutcome('aborted', 'Task aborted mid-step.');
+            return await formatOutcome('aborted', 'Task aborted mid-step.');
           }
 
           if (call.name === 'agent_complete') {
@@ -3155,7 +3331,7 @@ export class BrowserTaskAgent {
             if (!skipFastPath && this._recipeStore && recordedRecipeSteps.length > 0) {
               await this._recipeStore.saveRecipe(startUrl, safeTask, recordedRecipeSteps, secrets).catch(() => {});
             }
-            return formatOutcome('completed', summary, {
+            return await formatOutcome('completed', summary, {
               executionMode: escalatedFromMode ? `llm_after_${escalatedFromMode}` : 'llm',
               ...(extractedData ? { extractedData } : {}),
             });
@@ -3168,7 +3344,7 @@ export class BrowserTaskAgent {
                 : 'Task handed off to caller.';
             const suggestedNextStep =
               typeof call.arguments.suggestedNextStep === 'string' ? call.arguments.suggestedNextStep : undefined;
-            return formatOutcome('handoff', reason, {
+            return await formatOutcome('handoff', reason, {
               ...(suggestedNextStep ? { suggestedNextStep } : {}),
               snapshotExcerpt: truncateText(lastSnapshot, 4000),
             });
@@ -3240,7 +3416,7 @@ export class BrowserTaskAgent {
           stepOutcomeNotes.push(`${call.name} (${execRes.outcome}): ${truncateText(obsSummary, 260)}`);
 
           if (execRes.outcome === 'approval_denied') {
-            return formatOutcome('handoff', obsSummary, { snapshotExcerpt: truncateText(lastSnapshot, 4000) });
+            return await formatOutcome('handoff', obsSummary, { snapshotExcerpt: truncateText(lastSnapshot, 4000) });
           }
           if (!execRes.ok) {
             // Stop executing remaining batched actions if an earlier action in the batch failed/was blocked
@@ -3254,9 +3430,13 @@ export class BrowserTaskAgent {
         });
       }
 
-      return formatOutcome('max_steps_reached', `Reached maximum step budget (${maxSteps} steps) before completion.`, {
-        snapshotExcerpt: truncateText(lastSnapshot, 4000),
-      });
+      return await formatOutcome(
+        'max_steps_reached',
+        `Reached maximum step budget (${maxSteps} steps) before completion.`,
+        {
+          snapshotExcerpt: truncateText(lastSnapshot, 4000),
+        }
+      );
     } finally {
       cleanupTaskSignal();
     }

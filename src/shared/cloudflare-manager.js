@@ -376,7 +376,7 @@ export class CloudflareManager {
     this._child = null;
     this._publicUrl = null;
     this._mode = null;
-    if (!child || child.exitCode !== null) return;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise((resolve) => {
       let resolved = false;
       const killTimer = setTimeout(() => {

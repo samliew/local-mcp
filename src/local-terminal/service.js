@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { PtyManager, defaultShell } from './pty-manager.js';
 import { createTerminalTaskAgentTools } from './task-agent.js';
@@ -93,6 +94,7 @@ export class LocalTerminalService extends McpServiceBase {
       ...createTerminalTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
         getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
         buildContext: (signal) => this._buildToolContext({ signal }),
@@ -145,6 +147,9 @@ export class LocalTerminalService extends McpServiceBase {
           ],
         },
       },
+      zodSchema: z.object({
+        tab: z.enum(['sessions', 'output', 'exec']).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -175,6 +180,7 @@ export class LocalTerminalService extends McpServiceBase {
       _meta: {
         ui: { visibility: ['app'] },
       },
+      zodSchema: z.object({}),
       inputSchema: {
         type: 'object',
         properties: {},
@@ -251,6 +257,9 @@ export class LocalTerminalService extends McpServiceBase {
         });
         if (!decision.approved) {
           throw new Error(`Approval denied for "${toolName}": ${decision.reason}`);
+        }
+        if (this.readOnly || this._isGlobalReadOnly()) {
+          throw new Error(`Tool "${toolName}" is blocked: Local Terminal is now in Read-Only mode.`);
         }
       },
     };

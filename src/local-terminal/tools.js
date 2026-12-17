@@ -1,4 +1,40 @@
 // @ts-check
+import { z } from 'zod';
+import { zodToToolInputSchema } from '../shared/schemas.js';
+
+const terminalListSchema = z.object({});
+const terminalReadSchema = z.object({
+  sessionId: z.string().min(1),
+  offset: z.number().int().min(0).optional(),
+  maxChars: z.number().int().min(1).optional(),
+  stripAnsi: z.boolean().optional(),
+});
+const terminalCreateSchema = z.object({
+  shell: z.string().optional(),
+  cwd: z.string().optional(),
+  cols: z.number().int().min(10).max(500).optional(),
+  rows: z.number().int().min(4).max(200).optional(),
+});
+const terminalWriteSchema = z.object({
+  sessionId: z.string().min(1),
+  input: z.string(),
+  waitMs: z.number().min(0).max(60_000).optional(),
+  stripAnsi: z.boolean().optional(),
+});
+const terminalResizeSchema = z.object({
+  sessionId: z.string().min(1),
+  cols: z.number().int().min(10).max(500),
+  rows: z.number().int().min(4).max(200),
+});
+const terminalKillSchema = z.object({
+  sessionId: z.string().min(1),
+});
+const terminalExecSchema = z.object({
+  command: z.string().min(1),
+  cwd: z.string().optional(),
+  timeoutMs: z.number().int().min(100).max(120_000).optional(),
+  stripAnsi: z.boolean().optional(),
+});
 
 /**
  * Creates the MCP tool definitions for `LocalTerminalService`.
@@ -13,7 +49,8 @@ export function createTerminalTools() {
       requiredScope: 'terminal:read',
       description: 'List active interactive terminal sessions, including PID, backend, cwd, and output offset.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: { type: 'object', properties: {} },
+      zodSchema: terminalListSchema,
+      inputSchema: zodToToolInputSchema(terminalListSchema),
       outputSchema: {
         type: 'object',
         properties: { sessions: { type: 'array' } },
@@ -30,16 +67,8 @@ export function createTerminalTools() {
       description:
         'Read buffered output from a terminal session starting at an optional offset (ANSI stripped by default).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          sessionId: { type: 'string' },
-          offset: { type: 'number' },
-          maxChars: { type: 'number' },
-          stripAnsi: { type: 'boolean' },
-        },
-        required: ['sessionId'],
-      },
+      zodSchema: terminalReadSchema,
+      inputSchema: zodToToolInputSchema(terminalReadSchema),
       outputSchema: {
         type: 'object',
         properties: {
@@ -65,15 +94,8 @@ export function createTerminalTools() {
       requiredScope: 'terminal:write',
       description: 'Start a new interactive PTY terminal session in an optional working directory.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          shell: { type: 'string' },
-          cwd: { type: 'string' },
-          cols: { type: 'number' },
-          rows: { type: 'number' },
-        },
-      },
+      zodSchema: terminalCreateSchema,
+      inputSchema: zodToToolInputSchema(terminalCreateSchema),
       outputSchema: {
         type: 'object',
         properties: {
@@ -101,16 +123,8 @@ export function createTerminalTools() {
       requiredScope: 'terminal:write',
       description: 'Send input (e.g. a command ending with \\n) to an active terminal session and return new output.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          sessionId: { type: 'string' },
-          input: { type: 'string' },
-          waitMs: { type: 'number' },
-          stripAnsi: { type: 'boolean' },
-        },
-        required: ['sessionId', 'input'],
-      },
+      zodSchema: terminalWriteSchema,
+      inputSchema: zodToToolInputSchema(terminalWriteSchema),
       outputSchema: {
         type: 'object',
         properties: {
@@ -134,15 +148,8 @@ export function createTerminalTools() {
       requiredScope: 'terminal:write',
       description: 'Resize an active terminal PTY session.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          sessionId: { type: 'string' },
-          cols: { type: 'number' },
-          rows: { type: 'number' },
-        },
-        required: ['sessionId', 'cols', 'rows'],
-      },
+      zodSchema: terminalResizeSchema,
+      inputSchema: zodToToolInputSchema(terminalResizeSchema),
       outputSchema: {
         type: 'object',
         properties: { ok: { type: 'boolean' }, cols: { type: 'integer' }, rows: { type: 'integer' } },
@@ -159,13 +166,11 @@ export function createTerminalTools() {
       name: 'terminal_kill',
       category: 'write',
       requiredScope: 'terminal:write',
+      readOnlyAllowed: true,
       description: 'Terminate a terminal session and its entire process tree.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      inputSchema: {
-        type: 'object',
-        properties: { sessionId: { type: 'string' } },
-        required: ['sessionId'],
-      },
+      zodSchema: terminalKillSchema,
+      inputSchema: zodToToolInputSchema(terminalKillSchema),
       outputSchema: {
         type: 'object',
         properties: { ok: { type: 'boolean' }, killed: { type: 'boolean' } },
@@ -182,16 +187,8 @@ export function createTerminalTools() {
       requiredScope: 'terminal:write',
       description: 'Run a one-shot shell command cleanly with timeout and cancellation support.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          command: { type: 'string' },
-          cwd: { type: 'string' },
-          timeoutMs: { type: 'number' },
-          stripAnsi: { type: 'boolean' },
-        },
-        required: ['command'],
-      },
+      zodSchema: terminalExecSchema,
+      inputSchema: zodToToolInputSchema(terminalExecSchema),
       outputSchema: {
         type: 'object',
         properties: {

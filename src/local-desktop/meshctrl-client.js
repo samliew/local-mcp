@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, unlink } from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -196,6 +197,9 @@ function normalizeExternalHost(externalHost) {
 export function buildLanBaseUrl(externalHost, port, lanIpv4) {
   const ext = normalizeExternalHost(externalHost);
   if (ext) {
+    if (net.isIPv6(ext)) {
+      return `https://[${ext}]${port === 443 ? '' : `:${port}`}`;
+    }
     const hasPort = (ext.startsWith('[') && /\]:\d+$/.test(ext)) || (!ext.startsWith('[') && /:\d+$/.test(ext));
     return hasPort ? `https://${ext}` : `https://${ext}${port === 443 ? '' : `:${port}`}`;
   }
@@ -228,6 +232,11 @@ export function rewriteShareUrl(rawUrl, options) {
 
   if (ext) {
     // Allow explicit host:port override in externalHost; otherwise apply MeshCentral port.
+    if (net.isIPv6(ext)) {
+      parsed.hostname = `[${ext}]`;
+      parsed.port = options.port === 443 ? '' : String(options.port);
+      return parsed.toString();
+    }
     const hasBracketedPort = ext.startsWith('[') && /\]:\d+$/.test(ext);
     const hasStandardPort = !ext.startsWith('[') && /:\d+$/.test(ext);
     if (hasBracketedPort || hasStandardPort) {
@@ -997,7 +1006,14 @@ export class MeshCtrlClient {
     const { stdout } = await this.run('ListDeviceGroups', ['--json'], opts);
     const trimmed = stdout.trim();
     if (!trimmed) return [];
-    const parsed = JSON.parse(trimmed);
+    /** @type {unknown} */
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`MeshCtrl ListDeviceGroups returned invalid JSON: ${redactMeshCentralLog(msg)}`);
+    }
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((g) => g && typeof g === 'object' && typeof g._id === 'string')

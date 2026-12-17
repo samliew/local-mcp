@@ -108,7 +108,7 @@ export function redactMdmLog(rawText, extraSecrets = []) {
   out = out.replace(/(\b(?:cookie|set-cookie|authorization)\s*:\s*)([^\r\n]+)/gi, '$1[REDACTED]');
   // Redact query-string signatures & tokens
   out = out.replace(
-    /([?&](?:sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature|token|key|pass|secret|auth)=)[^&\s"'<>]+/gi,
+    /([?&](?:sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-amz-expires|x-amz-date|x-amz-signedheaders|x-goog-signature|awsaccesskeyid|expires|sv|se|sp|sr|st|sas|token|access_token|refresh_token|code|key|pass|password|secret|auth)=)[^&\s"'<>]+/gi,
     '$1[REDACTED]'
   );
   // Redact long hex secrets (>= 32 hex chars)

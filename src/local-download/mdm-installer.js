@@ -409,6 +409,9 @@ async function resolveReleaseVersion(requestedVersion, fetchFn, signal) {
     headers: { 'User-Agent': 'local-mcp' },
     signal: timeoutSignal,
   });
+  if (!res.ok) {
+    throw new Error(`GitHub releases lookup failed with HTTP ${res.status} ${res.statusText}.`);
+  }
   const finalUrl = res.url || res.headers.get('location') || '';
   const match = /\/releases\/tag\/v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)/i.exec(finalUrl);
   if (!match) {
@@ -461,13 +464,16 @@ async function streamResponseToFileWithSha256(res, destFile, maxBytes) {
       });
     } catch (err) {
       await new Promise((resolve) => {
-        if (ws.closed || ws.destroyed) {
-          ws.once('close', () => resolve(undefined));
-          setTimeout(() => resolve(undefined), 500).unref?.();
+        if (ws.closed) {
+          resolve(undefined);
           return;
         }
         ws.once('close', () => resolve(undefined));
-        ws.destroy();
+        if (!ws.destroyed) {
+          ws.destroy();
+        } else {
+          setTimeout(() => resolve(undefined), 500).unref?.();
+        }
       });
       throw err;
     }

@@ -121,8 +121,15 @@ export class TunnelManager extends EventEmitter {
    * @returns {Promise<TunnelStatusSnapshot>}
    */
   async _enableImpl(provider, opts = {}) {
+    if (
+      provider !== 'none' &&
+      provider !== 'tailscale' &&
+      provider !== 'cloudflare-quick' &&
+      provider !== 'cloudflare-named'
+    ) {
+      throw new Error(`Unsupported tunnel provider: ${String(provider)}`);
+    }
     await this._disableImpl();
-    const prevProvider = this.provider;
     this._lastError = null;
 
     if (provider === 'none') {
@@ -162,7 +169,7 @@ export class TunnelManager extends EventEmitter {
         return this.getStatus();
       }
     } catch (err) {
-      this.provider = prevProvider;
+      this.provider = 'none';
       this._active = false;
       this._publicBaseUrl = null;
       this._lastError = err instanceof Error ? err.message : String(err);
@@ -271,5 +278,6 @@ export class TunnelManager extends EventEmitter {
     } catch {
       // Best-effort cleanup.
     }
+    this.provider = 'none';
   }
 }

@@ -418,6 +418,7 @@ export async function syncMeshCentralConfigFile(paths, rawSettings, options = {}
         existingConfig = /** @type {Record<string, unknown>} */ (parsed);
       }
     } catch {
+      console.warn(`[meshcentral-setup] Existing ${paths.configFile} is invalid JSON; regenerating config.`);
       existingConfig = null;
     }
   }
@@ -879,10 +880,10 @@ export async function ensureDefaultDeviceGroup(options = {}) {
 async function main() {
   try {
     const dataDirIdx = process.argv.indexOf('--data-dir');
-    const dataDir =
-      dataDirIdx !== -1 && process.argv[dataDirIdx + 1] && !process.argv[dataDirIdx + 1].startsWith('-')
-        ? process.argv[dataDirIdx + 1]
-        : undefined;
+    if (dataDirIdx !== -1 && (!process.argv[dataDirIdx + 1] || process.argv[dataDirIdx + 1].startsWith('-'))) {
+      throw new Error('Missing value for --data-dir.');
+    }
+    const dataDir = dataDirIdx !== -1 ? process.argv[dataDirIdx + 1] : undefined;
     const result = await ensureMeshCentralBootstrapped(dataDir ? { dataDir } : {});
     if (result.skipped) {
       console.log('[meshcentral-setup] MeshCentral package not found; skipping bootstrap.');

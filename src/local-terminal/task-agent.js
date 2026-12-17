@@ -1,4 +1,7 @@
 // @ts-check
+import { z } from 'zod';
+import { raceAbort } from '../shared/mcp-service-base.js';
+import { validateWithZod } from '../shared/schemas.js';
 import {
   parseJsonFromLlmText,
   runLlmToolLoop,
@@ -7,6 +10,7 @@ import {
 } from '../shared/task-agent-runner.js';
 
 const TERMINAL_LOOP_TOOLS = ['terminal_list', 'terminal_read', 'terminal_create', 'terminal_write', 'terminal_exec'];
+const TERMINAL_MUTATING_LOOP_TOOLS = new Set(['terminal_create', 'terminal_write', 'terminal_exec']);
 
 /**
  * Sleeps for `ms` milliseconds, rejecting early if `signal` aborts.
@@ -36,6 +40,7 @@ function sleepAbortable(ms, signal) {
  * @param {{
  *   getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null,
  *   getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings,
+ *   getReadOnly?: () => boolean,
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
@@ -52,6 +57,13 @@ export function createTerminalTaskAgentTools(deps) {
       description:
         'Runs an autonomous local/cloud LLM sub-agent over interactive PTY sessions (terminal_create, terminal_write, terminal_read, terminal_exec) to complete a shell/CLI goal.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: z.object({
+        goal: z.string().min(1),
+        sessionId: z.string().optional(),
+        cwd: z.string().optional(),
+        shell: z.string().optional(),
+        maxSteps: z.number().int().min(1).max(30).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -88,11 +100,6 @@ export function createTerminalTaskAgentTools(deps) {
         }
 
         let lastSessionId = typeof args.sessionId === 'string' ? args.sessionId : null;
-        const innerCtx = {
-          ...deps.buildContext(ctx?.signal),
-          // Approval already granted for terminal_run_task
-          requireApproval: async () => {},
-        };
 
         const contextHints = [
           lastSessionId ? `Existing sessionId: ${lastSessionId}` : '',
@@ -111,16 +118,33 @@ export function createTerminalTaskAgentTools(deps) {
           maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : ta.maxSteps,
           timeoutMs: ta.timeoutMs,
           signal: ctx?.signal,
-          executeTool: async (name, toolArgs) => {
+          executeTool: async (name, toolArgs, signal) => {
+            if (signal?.aborted) {
+              throw new Error('Task aborted.');
+            }
             if (!TERMINAL_LOOP_TOOLS.includes(name)) {
               throw new Error(`Tool "${name}" is not permitted in terminal_run_task.`);
             }
-            if (disabled?.has(name)) {
+            if (TERMINAL_MUTATING_LOOP_TOOLS.has(name) && deps.getReadOnly?.()) {
+              throw new Error(`Tool "${name}" is blocked: Local Terminal is now in Read-Only mode.`);
+            }
+            if (deps.getDisabledTools?.().has(name)) {
               throw new Error(`Tool "${name}" is disabled in Local Terminal settings.`);
             }
             const entry = toolsMap.get(name);
             if (!entry) throw new Error(`Unknown tool "${name}".`);
-            const out = await entry.handler(toolArgs, innerCtx);
+            let validated = toolArgs;
+            if (entry.zodSchema) {
+              const check = validateWithZod(entry.zodSchema, toolArgs);
+              if (!check.ok) throw new Error(`Invalid arguments for "${name}": ${check.error}`);
+              validated = /** @type {Record<string, unknown>} */ (check.data);
+            }
+            const innerCtx = {
+              ...deps.buildContext(signal),
+              requireApproval: async () => {},
+            };
+            const run = entry.handler(validated, innerCtx);
+            const out = await (signal ? raceAbort(run, signal) : run);
             if (
               out &&
               typeof out === 'object' &&
@@ -163,6 +187,12 @@ export function createTerminalTaskAgentTools(deps) {
       description:
         'Polls a PTY session buffer and uses the Task Agent LLM to detect when a target condition or error occurs, returning only the relevant summary.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z.object({
+        sessionId: z.string().min(1),
+        condition: z.string().min(1),
+        timeoutMs: z.number().int().min(1000).optional(),
+        pollIntervalMs: z.number().int().min(500).max(30_000).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -189,8 +219,10 @@ export function createTerminalTaskAgentTools(deps) {
         if (!sessionId || !condition) throw new Error('sessionId and condition are required.');
 
         const ta = deps.getTaskAgentSettings();
-        const maxWait = Math.min(ta.timeoutMs, Math.max(1000, Number(args.timeoutMs ?? ta.timeoutMs)));
-        const pollMs = Math.max(500, Math.min(30_000, Number(args.pollIntervalMs ?? 1500)));
+        const rawTimeout = Number(args.timeoutMs ?? ta.timeoutMs);
+        const maxWait = Math.min(ta.timeoutMs, Math.max(1000, Number.isFinite(rawTimeout) ? rawTimeout : ta.timeoutMs));
+        const rawPoll = Number(args.pollIntervalMs ?? 1500);
+        const pollMs = Math.max(500, Math.min(30_000, Number.isFinite(rawPoll) ? rawPoll : 1500));
         const startedAt = Date.now();
         let offset = 0;
         let accumulated = '';
@@ -252,6 +284,12 @@ export function createTerminalTaskAgentTools(deps) {
       description:
         'Analyzes recent PTY session output or a failed command log via the Task Agent LLM to identify root cause and suggested fix.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z.object({
+        sessionId: z.string().optional(),
+        output: z.string().optional(),
+        command: z.string().optional(),
+        exitCode: z.number().int().optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {

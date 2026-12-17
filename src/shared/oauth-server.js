@@ -673,9 +673,11 @@ export class OAuthServer {
         });
       } catch (err) {
         this._registerLimiter.recordFailure(clientIp);
-        this._sendJson(res, 400, {
-          error: 'invalid_client_metadata',
-          error_description: err instanceof Error ? err.message : String(err),
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTooLarge = msg.includes('too large');
+        this._sendJson(res, isTooLarge ? 413 : 400, {
+          error: isTooLarge ? 'payload_too_large' : 'invalid_client_metadata',
+          error_description: msg,
         });
       }
       return true;

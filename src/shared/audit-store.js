@@ -226,8 +226,10 @@ export class AuditStore {
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const limit = Math.min(500, Math.max(1, Number(filter.limit ?? 100)));
-    const offset = Math.max(0, Number(filter.offset ?? 0));
+    const rawLimit = Number(filter.limit ?? 100);
+    const limit = Math.min(500, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 100));
+    const rawOffset = Number(filter.offset ?? 0);
+    const offset = Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
 
     const countRow = /** @type {{ cnt: number }} */ (
       this._db.prepare(`SELECT COUNT(*) AS cnt FROM audit_entries ${where}`).get(...params)
@@ -259,7 +261,8 @@ export class AuditStore {
    * @returns {TelemetryRollupRow[]}
    */
   queryTelemetryHistory(hours = 24, service) {
-    const cutoff = new Date(Date.now() - Math.max(1, hours) * 3_600_000).toISOString().slice(0, 13) + ':00:00Z';
+    const safeHours = Number.isFinite(hours) ? Math.max(1, hours) : 24;
+    const cutoff = new Date(Date.now() - safeHours * 3_600_000).toISOString().slice(0, 13) + ':00:00Z';
     const clauses = ['bucket >= ?'];
     /** @type {Array<string | number>} */
     const params = [cutoff];
@@ -295,7 +298,8 @@ export class AuditStore {
    * @param {number} retentionDays
    */
   prune(retentionDays) {
-    const cutoff = new Date(Date.now() - Math.max(1, retentionDays) * 86_400_000).toISOString();
+    const safeDays = Number.isFinite(retentionDays) ? Math.max(1, retentionDays) : 1;
+    const cutoff = new Date(Date.now() - safeDays * 86_400_000).toISOString();
     this._db.prepare('DELETE FROM audit_entries WHERE timestamp < ?').run(cutoff);
     this._db.prepare('DELETE FROM telemetry_rollups WHERE bucket < ?').run(cutoff.slice(0, 13) + ':00:00Z');
   }

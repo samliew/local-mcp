@@ -1,4 +1,6 @@
 // @ts-check
+import { raceAbort } from '../shared/mcp-service-base.js';
+import { validateWithZod } from '../shared/schemas.js';
 import {
   parseJsonFromLlmText,
   runLlmToolLoop,
@@ -112,16 +114,32 @@ export function createFolderTaskAgentTools(deps) {
           timeoutMs: ta.timeoutMs,
           signal: ctx?.signal,
           executeTool: async (name, toolArgs, signal) => {
+            if (signal?.aborted) {
+              throw new Error('Task aborted.');
+            }
             if (!allowedNames.includes(name)) {
               throw new Error(`Tool "${name}" is not permitted in this task.`);
             }
+            if (WRITE_LOOP_TOOL_NAMES.includes(name) && deps.getReadOnly()) {
+              throw new Error(`Tool "${name}" is blocked: Local Folder is now in Read-Only mode.`);
+            }
+            if (deps.getDisabledTools?.().has(name)) {
+              throw new Error(`Tool "${name}" is disabled in Local Folder settings.`);
+            }
             const entry = toolsMap.get(name);
             if (!entry) throw new Error(`Unknown tool "${name}".`);
-            if (typeof toolArgs.path === 'string') {
-              if (WRITE_LOOP_TOOL_NAMES.includes(name)) filesModified.add(toolArgs.path);
-              else filesRead.add(toolArgs.path);
+            let validated = toolArgs;
+            if (entry.zodSchema) {
+              const check = validateWithZod(entry.zodSchema, toolArgs);
+              if (!check.ok) throw new Error(`Invalid arguments for "${name}": ${check.error}`);
+              validated = /** @type {Record<string, unknown>} */ (check.data);
             }
-            return entry.handler(toolArgs, deps.buildContext(signal));
+            if (typeof validated.path === 'string') {
+              if (WRITE_LOOP_TOOL_NAMES.includes(name)) filesModified.add(validated.path);
+              else filesRead.add(validated.path);
+            }
+            const run = entry.handler(validated, deps.buildContext(signal));
+            return signal ? raceAbort(run, signal) : run;
           },
         });
 
@@ -177,8 +195,20 @@ export function createFolderTaskAgentTools(deps) {
           ...(typeof args.ref === 'string' && args.ref.trim() ? { ref: args.ref.trim() } : {}),
         };
         const [statusRes, diffRes] = await Promise.all([
-          statusTool.handler(gitArgs, toolCtx).catch((e) => ({ error: e instanceof Error ? e.message : String(e) })),
-          diffTool.handler(gitArgs, toolCtx).catch((e) => ({ error: e instanceof Error ? e.message : String(e) })),
+          (ctx?.signal
+            ? raceAbort(statusTool.handler(gitArgs, toolCtx), ctx.signal)
+            : statusTool.handler(gitArgs, toolCtx)
+          ).catch((e) => {
+            if (ctx?.signal?.aborted) throw e;
+            return { error: e instanceof Error ? e.message : String(e) };
+          }),
+          (ctx?.signal
+            ? raceAbort(diffTool.handler(gitArgs, toolCtx), ctx.signal)
+            : diffTool.handler(gitArgs, toolCtx)
+          ).catch((e) => {
+            if (ctx?.signal?.aborted) throw e;
+            return { error: e instanceof Error ? e.message : String(e) };
+          }),
         ]);
 
         const focusLine =

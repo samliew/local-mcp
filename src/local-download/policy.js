@@ -59,6 +59,20 @@ async function lookupFtpHost(hostname, lookupFn = lookup) {
 }
 
 /**
+ * Returns `true` if `str` contains any ASCII control character (`0x00–0x1F` or `0x7F`).
+ *
+ * @param {string} str
+ * @returns {boolean}
+ */
+function hasControlChars(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/**
  * Validates a `magnet:` URI structure (`xt=urn:btih:...` or `xt=urn:btmh:...` and length <= 8192).
  *
  * @param {string} rawUrl
@@ -66,7 +80,7 @@ async function lookupFtpHost(hostname, lookupFn = lookup) {
  */
 export function validateMagnetUrl(rawUrl) {
   const trimmed = String(rawUrl ?? '').trim();
-  if (!trimmed || /[\s\r\n\0]/.test(trimmed)) {
+  if (!trimmed || /\s/.test(trimmed) || hasControlChars(trimmed)) {
     return { ok: false, reason: 'Magnet URI must not contain whitespace or control characters.' };
   }
   if (trimmed.length > MAX_MAGNET_LENGTH) {
@@ -125,7 +139,7 @@ export function validateMagnetUrl(rawUrl) {
  */
 export async function validateDownloadUrl(rawUrl, settings, options = {}) {
   const trimmed = String(rawUrl ?? '').trim();
-  if (!trimmed || /[\s\r\n\0]/.test(trimmed)) {
+  if (!trimmed || /\s/.test(trimmed) || hasControlChars(trimmed)) {
     return { ok: false, reason: 'Download URL must be non-empty and contain no whitespace or control characters.' };
   }
 
@@ -241,6 +255,9 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
         signal: options.signal,
       });
       const finalParsed = new URL(probe.finalUrl);
+      if (finalParsed.protocol !== 'http:' && finalParsed.protocol !== 'https:') {
+        return { ok: false, reason: `Blocked redirect protocol "${finalParsed.protocol}" (only http/https allowed).` };
+      }
       if (finalParsed.username || finalParsed.password) {
         return { ok: false, reason: 'URLs containing embedded username or password credentials are blocked.' };
       }
@@ -455,7 +472,7 @@ export function resolveAllowedDownloadDir(requestedDir, settings, options = {}) 
     return { ok: true, dir: defaultDir, roots };
   }
 
-  if (raw.includes('\0') || /[\r\n]/.test(raw)) {
+  if (hasControlChars(raw)) {
     return { ok: false, reason: 'Download directory contains invalid control characters.' };
   }
   if (raw.startsWith('\\\\') || raw.startsWith('//') || raw.startsWith('\\\\?\\')) {
@@ -513,7 +530,7 @@ export function resolveAllowedDownloadDir(requestedDir, settings, options = {}) 
 export function resolveAllowedDownloadFile(filePath, settings, options = {}) {
   const platform = options.platform ?? process.platform;
   const raw = typeof filePath === 'string' ? filePath.trim() : '';
-  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) {
+  if (!raw || hasControlChars(raw)) {
     return { ok: false, reason: 'File path is empty or contains invalid control characters.' };
   }
   if (raw.startsWith('\\\\') || raw.startsWith('//') || raw.startsWith('\\\\?\\')) {

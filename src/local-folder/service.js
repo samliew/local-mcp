@@ -2,8 +2,10 @@
 import fs, { watch } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
+import { validateWithZod } from '../shared/schemas.js';
 import { MountManager } from './mount-manager.js';
 import { getPrompt, listPrompts } from './prompts.js';
 import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
@@ -190,6 +192,9 @@ export class LocalFolderService extends McpServiceBase {
           ],
         },
       },
+      zodSchema: z.object({
+        tab: z.enum(['mounts', 'browse', 'safety']).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -220,6 +225,7 @@ export class LocalFolderService extends McpServiceBase {
       _meta: {
         ui: { visibility: ['app'] },
       },
+      zodSchema: z.object({}),
       inputSchema: {
         type: 'object',
         properties: {},
@@ -244,6 +250,10 @@ export class LocalFolderService extends McpServiceBase {
       _meta: {
         ui: { visibility: ['app'] },
       },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -415,11 +425,19 @@ export class LocalFolderService extends McpServiceBase {
     if (!this.shellEnabled && tool.category === 'shell') {
       throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
     }
+    let validatedArgs = args;
+    if (tool.zodSchema) {
+      const check = validateWithZod(tool.zodSchema, args);
+      if (!check.ok) {
+        throw new Error(`Invalid arguments for "${name}": ${check.error}`);
+      }
+      validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
+    }
     const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
     const running = this._toolLimiter.run(
       () =>
         tool.handler(
-          args,
+          validatedArgs,
           this._buildToolContext({
             ...runtime,
             scopes: authMeta.scopes,
@@ -609,7 +627,9 @@ export class LocalFolderService extends McpServiceBase {
         timer.unref?.();
       });
       watcher.on('error', () => {
+        const sub = this._subscriptions.get(uri);
         this._subscriptions.delete(uri);
+        sub?.close();
       });
       this._subscriptions.set(uri, {
         close: () => {

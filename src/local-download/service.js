@@ -9,12 +9,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { Semaphore } from '../shared/perf.js';
 import { validateWithZod } from '../shared/schemas.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { MdmCliClient, MdmIpcClient } from './mdm-client.js';
-import { sanitizeDownloadArgsForAudit } from './policy.js';
+import { sanitizeDownloadArgsForAudit, sanitizeUrlForAudit } from './policy.js';
 import { createDownloadTaskAgentTools } from './task-agent.js';
 import { createDownloadTools } from './tools.js';
 
@@ -116,6 +117,7 @@ export class LocalDownloadService extends McpServiceBase {
       ...createDownloadTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getSettings: () => this._getDownloadSettings(),
         getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
         getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
@@ -144,7 +146,16 @@ export class LocalDownloadService extends McpServiceBase {
       if (mdmSnap?.state === 'running') {
         try {
           const listRes = await this._ipcClient.list();
-          if (Array.isArray(listRes?.downloads)) downloads = listRes.downloads;
+          if (Array.isArray(listRes?.downloads)) {
+            const redact = dlSettings.redactUrlsInAudit !== false;
+            downloads = redact
+              ? listRes.downloads.map((d) =>
+                  d && typeof d === 'object' && typeof d.url === 'string'
+                    ? { ...d, url: sanitizeUrlForAudit(d.url) }
+                    : d
+                )
+              : listRes.downloads;
+          }
         } catch {
           // Ignore transient IPC read errors in panel state query.
         }
@@ -196,6 +207,9 @@ export class LocalDownloadService extends McpServiceBase {
           ],
         },
       },
+      zodSchema: z.object({
+        tab: z.enum(['queue', 'plugin']).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {
@@ -226,6 +240,7 @@ export class LocalDownloadService extends McpServiceBase {
       _meta: {
         ui: { visibility: ['app'] },
       },
+      zodSchema: z.object({}),
       inputSchema: {
         type: 'object',
         properties: {},

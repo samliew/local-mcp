@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 const MAX_ACTIVE_JOBS = 20;
 
@@ -40,6 +41,10 @@ export function buildScrubbedEnv() {
  */
 function spawnWithTreeTimeout(bin, args, opts) {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(new Error('Command aborted by caller.'));
+      return;
+    }
     const child = spawn(bin, args, {
       cwd: opts.cwd,
       env: opts.env,
@@ -47,6 +52,8 @@ function spawnWithTreeTimeout(bin, args, opts) {
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
     let totalBytes = 0;
@@ -64,10 +71,6 @@ function spawnWithTreeTimeout(bin, args, opts) {
       killProcessTree(child);
       finish(new Error('Command aborted by caller.'));
     };
-    if (opts.signal?.aborted) {
-      onAbort();
-      return;
-    }
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
       killProcessTree(child);
@@ -75,26 +78,26 @@ function spawnWithTreeTimeout(bin, args, opts) {
     }, opts.timeoutMs);
     timer.unref?.();
 
-    child.stdout?.on('data', (chunk) => {
-      const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+    const appendChunk = (/** @type {'stdout' | 'stderr'} */ stream, /** @type {string} */ s) => {
+      if (!s) return;
       totalBytes += Buffer.byteLength(s, 'utf8');
       if (totalBytes > opts.maxBuffer) {
         killProcessTree(child);
         finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
         return;
       }
-      stdout += s;
+      if (stream === 'stdout') stdout += s;
+      else stderr += s;
+    };
+
+    child.stdout?.on('data', (chunk) => {
+      appendChunk('stdout', Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk));
     });
     child.stderr?.on('data', (chunk) => {
-      const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-      totalBytes += Buffer.byteLength(s, 'utf8');
-      if (totalBytes > opts.maxBuffer) {
-        killProcessTree(child);
-        finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
-        return;
-      }
-      stderr += s;
+      appendChunk('stderr', Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk));
     });
+    child.stdout?.on('close', () => appendChunk('stdout', stdoutDecoder.end()));
+    child.stderr?.on('close', () => appendChunk('stderr', stderrDecoder.end()));
     child.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
     child.on('close', (code) => {
       if (code === 0) finish(null);
@@ -254,7 +257,8 @@ export function createPresetAndShellTools(options) {
                 ? '.cmd'
                 : !path.isAbsolute(preset.command) && !/\.exe$/i.test(preset.command)
                   ? (() => {
-                      for (const dir of (env.PATH || '').split(path.delimiter)) {
+                      const pathEnv = Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] || '';
+                      for (const dir of pathEnv.split(path.delimiter)) {
                         if (!dir) continue;
                         if (existsSync(path.join(dir, `${preset.command}.cmd`))) return '.cmd';
                         if (existsSync(path.join(dir, `${preset.command}.bat`))) return '.bat';
@@ -384,16 +388,21 @@ export function createPresetAndShellTools(options) {
           startedAt: new Date().toISOString(),
           _child: child,
         };
-        const append = (/** @type {Buffer | string} */ chunk) => {
-          rec.output = (rec.output + String(chunk)).slice(-32 * 1024);
+        const outDecoder = new StringDecoder('utf8');
+        const errDecoder = new StringDecoder('utf8');
+        const append = (/** @type {string} */ str) => {
+          if (!str) return;
+          rec.output = (rec.output + str).slice(-32 * 1024);
         };
-        child.stdout?.on('data', append);
-        child.stderr?.on('data', append);
+        child.stdout?.on('data', (c) => append(Buffer.isBuffer(c) ? outDecoder.write(c) : String(c)));
+        child.stderr?.on('data', (c) => append(Buffer.isBuffer(c) ? errDecoder.write(c) : String(c)));
+        child.stdout?.on('close', () => append(outDecoder.end()));
+        child.stderr?.on('close', () => append(errDecoder.end()));
         child.once('error', (err) => {
           append(`\n[spawn error] ${err.message}\n`);
           if (rec.status === 'running') rec.status = 'exited';
         });
-        child.once('exit', (code) => {
+        child.once('close', (code) => {
           rec.exitCode = code;
           if (rec.status === 'running') rec.status = 'exited';
         });

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
 import treeKill from 'tree-kill';
 
@@ -136,6 +137,10 @@ export class PtyManager {
     /** @type {ReturnType<typeof setInterval> | null} */
     this._reapTimer = null;
     this._pendingCreates = 0;
+    /** @type {Set<import('node:child_process').ChildProcess>} */
+    this._activeOneShotChildren = new Set();
+    /** @type {Set<Promise<void>>} */
+    this._pendingKills = new Set();
   }
 
   /** Starts periodic idle session reaping and exited-session pruning. */
@@ -180,6 +185,23 @@ export class PtyManager {
     }
     const ids = [...this._sessions.keys()];
     await Promise.all(ids.map((id) => this.killSession(id)));
+    const oneShots = [...this._activeOneShotChildren];
+    for (const child of oneShots) {
+      if (child.pid) {
+        const kp = killProcessTree(child.pid).finally(() => this._pendingKills.delete(kp));
+        this._pendingKills.add(kp);
+      } else {
+        try {
+          child.kill();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+    this._activeOneShotChildren.clear();
+    if (this._pendingKills.size > 0) {
+      await Promise.allSettled([...this._pendingKills]);
+    }
     this._sessions.clear();
     this._subscribers.clear();
   }
@@ -403,11 +425,21 @@ export class PtyManager {
       session.backend = 'pipe';
       session.pid = child.pid ?? null;
       child.stdin?.on('error', () => {});
-      child.stdout?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? d.toString('utf8') : String(d)));
-      child.stderr?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? d.toString('utf8') : String(d)));
-      child.on('exit', (code) => {
+      const outDecoder = new StringDecoder('utf8');
+      const errDecoder = new StringDecoder('utf8');
+      child.stdout?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? outDecoder.write(d) : String(d)));
+      child.stderr?.on('data', (d) => appendOutput(Buffer.isBuffer(d) ? errDecoder.write(d) : String(d)));
+      child.stdout?.on('close', () => {
+        const tail = outDecoder.end();
+        if (tail) appendOutput(tail);
+      });
+      child.stderr?.on('close', () => {
+        const tail = errDecoder.end();
+        if (tail) appendOutput(tail);
+      });
+      child.on('close', (code) => {
         session.alive = false;
-        session.exitCode = code ?? 0;
+        session.exitCode = code ?? null;
         this._onChange?.();
       });
       child.on('error', (err) => {
@@ -416,8 +448,9 @@ export class PtyManager {
         this._onChange?.();
       });
       session.write = (data) => {
+        if (!session.alive || !child.stdin?.writable) return;
         session.lastActivityMs = Date.now();
-        child.stdin?.write(data);
+        child.stdin.write(data);
       };
       session.resize = (c, r) => {
         session.cols = c;
@@ -562,33 +595,44 @@ export class PtyManager {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      this._activeOneShotChildren.add(child);
+      const trackKill = (/** @type {number} */ pid) => {
+        const kp = killProcessTree(pid).finally(() => this._pendingKills.delete(kp));
+        this._pendingKills.add(kp);
+      };
+      const outDecoder = new StringDecoder('utf8');
+      const errDecoder = new StringDecoder('utf8');
       let output = '';
       let timedOut = false;
       let settled = false;
       const cap = 128 * 1024;
-      const append = (/** @type {Buffer | string} */ chunk) => {
-        if (output.length >= cap) return;
-        output += (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)).slice(0, cap - output.length);
+      const appendStr = (/** @type {string} */ s) => {
+        if (!s || output.length >= cap) return;
+        output += s.slice(0, cap - output.length);
       };
-      child.stdout?.on('data', append);
-      child.stderr?.on('data', append);
+      child.stdout?.on('data', (chunk) => appendStr(Buffer.isBuffer(chunk) ? outDecoder.write(chunk) : String(chunk)));
+      child.stderr?.on('data', (chunk) => appendStr(Buffer.isBuffer(chunk) ? errDecoder.write(chunk) : String(chunk)));
+      child.stdout?.on('close', () => appendStr(outDecoder.end()));
+      child.stderr?.on('close', () => appendStr(errDecoder.end()));
 
       const timer = setTimeout(() => {
         timedOut = true;
-        if (child.pid) void killProcessTree(child.pid);
+        if (child.pid) trackKill(child.pid);
       }, timeoutMs);
       timer.unref?.();
 
       const onAbort = () => {
         if (settled) return;
         settled = true;
+        this._activeOneShotChildren.delete(child);
         clearTimeout(timer);
-        if (child.pid) void killProcessTree(child.pid);
+        if (child.pid) trackKill(child.pid);
         reject(new Error('Request cancelled.'));
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
 
       child.on('error', (err) => {
+        this._activeOneShotChildren.delete(child);
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -596,6 +640,7 @@ export class PtyManager {
         reject(err);
       });
       child.on('close', (code) => {
+        this._activeOneShotChildren.delete(child);
         if (settled) return;
         settled = true;
         clearTimeout(timer);

@@ -360,6 +360,8 @@ export class McpServiceBase {
       if (!res.writableEnded) res.end();
     }
     this._sseClients.clear();
+    this._sseClientOwners.clear();
+    this._sessionLogLevels.clear();
     this.state = 'stopped';
   }
 
@@ -1229,6 +1231,7 @@ export class McpServiceBase {
         return;
       }
     }
+    if (res.writableEnded || res.destroyed) return;
     await sendCompressedJson(req, res, 200, reply);
   }
 }

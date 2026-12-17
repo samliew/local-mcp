@@ -210,14 +210,20 @@ export async function focusDesktopWindow(target) {
     await execFileAsync(
       'osascript',
       ['-e', 'on run argv', '-e', 'tell application (item 1 of argv) to activate', '-e', 'end run', '--', titleStr],
-      { timeout: 3_000 }
+      { timeout: 3_000, ...(target.signal ? { signal: target.signal } : {}) }
     );
     return { focused: true, title: titleStr };
   }
   if (target.id) {
-    await execFileAsync('wmctrl', ['-ia', target.id], { timeout: 3_000 });
+    await execFileAsync('wmctrl', ['-ia', target.id], {
+      timeout: 3_000,
+      ...(target.signal ? { signal: target.signal } : {}),
+    });
   } else if (target.title) {
-    await execFileAsync('wmctrl', ['-a', target.title], { timeout: 3_000 });
+    await execFileAsync('wmctrl', ['-a', target.title], {
+      timeout: 3_000,
+      ...(target.signal ? { signal: target.signal } : {}),
+    });
   }
   return { focused: true, ...(target.title ? { title: target.title } : {}) };
 }
@@ -498,8 +504,8 @@ export function createDesktopTools(providers = {}) {
         },
         required: ['supported'],
       },
-      handler: async () => {
-        return getActiveWin();
+      handler: async (_args, ctx) => {
+        return getActiveWin(ctx?.signal);
       },
     },
     {
@@ -516,7 +522,7 @@ export function createDesktopTools(providers = {}) {
         },
       },
       zodSchema: z.object({
-        screen: z.string().optional(),
+        screen: z.string().trim().min(1).max(64).optional(),
         language: z
           .string()
           .min(2)
@@ -575,6 +581,9 @@ export function createDesktopTools(providers = {}) {
           if (decision && decision.approved === false) {
             throw new Error(decision.reason || 'window_focus denied by operator.');
           }
+          if (ctx.getDesktopSecurity().readOnly) {
+            throw new Error('Tool "window_focus" is blocked: Local Desktop is now in Read-Only mode.');
+          }
         }
         return winProvider.focus({
           ...(args.id ? { id: String(args.id) } : {}),
@@ -624,6 +633,9 @@ export function createDesktopTools(providers = {}) {
           if (decision && decision.approved === false) {
             throw new Error(decision.reason || 'window_resize denied by operator.');
           }
+          if (ctx.getDesktopSecurity().readOnly) {
+            throw new Error('Tool "window_resize" is blocked: Local Desktop is now in Read-Only mode.');
+          }
         }
         return winProvider.resize({
           ...(args.id ? { id: String(args.id) } : {}),
@@ -632,6 +644,7 @@ export function createDesktopTools(providers = {}) {
           y: Number(args.y),
           width: Number(args.width),
           height: Number(args.height),
+          ...(ctx?.signal ? { signal: ctx.signal } : {}),
         });
       },
     },

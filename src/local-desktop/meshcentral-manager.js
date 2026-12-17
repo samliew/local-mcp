@@ -994,12 +994,10 @@ export class MeshCentralManager extends EventEmitter {
         }
         const reason = `Exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})`;
         this._appendLog('system', `MeshCentral exited (code=${code ?? 'null'}, signal=${signal ?? 'none'}).`);
-        if (this._cleaningUpStartFailure) {
+        if (this._cleaningUpStartFailure || this._stopping) {
           return;
         }
-        if (this._stopping) {
-          this._setState('stopped', this._lastError);
-        } else if (reachedRunning && this.autoRestart && this._settings.enabled) {
+        if (reachedRunning && this.autoRestart && this._settings.enabled) {
           this._scheduleCrashRecovery(reason);
         } else {
           this._setState('crashed', reason);
@@ -1301,6 +1299,7 @@ export class MeshCentralManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   restart() {
+    this._stopGeneration += 1;
     const gen = this._stopGeneration;
     this._startAbortRequested = true;
     this._startAbortController?.abort(new Error('MeshCentral restart requested.'));

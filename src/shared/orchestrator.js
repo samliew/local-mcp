@@ -809,6 +809,7 @@ export class LocalBrowserMcpOrchestrator {
             }),
           });
           this.terminalService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { ok: true };
         },
         killTerminalSession: async (sessionId) => {
@@ -923,6 +924,7 @@ export class LocalBrowserMcpOrchestrator {
             }
           }
           this.desktopService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return warning ? { ok: true, warning } : { ok: true };
         },
         launchRemoteDesktop: async ({ requestHost, clientIp }) => {
@@ -1741,6 +1743,11 @@ export class LocalBrowserMcpOrchestrator {
           return { id: serviceId, mode, status: svc.getStatus() };
         },
         restartAllServices: async (mode) => {
+          if (mode === 'full' && (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing')) {
+            const err = new Error('MDM installation is currently in progress; try again once install completes.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+            throw err;
+          }
           const results = [];
           for (const svc of this.registry.list()) {
             if (mode === 'full') {
@@ -1917,9 +1924,16 @@ export class LocalBrowserMcpOrchestrator {
           return { removed };
         },
         replaceFolderMounts: async (mounts) => {
-          const updated = this.folderService.mounts.replaceMounts(mounts);
-          await this._persistFolderSettings();
-          return { mounts: updated };
+          try {
+            const updated = this.folderService.mounts.replaceMounts(mounts);
+            await this._persistFolderSettings();
+            return { mounts: updated };
+          } catch (err) {
+            if (err instanceof Error && !('statusCode' in err)) {
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+            }
+            throw err;
+          }
         },
         listFolderSnapshots: async () => {
           return /** @type {Array<Record<string, unknown>>} */ (
@@ -1949,6 +1963,7 @@ export class LocalBrowserMcpOrchestrator {
           }
           await this._persistFolderSettings();
           this.folderService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return {
             readOnly: this.folderService.readOnly,
             secretGuardEnabled: this.folderService.secretGuardEnabled,
@@ -2006,17 +2021,30 @@ export class LocalBrowserMcpOrchestrator {
         },
         suggestFolderPresets: async (mountName) => {
           const m = this.folderService.mounts.getMount(mountName);
-          if (!m) throw new Error(`Unknown mount "${mountName}".`);
+          if (!m) {
+            const err = new Error(`Unknown mount "${mountName}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
           return { suggestions: await suggestPresetsForMount(m.rootPath) };
         },
         stopFolderJob: async (jobId) => {
           return this.folderService.callTool('stop_job', { jobId }, { scopes: ['folder:shell'] });
         },
         revertFolderSnapshot: async (id, force = false) => {
-          return this.folderService.snapshots.revert(id, {
-            force,
-            verifyPath: (absPath, mountName) => this.folderService.mounts.verifyWithinMount(absPath, mountName),
-          });
+          try {
+            return await this.folderService.snapshots.revert(id, {
+              force,
+              verifyPath: (absPath, mountName) => this.folderService.mounts.verifyWithinMount(absPath, mountName),
+            });
+          } catch (err) {
+            if (err instanceof Error && !('statusCode' in err)) {
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = err.message.includes('not found')
+                ? 404
+                : 400;
+            }
+            throw err;
+          }
         },
         runSelfRepair: async () => {
           return this.runSelfRepair();
@@ -2238,9 +2266,17 @@ export class LocalBrowserMcpOrchestrator {
       } else if (updated.services.desktop.enabled && serverSettingsChanged) {
         if (!updated.services.desktop.meshcentral.enabled) {
           await this.meshcentral.stop().catch(() => {});
-        } else {
+        } else if (!this._desktopOpPromise) {
           this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
-          await this.meshcentral.restart().catch(() => {});
+          const op = this.meshcentral.restart();
+          this._desktopOpPromise = op;
+          try {
+            await op;
+          } catch {
+            // Best-effort restart.
+          } finally {
+            if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+          }
         }
       }
       this.desktopService.notifyToolsListChanged();
@@ -2258,7 +2294,7 @@ export class LocalBrowserMcpOrchestrator {
       } else if (updated.services.download.enabled && mdmSettingsChanged) {
         if (!updated.services.download.autoStartSidecar) {
           await this.mdmManager.stop().catch(() => {});
-        } else {
+        } else if (!this._mdmInstallPromise && this.mdmManager.getSnapshot().state !== 'installing') {
           this._log('[download] Sidecar settings changed; restarting MDM...');
           await this.mdmManager.restart().catch(() => {});
         }
