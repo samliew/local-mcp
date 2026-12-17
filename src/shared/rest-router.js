@@ -1,5 +1,6 @@
 // @ts-check
 import { formatAuditArgs } from './audit-log.js';
+import { PayloadTooLargeError, readBoundedBody, sendJson } from './http-utils.js';
 import { generateOpenApiSpec } from './openapi-generator.js';
 import { extractClientIp } from './rate-limiter.js';
 
@@ -8,25 +9,17 @@ const OPENAPI_ROUTE_RE = /^\/([a-z0-9-]+)\/openapi\.json(?:\/([^/]+))?\/?$/;
 const CALL_ROUTE_RE = /^\/([a-z0-9-]+)\/call(?:\/([A-Za-z0-9_.-]+))?\/?$/;
 
 /**
- * Reads a JSON request body up to `MAX_REST_BODY_BYTES`.
+ * Reads and parses a JSON object request body up to `MAX_REST_BODY_BYTES`.
  *
  * @param {import('node:http').IncomingMessage} req
  * @returns {Promise<Record<string, unknown>>}
  */
 async function readRestJsonBody(req) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > MAX_REST_BODY_BYTES) {
-      const err = new Error('Request body exceeds 1 MB limit.');
-      /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
-      throw err;
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  const raw = (
+    await readBoundedBody(req, MAX_REST_BODY_BYTES, {
+      tooLargeMessage: 'Request body exceeds 1 MB limit.',
+    })
+  ).trim();
   if (!raw) return {};
   const parsed = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -35,18 +28,6 @@ async function readRestJsonBody(req) {
     throw err;
   }
   return /** @type {Record<string, unknown>} */ (parsed);
-}
-
-/**
- * Sends a JSON response.
- *
- * @param {import('node:http').ServerResponse} res
- * @param {number} statusCode
- * @param {unknown} payload
- */
-function sendJson(res, statusCode, payload) {
-  res.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(payload));
 }
 
 /**
@@ -238,7 +219,8 @@ export class RestRouter {
     try {
       body = await readRestJsonBody(req);
     } catch (err) {
-      const statusCode = /** @type {{ statusCode?: number }} */ (err)?.statusCode ?? 400;
+      const statusCode =
+        err instanceof PayloadTooLargeError ? 413 : (/** @type {{ statusCode?: number }} */ (err)?.statusCode ?? 400);
       sendJson(res, statusCode, { error: err instanceof Error ? err.message : 'Invalid JSON body.' });
       return;
     }

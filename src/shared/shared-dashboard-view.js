@@ -695,11 +695,12 @@ export function renderSharedDashboardView(state) {
 
       function buildSharedSnippet(kind) {
         const snippetUrl = getSharedActiveUrl();
+        const localSnippetUrl = sharedConnectorUrls.localMcp || snippetUrl;
         if (kind === 'desktop') {
-          return JSON.stringify({ mcpServers: { 'local-mcp': { command: 'npx', args: ['-y', 'mcp-remote', snippetUrl] } } }, null, 2);
+          return JSON.stringify({ mcpServers: { 'local-mcp': { command: 'npx', args: ['-y', 'mcp-remote', localSnippetUrl] } } }, null, 2);
         }
         if (kind === 'cursor') {
-          return JSON.stringify({ mcpServers: { 'local-mcp': { url: snippetUrl } } }, null, 2);
+          return JSON.stringify({ mcpServers: { 'local-mcp': { url: localSnippetUrl } } }, null, 2);
         }
         if (kind === 'curl') {
           return 'curl -s -X POST ' + JSON.stringify(snippetUrl) + ' -H "Content-Type: application/json" -d ' + JSON.stringify('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');

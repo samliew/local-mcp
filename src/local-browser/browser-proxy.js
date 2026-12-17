@@ -25,7 +25,7 @@ import {
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 import { extractClientIp, isSameMachineRequest } from '../shared/rate-limiter.js';
-import { selectResponseEncoding } from '../shared/mcp-service-base.js';
+import { selectResponseEncoding } from '../shared/mcp-transport.js';
 
 export { selectResponseEncoding };
 import { redactToken, verifyToken } from '../shared/keyring-store.js';

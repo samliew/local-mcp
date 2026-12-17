@@ -678,7 +678,7 @@ describe('DashboardServer', () => {
   it('caps SSE clients at MAX_SSE_CLIENTS (50), cleans up closed clients, and ignores dead clients on broadcast', async () => {
     /** @type {http.ClientRequest[]} */
     const openReqs = [];
-    /** @returns {Promise<{ req: http.ClientRequest, statusCode: number }>} */
+    /** @returns {Promise<{ req: http.ClientRequest, statusCode: number, headers: http.IncomingHttpHeaders }>} */
     const openSse = () =>
       new Promise((resolve, reject) => {
         const req = http.get(
@@ -690,7 +690,7 @@ describe('DashboardServer', () => {
             headers: { host: `127.0.0.1:${port}` },
           },
           (res) => {
-            resolve({ req, statusCode: res.statusCode ?? 0 });
+            resolve({ req, statusCode: res.statusCode ?? 0, headers: res.headers });
           }
         );
         req.on('error', (err) => {
@@ -735,6 +735,8 @@ describe('DashboardServer', () => {
 
       const replacement = await openSse();
       assert.equal(replacement.statusCode, 200);
+      assert.equal(replacement.headers['x-content-type-options'], 'nosniff');
+      assert.equal(replacement.headers['cache-control'], 'no-cache, no-transform');
       openReqs.push(replacement.req);
     } finally {
       for (const req of openReqs) {

@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
 import { extractClientIp, RateLimiter } from './rate-limiter.js';
 
 /**
@@ -166,34 +167,16 @@ function escapeHtml(str) {
  * @returns {Promise<string>}
  */
 async function readBody(req, maxBytes = 64 * 1024) {
-  return new Promise((resolve, reject) => {
-    /** @type {Buffer[]} */
-    const chunks = [];
-    let total = 0;
-    let settled = false;
-    const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
-      if (settled) return;
-      settled = true;
-      if (err) reject(err);
-      else resolve(value);
-    };
-    req.on('data', (chunk) => {
-      if (settled) return;
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > maxBytes) {
-        finish(new Error('Request body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(buf);
+  try {
+    return await readBoundedBody(req, maxBytes, {
+      tooLargeMessage: 'Request body too large',
     });
-    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
-    req.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
-    req.on('close', () => {
-      if (!settled) finish(new Error('Client disconnected before completing request body'));
-    });
-  });
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      throw new Error('Request body too large');
+    }
+    throw err;
+  }
 }
 
 /**
@@ -760,10 +743,8 @@ export class OAuthServer {
 
       const html = this._renderConsentHtml(pending, oauthBasePath);
       res.writeHead(200, {
+        ...DEFAULT_SECURITY_HEADERS,
         'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-frame-options': 'DENY',
-        'x-content-type-options': 'nosniff',
         'content-security-policy':
           "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
       });
@@ -907,7 +888,10 @@ export class OAuthServer {
       if (approved.state) redirect.searchParams.set('state', approved.state);
       approved.authCode = null;
       this.pendingAuths.delete(requestId);
-      res.writeHead(302, { location: redirect.toString(), 'cache-control': 'no-store' });
+      res.writeHead(302, {
+        ...DEFAULT_SECURITY_HEADERS,
+        location: redirect.toString(),
+      });
       res.end();
       return true;
     }
@@ -1215,8 +1199,8 @@ export class OAuthServer {
    */
   _sendJson(res, status, data) {
     res.writeHead(status, {
+      ...DEFAULT_SECURITY_HEADERS,
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
     });
     res.end(JSON.stringify(data));
   }

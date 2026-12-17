@@ -1363,11 +1363,14 @@ export function renderServiceClientScript(opts) {
 
       function buildSnippet(kind, unmasked) {
         const snippetUrl = unmasked ? activeConnectUrl : maskUrl(activeConnectUrl);
+        const localSnippetUrl = connectorUrls.localMcp
+          ? (unmasked ? connectorUrls.localMcp : maskUrl(connectorUrls.localMcp))
+          : snippetUrl;
         if (kind === 'desktop') {
-          return JSON.stringify({ mcpServers: { [SNIPPET_NAME]: { command: 'npx', args: ['-y', 'mcp-remote', snippetUrl] } } }, null, 2);
+          return JSON.stringify({ mcpServers: { [SNIPPET_NAME]: { command: 'npx', args: ['-y', 'mcp-remote', localSnippetUrl] } } }, null, 2);
         }
         if (kind === 'cursor') {
-          return JSON.stringify({ mcpServers: { [SNIPPET_NAME]: { type: 'http', url: snippetUrl } } }, null, 2);
+          return JSON.stringify({ mcpServers: { [SNIPPET_NAME]: { type: 'http', url: localSnippetUrl } } }, null, 2);
         }
         if (kind === 'curl') {
           return 'curl -s -X POST ' + JSON.stringify(snippetUrl) + ' -H "Content-Type: application/json" -d ' + JSON.stringify('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');

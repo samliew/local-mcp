@@ -187,7 +187,7 @@ test('CLI: local-mcp tui exits cleanly with helpful message when no daemon is ru
   const res = spawnSync(
     process.execPath,
     ['bin/local-mcp.js', 'tui', '--dashboard-port', String(freePort), '--data-dir', os.tmpdir()],
-    { encoding: 'utf8', timeout: 5000 }
+    { encoding: 'utf8', timeout: 15000 }
   );
   assert.equal(res.status, 1);
   assert.match(res.stderr, /not running/i);

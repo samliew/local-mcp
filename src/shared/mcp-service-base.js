@@ -1,19 +1,34 @@
 // @ts-check
 import crypto from 'node:crypto';
-import zlib from 'node:zlib';
-import { promisify } from 'node:util';
-
-const brotliCompressAsync = promisify(zlib.brotliCompress);
-const gzipAsync = promisify(zlib.gzip);
 import { formatAuditArgs, redactInlineCredentials } from './audit-log.js';
+import {
+  DEFAULT_SECURITY_HEADERS,
+  PayloadTooLargeError,
+  readBoundedBody,
+  sendCompressedJson,
+  sendJson,
+} from './http-utils.js';
+import {
+  formatJsonRpcError,
+  McpSseSessionManager,
+  negotiateProtocolVersion,
+  selectResponseEncoding,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from './mcp-transport.js';
 import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
 import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
 import { validateWithZod, zodToToolInputSchema } from './schemas.js';
 import { TelemetryTracker } from './telemetry.js';
 
-/** MCP protocol revisions supported across services, newest first. */
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-06-18', '2025-03-26', '2024-11-05']);
+export {
+  formatJsonRpcError,
+  McpSseSessionManager,
+  negotiateProtocolVersion,
+  selectResponseEncoding,
+  sendCompressedJson,
+  SUPPORTED_PROTOCOL_VERSIONS,
+};
 
 /** MCP logging levels (RFC 5424), least to most severe. */
 export const LOG_LEVELS = Object.freeze([
@@ -26,112 +41,6 @@ export const LOG_LEVELS = Object.freeze([
   'alert',
   'emergency',
 ]);
-
-/**
- * Negotiates the MCP protocol version against `SUPPORTED_PROTOCOL_VERSIONS`.
- *
- * @param {unknown} requested
- * @returns {string}
- */
-export function negotiateProtocolVersion(requested) {
-  const v = typeof requested === 'string' ? requested : '';
-  return SUPPORTED_PROTOCOL_VERSIONS.includes(v) ? v : SUPPORTED_PROTOCOL_VERSIONS[0];
-}
-
-/**
- * Selects the best supported compression encoding (`br` or `gzip`) from `Accept-Encoding`.
- *
- * @param {string | string[] | undefined} acceptEncoding
- * @returns {'br' | 'gzip' | null}
- */
-export function selectResponseEncoding(acceptEncoding) {
-  const raw = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
-  let brQ = 0;
-  let gzipQ = 0;
-  for (const part of raw.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const [token, ...params] = trimmed.split(';').map((s) => s.trim().toLowerCase());
-    let q = 1;
-    for (const p of params) {
-      if (p.startsWith('q=')) {
-        const parsed = Number.parseFloat(p.slice(2));
-        if (Number.isFinite(parsed)) q = Math.max(0, Math.min(1, parsed));
-      }
-    }
-    if (q <= 0) continue;
-    if (token === 'br') brQ = Math.max(brQ, q);
-    else if (token === 'gzip') gzipQ = Math.max(gzipQ, q);
-  }
-  if (brQ === 0 && gzipQ === 0) return null;
-  return brQ >= gzipQ ? 'br' : 'gzip';
-}
-
-/**
- * Sends a JSON HTTP response, applying Brotli or Gzip compression when beneficial (>= 512 bytes).
- *
- * @param {import('node:http').IncomingMessage} req
- * @param {import('node:http').ServerResponse} res
- * @param {number} statusCode
- * @param {unknown} payload
- */
-export async function sendCompressedJson(req, res, statusCode, payload) {
-  const raw = Buffer.from(JSON.stringify(payload), 'utf8');
-  const encoding = raw.length >= 512 ? selectResponseEncoding(req.headers['accept-encoding']) : null;
-  /** @type {Record<string, string>} */
-  const headers = { 'content-type': 'application/json; charset=utf-8' };
-  let out = raw;
-  if (encoding === 'br') {
-    out = await brotliCompressAsync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
-    headers['content-encoding'] = 'br';
-    headers.vary = 'Accept-Encoding';
-  } else if (encoding === 'gzip') {
-    out = await gzipAsync(raw, { level: 6 });
-    headers['content-encoding'] = 'gzip';
-    headers.vary = 'Accept-Encoding';
-  }
-  headers['content-length'] = String(out.length);
-  res.writeHead(statusCode, headers);
-  res.end(out);
-}
-
-/**
- * Reads an HTTP request body up to `maxBytes`.
- *
- * @param {import('node:http').IncomingMessage} req
- * @param {number} [maxBytes]
- * @returns {Promise<string>}
- */
-export async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
-  return new Promise((resolve, reject) => {
-    /** @type {Buffer[]} */
-    const chunks = [];
-    let total = 0;
-    let settled = false;
-    const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
-      if (settled) return;
-      settled = true;
-      if (err) reject(err);
-      else resolve(value);
-    };
-    req.on('data', (chunk) => {
-      if (settled) return;
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > maxBytes) {
-        finish(new Error('JSON-RPC payload too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(buf);
-    });
-    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
-    req.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
-    req.on('close', () => {
-      if (!settled) finish(new Error('Client disconnected before completing JSON-RPC body'));
-    });
-  });
-}
 
 /**
  * Rejects as soon as `signal` aborts, otherwise settles with `promise`.
@@ -256,6 +165,7 @@ export class McpServiceBase {
     this._sseClients = new Map();
     /** @type {Map<string, string>} */
     this._sseClientOwners = new Map();
+    this._sseManager = new McpSseSessionManager();
     /** @type {Map<string, AbortController>} */
     this._inflight = new Map();
     /** @type {Map<string, McpToolEntry>} */
@@ -356,9 +266,7 @@ export class McpServiceBase {
       ac.abort(new Error('Service stopped.'));
     }
     this._inflight.clear();
-    for (const res of this._sseClients.values()) {
-      if (!res.writableEnded) res.end();
-    }
+    this._sseManager.closeAll();
     this._sseClients.clear();
     this._sseClientOwners.clear();
     this._sessionLogLevels.clear();
@@ -1045,35 +953,28 @@ export class McpServiceBase {
     }
 
     if (subPath === '/mcp' && httpMethod === 'DELETE') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true }));
+      sendJson(res, 200, { ok: true });
       return;
     }
 
     if ((subPath !== '/mcp' && subPath !== '/messages') || httpMethod !== 'POST') {
-      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          error: `Use POST ${this.routePrefix}/mcp (or GET ${this.routePrefix}/sse + POST ${this.routePrefix}/messages).`,
-        })
-      );
+      sendJson(res, 405, {
+        error: `Use POST ${this.routePrefix}/mcp (or GET ${this.routePrefix}/sse + POST ${this.routePrefix}/messages).`,
+      });
       return;
     }
 
     /** @type {unknown} */
     let parsed;
     try {
-      const raw = await readJsonBody(req);
+      const raw = await readBoundedBody(req, 2 * 1024 * 1024, {
+        tooLargeMessage: 'JSON-RPC payload too large',
+        disconnectMessage: 'Client disconnected before completing JSON-RPC body',
+      });
       parsed = JSON.parse(raw);
     } catch (err) {
-      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
-        })
-      );
+      const statusCode = err instanceof PayloadTooLargeError ? 413 : 400;
+      sendJson(res, statusCode, formatJsonRpcError(null, -32700, err instanceof Error ? err.message : 'Parse error'));
       return;
     }
 
@@ -1081,15 +982,13 @@ export class McpServiceBase {
     try {
       reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
     } catch {
-      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Malformed request URL' }));
+      sendJson(res, 400, { error: 'Malformed request URL' });
       return;
     }
     const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
     const sseRes = sseSessionId ? (this._sseClients.get(sseSessionId) ?? null) : null;
     if (subPath === '/messages' && (!sseRes || sseRes.writableEnded || sseRes.destroyed)) {
-      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Unknown or expired SSE session' }));
+      sendJson(res, 404, { error: 'Unknown or expired SSE session' });
       return;
     }
 
@@ -1132,19 +1031,11 @@ export class McpServiceBase {
 
     if (Array.isArray(parsed)) {
       if (parsed.length === 0) {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }));
+        sendJson(res, 400, formatJsonRpcError(null, -32600, 'Invalid Request'));
         return;
       }
       if (parsed.length > 50) {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: null,
-            error: { code: -32600, message: 'Batch size exceeds limit (50).' },
-          })
-        );
+        sendJson(res, 400, formatJsonRpcError(null, -32600, 'Batch size exceeds limit (50).'));
         return;
       }
       const replies = [];
@@ -1160,11 +1051,11 @@ export class McpServiceBase {
           );
           if (reply) replies.push(reply);
         } else {
-          replies.push({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+          replies.push(formatJsonRpcError(null, -32600, 'Invalid Request'));
         }
       }
       if (replies.length === 0) {
-        res.writeHead(202);
+        res.writeHead(202, DEFAULT_SECURITY_HEADERS);
         res.end();
         return;
       }
@@ -1173,13 +1064,12 @@ export class McpServiceBase {
           for (const r of replies) {
             sseRes.write(`event: message\ndata: ${JSON.stringify(r)}\n\n`);
           }
-          res.writeHead(202);
+          res.writeHead(202, DEFAULT_SECURITY_HEADERS);
           res.end();
           return;
         } catch {
           if (sseSessionId) this._sseClients.delete(sseSessionId);
-          res.writeHead(410, { 'content-type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: 'SSE session closed' }));
+          sendJson(res, 410, { error: 'SSE session closed' });
           return;
         }
       }
@@ -1188,11 +1078,7 @@ export class McpServiceBase {
     }
 
     if (!parsed || typeof parsed !== 'object') {
-      await sendCompressedJson(req, res, 400, {
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32600, message: 'Invalid Request' },
-      });
+      await sendCompressedJson(req, res, 400, formatJsonRpcError(null, -32600, 'Invalid Request'));
       return;
     }
 
@@ -1210,7 +1096,7 @@ export class McpServiceBase {
       { sessionKey, signal: connectionAbort.signal, notify }
     );
     if (!reply) {
-      res.writeHead(202);
+      res.writeHead(202, DEFAULT_SECURITY_HEADERS);
       res.end();
       return;
     }

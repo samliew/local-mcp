@@ -163,9 +163,9 @@ export function renderReadOnlyNotice(container, state) {
   container.className = 'notice warn';
   const dash = state.dashboardUrl || 'http://127.0.0.1:8933';
   if (!state.isLocalhost) {
-    container.textContent = `Remote/tunneled connection — read-only preview. Use the loopback dashboard (${dash}) on this computer to make changes.`;
+    container.textContent = `Connected via tunnel or non-loopback address — same-machine controls are disabled. Open the local dashboard (${dash}) directly on this computer to make changes.`;
   } else if (state.toolProfile === 'readonly') {
-    container.textContent = `Read-only access key active — mutating controls are disabled. Use the loopback dashboard (${dash}) to make changes.`;
+    container.textContent = `Read-only access key active — mutating controls are disabled. Use the local dashboard (${dash}) to make changes.`;
   } else {
     container.textContent = 'Read-Only Mode is ON — mutating controls are disabled.';
   }

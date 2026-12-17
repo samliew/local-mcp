@@ -15,6 +15,7 @@ import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
 import { buildServiceNavItems } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
+import { sendJson as sendHttpJson } from './http-utils.js';
 import { loadReadmeHtml } from './markdown-renderer.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
@@ -412,16 +413,7 @@ async function readJsonBody(req) {
  * @param {unknown} data
  */
 function sendJson(res, statusCode, data) {
-  if (res.writableEnded || res.destroyed || res.headersSent) return;
-  const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': String(Buffer.byteLength(body)),
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
-  });
-  res.end(body);
+  sendHttpJson(res, statusCode, data);
 }
 
 /**

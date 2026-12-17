@@ -1,5 +1,6 @@
 // @ts-check
 import http from 'node:http';
+import { DEFAULT_SECURITY_HEADERS, sendJson } from './http-utils.js';
 import { extractClientIp, isSameMachineRequest } from './rate-limiter.js';
 import { RestRouter } from './rest-router.js';
 import { UnifiedMcpGateway } from './unified-mcp.js';
@@ -105,8 +106,7 @@ export class GatewayServer {
           this.keyring.keys.map((k) => k.secret).filter(Boolean)
         );
         if (!res.headersSent) {
-          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: msg }));
+          sendJson(res, 500, { error: msg });
         }
       });
     });
@@ -211,13 +211,15 @@ export class GatewayServer {
           },
           this.keyring.keys.map((k) => k.secret).filter(Boolean)
         );
-        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(
-          JSON.stringify({
+        sendJson(
+          res,
+          503,
+          {
             jsonrpc: '2.0',
             id: null,
             error: { code: -32000, message: 'Server is paused by operator.' },
-          })
+          },
+          DEFAULT_SECURITY_HEADERS
         );
         return;
       }
@@ -242,8 +244,7 @@ export class GatewayServer {
           },
           this.keyring.keys.map((k) => k.secret).filter(Boolean)
         );
-        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'No enabled MCP services are currently running.' }));
+        sendJson(res, 503, { error: 'No enabled MCP services are currently running.' });
         return;
       }
       const cleanSubPath = `/${rootEpMatch[1]}`;
@@ -263,8 +264,7 @@ export class GatewayServer {
     }
 
     // Unknown / non-root route
-    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ error: 'Not found. Use /mcp or /sse.' }));
+    sendJson(res, 404, { error: 'Not found. Use /mcp or /sse.' });
   }
 
   /**
@@ -302,11 +302,12 @@ export class GatewayServer {
         },
         this.keyring.keys.map((k) => k.secret).filter(Boolean)
       );
-      res.writeHead(429, {
-        'content-type': 'application/json; charset=utf-8',
-        'retry-after': String(lockCheck.retryAfterSec ?? 60),
-      });
-      res.end(JSON.stringify({ error: 'Too many failed authentication attempts. Try again later.' }));
+      sendJson(
+        res,
+        429,
+        { error: 'Too many failed authentication attempts. Try again later.' },
+        { 'retry-after': String(lockCheck.retryAfterSec ?? 60) }
+      );
       return null;
     }
 
@@ -322,8 +323,7 @@ export class GatewayServer {
       try {
         pathToken = decodeURIComponent(rawPathToken);
       } catch {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'Malformed URL token encoding' }));
+        sendJson(res, 400, { error: 'Malformed URL token encoding' });
         return null;
       }
     }
@@ -332,11 +332,12 @@ export class GatewayServer {
     const bearerToken = bearerMatch?.[1]?.trim() ?? null;
 
     if (!bearerToken && !pathToken) {
-      res.writeHead(401, {
-        'content-type': 'application/json; charset=utf-8',
-        'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}"`,
-      });
-      res.end(JSON.stringify({ error: 'Authentication required' }));
+      sendJson(
+        res,
+        401,
+        { error: 'Authentication required' },
+        { 'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}"` }
+      );
       return null;
     }
 
@@ -370,26 +371,28 @@ export class GatewayServer {
           },
           this.keyring.keys.map((k) => k.secret).filter(Boolean)
         );
-        res.writeHead(401, {
-          'content-type': 'application/json; charset=utf-8',
-          'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token"`,
-        });
-        res.end(JSON.stringify({ error: oauthRes.reason }));
+        sendJson(
+          res,
+          401,
+          { error: oauthRes.reason },
+          { 'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token"` }
+        );
         return null;
       }
       const matchedScopes = oauthRes.record.scopes.filter((s) => allTargetScopes.includes(s));
       const hasAnyPluginScope = plugins.some((p) => p.scopes.some((s) => matchedScopes.includes(s)));
       if (!hasAnyPluginScope) {
-        res.writeHead(403, {
-          'content-type': 'application/json; charset=utf-8',
-          'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
-        });
-        res.end(
-          JSON.stringify({
+        sendJson(
+          res,
+          403,
+          {
             error: serviceId
               ? `OAuth token lacks required scope for "${serviceId}".`
               : 'OAuth token lacks required scope for any enabled service.',
-          })
+          },
+          {
+            'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
+          }
         );
         return null;
       }
@@ -409,16 +412,15 @@ export class GatewayServer {
           (p) => !keyRes.key.allowedServices || keyRes.key.allowedServices.includes(p.id)
         );
         if (permittedPlugins.length === 0) {
-          res.writeHead(403, {
-            'content-type': 'application/json; charset=utf-8',
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
-          });
-          res.end(
-            JSON.stringify({
+          sendJson(
+            res,
+            403,
+            {
               error: serviceId
                 ? `Key "${keyRes.key.name}" is not authorized for service "${serviceId}".`
                 : `Key "${keyRes.key.name}" is not authorized for any enabled service.`,
-            })
+            },
+            { 'www-authenticate': `Bearer error="insufficient_scope", scope="${allTargetScopes.join(' ')}"` }
           );
           return null;
         }
@@ -427,16 +429,15 @@ export class GatewayServer {
           ? permittedScopes.filter((s) => keyRes.key.allowedScopes?.includes(s))
           : permittedScopes;
         if (effectiveScopes.length === 0) {
-          res.writeHead(403, {
-            'content-type': 'application/json; charset=utf-8',
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
-          });
-          res.end(
-            JSON.stringify({
+          sendJson(
+            res,
+            403,
+            {
               error: serviceId
                 ? `Key "${keyRes.key.name}" lacks scopes for service "${serviceId}".`
                 : `Key "${keyRes.key.name}" lacks scopes for any enabled service.`,
-            })
+            },
+            { 'www-authenticate': `Bearer error="insufficient_scope", scope="${allTargetScopes.join(' ')}"` }
           );
           return null;
         }
@@ -474,8 +475,7 @@ export class GatewayServer {
       if (lockRes.locked && this._onRateLimitLockout) {
         this._onRateLimitLockout(clientIp, lockRes.retryAfterSec);
       }
-      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Invalid or unauthorized credentials' }));
+      sendJson(res, 403, { error: 'Invalid or unauthorized credentials' });
       return null;
     }
 

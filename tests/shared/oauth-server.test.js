@@ -89,6 +89,12 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
 
     const authPageRes = await fetch(authUrl);
     assert.equal(authPageRes.status, 200);
+    // Security headers on consent HTML and JSON metadata responses
+    assert.equal(authPageRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(authPageRes.headers.get('cache-control'), 'no-store');
+    assert.equal(authPageRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(metaRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(metaRes.headers.get('cache-control'), 'no-store');
     const pendingList = oauth.listPendingAuthorizations();
     assert.equal(pendingList.length, 1);
     const pending = pendingList[0];

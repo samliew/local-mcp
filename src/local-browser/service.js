@@ -1,5 +1,6 @@
 // @ts-check
 import http from 'node:http';
+import { sendJson } from '../shared/http-utils.js';
 
 /**
  * `Local Browser` MCP service wrapper implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -144,8 +145,7 @@ export class LocalBrowserService {
     const proxyPort = this._proxy.getPort();
     const activeToken = this._getActiveToken();
     if (!proxyPort || !activeToken) {
-      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Local Browser proxy is not ready.' }));
+      sendJson(res, 503, { error: 'Local Browser proxy is not ready.' });
       return;
     }
 
@@ -194,8 +194,7 @@ export class LocalBrowserService {
 
       upstreamReq.on('error', (err) => {
         if (!res.headersSent) {
-          res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: `Browser upstream error: ${err.message}` }));
+          sendJson(res, 502, { error: `Browser upstream error: ${err.message}` });
         } else if (!res.writableEnded) {
           res.end();
         }

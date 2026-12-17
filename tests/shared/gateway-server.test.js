@@ -94,6 +94,13 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
     assert.equal(bad2.status, 403);
     const locked = await fetch(`${base}/mcp/${activeKey.secret}`);
     assert.equal(locked.status, 429);
+
+    // Security headers present on 401, 404, and 429 responses
+    assert.equal(bareRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(bareRes.headers.get('cache-control'), 'no-store');
+    assert.equal(unknownRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(locked.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(locked.headers.get('cache-control'), 'no-store');
   } finally {
     if (gateway) await gateway.stop();
     await rm(tmpDir, { recursive: true, force: true });
