@@ -1,10 +1,31 @@
 // @ts-check
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { MeshCtrlClient } from './meshctrl-client.js';
 import { createRemoteDesktopTools } from './remote-desktop-tools.js';
 import { createDesktopTaskAgentTools } from './task-agent.js';
 import { createDesktopTools } from './tools.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DESKTOP_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_DESKTOP_PANEL_URI = 'ui://local-desktop/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedDesktopPanelHtml;
+function loadDesktopPanelHtml() {
+  if (cachedDesktopPanelHtml !== undefined) return cachedDesktopPanelHtml;
+  try {
+    cachedDesktopPanelHtml = fs.readFileSync(DESKTOP_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedDesktopPanelHtml = null;
+  }
+  return cachedDesktopPanelHtml;
+}
 
 /**
  * `Local Desktop` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -113,6 +134,114 @@ export class LocalDesktopService extends McpServiceBase {
     ]) {
       this.registerTool(t);
     }
+
+    this.registerUiResource({
+      uri: MCP_APP_DESKTOP_PANEL_URI,
+      name: 'Local Desktop & Remote Access',
+      title: 'Local Desktop & Remote Access',
+      description:
+        'Interactive Local Desktop & Remote Access panel for clipboard, capture settings, and Remote Plugin sessions.',
+      loadHtml: loadDesktopPanelHtml,
+    });
+
+    const buildPanelState = async (
+      /** @type {Record<string, unknown>} */ ctx,
+      /** @type {string | undefined} */ activeTab
+    ) => {
+      const mcSnap = this._meshcentral?.getSnapshot() ?? null;
+      /** @type {Array<Record<string, unknown>>} */
+      let shares = [];
+      if (mcSnap?.state === 'running' && mcSnap.localNodeId && this.meshctrl) {
+        try {
+          const list = await this.meshctrl.listShares({ nodeId: mcSnap.localNodeId });
+          if (Array.isArray(list)) shares = list;
+        } catch {
+          // Ignore transient MeshCtrl errors in panel state query.
+        }
+      }
+      return {
+        isLocalhost: Boolean(ctx.isLocalhost),
+        ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        allowScreenCapture: this.allowScreenCapture,
+        allowClipboardWrite: this.allowClipboardWrite,
+        maxImageWidth: this.maxImageWidth,
+        imageQuality: this.imageQuality,
+        dashboardUrl: 'http://127.0.0.1:8933/desktop',
+        remotePlugin: mcSnap
+          ? {
+              state: mcSnap.state,
+              installed: mcSnap.installed,
+              port: mcSnap.port,
+              agentEnrolled: mcSnap.agentEnrolled,
+              agentOnline: mcSnap.agentOnline,
+            }
+          : { state: 'stopped', installed: false, port: 4430, agentEnrolled: false, agentOnline: false },
+        shares,
+        ...(activeTab ? { activeTab } : {}),
+      };
+    };
+
+    this.registerTool({
+      name: 'desktop_open_panel',
+      title: 'Local Desktop & Remote Access',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      readOnlyAllowed: true,
+      description:
+        'Open the interactive Local Desktop & Remote Access panel to inspect capture settings, clipboard, and Remote Plugin sessions.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: MCP_APP_DESKTOP_PANEL_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Local Desktop & Remote Access' },
+            { type: 'global', title: 'Local Desktop & Remote Access' },
+          ],
+        },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['overview', 'clipboard', 'remote'],
+            description: 'Optional initial tab to open inside the Local Desktop panel.',
+          },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => buildPanelState(ctx, typeof args?.tab === 'string' ? args.tab : undefined),
+    });
+
+    this.registerTool({
+      name: 'desktop_app_get_state',
+      title: 'Get Local Desktop Panel State',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only state query for the Local Desktop & Remote Access panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      handler: async (_args, ctx) => buildPanelState(ctx, undefined),
+    });
   }
 
   /**

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Folder &amp; Mounts</title>
+    <style>
+      /* <!--BASE_CSS--> */
+      .path-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local Folder &amp; Mounts</h1>
+        <div class="badges">
+          <span id="badge-mode" class="badge">Connecting…</span>
+          <span id="badge-mounts" class="badge">0 folders</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="readonly-notice" class="notice hidden" role="status"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Local Folder sections">
+      <button
+        id="tab-btn-mounts"
+        class="tab-btn active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-mounts"
+      >
+        Mounted Folders
+      </button>
+      <button
+        id="tab-btn-browse"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-browse"
+        tabindex="-1"
+      >
+        Browse
+      </button>
+      <button
+        id="tab-btn-safety"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-safety"
+        tabindex="-1"
+      >
+        Safety
+      </button>
+    </nav>
+
+    <section id="panel-mounts" role="tabpanel" aria-labelledby="tab-btn-mounts">
+      <div id="kpi-grid" class="kv-grid"></div>
+      <div class="card">
+        <h2>Mounted Folders</h2>
+        <div id="mounts-wrap" class="empty">No folders mounted.</div>
+      </div>
+    </section>
+
+    <section id="panel-browse" class="hidden" role="tabpanel" aria-labelledby="tab-btn-browse">
+      <div class="card">
+        <div class="path-bar">
+          <select id="mount-select" aria-label="Select mounted folder"></select>
+          <button id="btn-dir-up" type="button" disabled>Up</button>
+          <span id="current-path" class="mono muted">/</span>
+        </div>
+        <div id="dir-wrap" class="empty">Select a mounted folder to browse.</div>
+      </div>
+    </section>
+
+    <section id="panel-safety" class="hidden" role="tabpanel" aria-labelledby="tab-btn-safety">
+      <div class="card">
+        <h2>Security Posture</h2>
+        <div id="safety-wrap" class="empty">Loading…</div>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>

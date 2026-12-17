@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Desktop &amp; Remote Access</title>
+    <style>
+      /* <!--BASE_CSS--> */
+      .clip-bar {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .clip-bar input[type='text'] {
+        flex: 1;
+        min-width: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local Desktop &amp; Remote Access</h1>
+        <div class="badges">
+          <span id="badge-mode" class="badge">Connecting…</span>
+          <span id="badge-remote" class="badge">Remote Plugin</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="readonly-notice" class="notice hidden" role="status"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Local Desktop sections">
+      <button
+        id="tab-btn-overview"
+        class="tab-btn active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-overview"
+      >
+        Overview
+      </button>
+      <button
+        id="tab-btn-clipboard"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-clipboard"
+        tabindex="-1"
+      >
+        Clipboard
+      </button>
+      <button
+        id="tab-btn-remote"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-remote"
+        tabindex="-1"
+      >
+        Remote Plugin
+      </button>
+    </nav>
+
+    <section id="panel-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
+      <div id="kpi-grid" class="kv-grid"></div>
+      <div class="card">
+        <h2>Capture &amp; Clipboard Safety</h2>
+        <div id="safety-list" class="empty">Loading…</div>
+      </div>
+    </section>
+
+    <section id="panel-clipboard" class="hidden" role="tabpanel" aria-labelledby="tab-btn-clipboard">
+      <div class="card">
+        <div class="row-between" style="margin-bottom: 8px">
+          <h2>System Clipboard</h2>
+          <button id="btn-read-clip" type="button">Read Clipboard</button>
+        </div>
+        <div id="clip-preview" class="log-box">Click Read Clipboard to inspect current text.</div>
+        <div class="clip-bar">
+          <input id="input-clip" type="text" placeholder="Write text to clipboard…" disabled />
+          <button id="btn-write-clip" class="primary" type="button" disabled>Write</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-remote" class="hidden" role="tabpanel" aria-labelledby="tab-btn-remote">
+      <div id="remote-kpi" class="kv-grid"></div>
+      <div class="card">
+        <h2>Active Remote Sessions</h2>
+        <div id="shares-wrap" class="empty">No active remote sessions.</div>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>

@@ -6,6 +6,9 @@
  * with 19 v1 MCP tools, SSRF/redirect/folder/disk guardrails, `ApprovalQueue` gating,
  * kill-switch concurrency isolation, and pre-signed URL audit redaction.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { Semaphore } from '../shared/perf.js';
 import { validateWithZod } from '../shared/schemas.js';
@@ -14,6 +17,24 @@ import { MdmCliClient, MdmIpcClient } from './mdm-client.js';
 import { sanitizeDownloadArgsForAudit } from './policy.js';
 import { createDownloadTaskAgentTools } from './task-agent.js';
 import { createDownloadTools } from './tools.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DOWNLOAD_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_DOWNLOAD_PANEL_URI = 'ui://local-download/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedDownloadPanelHtml;
+function loadDownloadPanelHtml() {
+  if (cachedDownloadPanelHtml !== undefined) return cachedDownloadPanelHtml;
+  try {
+    cachedDownloadPanelHtml = fs.readFileSync(DOWNLOAD_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedDownloadPanelHtml = null;
+  }
+  return cachedDownloadPanelHtml;
+}
 
 const BLOCKING_TOOL_NAMES = new Set(['download_wait_for', 'download_and_wait', 'download_video', 'download_run_task']);
 const FAST_BYPASS_TOOL_NAMES = new Set(['download_pause', 'download_status', 'download_list']);
@@ -103,6 +124,115 @@ export class LocalDownloadService extends McpServiceBase {
     ]) {
       this.registerTool(t);
     }
+
+    this.registerUiResource({
+      uri: MCP_APP_DOWNLOAD_PANEL_URI,
+      name: 'Local Download Queue',
+      title: 'Local Download Queue',
+      description: 'Interactive Local Download Queue panel for monitoring transfers and Downloader Plugin status.',
+      loadHtml: loadDownloadPanelHtml,
+    });
+
+    const buildPanelState = async (
+      /** @type {Record<string, unknown>} */ ctx,
+      /** @type {string | undefined} */ activeTab
+    ) => {
+      const mdmSnap = this._mdm?.getSnapshot() ?? null;
+      const dlSettings = this._getDownloadSettings();
+      /** @type {Array<Record<string, unknown>>} */
+      let downloads = [];
+      if (mdmSnap?.state === 'running') {
+        try {
+          const listRes = await this._ipcClient.list();
+          if (Array.isArray(listRes?.downloads)) downloads = listRes.downloads;
+        } catch {
+          // Ignore transient IPC read errors in panel state query.
+        }
+      }
+      return {
+        isLocalhost: Boolean(ctx.isLocalhost),
+        ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        dashboardUrl: 'http://127.0.0.1:8933/download',
+        plugin: mdmSnap
+          ? {
+              state: mdmSnap.state,
+              installed: mdmSnap.installed,
+              version: mdmSnap.version,
+              downloadDir: mdmSnap.downloadDir,
+            }
+          : { state: 'not_installed', installed: false, version: null, downloadDir: dlSettings.defaultDownloadDir },
+        settings: {
+          blockInternalUrls: dlSettings.blockInternalUrls,
+          allowTorrents: dlSettings.allowTorrents,
+          allowFtp: dlSettings.allowFtp,
+          allowMediaDownload: dlSettings.allowMediaDownload,
+        },
+        downloads,
+        ...(activeTab ? { activeTab } : {}),
+      };
+    };
+
+    this.registerTool({
+      name: 'download_open_panel',
+      title: 'Local Download Queue',
+      category: 'read',
+      requiredScope: 'download:read',
+      readOnlyAllowed: true,
+      description:
+        'Open the interactive Local Download Queue panel to monitor active transfers and Downloader Plugin status.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: MCP_APP_DOWNLOAD_PANEL_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Local Download Queue' },
+            { type: 'global', title: 'Local Download Queue' },
+          ],
+        },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['queue', 'plugin'],
+            description: 'Optional initial tab to open inside the Local Download Queue panel.',
+          },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => buildPanelState(ctx, typeof args?.tab === 'string' ? args.tab : undefined),
+    });
+
+    this.registerTool({
+      name: 'download_app_get_state',
+      title: 'Get Local Download Panel State',
+      category: 'read',
+      requiredScope: 'download:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only state query for the Local Download Queue panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      handler: async (_args, ctx) => buildPanelState(ctx, undefined),
+    });
   }
 
   /**
@@ -254,8 +384,17 @@ export class LocalDownloadService extends McpServiceBase {
       validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
     }
 
+    const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
     const invoke = () =>
-      tool.handler(validatedArgs, this._buildToolContext({ ...runtime, scopes: authContext.scopes }));
+      tool.handler(
+        validatedArgs,
+        this._buildToolContext({
+          ...runtime,
+          scopes: authMeta.scopes,
+          isLocalhost: Boolean(authMeta.isLocalhost),
+          toolProfile: authMeta.toolProfile,
+        })
+      );
     const bypassLimiter =
       FAST_BYPASS_TOOL_NAMES.has(name) || (name === 'download_queue_control' && validatedArgs.action === 'stop');
 
@@ -276,7 +415,7 @@ export class LocalDownloadService extends McpServiceBase {
 
   /**
    * @override
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[] }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {

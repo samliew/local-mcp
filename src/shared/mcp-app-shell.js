@@ -1,0 +1,273 @@
+// @ts-check
+import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
+
+/**
+ * Queries an element by ID.
+ *
+ * @param {string} id
+ * @returns {HTMLElement | null}
+ */
+export function $(id) {
+  return document.getElementById(id);
+}
+
+/**
+ * Removes all child nodes from an element.
+ *
+ * @param {HTMLElement | null} node
+ */
+export function clearEl(node) {
+  if (!node) return;
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+/**
+ * Creates a DOM element safely using `textContent` for strings (never `innerHTML`).
+ *
+ * @param {string} tag
+ * @param {Record<string, string | boolean | ((ev: Event) => void)>} [attrs]
+ * @param {Array<Node | string | null | undefined>} [children]
+ * @returns {HTMLElement}
+ */
+export function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, val] of Object.entries(attrs)) {
+    if (val === undefined || val === null || val === false) continue;
+    if (key.startsWith('on') && typeof val === 'function') {
+      node.addEventListener(key.slice(2).toLowerCase(), val);
+    } else if (key === 'className' && typeof val === 'string') {
+      node.className = val;
+    } else if (key === 'disabled' && typeof val === 'boolean') {
+      /** @type {HTMLButtonElement} */ (node).disabled = val;
+    } else if (val === true) {
+      node.setAttribute(key, '');
+    } else if (typeof val === 'string') {
+      node.setAttribute(key, val);
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined) continue;
+    if (typeof child === 'string') {
+      node.appendChild(document.createTextNode(child));
+    } else {
+      node.appendChild(child);
+    }
+  }
+  return node;
+}
+
+/**
+ * Updates a badge element's text and semantic tone.
+ *
+ * @param {HTMLElement | null} node
+ * @param {string} label
+ * @param {'ok' | 'warn' | 'err' | ''} [tone]
+ */
+export function setBadge(node, label, tone = '') {
+  if (!node) return;
+  node.textContent = label;
+  node.className = tone ? `badge ${tone}` : 'badge';
+}
+
+/**
+ * Appends a KPI key-value card into a `.kv-grid` container.
+ *
+ * @param {HTMLElement} parent
+ * @param {string} label
+ * @param {string} value
+ */
+export function appendKv(parent, label, value) {
+  parent.appendChild(
+    el('div', { className: 'kv' }, [
+      el('div', { className: 'kv-label' }, [label]),
+      el('div', { className: 'kv-val' }, [value]),
+    ])
+  );
+}
+
+/** @type {ReturnType<typeof setTimeout> | null} */
+let toastTimer = null;
+
+/**
+ * Displays a brief status toast message if `#toast` exists in the document.
+ *
+ * @param {string} message
+ */
+export function showToast(message) {
+  const node = $('toast');
+  if (!node) return;
+  node.textContent = message;
+  node.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    node.classList.remove('show');
+  }, 2600);
+}
+
+/**
+ * Extracts a structured object from an MCP `CallToolResult`.
+ *
+ * @param {unknown} result
+ * @returns {Record<string, unknown> | null}
+ */
+export function extractStructured(result) {
+  if (!result || typeof result !== 'object') return null;
+  const r = /** @type {{ structuredContent?: unknown, content?: Array<{ type?: string, text?: string }> }} */ (result);
+  if (r.structuredContent && typeof r.structuredContent === 'object' && !Array.isArray(r.structuredContent)) {
+    return /** @type {Record<string, unknown>} */ (r.structuredContent);
+  }
+  const textBlock = Array.isArray(r.content)
+    ? r.content.find((c) => c && c.type === 'text' && typeof c.text === 'string')
+    : null;
+  if (textBlock && typeof textBlock.text === 'string') {
+    try {
+      const parsed = JSON.parse(textBlock.text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return /** @type {Record<string, unknown>} */ (parsed);
+      }
+    } catch {
+      return { text: textBlock.text };
+    }
+  }
+  return null;
+}
+
+/**
+ * Determines whether mutating controls are permitted for the current panel state.
+ *
+ * @param {{ isLocalhost?: boolean, readOnlyMode?: boolean, globalReadOnly?: boolean, readOnly?: boolean, toolProfile?: string } | null | undefined} state
+ * @returns {boolean}
+ */
+export function canMutate(state) {
+  if (!state) return false;
+  if (!state.isLocalhost) return false;
+  if (state.readOnlyMode || state.globalReadOnly || state.readOnly) return false;
+  if (state.toolProfile === 'readonly') return false;
+  return true;
+}
+
+/**
+ * Renders a read-only / remote-access notice into the given container when mutations are blocked.
+ *
+ * @param {HTMLElement | null} container
+ * @param {{ isLocalhost?: boolean, readOnlyMode?: boolean, globalReadOnly?: boolean, readOnly?: boolean, toolProfile?: string, dashboardUrl?: string } | null | undefined} state
+ */
+export function renderReadOnlyNotice(container, state) {
+  if (!container) return;
+  if (!state || canMutate(state)) {
+    container.classList.add('hidden');
+    clearEl(container);
+    return;
+  }
+  container.classList.remove('hidden');
+  container.className = 'notice warn';
+  const dash = state.dashboardUrl || 'http://127.0.0.1:8933';
+  if (!state.isLocalhost) {
+    container.textContent = `Remote/tunneled connection — read-only preview. Use the loopback dashboard (${dash}) on this computer to make changes.`;
+  } else if (state.toolProfile === 'readonly') {
+    container.textContent = `Read-only access key active — mutating controls are disabled. Use the loopback dashboard (${dash}) to make changes.`;
+  } else {
+    container.textContent = 'Read-Only Mode is ON — mutating controls are disabled.';
+  }
+}
+
+/**
+ * Wires click and keyboard navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`) on a tablist.
+ *
+ * @param {string[]} tabIds
+ * @param {(tabId: string) => void} [onSelect]
+ * @returns {{ selectTab: (tabId: string) => void }}
+ */
+export function initTabs(tabIds, onSelect) {
+  /**
+   * @param {string} tabId
+   */
+  function selectTab(tabId) {
+    const resolved = tabIds.includes(tabId) ? tabId : tabIds[0];
+    for (const id of tabIds) {
+      const btn = $(`tab-btn-${id}`);
+      const panel = $(`panel-${id}`);
+      const active = id === resolved;
+      if (btn) {
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.setAttribute('tabindex', active ? '0' : '-1');
+      }
+      if (panel) panel.classList.toggle('hidden', !active);
+    }
+    if (onSelect) onSelect(resolved);
+  }
+
+  for (const id of tabIds) {
+    $(`tab-btn-${id}`)?.addEventListener('click', () => selectTab(id));
+  }
+
+  document.querySelector('nav.tabs[role="tablist"]')?.addEventListener('keydown', (ev) => {
+    const e = /** @type {KeyboardEvent} */ (ev);
+    const current = tabIds.findIndex((t) => document.activeElement?.id === `tab-btn-${t}`);
+    if (current === -1) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (current + 1) % tabIds.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (current - 1 + tabIds.length) % tabIds.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabIds.length - 1;
+    if (nextIdx !== -1) {
+      e.preventDefault();
+      const nextTab = tabIds[nextIdx];
+      selectTab(nextTab);
+      $(`tab-btn-${nextTab}`)?.focus();
+    }
+  });
+
+  return { selectTab };
+}
+
+/**
+ * Connects an `@modelcontextprotocol/ext-apps` App instance, binds host theme & CSS variables,
+ * and returns a typed `callTool` helper.
+ *
+ * @param {{
+ *   name: string,
+ *   version?: string,
+ *   onToolResult?: (data: Record<string, unknown> | null, raw: unknown) => void,
+ *   onHostContext?: (ctx: Record<string, unknown>) => void,
+ * }} opts
+ * @returns {Promise<{ app: App, callTool: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null> }>}
+ */
+export async function connectApp(opts) {
+  const app = new App({ name: opts.name, version: opts.version ?? '0.10.0' }, {});
+
+  /** @param {Record<string, unknown> | undefined} ctx */
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme === 'dark' || ctx.theme === 'light') {
+      applyDocumentTheme(ctx.theme);
+    }
+    const styles = /** @type {{ variables?: Parameters<typeof applyHostStyleVariables>[0] } | undefined} */ (
+      ctx.styles
+    );
+    if (styles?.variables) {
+      applyHostStyleVariables(styles.variables);
+    }
+    if (opts.onHostContext) opts.onHostContext(ctx);
+  }
+
+  app.onhostcontextchanged = (ctx) => applyHostContext(/** @type {Record<string, unknown>} */ (ctx));
+  app.ontoolresult = (result) => {
+    if (opts.onToolResult) opts.onToolResult(extractStructured(result), result);
+  };
+
+  await app.connect();
+  applyHostContext(/** @type {Record<string, unknown> | undefined} */ (app.getHostContext?.()));
+
+  /**
+   * @param {string} name
+   * @param {Record<string, unknown>} [args]
+   */
+  async function callTool(name, args = {}) {
+    const res = await app.callServerTool({ name, arguments: args });
+    return extractStructured(res);
+  }
+
+  return { app, callTool };
+}

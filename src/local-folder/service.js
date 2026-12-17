@@ -1,5 +1,7 @@
 // @ts-check
-import { watch } from 'node:fs';
+import fs, { watch } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { MountManager } from './mount-manager.js';
@@ -17,6 +19,24 @@ import { createGitTools } from './tools/git-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { createWebTools } from './tools/web-tools.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const FOLDER_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_FOLDER_PANEL_URI = 'ui://local-folder/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedFolderPanelHtml;
+function loadFolderPanelHtml() {
+  if (cachedFolderPanelHtml !== undefined) return cachedFolderPanelHtml;
+  try {
+    cachedFolderPanelHtml = fs.readFileSync(FOLDER_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedFolderPanelHtml = null;
+  }
+  return cachedFolderPanelHtml;
+}
 
 /**
  * Clean-room `Local Folder` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -123,6 +143,121 @@ export class LocalFolderService extends McpServiceBase {
     ]) {
       this.registerTool(t);
     }
+
+    this.registerUiResource({
+      uri: MCP_APP_FOLDER_PANEL_URI,
+      name: 'Local Folder & Mounts',
+      title: 'Local Folder & Mounts',
+      description:
+        'Interactive Local Folder & Mounts panel to inspect allowed folders, browse files, and view safety status.',
+      loadHtml: loadFolderPanelHtml,
+    });
+
+    const buildPanelState = (
+      /** @type {Record<string, unknown>} */ ctx,
+      /** @type {string | undefined} */ activeTab
+    ) => ({
+      isLocalhost: Boolean(ctx.isLocalhost),
+      ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
+      readOnly: this.readOnly || this._isGlobalReadOnly(),
+      secretGuardEnabled: this.secretGuardEnabled,
+      shellEnabled: this.shellEnabled,
+      mounts: this.mounts.listMounts(),
+      dashboardUrl: 'http://127.0.0.1:8933/folder',
+      ...(activeTab ? { activeTab } : {}),
+    });
+
+    this.registerTool({
+      name: 'folder_open_panel',
+      title: 'Local Folder & Mounts',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description:
+        'Open the interactive Local Folder & Mounts panel to inspect mounted workspaces, browse files, and view safety status.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: MCP_APP_FOLDER_PANEL_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Local Folder & Mounts' },
+            { type: 'global', title: 'Local Folder & Mounts' },
+          ],
+        },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['mounts', 'browse', 'safety'],
+            description: 'Optional initial tab to open inside the Local Folder & Mounts panel.',
+          },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => buildPanelState(ctx, typeof args?.tab === 'string' ? args.tab : undefined),
+    });
+
+    this.registerTool({
+      name: 'folder_app_get_state',
+      title: 'Get Local Folder Panel State',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only state query for the Local Folder & Mounts panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      handler: async (_args, ctx) => buildPanelState(ctx, undefined),
+    });
+
+    this.registerTool({
+      name: 'folder_app_list_dir',
+      title: 'List Directory for Folder Panel',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only directory listing for the Local Folder & Mounts panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          path: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const listTool = this._tools.get('list_directory');
+        if (!listTool) throw new Error('list_directory tool unavailable.');
+        return listTool.handler(args, ctx);
+      },
+    });
   }
 
   /** @returns {Promise<void>} */
@@ -223,7 +358,7 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[] }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -236,6 +371,8 @@ export class LocalFolderService extends McpServiceBase {
         shellEnabled: this.shellEnabled,
         secretGuardEnabled: this.secretGuardEnabled,
       }),
+      isLocalhost: Boolean(runtime.isLocalhost),
+      ...(runtime.toolProfile ? { toolProfile: runtime.toolProfile } : {}),
       ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
         ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
         : {}),
@@ -278,8 +415,18 @@ export class LocalFolderService extends McpServiceBase {
     if (!this.shellEnabled && tool.category === 'shell') {
       throw new Error(`Shell execution is disabled in Local Folder settings (tool "${name}").`);
     }
+    const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
     const running = this._toolLimiter.run(
-      () => tool.handler(args, this._buildToolContext({ ...runtime, scopes: authContext.scopes })),
+      () =>
+        tool.handler(
+          args,
+          this._buildToolContext({
+            ...runtime,
+            scopes: authMeta.scopes,
+            isLocalhost: Boolean(authMeta.isLocalhost),
+            toolProfile: authMeta.toolProfile,
+          })
+        ),
       runtime.signal
     );
     const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;
@@ -391,7 +538,8 @@ export class LocalFolderService extends McpServiceBase {
         };
       }
       if (method === 'resources/list') {
-        const all = await listAllResources(this.mounts, opts);
+        const fileResources = await listAllResources(this.mounts, opts);
+        const all = [...fileResources, ...this._listUiResources()];
         const { page, nextCursor } = paginate(
           all,
           typeof params.cursor === 'string' ? params.cursor : undefined,
@@ -399,7 +547,15 @@ export class LocalFolderService extends McpServiceBase {
         );
         return { jsonrpc: '2.0', id, result: { resources: page, ...(nextCursor ? { nextCursor } : {}) } };
       }
-      const contents = await readResourceContents(this.mounts, String(params.uri ?? ''), opts);
+      const uri = String(params.uri ?? '');
+      const uiRes = this._readUiResource(uri);
+      if (uiRes) {
+        if (!uiRes.ok) {
+          return { jsonrpc: '2.0', id, error: { code: uiRes.code, message: uiRes.message } };
+        }
+        return { jsonrpc: '2.0', id, result: { contents: uiRes.contents } };
+      }
+      const contents = await readResourceContents(this.mounts, uri, opts);
       return { jsonrpc: '2.0', id, result: { contents: [contents] } };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

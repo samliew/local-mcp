@@ -174,16 +174,28 @@ export function raceAbort(promise, signal) {
  *
  * @typedef {Object} McpToolEntry
  * @property {string} name
+ * @property {string} [title]
  * @property {string} category
  * @property {string} requiredScope
  * @property {string} description
  * @property {Record<string, unknown>} inputSchema
  * @property {import('zod').ZodTypeAny} [zodSchema]
  * @property {Record<string, unknown>} [outputSchema]
+ * @property {Record<string, unknown>} [_meta]
  * @property {{ readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean }} [annotations]
  * @property {boolean} [isTaskAgentTool]
  * @property {boolean} [readOnlyAllowed]
  * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
+ */
+
+/**
+ * @typedef {Object} McpUiResourceEntry
+ * @property {string} uri
+ * @property {string} name
+ * @property {string} [title]
+ * @property {string} description
+ * @property {string} mimeType
+ * @property {() => string | null} loadHtml
  */
 
 /**
@@ -248,6 +260,8 @@ export class McpServiceBase {
     this._inflight = new Map();
     /** @type {Map<string, McpToolEntry>} */
     this._tools = new Map();
+    /** @type {Map<string, McpUiResourceEntry>} */
+    this._uiResources = new Map();
     /** @type {Set<string>} */
     this.disabledTools = new Set();
 
@@ -264,6 +278,70 @@ export class McpServiceBase {
       tool.inputSchema = zodToToolInputSchema(tool.zodSchema);
     }
     this._tools.set(tool.name, tool);
+  }
+
+  /**
+   * Registers an MCP App `ui://` resource served via `resources/list` and `resources/read`.
+   *
+   * @param {{ uri: string, name: string, title?: string, description: string, loadHtml: () => string | null }} resource
+   */
+  registerUiResource(resource) {
+    this._uiResources.set(resource.uri, {
+      uri: resource.uri,
+      name: resource.name,
+      title: resource.title ?? resource.name,
+      description: resource.description,
+      mimeType: 'text/html;profile=mcp-app',
+      loadHtml: resource.loadHtml,
+    });
+  }
+
+  /**
+   * Lists registered MCP App `ui://` resources whose HTML bundle is available.
+   *
+   * @returns {Array<Record<string, unknown>>}
+   */
+  _listUiResources() {
+    /** @type {Array<Record<string, unknown>>} */
+    const out = [];
+    for (const res of this._uiResources.values()) {
+      if (!res.loadHtml()) continue;
+      out.push({
+        uri: res.uri,
+        name: res.name,
+        title: res.title ?? res.name,
+        description: res.description,
+        mimeType: res.mimeType,
+        _meta: { ui: { prefersBorder: false } },
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Reads a registered `ui://` resource by URI, returning `null` if unknown.
+   *
+   * @param {string} uri
+   * @returns {{ ok: true, contents: Array<Record<string, unknown>> } | { ok: false, code: number, message: string } | null}
+   */
+  _readUiResource(uri) {
+    const res = this._uiResources.get(uri);
+    if (!res) return null;
+    const html = res.loadHtml();
+    if (!html) {
+      return { ok: false, code: -32603, message: `MCP App bundle for "${uri}" is not built.` };
+    }
+    return {
+      ok: true,
+      contents: [
+        {
+          uri: res.uri,
+          mimeType: res.mimeType,
+          text: html,
+          _meta: { ui: { prefersBorder: false } },
+        },
+      ],
+    };
   }
 
   /** @returns {Promise<void>} */
@@ -496,9 +574,11 @@ export class McpServiceBase {
       const outputSchema = this._getToolOutputSchema(t);
       out.push({
         name: t.name,
+        ...(t.title ? { title: t.title } : {}),
         description: t.description,
         inputSchema: t.inputSchema,
         ...(t.annotations ? { annotations: t.annotations } : {}),
+        ...(t._meta ? { _meta: t._meta } : {}),
         ...(t.readOnlyAllowed ? { readOnlyAllowed: true } : {}),
         ...(outputSchema ? { outputSchema } : {}),
       });
@@ -509,7 +589,7 @@ export class McpServiceBase {
   /**
    * Override in subclasses to build the `ctx` argument passed to tool handlers.
    *
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[] }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -517,6 +597,8 @@ export class McpServiceBase {
       getSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
       }),
+      isLocalhost: Boolean(runtime.isLocalhost),
+      ...(runtime.toolProfile ? { toolProfile: runtime.toolProfile } : {}),
       ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
         ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
         : {}),
@@ -564,6 +646,7 @@ export class McpServiceBase {
   _getServerCapabilities() {
     return {
       tools: { listChanged: true },
+      ...(this._uiResources.size > 0 ? { resources: { listChanged: true } } : {}),
       logging: {},
     };
   }
@@ -572,14 +655,32 @@ export class McpServiceBase {
    * Override in subclasses to handle `resources/*`, `prompts/*`, or `completion/complete`.
    * Return `undefined` if the method is not handled.
    *
-   * @param {unknown} _id
-   * @param {string} _method
-   * @param {Record<string, unknown>} _params
-   * @param {{ scopes: string[] }} _authContext
+   * @param {unknown} id
+   * @param {string} method
+   * @param {Record<string, unknown>} params
+   * @param {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} _authContext
    * @param {RpcContext} _rpcCtx
    * @returns {Promise<Record<string, unknown> | undefined>}
    */
-  async _handleExtendedRpc(_id, _method, _params, _authContext, _rpcCtx) {
+  async _handleExtendedRpc(id, method, params, _authContext, _rpcCtx) {
+    if (this._uiResources.size === 0) return undefined;
+    if (method === 'resources/list') {
+      return { jsonrpc: '2.0', id, result: { resources: this._listUiResources() } };
+    }
+    if (method === 'resources/templates/list') {
+      return { jsonrpc: '2.0', id, result: { resourceTemplates: [] } };
+    }
+    if (method === 'resources/read') {
+      const uri = typeof params.uri === 'string' ? params.uri : '';
+      const readRes = this._readUiResource(uri);
+      if (!readRes) {
+        return { jsonrpc: '2.0', id, error: { code: -32002, message: `Resource not found: ${uri || '(empty)'}` } };
+      }
+      if (!readRes.ok) {
+        return { jsonrpc: '2.0', id, error: { code: readRes.code, message: readRes.message } };
+      }
+      return { jsonrpc: '2.0', id, result: { contents: readRes.contents } };
+    }
     return undefined;
   }
 
@@ -640,8 +741,18 @@ export class McpServiceBase {
       }
       validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
     }
+    const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
     const running = this._toolLimiter.run(
-      () => tool.handler(validatedArgs, this._buildToolContext({ ...runtime, scopes: authContext.scopes })),
+      () =>
+        tool.handler(
+          validatedArgs,
+          this._buildToolContext({
+            ...runtime,
+            scopes: authMeta.scopes,
+            isLocalhost: Boolean(authMeta.isLocalhost),
+            toolProfile: authMeta.toolProfile,
+          })
+        ),
       runtime.signal
     );
     const result = runtime.signal ? await raceAbort(running, runtime.signal) : await running;

@@ -1,10 +1,31 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { McpServiceBase, negotiateProtocolVersion } from './mcp-service-base.js';
 import { paginate } from './cursor.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const CONTROL_CENTER_HTML_PATH = path.join(__dirname, 'mcp-app', 'control-center.html');
+
+export const MCP_APP_CONTROL_CENTER_URI = 'ui://local-mcp/control-center.html';
+
+/** @type {string | null | undefined} */
+let cachedControlCenterHtml;
+function loadControlCenterHtml() {
+  if (cachedControlCenterHtml !== undefined) return cachedControlCenterHtml;
+  try {
+    cachedControlCenterHtml = fs.readFileSync(CONTROL_CENTER_HTML_PATH, 'utf8');
+  } catch {
+    cachedControlCenterHtml = null;
+  }
+  return cachedControlCenterHtml;
+}
 
 const brotliDecompressAsync = promisify(zlib.brotliDecompress);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -206,6 +227,66 @@ const LOCALHOST_OPERATOR_TOOLS = [
     },
   },
 ];
+
+const CONTROL_CENTER_PANEL_TOOLS = [
+  {
+    name: 'lmcp_open_control_center',
+    title: 'Local-MCP Control Center',
+    description:
+      'Open the interactive Local-MCP Control Center panel to monitor services, manage global Read-Only Mode, and approve or deny pending tool requests.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: {
+      ui: {
+        resourceUri: MCP_APP_CONTROL_CENTER_URI,
+      },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Local-MCP Control Center' },
+          { type: 'global', title: 'Local-MCP Control Center' },
+        ],
+      },
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['services', 'approvals', 'settings'],
+          description: 'Optional initial tab to open inside the Control Center (default: services).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lmcp_control_center_get_state',
+    title: 'Get Control Center State',
+    description: 'Internal read-only state query for the Local-MCP Control Center panel.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+];
+
+const CONTROL_CENTER_PANEL_TOOL_NAMES = new Set(CONTROL_CENTER_PANEL_TOOLS.map((t) => t.name));
 
 const LOCALHOST_OPERATOR_TOOL_NAMES = new Set(LOCALHOST_OPERATOR_TOOLS.map((t) => t.name));
 
@@ -500,6 +581,15 @@ export class UnifiedMcpGateway extends McpServiceBase {
     });
     this._registry = options.registry;
     this._operatorController = options.operatorController ?? null;
+    if (this._operatorController) {
+      this.registerUiResource({
+        uri: MCP_APP_CONTROL_CENTER_URI,
+        name: 'Local-MCP Control Center',
+        title: 'Local-MCP Control Center',
+        description: 'Interactive Local-MCP Control Center for services, approvals, and global safety settings.',
+        loadHtml: loadControlCenterHtml,
+      });
+    }
     /** @type {Map<string, string>} */
     this._bridgeSessions = new Map();
     /** @type {Map<string, Promise<string | null>>} */
@@ -585,6 +675,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           clientId: authContext.clientId,
           pathToken: authContext.pathToken,
           isLocalhost: Boolean(authContext.isLocalhost),
+          ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
         },
       });
     }
@@ -597,7 +688,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    *
    * @param {McpServicePlugin} plugin
    * @param {Record<string, unknown>} rpc
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} svcAuthContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean, toolProfile?: string }} svcAuthContext
    * @param {string} clientIp
    * @param {string} httpMethod
    * @param {string} rawPath
@@ -736,7 +827,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
         if (!originalName) continue;
         const collides = (nameCounts.get(originalName) ?? 0) > 1;
         const exposedName = collides ? `${entry.plugin.id}_${originalName}` : originalName;
-        if (!this._isToolAllowedByProfile(exposedName, originalName, entry.plugin.id, authContext)) {
+        if (!this._isToolAllowedByProfile(exposedName, originalName, entry.plugin.id, authContext, tool)) {
           continue;
         }
         tools.push(collides ? { ...tool, name: exposedName } : tool);
@@ -758,9 +849,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
    * @param {string} originalName
    * @param {string} pluginId
    * @param {UnifiedAuthContext} authContext
+   * @param {Record<string, unknown>} [tool]
    * @returns {boolean}
    */
-  _isToolAllowedByProfile(exposedName, originalName, pluginId, authContext) {
+  _isToolAllowedByProfile(exposedName, originalName, pluginId, authContext, tool) {
     const profile = authContext.toolProfile || 'all';
     const allowList = authContext.allowedTools;
     if (profile === 'custom') {
@@ -771,6 +863,13 @@ export class UnifiedMcpGateway extends McpServiceBase {
         return allowList.includes(exposedName) || allowList.includes(originalName);
       }
       return true;
+    }
+    if (profile === 'readonly') {
+      const annotations =
+        tool && typeof tool === 'object'
+          ? /** @type {{ readOnlyHint?: boolean } | undefined} */ (tool.annotations)
+          : undefined;
+      return Boolean(annotations?.readOnlyHint);
     }
     if (profile === 'code') {
       return pluginId === 'folder' || pluginId === 'terminal';
@@ -899,11 +998,52 @@ export class UnifiedMcpGateway extends McpServiceBase {
    * @returns {Array<Record<string, unknown>>}
    */
   _getLocalhostOperatorTools(authContext) {
-    if (!this._operatorController || !authContext.isLocalhost) return [];
+    if (!this._operatorController) return [];
+    const panelTools = loadControlCenterHtml() ? CONTROL_CENTER_PANEL_TOOLS : [];
+    if (!authContext.isLocalhost) return panelTools;
     if (authContext.toolProfile === 'readonly') {
-      return LOCALHOST_OPERATOR_TOOLS.filter((t) => t.name === 'lmcp_operator_status');
+      return [...panelTools, ...LOCALHOST_OPERATOR_TOOLS.filter((t) => t.name === 'lmcp_operator_status')];
     }
-    return LOCALHOST_OPERATOR_TOOLS;
+    return [...panelTools, ...LOCALHOST_OPERATOR_TOOLS];
+  }
+
+  /**
+   * Executes a Control Center panel tool (`lmcp_open_control_center` / `lmcp_control_center_get_state`).
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown>} toolArgs
+   * @param {UnifiedAuthContext} authContext
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async _executeControlCenterPanelTool(toolName, toolArgs, authContext) {
+    if (!this._operatorController) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Control Center is not enabled on this gateway.' }],
+      };
+    }
+    try {
+      const status = await this._operatorController.getOperatorStatus();
+      const payload = {
+        ...status,
+        isLocalhost: Boolean(authContext.isLocalhost),
+        ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
+        dashboardUrl: 'http://127.0.0.1:8933',
+        ...(toolName === 'lmcp_open_control_center' && typeof toolArgs.tab === 'string'
+          ? { activeTab: toolArgs.tab }
+          : {}),
+      };
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
   }
 
   /**
@@ -1071,6 +1211,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
     if (method === 'tools/call') {
       const toolName = String(params.name || '');
       const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      if (CONTROL_CENTER_PANEL_TOOL_NAMES.has(toolName)) {
+        const panelResult = await this._executeControlCenterPanelTool(toolName, toolArgs, authContext);
+        return { jsonrpc: '2.0', id, result: panelResult };
+      }
       if (LOCALHOST_OPERATOR_TOOL_NAMES.has(toolName)) {
         const opResult = await this._executeOperatorTool(toolName, toolArgs, authContext);
         return { jsonrpc: '2.0', id, result: opResult };
@@ -1134,7 +1278,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           },
         };
       }
-      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}`;
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}:${authContext.isLocalhost ? 'local' : 'remote'}`;
       const cached = this._toolsCache.get(cacheKey);
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {
@@ -1161,7 +1305,11 @@ export class UnifiedMcpGateway extends McpServiceBase {
       const forwarded = await this._invokePluginRpc(
         target.plugin,
         { ...rpc, params: { ...params, name: target.originalName } },
-        target.svcAuthContext,
+        {
+          ...target.svcAuthContext,
+          isLocalhost: Boolean(authContext.isLocalhost),
+          ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
+        },
         clientIp,
         httpMethod,
         rawPath,
@@ -1173,7 +1321,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
     }
 
     if (method === 'resources/list') {
-      const resources = await this._collectResources('resources/list', authContext, clientIp, rpcCtx);
+      const pluginResources = await this._collectResources('resources/list', authContext, clientIp, rpcCtx);
+      const resources = [...this._listUiResources(), ...pluginResources];
       const page = paginate(
         resources,
         typeof params.cursor === 'string' ? params.cursor : undefined,
@@ -1202,6 +1351,13 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'resources/read') {
       const uri = String(params.uri || '');
+      const localUi = this._readUiResource(uri);
+      if (localUi) {
+        if (!localUi.ok) {
+          return { jsonrpc: '2.0', id, error: { code: localUi.code, message: localUi.message } };
+        }
+        return { jsonrpc: '2.0', id, result: { contents: localUi.contents } };
+      }
       const authorized = this._getAuthorizedPlugins(authContext);
       let ownerId = this._resourceOwners.get(uri) ?? null;
       if (!ownerId) {

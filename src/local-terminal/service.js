@@ -1,9 +1,30 @@
 // @ts-check
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { PtyManager, defaultShell } from './pty-manager.js';
 import { createTerminalTaskAgentTools } from './task-agent.js';
 import { createTerminalTools } from './tools.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const TERMINAL_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_TERMINAL_PANEL_URI = 'ui://local-terminal/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedTerminalPanelHtml;
+function loadTerminalPanelHtml() {
+  if (cachedTerminalPanelHtml !== undefined) return cachedTerminalPanelHtml;
+  try {
+    cachedTerminalPanelHtml = fs.readFileSync(TERMINAL_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedTerminalPanelHtml = null;
+  }
+  return cachedTerminalPanelHtml;
+}
 
 /**
  * `Local Terminal` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -79,6 +100,88 @@ export class LocalTerminalService extends McpServiceBase {
     ]) {
       this.registerTool(t);
     }
+
+    this.registerUiResource({
+      uri: MCP_APP_TERMINAL_PANEL_URI,
+      name: 'Local Terminal',
+      title: 'Local Terminal',
+      description: 'Interactive Local Terminal panel for managing sessions, live output, and quick commands.',
+      loadHtml: loadTerminalPanelHtml,
+    });
+
+    const buildPanelState = (
+      /** @type {Record<string, unknown>} */ ctx,
+      /** @type {string | undefined} */ activeTab
+    ) => ({
+      isLocalhost: Boolean(ctx.isLocalhost),
+      ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
+      readOnly: this.readOnly || this._isGlobalReadOnly(),
+      approvalRequired: this.approvalRequired,
+      maxSessions: this.pty.maxSessions,
+      sessions: this.pty.listSessions(),
+      dashboardUrl: 'http://127.0.0.1:8933/terminal',
+      ...(activeTab ? { activeTab } : {}),
+    });
+
+    this.registerTool({
+      name: 'terminal_open_panel',
+      title: 'Local Terminal',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      readOnlyAllowed: true,
+      description: 'Open the interactive Local Terminal panel to view sessions, inspect live output, and run commands.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: MCP_APP_TERMINAL_PANEL_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Local Terminal', hideFloatingComposer: true },
+            { type: 'global', title: 'Local Terminal' },
+          ],
+        },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['sessions', 'output', 'exec'],
+            description: 'Optional initial tab to open inside the Local Terminal panel.',
+          },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => buildPanelState(ctx, typeof args?.tab === 'string' ? args.tab : undefined),
+    });
+
+    this.registerTool({
+      name: 'terminal_app_get_state',
+      title: 'Get Local Terminal Panel State',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only state query for the Local Terminal panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      handler: async (_args, ctx) => buildPanelState(ctx, undefined),
+    });
   }
 
   /** @returns {Promise<void>} */
@@ -201,13 +304,13 @@ export class LocalTerminalService extends McpServiceBase {
           error: { code: -32602, message: 'Insufficient scope: resources require "terminal:read".' },
         };
       }
-      const resources = this.pty.listSessions().map((s) => ({
+      const sessionResources = this.pty.listSessions().map((s) => ({
         uri: `lmcp-terminal:///sessions/${encodeURIComponent(s.id)}`,
         name: `${s.shell} (${s.id})`,
         description: `cwd=${s.cwd}, alive=${s.alive}`,
         mimeType: 'text/plain',
       }));
-      return { jsonrpc: '2.0', id, result: { resources } };
+      return { jsonrpc: '2.0', id, result: { resources: [...this._listUiResources(), ...sessionResources] } };
     }
 
     if (method === 'resources/read') {
@@ -219,6 +322,13 @@ export class LocalTerminalService extends McpServiceBase {
         };
       }
       const uri = String(params.uri ?? '');
+      const uiRes = this._readUiResource(uri);
+      if (uiRes) {
+        if (!uiRes.ok) {
+          return { jsonrpc: '2.0', id, error: { code: uiRes.code, message: uiRes.message } };
+        }
+        return { jsonrpc: '2.0', id, result: { contents: uiRes.contents } };
+      }
       const m = /^lmcp-terminal:\/\/\/sessions\/([^/?#]+)$/.exec(uri);
       if (!m) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid terminal resource URI: ${uri}` } };
       try {

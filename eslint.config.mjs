@@ -9,14 +9,16 @@ export default [
       'node_modules/**',
       'coverage/**',
       '.git/**',
-      'src/local-browser/mcp-app/inspector.html',
+      'src/**/mcp-app/inspector.html',
+      'src/**/mcp-app/control-center.html',
+      'src/**/mcp-app/panel.html',
       'src/shared/css/dist/**',
       'src/shared/dist/**',
     ],
   },
   js.configs.recommended,
   {
-    files: ['src/local-browser/mcp-app/**/*.js'],
+    files: ['src/**/mcp-app/**/*.js', 'src/shared/mcp-app-shell.js'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local-MCP Control Center</title>
+    <style>
+      /* <!--BASE_CSS--> */
+      .svc-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--color-border-primary, #e5e7eb);
+      }
+      .svc-row:last-child {
+        border-bottom: none;
+      }
+      .setting-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--color-border-primary, #e5e7eb);
+      }
+      .setting-row:last-child {
+        border-bottom: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local-MCP Control Center</h1>
+        <div class="badges">
+          <span id="badge-mode" class="badge">Connecting…</span>
+          <span id="badge-approvals" class="badge">0 approvals</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="readonly-notice" class="notice hidden" role="status"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Control Center sections">
+      <button
+        id="tab-btn-services"
+        class="tab-btn active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-services"
+      >
+        Services &amp; Mode
+      </button>
+      <button
+        id="tab-btn-approvals"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-approvals"
+        tabindex="-1"
+      >
+        Approvals
+      </button>
+      <button
+        id="tab-btn-settings"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-settings"
+        tabindex="-1"
+      >
+        Settings
+      </button>
+    </nav>
+
+    <section id="panel-services" role="tabpanel" aria-labelledby="tab-btn-services">
+      <div id="kpi-grid" class="kv-grid"></div>
+      <div class="card">
+        <div class="row-between" style="margin-bottom: 6px">
+          <h2>Services</h2>
+          <button id="btn-toggle-global-ro" type="button" disabled>Global Read-Only: OFF</button>
+        </div>
+        <div id="services-list" class="empty">Loading services…</div>
+      </div>
+    </section>
+
+    <section id="panel-approvals" class="hidden" role="tabpanel" aria-labelledby="tab-btn-approvals">
+      <div class="card">
+        <h2>Pending Tool Approvals</h2>
+        <div id="approvals-list" class="empty">No pending approvals.</div>
+      </div>
+    </section>
+
+    <section id="panel-settings" class="hidden" role="tabpanel" aria-labelledby="tab-btn-settings">
+      <div class="card">
+        <h2>Global Safety &amp; Runtime Settings</h2>
+        <div id="settings-list" class="empty">Loading settings…</div>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>

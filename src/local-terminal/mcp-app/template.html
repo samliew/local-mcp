@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Terminal</title>
+    <style>
+      /* <!--BASE_CSS--> */
+      .cmd-bar {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .cmd-bar input[type='text'] {
+        flex: 1;
+        min-width: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local Terminal</h1>
+        <div class="badges">
+          <span id="badge-status" class="badge">Connecting…</span>
+          <span id="badge-sessions" class="badge">0 sessions</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-new-session" class="primary" type="button" disabled>New Session</button>
+        <button id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="readonly-notice" class="notice hidden" role="status"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Local Terminal sections">
+      <button
+        id="tab-btn-sessions"
+        class="tab-btn active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-sessions"
+      >
+        Sessions
+      </button>
+      <button
+        id="tab-btn-output"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-output"
+        tabindex="-1"
+      >
+        Live Output
+      </button>
+      <button
+        id="tab-btn-exec"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-exec"
+        tabindex="-1"
+      >
+        Quick Run
+      </button>
+    </nav>
+
+    <section id="panel-sessions" role="tabpanel" aria-labelledby="tab-btn-sessions">
+      <div id="kpi-grid" class="kv-grid"></div>
+      <div class="card">
+        <h2>Terminal Sessions</h2>
+        <div id="sessions-wrap" class="empty">No active terminal sessions.</div>
+      </div>
+    </section>
+
+    <section id="panel-output" class="hidden" role="tabpanel" aria-labelledby="tab-btn-output">
+      <div class="card">
+        <div class="row-between" style="margin-bottom: 8px">
+          <div class="row">
+            <label for="session-select">Session:</label>
+            <select id="session-select"></select>
+          </div>
+          <button id="btn-read-output" type="button">Reload Output</button>
+        </div>
+        <div id="terminal-output" class="log-box">Select a session to view output.</div>
+        <div class="cmd-bar">
+          <input id="input-write" type="text" placeholder="Send command to session…" disabled />
+          <button id="btn-send-write" class="primary" type="button" disabled>Send</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-exec" class="hidden" role="tabpanel" aria-labelledby="tab-btn-exec">
+      <div class="card">
+        <h2>Run One-Shot Command</h2>
+        <div class="cmd-bar" style="margin-top: 0; margin-bottom: 8px">
+          <input id="input-exec" type="text" placeholder="e.g. git status" disabled />
+          <button id="btn-run-exec" class="primary" type="button" disabled>Run</button>
+        </div>
+        <div id="exec-output" class="log-box">Command output will appear here.</div>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>
