@@ -87,6 +87,60 @@ export function extractClientIp(req) {
 }
 
 /**
+ * Checks if a normalized IP is a loopback IPv4 (`127.0.0.0/8`) or IPv6 (`::1`).
+ *
+ * @param {string} ip
+ * @returns {boolean}
+ */
+function isLoopbackNormalizedIp(ip) {
+  return ip === '::1' || (ip.startsWith('127.') && net.isIPv4(ip));
+}
+
+/**
+ * Returns true when an HTTP request originates directly from the same machine
+ * (`127.0.0.1` / `localhost` / `::1`) without passing through a remote tunnel
+ * or reverse proxy (`X-Forwarded-For`, `CF-Connecting-IP`, `Tailscale-User-Login`, etc.).
+ *
+ * @param {{ headers?: import('node:http').IncomingHttpHeaders, socket?: { remoteAddress?: string } }} req
+ * @returns {boolean}
+ */
+export function isSameMachineRequest(req) {
+  const peer = req?.socket?.remoteAddress || '';
+  if (!peer) return false;
+  const normPeer = normalizeClientIp(peer);
+  if (!isLoopbackNormalizedIp(normPeer)) return false;
+
+  const headers = req?.headers || {};
+  if (
+    headers['cf-connecting-ip'] ||
+    headers['true-client-ip'] ||
+    headers['tailscale-user-login'] ||
+    headers['forwarded'] ||
+    headers['x-forwarded-host']
+  ) {
+    return false;
+  }
+  const clientIp = extractClientIp(
+    /** @type {{ headers: import('node:http').IncomingHttpHeaders, socket?: { remoteAddress?: string } }} */ (req)
+  );
+  if (!isLoopbackNormalizedIp(clientIp)) {
+    return false;
+  }
+  const realIp = headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    if (!isLoopbackNormalizedIp(normalizeClientIp(realIp.trim()))) return false;
+  }
+  const host = typeof headers.host === 'string' ? headers.host.trim().toLowerCase() : '';
+  if (host) {
+    const hostNoPort = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
+    if (hostNoPort !== '127.0.0.1' && hostNoPort !== 'localhost' && hostNoPort !== '[::1]') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Sliding-window per-IP rate limiter & brute-force lockout for failed auth attempts.
  */
 export class RateLimiter {

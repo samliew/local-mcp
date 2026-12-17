@@ -299,12 +299,22 @@
         <div class="card">
           <h2>Operator Controls</h2>
           <p class="muted" style="margin: 6px 0 0">
-            Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard:
+            <span id="operator-controls-note">
+              Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard:
+            </span>
             <span id="dashboard-url" class="mono">http://127.0.0.1:8933/</span>
           </p>
+          <div id="operator-controls-actions" class="row hidden" style="margin-top: 10px">
+            <button id="btn-toggle-readonly" type="button">Toggle Read-Only Mode</button>
+          </div>
         </div>
         <div id="approvals-card" class="card hidden">
           <h2>Pending Approvals</h2>
+          <div
+            id="approvals-list"
+            class="hidden"
+            style="margin-top: 8px; display: flex; flex-direction: column; gap: 8px"
+          ></div>
           <pre id="approvals-pre"></pre>
         </div>
       </section>

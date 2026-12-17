@@ -95,6 +95,186 @@ function setBoundedRouteCache(cache, key, value) {
 }
 
 /**
+ * @typedef {Object} OperatorController
+ * @property {() => Promise<Record<string, unknown>>} getOperatorStatus
+ * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status?: Record<string, unknown> }>} decideApproval
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} updateSettings
+ * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} setServiceEnabled
+ */
+
+const VALID_SERVICE_IDS = ['browser', 'folder', 'terminal', 'desktop', 'download'];
+
+const LOCALHOST_OPERATOR_TOOLS = [
+  {
+    name: 'lmcp_operator_status',
+    title: 'Get Local-MCP Operator Status',
+    description:
+      'Inspect global settings (including readOnlyMode), per-service status/settings, and pending blocked-call approvals (same-machine localhost only).',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lmcp_decide_approval',
+    title: 'Approve or Deny Blocked Tool Call',
+    description:
+      'Approve or deny a pending blocked tool call across any local-mcp service (same-machine localhost only).',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          description: 'Pending approval request ID from lmcp_operator_status or browser_open_monitor.',
+        },
+        approved: { type: 'boolean', description: 'True to approve, false to deny.' },
+        reason: { type: 'string', description: 'Optional operator decision reason.' },
+      },
+      required: ['id', 'approved'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lmcp_update_settings',
+    title: 'Update Local-MCP Settings',
+    description:
+      'Toggle global or per-service Read-Only Mode and update safe operational/service settings across all local-mcp services (same-machine localhost only).',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        readOnlyMode: { type: 'boolean', description: 'Global Read-Only Mode across all services.' },
+        humanizeMode: { type: 'string', enum: ['off', 'default', 'cautious'], description: 'Browser humanize mode.' },
+        blockInternalUrls: { type: 'boolean', description: 'Block internal/localhost/file:// URLs in browser.' },
+        approvalTimeoutMs: { type: 'number', description: 'Approval timeout in ms (5000-300000).' },
+        service: {
+          type: 'string',
+          enum: VALID_SERVICE_IDS,
+          description: 'Optional target service for per-service settings.',
+        },
+        serviceReadOnly: { type: 'boolean', description: 'Per-service Read-Only Mode for `service`.' },
+        disabledTools: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Per-service disabled tool names for `service`.',
+        },
+        enableOpenApi: { type: 'boolean', description: 'Enable OpenAPI/REST endpoints for `service`.' },
+        settingsPatch: {
+          type: 'object',
+          description: 'Optional partial settings object (global operational flags and/or `services.<id>` settings).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lmcp_set_service_enabled',
+    title: 'Enable or Disable Local-MCP Service',
+    description: 'Start/enable or stop/disable a local-mcp service plugin (same-machine localhost only).',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        service: { type: 'string', enum: VALID_SERVICE_IDS, description: 'Target service ID.' },
+        enabled: { type: 'boolean', description: 'True to enable and start, false to disable and stop.' },
+      },
+      required: ['service', 'enabled'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const LOCALHOST_OPERATOR_TOOL_NAMES = new Set(LOCALHOST_OPERATOR_TOOLS.map((t) => t.name));
+
+const ALLOWED_GLOBAL_SETTING_KEYS = new Set([
+  'readOnlyMode',
+  'humanizeMode',
+  'blockInternalUrls',
+  'approvalEnabled',
+  'approvalTimeoutMs',
+  'notifyEnabled',
+  'trayEnabled',
+  'autoOpenDashboard',
+  'sessionRecovery',
+  'autoRestartPlaywright',
+  'headless',
+  'browserMode',
+  'sharedBrowserContext',
+]);
+
+/**
+ * Sanitizes an operator settings patch so localhost MCP callers can toggle Read-Only Mode,
+ * per-service settings, and operational flags without touching secrets or LAN/tunnel bindings.
+ *
+ * @param {Record<string, unknown>} raw
+ * @returns {Record<string, unknown>}
+ */
+function sanitizeOperatorSettingsPatch(raw) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  const base =
+    raw.settingsPatch && typeof raw.settingsPatch === 'object' && !Array.isArray(raw.settingsPatch)
+      ? /** @type {Record<string, unknown>} */ (raw.settingsPatch)
+      : {};
+  const merged = { ...base, ...raw };
+
+  for (const key of ALLOWED_GLOBAL_SETTING_KEYS) {
+    if (key in merged && merged[key] !== undefined) {
+      out[key] = merged[key];
+    }
+  }
+
+  /** @type {Record<string, Record<string, unknown>>} */
+  const servicesOut = {};
+  if (merged.services && typeof merged.services === 'object' && !Array.isArray(merged.services)) {
+    for (const svcId of VALID_SERVICE_IDS) {
+      const svcVal = /** @type {Record<string, unknown>} */ (merged.services)[svcId];
+      if (svcVal && typeof svcVal === 'object' && !Array.isArray(svcVal)) {
+        servicesOut[svcId] = { .../** @type {Record<string, unknown>} */ (svcVal) };
+      }
+    }
+  }
+
+  if (typeof merged.service === 'string' && VALID_SERVICE_IDS.includes(merged.service)) {
+    const svcPatch = servicesOut[merged.service] ?? {};
+    if (typeof merged.serviceReadOnly === 'boolean') svcPatch.readOnly = merged.serviceReadOnly;
+    if (Array.isArray(merged.disabledTools)) svcPatch.disabledTools = merged.disabledTools.map(String);
+    if (typeof merged.enableOpenApi === 'boolean') svcPatch.enableOpenApi = merged.enableOpenApi;
+    if (Object.keys(svcPatch).length > 0) {
+      servicesOut[merged.service] = svcPatch;
+    }
+  }
+
+  if (Object.keys(servicesOut).length > 0) {
+    out.services = servicesOut;
+  }
+  return out;
+}
+
+/**
  * @typedef {import('./service-plugin.js').McpServicePlugin} McpServicePlugin
  * @typedef {import('./service-plugin.js').ServiceRegistry} ServiceRegistry
  * @typedef {{
@@ -107,6 +287,7 @@ function setBoundedRouteCache(cache, key, value) {
  *   allowedTools?: string[] | null,
  *   dynamicTools?: boolean,
  *   pathToken?: string,
+ *   isLocalhost?: boolean,
  * }} UnifiedAuthContext
  */
 
@@ -302,6 +483,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    *   auditLog?: import('./audit-log.js').AuditLog | null,
    *   telemetryTracker?: import('./telemetry.js').TelemetryTracker | null,
    *   serverVersion?: string,
+   *   operatorController?: OperatorController,
    * }} options
    */
   constructor(options) {
@@ -317,6 +499,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
       toolsPageSize: UNIFIED_TOOLS_PAGE_SIZE,
     });
     this._registry = options.registry;
+    this._operatorController = options.operatorController ?? null;
     /** @type {Map<string, string>} */
     this._bridgeSessions = new Map();
     /** @type {Map<string, Promise<string | null>>} */
@@ -376,10 +559,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
    * paired with each service's narrowed `authContext`.
    *
    * @param {UnifiedAuthContext} authContext
-   * @returns {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string } }>}
+   * @returns {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean } }>}
    */
   _getAuthorizedPlugins(authContext) {
-    /** @type {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string } }>} */
+    /** @type {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean } }>} */
     const out = [];
     for (const plugin of this._registry.list()) {
       const status = plugin.getStatus();
@@ -401,6 +584,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           keyId: authContext.keyId,
           clientId: authContext.clientId,
           pathToken: authContext.pathToken,
+          isLocalhost: Boolean(authContext.isLocalhost),
         },
       });
     }
@@ -709,6 +893,124 @@ export class UnifiedMcpGateway extends McpServiceBase {
   }
 
   /**
+   * Returns the localhost-only operator tools visible for this caller.
+   *
+   * @param {UnifiedAuthContext} authContext
+   * @returns {Array<Record<string, unknown>>}
+   */
+  _getLocalhostOperatorTools(authContext) {
+    if (!this._operatorController || !authContext.isLocalhost) return [];
+    if (authContext.toolProfile === 'readonly') {
+      return LOCALHOST_OPERATOR_TOOLS.filter((t) => t.name === 'lmcp_operator_status');
+    }
+    return LOCALHOST_OPERATOR_TOOLS;
+  }
+
+  /**
+   * Executes a localhost-only operator tool (`lmcp_*`).
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown>} toolArgs
+   * @param {UnifiedAuthContext} authContext
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async _executeOperatorTool(toolName, toolArgs, authContext) {
+    if (!this._operatorController) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Operator controls are not enabled on this gateway.' }],
+      };
+    }
+    if (!authContext.isLocalhost) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: 'Operator controls are restricted to same-machine localhost or the loopback dashboard.',
+          },
+        ],
+      };
+    }
+    if (authContext.toolProfile === 'readonly' && toolName !== 'lmcp_operator_status') {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: "Key toolProfile 'readonly' does not permit mutating operator controls." }],
+      };
+    }
+
+    try {
+      if (toolName === 'lmcp_operator_status') {
+        const status = await this._operatorController.getOperatorStatus();
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(status, null, 2) }],
+          structuredContent: status,
+        };
+      }
+      if (toolName === 'lmcp_decide_approval') {
+        const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
+        if (!id || typeof toolArgs.approved !== 'boolean') {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'Missing required "id" (string) or "approved" (boolean).' }],
+          };
+        }
+        const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
+        const result = await this._operatorController.decideApproval(id, toolArgs.approved, reason);
+        if (!result.found) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Approval request "${id}" not found or already resolved.` }],
+          };
+        }
+        return {
+          isError: false,
+          content: [{ type: 'text', text: `Approval "${id}" ${toolArgs.approved ? 'approved' : 'denied'}.` }],
+          structuredContent: { ok: true, id, approved: toolArgs.approved },
+        };
+      }
+      if (toolName === 'lmcp_update_settings') {
+        const patch = sanitizeOperatorSettingsPatch(toolArgs);
+        if (Object.keys(patch).length === 0) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'No valid settings fields provided to update.' }],
+          };
+        }
+        const updated = await this._operatorController.updateSettings(patch);
+        this.notifyToolsListChanged();
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, updated }, null, 2) }],
+          structuredContent: { ok: true, updated },
+        };
+      }
+      if (toolName === 'lmcp_set_service_enabled') {
+        const service = typeof toolArgs.service === 'string' ? toolArgs.service.trim() : '';
+        if (!VALID_SERVICE_IDS.includes(service) || typeof toolArgs.enabled !== 'boolean') {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'Invalid "service" or missing boolean "enabled".' }],
+          };
+        }
+        const result = await this._operatorController.setServiceEnabled(service, toolArgs.enabled);
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, ...result }, null, 2) }],
+          structuredContent: { ok: true, ...result },
+        };
+      }
+      return { isError: true, content: [{ type: 'text', text: `Unknown operator tool: ${toolName}` }] };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+      };
+    }
+  }
+
+  /**
    * @override
    * @param {Record<string, unknown>} rpc
    * @param {UnifiedAuthContext} authContext
@@ -725,23 +1027,25 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/list') {
       try {
-        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}`;
+        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}:${authContext.isLocalhost ? 'local' : 'remote'}`;
         const cached = this._toolsCache.get(cacheKey);
         let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
         if (!collected) {
           collected = await this._collectTools(authContext, clientIp, rpcCtx);
           setBoundedRouteCache(this._toolsCache, cacheKey, collected);
         }
-        const { tools } = collected;
+        const operatorTools = this._getLocalhostOperatorTools(authContext);
+        const tools = [...collected.tools, ...operatorTools];
         let visibleTools = tools;
         if (authContext.dynamicTools) {
           const sessionId = rpcCtx.sessionKey || authContext.keyId || 'default';
           const enabledSet = this._sessionEnabledTools.get(sessionId);
           visibleTools = [
-            ...tools.filter((t) => {
+            ...collected.tools.filter((t) => {
               const tName = String(t.name || '');
               return CORE_MINIMAL_TOOLS.has(tName) || Boolean(enabledSet?.has(tName));
             }),
+            ...operatorTools,
             ...DYNAMIC_META_TOOLS,
           ];
         }
@@ -767,6 +1071,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
     if (method === 'tools/call') {
       const toolName = String(params.name || '');
       const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      if (LOCALHOST_OPERATOR_TOOL_NAMES.has(toolName)) {
+        const opResult = await this._executeOperatorTool(toolName, toolArgs, authContext);
+        return { jsonrpc: '2.0', id, result: opResult };
+      }
       if (authContext.dynamicTools && (toolName === 'tools_search' || toolName === 'tools_enable')) {
         const { tools } = await this._collectTools(authContext, clientIp, rpcCtx);
         if (toolName === 'tools_search') {

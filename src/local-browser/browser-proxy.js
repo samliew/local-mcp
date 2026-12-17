@@ -10,8 +10,10 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary } from '../shared/audit-log.js';
 import {
+  BROWSER_APP_DECIDE_APPROVAL_TOOL,
   BROWSER_APP_GET_SCREENSHOT_TOOL,
   BROWSER_APP_GET_STATE_TOOL,
+  BROWSER_APP_SET_READ_ONLY_TOOL,
   BROWSER_BATCH_STEPS_TOOL,
   BROWSER_EXTRACT_TOOL,
   BROWSER_INSPECT_PAGE_TOOL,
@@ -22,7 +24,7 @@ import {
 } from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
 import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
-import { extractClientIp } from '../shared/rate-limiter.js';
+import { extractClientIp, isSameMachineRequest } from '../shared/rate-limiter.js';
 import { selectResponseEncoding } from '../shared/mcp-service-base.js';
 
 export { selectResponseEncoding };
@@ -58,6 +60,8 @@ const SYNTHETIC_INSPECTOR_TOOLS = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',
+  'browser_app_decide_approval',
+  'browser_app_set_read_only',
 ]);
 
 const SYNTHETIC_COMBO_TOOLS = new Set([
@@ -104,6 +108,9 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {() => void} [onActivity] - Callback invoked on authenticated activity.
  * @property {(paused: boolean) => void} [onPauseChange] - Callback invoked when pause state changes.
  * @property {(ip: string, retryAfterSec: number) => void} [onRateLimitLockout]
+ * @property {() => boolean} [isGlobalReadOnly]
+ * @property {(id: string, approved: boolean, reason?: string) => Promise<boolean>} [onDecideApproval]
+ * @property {(readOnly: boolean, scope?: 'browser' | 'global') => Promise<{ readOnlyMode: boolean, globalReadOnly: boolean }>} [onSetReadOnly]
  */
 
 /** @type {import('./policy-engine.js').ToolPolicyConfig} */
@@ -487,6 +494,9 @@ export class AuthProxyServer {
     this._onActivity = options.onActivity ?? (() => {});
     this._onPauseChange = options.onPauseChange ?? (() => {});
     this._onRateLimitLockout = options.onRateLimitLockout ?? (() => {});
+    this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
+    this._onDecideApproval = options.onDecideApproval ?? null;
+    this._onSetReadOnly = options.onSetReadOnly ?? null;
 
     /** @type {http.Server | null} */
     this._server = null;
@@ -804,11 +814,15 @@ export class AuthProxyServer {
   /**
    * Builds the list of synthetic tools to inject into `tools/list` responses.
    *
+   * @param {boolean} [isLocalhost]
    * @returns {Promise<Array<Record<string, unknown>>>}
    */
-  async _buildInjectedTools() {
+  async _buildInjectedTools(isLocalhost = false) {
     /** @type {Array<Record<string, unknown>>} */
     const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
+    if (isLocalhost) {
+      injected.push(BROWSER_APP_DECIDE_APPROVAL_TOOL, BROWSER_APP_SET_READ_ONLY_TOOL);
+    }
     if (this._browserAgent) {
       injected.push(
         BROWSER_BATCH_STEPS_TOOL,
@@ -1675,7 +1689,9 @@ export class AuthProxyServer {
               const isInitialize = isObj && Boolean(parsedObj.result?.serverInfo || parsedObj.result?.capabilities);
               const basePolicy = this._getPolicy();
               const forceReadOnly = req.headers['x-lmcp-read-only'] === '1';
-              const extraTools = isToolsList ? await this._buildInjectedTools() : undefined;
+              const extraTools = isToolsList
+                ? await this._buildInjectedTools(this._isLocalhostRequest(req))
+                : undefined;
               const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
               const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
                 readOnlyMode: basePolicy.readOnlyMode || forceReadOnly,
@@ -1900,7 +1916,7 @@ export class AuthProxyServer {
 
                 const extraTools =
                   batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'
-                    ? await this._buildInjectedTools()
+                    ? await this._buildInjectedTools(this._isLocalhostRequest(req))
                     : undefined;
                 const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
                 const decoder = new StringDecoder('utf8');
@@ -2180,6 +2196,9 @@ export class AuthProxyServer {
     ) {
       /** @type {Array<Record<string, unknown>>} */
       const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
+      if (this._isLocalhostRequest(req)) {
+        injected.push(BROWSER_APP_DECIDE_APPROVAL_TOOL, BROWSER_APP_SET_READ_ONLY_TOOL);
+      }
       if (this._browserAgent) {
         injected.push(
           BROWSER_BATCH_STEPS_TOOL,
@@ -2490,15 +2509,30 @@ export class AuthProxyServer {
   }
 
   /**
-   * Executes read-only synthetic MCP App inspector & state tools (`browser_open_monitor`,
-   * `browser_app_get_state`, `browser_app_get_screenshot`) without mutating operator state.
+   * Determines whether the incoming proxy request originated from same-machine localhost.
    *
-   * @param {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot'} toolName
+   * @param {http.IncomingMessage} req
+   * @returns {boolean}
+   */
+  _isLocalhostRequest(req) {
+    const hdr = req.headers['x-lmcp-localhost'];
+    if (hdr === '1') return true;
+    if (hdr === '0') return false;
+    return isSameMachineRequest(req);
+  }
+
+  /**
+   * Executes synthetic MCP App inspector & state tools (`browser_open_monitor`,
+   * `browser_app_get_state`, `browser_app_get_screenshot`) and localhost-only
+   * operator app tools (`browser_app_decide_approval`, `browser_app_set_read_only`).
+   *
+   * @param {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only'} toolName
    * @param {Record<string, unknown>} toolArgs
    * @param {string} activeToken
-   * @returns {{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent: Record<string, unknown> }}
+   * @param {boolean} [isLocalhost]
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent: Record<string, unknown> }>}
    */
-  _executeInspectorTool(toolName, toolArgs, activeToken) {
+  async _executeInspectorTool(toolName, toolArgs, activeToken, isLocalhost = false) {
     const policy = this._getPolicy();
     const rateSummary = this._rateLimiter?.getSummary?.() ?? null;
     const pendingApprovals = (this._approvalQueue?.getPending?.() ?? []).map((item) => ({
@@ -2513,7 +2547,9 @@ export class AuthProxyServer {
     const screenshots = this._screenshotGallery?.list?.() ?? [];
 
     const statePayload = {
+      isLocalhost: Boolean(isLocalhost),
       readOnlyMode: Boolean(policy.readOnlyMode),
+      globalReadOnly: Boolean(this._isGlobalReadOnly()),
       dashboardUrl: `http://127.0.0.1:${this._getDashboardPort()}/`,
       activeSessions: this._sessionMap.size,
       totalRequests: this._totalForwarded,
@@ -2521,6 +2557,86 @@ export class AuthProxyServer {
       pendingApprovals,
       screenshots,
     };
+
+    if (toolName === 'browser_app_decide_approval') {
+      if (!isLocalhost) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Approving blocked calls is restricted to same-machine localhost or the loopback dashboard.',
+            },
+          ],
+          structuredContent: { ok: false, reason: 'localhost_required' },
+        };
+      }
+      const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
+      if (!id || typeof toolArgs.approved !== 'boolean') {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'Missing required "id" (string) or "approved" (boolean).' }],
+          structuredContent: { ok: false, reason: 'invalid_arguments' },
+        };
+      }
+      const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
+      const found = this._onDecideApproval
+        ? await this._onDecideApproval(id, toolArgs.approved, reason)
+        : Boolean(this._approvalQueue?.decide(id, toolArgs.approved, reason));
+      if (!found) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Approval request "${id}" not found or already resolved.` }],
+          structuredContent: { ok: false, id, found: false },
+        };
+      }
+      return {
+        isError: false,
+        content: [{ type: 'text', text: `Approval "${id}" ${toolArgs.approved ? 'approved' : 'denied'}.` }],
+        structuredContent: { ok: true, id, approved: toolArgs.approved },
+      };
+    }
+
+    if (toolName === 'browser_app_set_read_only') {
+      if (!isLocalhost) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Toggling Read-Only Mode is restricted to same-machine localhost or the loopback dashboard.',
+            },
+          ],
+          structuredContent: { ok: false, reason: 'localhost_required' },
+        };
+      }
+      if (typeof toolArgs.readOnly !== 'boolean') {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'Missing required "readOnly" (boolean).' }],
+          structuredContent: { ok: false, reason: 'invalid_arguments' },
+        };
+      }
+      const scope = toolArgs.scope === 'global' ? 'global' : 'browser';
+      if (!this._onSetReadOnly) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'Read-Only Mode updates are not wired in this proxy instance.' }],
+          structuredContent: { ok: false, reason: 'not_supported' },
+        };
+      }
+      const updated = await this._onSetReadOnly(toolArgs.readOnly, scope);
+      return {
+        isError: false,
+        content: [
+          {
+            type: 'text',
+            text: `Read-Only Mode (${scope}) set to ${toolArgs.readOnly ? 'ON' : 'OFF'}${updated.globalReadOnly && !toolArgs.readOnly && scope === 'browser' ? ' (Global Read-Only Mode is still ON)' : ''}.`,
+          },
+        ],
+        structuredContent: { ok: true, scope, ...updated },
+      };
+    }
 
     if (toolName === 'browser_app_get_state') {
       return {
@@ -2604,6 +2720,8 @@ export class AuthProxyServer {
       { tool: BROWSER_OPEN_MONITOR_TOOL, category: 'app', ready: true, offReason: '' },
       { tool: BROWSER_APP_GET_STATE_TOOL, category: 'app', ready: true, offReason: '' },
       { tool: BROWSER_APP_GET_SCREENSHOT_TOOL, category: 'app', ready: true, offReason: '' },
+      { tool: BROWSER_APP_DECIDE_APPROVAL_TOOL, category: 'app', ready: true, offReason: '' },
+      { tool: BROWSER_APP_SET_READ_ONLY_TOOL, category: 'app', ready: true, offReason: '' },
     ];
 
     const disabledSet = new Set(Array.isArray(policy.disabledTools) ? policy.disabledTools : []);
@@ -2716,12 +2834,13 @@ export class AuthProxyServer {
         : {};
 
     if (isInspectorTool) {
-      const result = this._executeInspectorTool(
-        /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot'} */ (
+      const result = await this._executeInspectorTool(
+        /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only'} */ (
           syntheticToolName
         ),
         toolArgs,
-        activeToken
+        activeToken,
+        this._isLocalhostRequest(req)
       );
       const rpcResponse = {
         jsonrpc: '2.0',

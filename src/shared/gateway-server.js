@@ -1,6 +1,6 @@
 // @ts-check
 import http from 'node:http';
-import { extractClientIp } from './rate-limiter.js';
+import { extractClientIp, isSameMachineRequest } from './rate-limiter.js';
 import { RestRouter } from './rest-router.js';
 import { UnifiedMcpGateway } from './unified-mcp.js';
 
@@ -30,6 +30,7 @@ export class GatewayServer {
    *   onRateLimitLockout?: (clientIp: string, retryAfterSec: number) => void,
    *   isOpenApiEnabled?: (serviceId: string) => boolean,
    *   unifiedMcp?: UnifiedMcpGateway,
+   *   operatorController?: import('./unified-mcp.js').OperatorController,
    * }} options
    */
   constructor(options) {
@@ -49,6 +50,7 @@ export class GatewayServer {
       new UnifiedMcpGateway({
         registry: this.registry,
         auditLog: this._auditLog,
+        operatorController: options.operatorController,
       });
     this._restRouter = new RestRouter({
       registry: this.registry,
@@ -276,7 +278,7 @@ export class GatewayServer {
    * @param {string} cleanSubPath
    * @param {string | null} rawPathToken
    * @param {{ serviceId: string | null, plugins: import('./service-plugin.js').McpServicePlugin[] }} target
-   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string } | null}
+   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string, isLocalhost?: boolean } | null}
    */
   _authenticateGatewayRequest(req, res, pathname, cleanSubPath, rawPathToken, target) {
     const { serviceId, plugins } = target;
@@ -338,7 +340,7 @@ export class GatewayServer {
       return null;
     }
 
-    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string } | null} */
+    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string, isLocalhost?: boolean } | null} */
     let authContext = null;
 
     if (bearerToken && bearerToken.startsWith('lmcp_at_')) {
@@ -478,6 +480,7 @@ export class GatewayServer {
     }
 
     this.rateLimiter.recordSuccess(clientIp);
+    authContext.isLocalhost = isSameMachineRequest(req);
     return authContext;
   }
 

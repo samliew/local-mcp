@@ -26,6 +26,8 @@ const SYNTHETIC_TOOL_NAMES = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',
+  'browser_app_decide_approval',
+  'browser_app_set_read_only',
 ]);
 
 /**
@@ -442,6 +444,67 @@ export const BROWSER_APP_GET_SCREENSHOT_TOOL = {
       },
     },
     required: ['id'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Localhost-only app tool (`visibility: ['app']`) used by the MCP App UI to approve or deny
+ * a pending blocked tool call when connected from the same machine.
+ */
+export const BROWSER_APP_DECIDE_APPROVAL_TOOL = {
+  name: 'browser_app_decide_approval',
+  title: 'Decide Browser Approval',
+  description: 'Approve or deny a pending blocked tool call (same-machine localhost only).',
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  _meta: {
+    ui: {
+      visibility: ['app'],
+    },
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: 'Pending approval ID.' },
+      approved: { type: 'boolean', description: 'True to approve, false to deny.' },
+      reason: { type: 'string', description: 'Optional operator reason.' },
+    },
+    required: ['id', 'approved'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Localhost-only app tool (`visibility: ['app']`) used by the MCP App UI to toggle
+ * Read-Only Mode when connected from the same machine.
+ */
+export const BROWSER_APP_SET_READ_ONLY_TOOL = {
+  name: 'browser_app_set_read_only',
+  title: 'Toggle Browser Read-Only Mode',
+  description: 'Enable or disable Read-Only Mode (same-machine localhost only).',
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  _meta: {
+    ui: {
+      visibility: ['app'],
+    },
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      readOnly: { type: 'boolean', description: 'Target Read-Only state.' },
+      scope: { type: 'string', enum: ['browser', 'global'], description: 'Target scope (default browser).' },
+    },
+    required: ['readOnly'],
     additionalProperties: false,
   },
 };

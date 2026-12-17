@@ -379,6 +379,25 @@ export class LocalBrowserMcpOrchestrator {
       browserAgent: this.browserAgent,
       isAgentEnabled: () => resolveTaskAgentSettings(this.settingsStore.get(), 'browser').enabled,
       getPolicy,
+      isGlobalReadOnly: () => Boolean(this.settingsStore.get().readOnlyMode),
+      onDecideApproval: async (id, approved, reason) => {
+        const found = this.approvalQueue.decide(id, approved, reason);
+        if (found) {
+          this._scheduleStateBroadcast();
+        }
+        return found;
+      },
+      onSetReadOnly: async (readOnly, scope = 'browser') => {
+        const patch = scope === 'global' ? { readOnlyMode: readOnly } : { services: { browser: { readOnly } } };
+        await this.applySettings(patch);
+        this.gateway.getUnifiedMcp().notifyToolsListChanged();
+        this._scheduleStateBroadcast();
+        const s = this.settingsStore.get();
+        return {
+          readOnlyMode: Boolean(s.readOnlyMode || s.services?.browser?.readOnly),
+          globalReadOnly: Boolean(s.readOnlyMode),
+        };
+      },
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
       getScreenshotOptions,
       isSessionRecoveryEnabled: () => this.settingsStore.get().sessionRecovery,
@@ -516,6 +535,50 @@ export class LocalBrowserMcpOrchestrator {
           'IP Rate-Limited',
           `Locked out ${ip} for ${retryAfterSec}s after failed auths.`
         );
+      },
+      operatorController: {
+        getOperatorStatus: async () => {
+          const s = this.settingsStore.getPublic();
+          return {
+            paused: this.proxy.isPaused(),
+            readOnlyMode: Boolean(s.readOnlyMode),
+            humanizeMode: s.humanizeMode,
+            blockInternalUrls: Boolean(s.blockInternalUrls),
+            approvalTimeoutMs: s.approvalTimeoutMs,
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            pendingApprovals: this.approvalQueue.getPending(),
+          };
+        },
+        decideApproval: async (id, approved, reason) => {
+          const found = this.approvalQueue.decide(id, approved, reason);
+          if (found) {
+            this._scheduleStateBroadcast();
+          }
+          return { found };
+        },
+        updateSettings: async (patch) => {
+          await this.applySettings(patch);
+          this._scheduleStateBroadcast();
+          const s = this.settingsStore.getPublic();
+          return {
+            readOnlyMode: Boolean(s.readOnlyMode),
+            humanizeMode: s.humanizeMode,
+            blockInternalUrls: Boolean(s.blockInternalUrls),
+            approvalTimeoutMs: s.approvalTimeoutMs,
+            services: this.registry.list().map((svc) => svc.getStatus()),
+          };
+        },
+        setServiceEnabled: async (serviceId, enabled) => {
+          const svc = this.registry.get(serviceId);
+          if (!svc) {
+            throw new Error(`Unknown service "${serviceId}".`);
+          }
+          await this.applySettings({ services: { [serviceId]: { enabled } } });
+          this.gateway.getUnifiedMcp().clearBridgeSessions();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
+          this._scheduleStateBroadcast();
+          return { id: serviceId, enabled, status: svc.getStatus() };
+        },
       },
     });
 

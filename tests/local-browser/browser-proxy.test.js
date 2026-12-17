@@ -641,7 +641,14 @@ describe('AuthProxyServer', () => {
     const listParsed = JSON.parse(listRes.body);
     assert.deepEqual(
       listParsed.result.tools.map((/** @type {{ name: string }} */ t) => t.name),
-      ['browser_snapshot', 'browser_open_monitor', 'browser_app_get_state', 'browser_app_get_screenshot']
+      [
+        'browser_snapshot',
+        'browser_open_monitor',
+        'browser_app_get_state',
+        'browser_app_get_screenshot',
+        'browser_app_decide_approval',
+        'browser_app_set_read_only',
+      ]
     );
     activePolicy.readOnlyMode = false;
 
@@ -921,9 +928,9 @@ describe('AuthProxyServer', () => {
         const abortedRpc = JSON.parse(abortedRes.body);
         assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
 
-        // Verify getSyntheticToolsStatus reports all 8 synthetic tools accurately
+        // Verify getSyntheticToolsStatus reports all 10 synthetic tools accurately
         const statusAll = slowProxy.getSyntheticToolsStatus(true);
-        assert.equal(statusAll.length, 8);
+        assert.equal(statusAll.length, 10);
         assert.equal(
           statusAll.every((t) => t.injected === true),
           true

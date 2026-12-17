@@ -27,7 +27,9 @@ import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextp
 
 /**
  * @typedef {Object} AppStatePayload
+ * @property {boolean} [isLocalhost]
  * @property {boolean} [readOnlyMode]
+ * @property {boolean} [globalReadOnly]
  * @property {string} [dashboardUrl]
  * @property {number} [activeSessions]
  * @property {number} [totalRequests]
@@ -225,6 +227,25 @@ function renderServerState(state) {
     dashUrlEl.textContent = state.dashboardUrl;
   }
 
+  const isLocal = Boolean(state.isLocalhost);
+  const noteEl = $('operator-controls-note');
+  if (noteEl) {
+    noteEl.textContent = isLocal
+      ? 'Connected from same-machine localhost — operator controls enabled here and on the dashboard: '
+      : 'Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard: ';
+  }
+  const actionsEl = $('operator-controls-actions');
+  if (actionsEl) {
+    actionsEl.classList.toggle('hidden', !isLocal);
+  }
+  const toggleBtn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-readonly'));
+  if (toggleBtn) {
+    const lockedByGlobal = Boolean(state.globalReadOnly && state.readOnlyMode);
+    toggleBtn.textContent = state.readOnlyMode ? 'Disable Read-Only Mode' : 'Enable Read-Only Mode';
+    toggleBtn.disabled = lockedByGlobal;
+    toggleBtn.title = lockedByGlobal ? 'Global Read-Only Mode is active.' : '';
+  }
+
   const statusKpis = $('status-kpis');
   if (statusKpis) {
     statusKpis.replaceChildren();
@@ -235,11 +256,66 @@ function renderServerState(state) {
   }
 
   const approvalsCard = $('approvals-card');
+  const approvalsList = $('approvals-list');
   const approvalsPre = $('approvals-pre');
-  if (approvalsCard && approvalsPre) {
+  if (approvalsCard && approvalsPre && approvalsList) {
     if (pending.length > 0) {
       approvalsCard.classList.remove('hidden');
-      approvalsPre.textContent = JSON.stringify(pending, null, 2);
+      if (isLocal && app.getHostCapabilities()?.serverTools) {
+        approvalsPre.classList.add('hidden');
+        approvalsList.classList.remove('hidden');
+        approvalsList.replaceChildren();
+        for (const item of pending) {
+          const row = document.createElement('div');
+          row.className = 'card';
+          row.style.marginBottom = '0';
+          const title = document.createElement('div');
+          title.className = 'mono';
+          const remSec = typeof item.remainingMs === 'number' ? Math.max(0, Math.ceil(item.remainingMs / 1000)) : 0;
+          title.textContent = `${String(item.toolName || 'tool')} (${remSec}s left)`;
+          const args = document.createElement('div');
+          args.className = 'muted mono';
+          args.style.marginTop = '4px';
+          args.textContent = String(item.argsSummary || '');
+          const btnRow = document.createElement('div');
+          btnRow.className = 'row';
+          btnRow.style.marginTop = '8px';
+          const approveBtn = document.createElement('button');
+          approveBtn.type = 'button';
+          approveBtn.className = 'primary';
+          approveBtn.textContent = 'Approve';
+          const denyBtn = document.createElement('button');
+          denyBtn.type = 'button';
+          denyBtn.textContent = 'Deny';
+          const handleDecision = async (/** @type {boolean} */ approved) => {
+            approveBtn.disabled = true;
+            denyBtn.disabled = true;
+            try {
+              await app.callServerTool({
+                name: 'browser_app_decide_approval',
+                arguments: { id: String(item.id || ''), approved },
+              });
+              setStatusBadge(approved ? 'Approved' : 'Denied', approved ? 'ok' : 'warn');
+            } catch {
+              setStatusBadge('Decision failed', 'err');
+            }
+            await refreshServerState();
+          };
+          approveBtn.addEventListener('click', () => {
+            void handleDecision(true);
+          });
+          denyBtn.addEventListener('click', () => {
+            void handleDecision(false);
+          });
+          btnRow.append(approveBtn, denyBtn);
+          row.append(title, args, btnRow);
+          approvalsList.appendChild(row);
+        }
+      } else {
+        approvalsList.classList.add('hidden');
+        approvalsPre.classList.remove('hidden');
+        approvalsPre.textContent = JSON.stringify(pending, null, 2);
+      }
     } else {
       approvalsCard.classList.add('hidden');
     }
@@ -419,6 +495,23 @@ $('tab-btn-shots')?.addEventListener('click', () => selectTab('shots'));
 $('tab-btn-status')?.addEventListener('click', () => selectTab('status'));
 $('btn-refresh')?.addEventListener('click', () => {
   void refreshServerState();
+});
+
+$('btn-toggle-readonly')?.addEventListener('click', async () => {
+  if (!app.getHostCapabilities()?.serverTools || !currentServerState?.isLocalhost) return;
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-readonly'));
+  if (btn) btn.disabled = true;
+  try {
+    const nextReadOnly = !currentServerState.readOnlyMode;
+    await app.callServerTool({
+      name: 'browser_app_set_read_only',
+      arguments: { readOnly: nextReadOnly, scope: 'browser' },
+    });
+    setStatusBadge(nextReadOnly ? 'Read-Only ON' : 'Read-Only OFF', nextReadOnly ? 'warn' : 'ok');
+  } catch {
+    setStatusBadge('Toggle failed', 'err');
+  }
+  await refreshServerState();
 });
 
 $('btn-attach-ctx')?.addEventListener('click', async () => {

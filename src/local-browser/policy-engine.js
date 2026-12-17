@@ -61,6 +61,8 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',
+  'browser_app_decide_approval',
+  'browser_app_set_read_only',
 ]);
 
 const BLOCKED_SCHEMES = new Set([

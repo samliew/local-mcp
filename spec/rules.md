@@ -22,7 +22,7 @@
 - **Dashboard Hardening**: Never expose the dashboard port (`8933`) via tunnel. Validate `Host` on every request and `Origin` / `Sec-Fetch-Site` on every `POST` mutation.
 - **No Shell Injection**: Invoke `tailscale` and external binaries via `execFile` / `spawn` with explicit argument arrays (`shell: false`).
 - **Local LLM Probing & Secret-Free Recipes**: Probe local runners strictly via `127.0.0.1`, filter non-chat models via `NON_CHAT_MODEL_RE`, and never persist resolved `{{secretKey}}` values in `recipes.json`.
-- **MCP App Read-Only Boundary**: Keep `visibility: ['app']` MCP App tools read-only and payloads compact/redacted.
+- **MCP App Read-Only Boundary**: Keep `browser_app_get_state` / `browser_app_get_screenshot` read-only and payloads compact/redacted; mutating MCP App / unified operator controls (`browser_app_decide_approval`, `browser_app_set_read_only`, `lmcp_*`) are restricted to same-machine localhost (`isSameMachineRequest(req)`) or the loopback dashboard.
 
 ## 4. Automated Version Control
 - Commit using the next 5-digit padded prefix from git history:

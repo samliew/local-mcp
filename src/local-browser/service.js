@@ -137,7 +137,7 @@ export class LocalBrowserService {
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
    * @param {string} subPath
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} authContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean }} authContext
    * @returns {Promise<void>}
    */
   async handleMcpRequest(req, res, subPath, authContext) {
@@ -165,6 +165,7 @@ export class LocalBrowserService {
     forwardHeaders['x-lmcp-read-only'] = authContext.scopes.includes('browser:write') ? '0' : '1';
     forwardHeaders['x-lmcp-auth-method'] = authContext.method;
     forwardHeaders['x-lmcp-public-prefix'] = this.routePrefix;
+    forwardHeaders['x-lmcp-localhost'] = authContext.isLocalhost ? '1' : '0';
     if (authContext.pathToken) {
       forwardHeaders['x-lmcp-path-token'] = authContext.pathToken;
     }
