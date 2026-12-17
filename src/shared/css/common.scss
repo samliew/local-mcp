@@ -45,6 +45,18 @@ body {
   min-height: 100vh;
 }
 
+strong,
+b,
+th,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 500;
+}
+
 a {
   color: var(--accent);
   text-decoration: none;
@@ -89,7 +101,7 @@ a {
 .brand-h1 {
   margin: 0;
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.2;
 }
 
@@ -104,7 +116,7 @@ a {
   border-radius: var(--radius);
   color: var(--text);
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 500;
   cursor: pointer;
   transition:
     border-color 0.15s ease,
@@ -193,7 +205,7 @@ a {
   h2 {
     margin: 0 0 12px;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 500;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -203,7 +215,7 @@ a {
   h3 {
     margin: 14px 0 8px;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--muted);
   }
 }
@@ -228,7 +240,7 @@ a {
   padding: 3px 10px;
   border-radius: 999px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text);
@@ -420,7 +432,7 @@ table {
 
   th {
     color: var(--muted);
-    font-weight: 600;
+    font-weight: 500;
   }
 }
 
@@ -540,7 +552,7 @@ dialog.lmcp-payload-dialog {
 .lmcp-payload-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -617,7 +629,7 @@ dialog.lmcp-payload-dialog {
 // Metrics, status dots, banners & alerts
 .metric {
   font-size: 22px;
-  font-weight: 700;
+  font-weight: 500;
   margin-bottom: 4px;
 }
 
@@ -660,7 +672,7 @@ dialog.lmcp-payload-dialog {
   padding: 12px 16px;
   border-radius: var(--radius-sm);
   margin-bottom: 16px;
-  font-weight: 600;
+  font-weight: 500;
   background: rgba(239, 68, 68, 0.15);
   border: 1px solid rgba(239, 68, 68, 0.55);
   color: #fecaca;
@@ -764,7 +776,7 @@ dialog.lmcp-payload-dialog {
 }
 
 .setup-step-title {
-  font-weight: 700;
+  font-weight: 500;
   font-size: 15px;
   display: flex;
   align-items: center;
@@ -852,7 +864,7 @@ details.sec-details {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--accent);
   text-transform: uppercase;
   font-size: 14px;
@@ -883,7 +895,7 @@ details.sec-details {
 
 .subpanel-title {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text);
   margin-bottom: 8px;
   text-transform: uppercase;
@@ -905,7 +917,7 @@ details.sec-details {
   > label {
     font-size: 14px;
     color: var(--muted);
-    font-weight: 600;
+    font-weight: 500;
   }
 }
 
@@ -944,7 +956,7 @@ details.sec-details {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-weight: 600;
+  font-weight: 500;
   font-size: 15px;
   min-width: 0;
 }
@@ -958,7 +970,7 @@ details.sec-details {
   label {
     font-size: 14px;
     color: var(--muted);
-    font-weight: 600;
+    font-weight: 500;
   }
 
   input,
@@ -1096,7 +1108,7 @@ details.sec-details {
 
 .toggle-title {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
 }
 
@@ -1116,7 +1128,7 @@ details.sec-details {
 
 .fallback-box-title {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text);
   margin-bottom: 4px;
 }
@@ -1165,7 +1177,7 @@ details.sec-details {
   gap: 8px;
   min-width: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .drag-handle {
@@ -1250,7 +1262,7 @@ details.sec-details {
 .url-label {
   font-size: 14px;
   color: var(--muted);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .url-val {
@@ -1452,7 +1464,7 @@ pre.snippet {
 .lmcp-modal-title {
   margin: 0 0 8px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
 }
 
@@ -1679,7 +1691,7 @@ pre.snippet {
   border-radius: 999px;
   padding: 2px 8px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 input.w-auto,
@@ -1730,7 +1742,7 @@ select.w-auto,
   align-items: center;
   justify-content: center;
   text-align: center;
-  font-weight: 600;
+  font-weight: 500;
   background: var(--surface-2);
   color: var(--text);
   font-size: 13px;
@@ -1758,7 +1770,7 @@ select.w-auto,
   color: var(--muted);
   font-size: 13px;
   margin-top: 6px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .preset-editable {
@@ -1879,7 +1891,7 @@ select.w-auto,
 
   label {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
   }
 }
 
@@ -2028,7 +2040,7 @@ select.w-auto,
   h3 {
     margin: 0 0 2px;
     font-size: 15px;
-    font-weight: 600;
+    font-weight: 500;
   }
 
   p {
@@ -2081,7 +2093,7 @@ select.w-auto,
   border-radius: 999px;
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.03em;
 
   &.method-get {
@@ -2099,7 +2111,7 @@ select.w-auto,
 
 .apidocs-path {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
   word-break: break-all;
 }
@@ -2142,7 +2154,7 @@ select.w-auto,
   h4 {
     margin: 0 0 6px;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
   }
 }
 
@@ -2172,7 +2184,7 @@ select.w-auto,
   h4 {
     margin: 0;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
   }
 }
 
@@ -2234,7 +2246,7 @@ select.w-auto,
   color: var(--muted);
   font-family: var(--font-sans);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition:
     border-color 0.15s ease,
@@ -2391,7 +2403,7 @@ select.w-auto,
   h5,
   h6 {
     margin: 24px 0 10px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 1.3;
     color: var(--text);
   }
@@ -2660,7 +2672,7 @@ select.w-auto,
   border-radius: 4px;
   padding: 0 4px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   flex-shrink: 0;
 
   &.stream-stdout {

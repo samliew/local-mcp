@@ -1138,13 +1138,14 @@ export class OAuthServer {
 <title>Authorize Local MCP</title>
 <style>
   body { margin: 0; font-family: system-ui, sans-serif; background: #0b0e14; color: #e6ecf5; display: grid; place-items: center; min-height: 100vh; font-size: 15px; }
+  strong, b, th, h1, h2, h3, h4, h5, h6 { font-weight: 500; }
   .box { background: #131924; border: 1px solid #253045; border-radius: 14px; padding: 28px; max-width: 460px; width: 92%; }
   h1 { margin: 0 0 8px; font-size: 20px; }
-  .code { font-family: ui-monospace, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 700; text-align: center; background: #0b0e14; border: 1px solid #38bdf8; border-radius: 10px; padding: 14px; margin: 18px 0; color: #7dd3fc; }
+  .code { font-family: ui-monospace, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 500; text-align: center; background: #0b0e14; border: 1px solid #38bdf8; border-radius: 10px; padding: 14px; margin: 18px 0; color: #7dd3fc; }
   .scope { display: inline-block; background: #192130; border: 1px solid #253045; border-radius: 999px; padding: 3px 10px; margin: 3px; font-size: 14px; }
   details { margin-top: 18px; border-top: 1px solid #253045; padding-top: 12px; }
   input { width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; background: #0b0e14; color: #e6ecf5; border: 1px solid #253045; border-radius: 8px; font-size: 14px; }
-  button { width: 100%; padding: 10px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button { width: 100%; padding: 10px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 500; cursor: pointer; }
   button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 </style>
 </head>

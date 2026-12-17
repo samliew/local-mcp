@@ -652,4 +652,27 @@ describe('Dashboard UI markup and inline script contract', () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(postedPatches[0], { dashboardSetupDismissedPages: { browser: true } });
   });
+
+  it('caps font-weight at 500 across all UI surfaces with no bold or bolder declarations', () => {
+    const uiFiles = [
+      'src/shared/css/common.scss',
+      'src/shared/css/dist/common.css',
+      'src/local-browser/mcp-app/template.html',
+      'src/local-browser/mcp-app/inspector.html',
+      'src/shared/oauth-server.js',
+    ];
+    for (const relPath of uiFiles) {
+      const content = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+      assert.doesNotMatch(
+        content,
+        /font-weight:\s*(?:bold|bolder)\b/i,
+        `Expected no bold/bolder font-weight in ${relPath}`
+      );
+      const numericMatches = [...content.matchAll(/font-weight:\s*(\d+)/gi)];
+      assert.ok(numericMatches.length > 0, `Expected font-weight declarations in ${relPath}`);
+      for (const m of numericMatches) {
+        assert.ok(Number(m[1]) <= 500, `Expected font-weight <= 500 in ${relPath}, found ${m[0]}`);
+      }
+    }
+  });
 });
