@@ -1,6 +1,7 @@
 // @ts-check
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { PassThrough } from 'node:stream';
 import { runFolderPickerTui, runTui } from '../../src/shared/tui/index.js';
 
@@ -27,4 +28,69 @@ test('runTui: rejects cleanly when dashboard port is unreachable', async () => {
   stdout.isTTY = false;
 
   await assert.rejects(() => runTui({ stdin, stdout, port: 1 }));
+});
+
+test('runTui: renders tabs and handles keypress navigation against mock server', async () => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url?.startsWith('/api/status')) {
+      res.end(
+        JSON.stringify({
+          proxy: { paused: false, running: true, port: 8932 },
+          settings: { readOnlyMode: false },
+          services: [{ id: 'browser', name: 'Browser', state: 'running', totalRequests: 1, activeSessions: 0 }],
+        })
+      );
+      return;
+    }
+    if (req.url?.startsWith('/api/approvals')) {
+      res.end(JSON.stringify({ pending: [] }));
+      return;
+    }
+    if (req.url?.startsWith('/api/logs')) {
+      res.end(JSON.stringify({ entries: [] }));
+      return;
+    }
+    res.end(JSON.stringify({ snapshots: [], mounts: [] }));
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const addr = /** @type {{ port: number }} */ (srv.address());
+
+  try {
+    const stdin = /** @type {any} */ (new PassThrough());
+    const stdout = /** @type {any} */ (new PassThrough());
+    stdin.isTTY = true;
+    stdin.isRaw = false;
+    stdin.setRawMode = () => {};
+    stdout.isTTY = true;
+    stdout.columns = 100;
+    stdout.rows = 28;
+
+    let quitCalled = false;
+    const promise = runTui({
+      stdin,
+      stdout,
+      port: addr.port,
+      onQuit: () => {
+        quitCalled = true;
+      },
+    });
+
+    setTimeout(() => {
+      stdin.emit('keypress', '2', { name: '2' });
+      stdin.emit('keypress', '3', { name: '3' });
+      stdin.emit('keypress', '4', { name: '4' });
+      stdin.emit('keypress', 'e', { name: 'e' });
+      stdin.emit('keypress', 'a', { name: 'a' });
+      stdin.emit('keypress', '5', { name: '5' });
+      stdin.emit('keypress', '1', { name: '1' });
+      stdin.emit('keypress', 'q', { name: 'q' });
+    }, 30);
+
+    await promise;
+    assert.equal(quitCalled, true);
+  } finally {
+    await new Promise((resolve) => srv.close(() => resolve(undefined)));
+  }
 });
