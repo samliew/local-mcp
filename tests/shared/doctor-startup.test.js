@@ -346,6 +346,12 @@ describe('CLI stop and daemon launcher hardening', () => {
     const mockPwScript = path.join(tmpDir, 'mock-daemon-pw.mjs');
 
     await writeFile(
+      path.join(tmpDir, 'settings.json'),
+      JSON.stringify({ services: { desktop: { meshcentral: { enabled: false } } } }, null, 2),
+      'utf8'
+    );
+
+    await writeFile(
       mockPwScript,
       `import { writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -415,7 +421,7 @@ server.listen(port, '127.0.0.1');
           '--tailscale-bin',
           path.join(tmpDir, 'nonexistent-tailscale-bin'),
         ],
-        { cwd: REPO_ROOT, windowsHide: true }
+        { cwd: REPO_ROOT, windowsHide: true, timeout: 15_000 }
       ).catch(() => {});
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
