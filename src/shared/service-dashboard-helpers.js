@@ -1,5 +1,6 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
+import { formatIsoFallback, renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
 
 /**
@@ -20,9 +21,7 @@ export function sectionOpenAttr(collapsedMap, id) {
  * @returns {string}
  */
 export function formatLogTime(iso) {
-  const s = String(iso ?? '');
-  const tIdx = s.indexOf('T');
-  return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+  return formatIsoFallback(iso, 'time');
 }
 
 /**
@@ -40,7 +39,8 @@ export function renderLogLinesHtml(logs, emptyMessage = 'No log entries captured
     .map((entry) => {
       const stream = entry.stream === 'stderr' ? 'stderr' : entry.stream === 'system' ? 'system' : 'stdout';
       const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
-      return `<div class="svc-log-line"><span class="svc-log-ts nowrap">${escapeHtml(formatLogTime(entry.timestamp))}</span><span class="svc-log-stream stream-${stream}">${badge}</span><span>${escapeHtml(String(entry.text ?? ''))}</span></div>`;
+      const logTs = renderLocalTimestampAttrs(entry.timestamp, { mode: 'time', emptyText: '' });
+      return `<div class="svc-log-line"><span class="svc-log-ts nowrap"${logTs.attrs ? ` ${logTs.attrs}` : ''}>${escapeHtml(logTs.text)}</span><span class="svc-log-stream stream-${stream}">${badge}</span><span>${escapeHtml(String(entry.text ?? ''))}</span></div>`;
     })
     .join('\n');
 }
@@ -104,9 +104,13 @@ export function renderLogViewerClientScript(opts) {
               .replace(/'/g, '&#39;');
 
       function formatLogTs(iso) {
+        if (typeof window.lmcpFormatLocalDateTime === 'function') {
+          return window.lmcpFormatLocalDateTime(iso, { mode: 'time', emptyText: '' });
+        }
         const s = String(iso || '');
         const tIdx = s.indexOf('T');
-        return tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+        const short = tIdx !== -1 && s.length >= tIdx + 9 ? s.slice(tIdx + 1, tIdx + 9) : s.slice(0, 8);
+        return { text: short, full: s };
       }
 
       function getFilteredLogs() {
@@ -137,9 +141,13 @@ export function renderLogViewerClientScript(opts) {
           .map((e) => {
             const stream = e.stream === 'stderr' ? 'stderr' : e.stream === 'system' ? 'system' : 'stdout';
             const badge = stream === 'stderr' ? 'ERR' : stream === 'system' ? 'SYS' : 'OUT';
+            const fmt = formatLogTs(e.timestamp);
+            const tsAttrs = e.timestamp
+              ? ' data-local-ts="' + esc(e.timestamp) + '" data-local-ts-mode="time" data-tooltip="' + esc(fmt.full) + '" title="' + esc(fmt.full) + '"'
+              : '';
             return (
               '<div class="svc-log-line">' +
-              '<span class="svc-log-ts nowrap">' + esc(formatLogTs(e.timestamp)) + '</span>' +
+              '<span class="svc-log-ts nowrap"' + tsAttrs + '>' + esc(fmt.text) + '</span>' +
               '<span class="svc-log-stream stream-' + stream + '">' + badge + '</span>' +
               '<span>' + esc(String(e.text || '')) + '</span>' +
               '</div>'
@@ -331,12 +339,16 @@ export function renderScreenshotGalleryClientScript(opts) {
         strip.innerHTML = screenshots
           .map((s) => {
             const pct = s.originalBytes > 0 ? Math.round((1 - s.optimizedBytes / s.originalBytes) * 100) : 0;
-            const time = s.timestamp ? new Date(s.timestamp).toLocaleTimeString() : '';
+            const fmt =
+              typeof window.lmcpFormatLocalDateTime === 'function'
+                ? window.lmcpFormatLocalDateTime(s.timestamp, { mode: 'time', emptyText: '' })
+                : { text: s.timestamp ? String(s.timestamp).slice(11, 19) : '', full: String(s.timestamp || '') };
+            const tipAttr = fmt.full ? ' data-tooltip="' + esc(fmt.full) + '" title="' + esc(fmt.full) + '"' : '';
             return (
               '<button type="button" class="shot-card" data-shot-id="' + esc(s.id) + '" aria-label="Preview screenshot from ' + esc(s.toolName) + '">' +
               '<img src="/api/screenshots/' + encodeURIComponent(s.id) + '" alt="' + esc(s.toolName) + '" loading="lazy" />' +
               '<div class="shot-meta"><span>' + esc(s.toolName) + '</span><span>' + fmtBytes(s.optimizedBytes) + (pct > 0 ? ' (-' + pct + '%)' : '') + '</span></div>' +
-              '<div class="shot-meta"><span>' + esc(time) + '</span></div>' +
+              '<div class="shot-meta"><span' + tipAttr + '>' + esc(fmt.text) + '</span></div>' +
               '</button>'
             );
           })

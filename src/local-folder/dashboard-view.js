@@ -1,4 +1,5 @@
 // @ts-check
+import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -187,9 +188,10 @@ export function renderFolderDashboardView(state) {
           <thead><tr><th class="nowrap">Time</th><th class="col-md">Tool</th><th class="col-lg">File</th><th class="nowrap">Undo</th></tr></thead>
           <tbody>
             ${state.snapshots
-              .map(
-                (s) => `<tr>
-                  <td class="muted nowrap">${escapeHtml(s.timestamp)}</td>
+              .map((s) => {
+                const snapTs = renderLocalTimestampAttrs(s.timestamp, { mode: 'datetime', emptyText: '—' });
+                return `<tr>
+                  <td class="muted nowrap"${snapTs.attrs ? ` ${snapTs.attrs}` : ''}>${escapeHtml(snapTs.text)}</td>
                   <td class="mono">${escapeHtml(s.tool)}</td>
                   <td class="mono">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
                   <td>
@@ -199,8 +201,8 @@ export function renderFolderDashboardView(state) {
                         : `<button type="button" class="btn" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
                     }
                   </td>
-                </tr>`
-              )
+                </tr>`;
+              })
               .join('\n')}
           </tbody>
         </table></div>`;

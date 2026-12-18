@@ -1,4 +1,5 @@
 // @ts-check
+import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -93,18 +94,33 @@ function renderDesktopWidgetsScript(opts) {
             const guest = String(s.name || 'Guest');
             const access = String(s.type || 'Desktop');
             const consent = String(s.consent || 'notify');
-            const expires = s.expiresAt
-              ? String(s.expiresAt)
-              : typeof s.durationMinutes === 'number'
-                ? s.durationMinutes + ' min'
-                : '—';
+            let expiresCellHtml;
+            if (s.expiresAt) {
+              const fmt =
+                typeof window.lmcpFormatLocalDateTime === 'function'
+                  ? window.lmcpFormatLocalDateTime(s.expiresAt, { mode: 'datetime', emptyText: '—' })
+                  : { text: String(s.expiresAt), full: String(s.expiresAt) };
+              expiresCellHtml =
+                '<td class="mono nowrap" data-local-ts="' +
+                esc(s.expiresAt) +
+                '" data-local-ts-mode="datetime" data-tooltip="' +
+                esc(fmt.full) +
+                '" title="' +
+                esc(fmt.full) +
+                '">' +
+                esc(fmt.text) +
+                '</td>';
+            } else {
+              const fallback = typeof s.durationMinutes === 'number' ? s.durationMinutes + ' min' : '—';
+              expiresCellHtml = '<td class="mono nowrap">' + esc(fallback) + '</td>';
+            }
             return (
               '<tr>' +
               '<td>' + esc(guest) + '</td>' +
               '<td class="mono nowrap">' + esc(shareId) + '</td>' +
               '<td>' + esc(access) + '</td>' +
               '<td>' + esc(consent) + '</td>' +
-              '<td class="mono nowrap">' + esc(expires) + '</td>' +
+              expiresCellHtml +
               '<td class="nowrap"><button type="button" class="btn danger" data-action="revoke-remote-share" data-share-id="' +
               esc(shareId) +
               '" data-tooltip="Immediately revoke this remote desktop share link (allowed even in Read-Only mode).">Revoke</button></td>' +
@@ -449,7 +465,7 @@ export function renderDesktopDashboardView(state) {
           ? 'Remote Agent is not installed or online.'
           : 'Open a Remote Desktop session in a new browser window.';
 
-  const mcCertExpDate = mcCert?.validTo ? mcCert.validTo.slice(0, 10) : '';
+  const mcCertValidTo = renderLocalTimestampAttrs(mcCert?.validTo, { mode: 'date', emptyText: '' });
   const mcTlsPillHtml = mcCert?.isTailscale
     ? `<span class="pill ok" id="mc-tls-pill">TLS: Tailscale</span>`
     : mcCert?.trusted
@@ -458,7 +474,7 @@ export function renderDesktopDashboardView(state) {
         ? `<span class="pill" id="mc-tls-pill">TLS: Self-Signed</span>`
         : '';
   const mcTlsNoteHtml = mcCert?.isTailscale
-    ? `Trusted Tailscale HTTPS certificate active for <span class="mono">${escapeHtml(mcCert.commonName || 'ts.net')}</span>${mcCertExpDate ? ` (valid until <span class="mono">${escapeHtml(mcCertExpDate)}</span>)` : ''}. ${
+    ? `Trusted Tailscale HTTPS certificate active for <span class="mono">${escapeHtml(mcCert.commonName || 'ts.net')}</span>${mcCertValidTo.raw ? ` (valid until <span class="mono"${mcCertValidTo.attrs ? ` ${mcCertValidTo.attrs}` : ''}>${escapeHtml(mcCertValidTo.text)}</span>)` : ''}. ${
         mcSettings.externalHost.trim().toLowerCase() === (mcCert.commonName || '').toLowerCase()
           ? 'Connections use this address with no browser certificate warnings.'
           : `Set <strong>External / LAN Host</strong> to <span class="mono">${escapeHtml(mcCert.commonName || '')}</span> to connect with no browser certificate warnings.`

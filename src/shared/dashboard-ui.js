@@ -622,9 +622,14 @@ export function renderDashboardHtml(navItems) {
         strip.innerHTML = screenshots.map((s) => {
           const pct = s.originalBytes > 0 ? Math.round((s.savedBytes / s.originalBytes) * 100) : 0;
           const badge = pct > 0 ? ' (-' + pct + '%)' : '';
+          const fmt =
+            typeof window.lmcpFormatLocalDateTime === 'function'
+              ? window.lmcpFormatLocalDateTime(s.timestamp, { mode: 'time', emptyText: '' })
+              : { text: String(s.timestamp || '').slice(11, 19), full: String(s.timestamp || '') };
+          const tipAttr = fmt.full ? ' data-tooltip="' + escapeHtml(fmt.full) + '" title="' + escapeHtml(fmt.full) + '"' : '';
           return '<button type="button" class="shot-card" data-shot-id="' + escapeHtml(s.id) + '" aria-label="Preview screenshot from ' + escapeHtml(s.toolName) + '">'
             + '<img src="/api/screenshots/' + encodeURIComponent(s.id) + '" alt="' + escapeHtml(s.toolName) + '" loading="lazy" />'
-            + '<div class="shot-meta"><div><strong>' + escapeHtml(String(s.timestamp || '').slice(11, 19)) + '</strong> • ' + escapeHtml(fmtBytes(s.optimizedBytes)) + escapeHtml(badge) + '</div>'
+            + '<div class="shot-meta"><div><strong' + tipAttr + '>' + escapeHtml(fmt.text) + '</strong> • ' + escapeHtml(fmtBytes(s.optimizedBytes)) + escapeHtml(badge) + '</div>'
             + '<div class="mono">' + escapeHtml(s.toolName) + '</div></div></button>';
         }).join('');
         strip.querySelectorAll('.shot-card').forEach((card) => {

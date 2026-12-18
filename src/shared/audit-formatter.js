@@ -399,43 +399,21 @@ export function getAuditClientScript() {
       const AUDIT_ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
       const auditTableRegistry = new WeakMap();
 
-      function pad2(n) {
-        return String(n).padStart(2, '0');
-      }
-
       function formatAuditLocalTime(ts) {
+        if (typeof window.lmcpFormatLocalDateTime === 'function') {
+          const fmt = window.lmcpFormatLocalDateTime(ts, { mode: 'time' });
+          return { short: fmt.short, full: fmt.full };
+        }
         const raw = String(ts ?? '');
         if (!raw) return { short: '', full: '' };
-        const d = new Date(raw);
-        if (Number.isNaN(d.getTime())) return { short: raw.slice(11, 19), full: raw };
-        const short = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
-        const datePart = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-        const offMin = -d.getTimezoneOffset();
-        const sign = offMin >= 0 ? '+' : '-';
-        const absMin = Math.abs(offMin);
-        const offStr = sign + pad2(Math.floor(absMin / 60)) + ':' + pad2(absMin % 60);
-        return { short, full: datePart + ' ' + short + ' (' + offStr + ')' };
+        return { short: raw.slice(11, 19), full: raw };
       }
 
       function localizeAuditTimestamps(root) {
-        const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
-        const cells = scope.querySelectorAll('td[data-audit-ts]');
-        for (let i = 0; i < cells.length; i++) {
-          const cell = cells[i];
-          const raw = cell.getAttribute('data-audit-ts') || '';
-          const fmt = formatAuditLocalTime(raw);
-          cell.textContent = fmt.short;
-          cell.setAttribute('data-tooltip', fmt.full);
-          cell.setAttribute('title', fmt.full);
+        if (typeof window.lmcpLocalizeTimestamps === 'function') {
+          window.lmcpLocalizeTimestamps(root);
         }
       }
-
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => localizeAuditTimestamps(document));
-      } else {
-        localizeAuditTimestamps(document);
-      }
-      window.addEventListener('lmcp:view-refreshed', () => localizeAuditTimestamps(document));
 
       function auditClip(str, maxLen) {
         const clean = String(str ?? '').replace(/\\s+/g, ' ').trim();

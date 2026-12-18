@@ -1,5 +1,6 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
+import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -161,15 +162,20 @@ export function renderSharedDashboardView(state) {
           <thead><tr><th class="col-md">Client</th><th class="col-md">Client ID</th><th class="nowrap">Active Tokens</th><th class="nowrap">Last Used</th><th class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
-              .map(
-                (c) => `<tr>
+              .map((c) => {
+                const lastUsedCell = renderLocalTimestampAttrs(c.lastUsedAt, {
+                  mode: 'datetime',
+                  emptyText: 'Never',
+                  emptyTitle: 'Never used',
+                });
+                return `<tr>
                   <td>${escapeHtml(c.clientName || 'MCP Client')}</td>
                   <td class="mono">${escapeHtml(c.clientId)}</td>
                   <td>${c.activeTokens ?? 0}</td>
-                  <td class="mono nowrap" title="${escapeHtml(c.lastUsedAt || 'Never used')}">${c.lastUsedAt ? escapeHtml(String(c.lastUsedAt).slice(0, 16).replace('T', ' ')) : 'Never'}</td>
+                  <td class="mono nowrap"${lastUsedCell.attrs ? ` ${lastUsedCell.attrs}` : ''}>${escapeHtml(lastUsedCell.text)}</td>
                   <td><button type="button" class="btn danger" data-action="revoke-oauth-client" data-client-id="${escapeHtml(c.clientId)}">Revoke</button></td>
-                </tr>`
-              )
+                </tr>`;
+              })
               .join('\n')}
           </tbody>
         </table></div>`;
@@ -1474,14 +1480,27 @@ export function renderSharedDashboardView(state) {
         const esc = window.escapeHtml || ((v) => String(v ?? ''));
         const rows = clients
           .map((c) => {
-            const lastUsed = c.lastUsedAt ? esc(String(c.lastUsedAt).slice(0, 16).replace('T', ' ')) : 'Never';
-            const title = esc(c.lastUsedAt || 'Never used');
+            const fmt =
+              typeof window.lmcpFormatLocalDateTime === 'function'
+                ? window.lmcpFormatLocalDateTime(c.lastUsedAt, {
+                    mode: 'datetime',
+                    emptyText: 'Never',
+                    emptyTitle: 'Never used',
+                  })
+                : {
+                    text: c.lastUsedAt ? String(c.lastUsedAt).slice(0, 16).replace('T', ' ') : 'Never',
+                    full: c.lastUsedAt || 'Never used',
+                  };
+            const tsAttr = c.lastUsedAt
+              ? ' data-local-ts="' + esc(c.lastUsedAt) + '" data-local-ts-mode="datetime"'
+              : '';
+            const tipAttr = fmt.full ? ' data-tooltip="' + esc(fmt.full) + '" title="' + esc(fmt.full) + '"' : '';
             return (
               '<tr>' +
               '<td>' + esc(c.clientName || 'MCP Client') + '</td>' +
               '<td class="mono">' + esc(c.clientId) + '</td>' +
               '<td>' + String(c.activeTokens ?? 0) + '</td>' +
-              '<td class="mono nowrap" title="' + title + '">' + lastUsed + '</td>' +
+              '<td class="mono nowrap"' + tsAttr + tipAttr + '>' + esc(fmt.text) + '</td>' +
               '<td><button type="button" class="btn danger" data-action="revoke-oauth-client" data-client-id="' + esc(c.clientId) + '">Revoke</button></td>' +
               '</tr>'
             );

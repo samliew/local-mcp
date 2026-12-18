@@ -1,6 +1,7 @@
 // @ts-check
 import { escapeHtml, getAuditClientScript } from './audit-formatter.js';
 import { getClipboardClientScript } from './dashboard-clipboard.js';
+import { getDateTimeClientScript } from './dashboard-datetime.js';
 
 export { escapeHtml };
 
@@ -288,6 +289,7 @@ export function renderDashboardShell(options) {
         return data;
       };
 ${getClipboardClientScript()}
+${getDateTimeClientScript()}
 
       let activeModalClose = null;
       function openLmcpModal(opts) {
