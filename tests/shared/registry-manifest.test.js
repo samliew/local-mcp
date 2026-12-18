@@ -33,7 +33,9 @@ describe('MCP Registry manifest parity (package.json <-> server.json)', () => {
     assert.equal(npmPkg.runtimeHint, 'npx');
     assert.ok(
       Array.isArray(npmPkg.packageArguments) &&
-        npmPkg.packageArguments.some((a) => a && a.value === 'start'),
+        npmPkg.packageArguments.some(
+          (/** @type {{ value?: string } | null | undefined} */ a) => a && a.value === 'start'
+        ),
       'Expected packageArguments to include start'
     );
 
