@@ -1,7 +1,13 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createDesktopTools, focusDesktopWindow, resizeDesktopWindow } from '../../src/local-desktop/tools.js';
+import {
+  createDesktopTools,
+  focusDesktopWindow,
+  listDesktopWindows,
+  queryActiveWindow,
+  resizeDesktopWindow,
+} from '../../src/local-desktop/tools.js';
 
 describe('local-desktop/tools.js unit coverage', () => {
   it('focusDesktopWindow and resizeDesktopWindow reject invalid inputs', async () => {
@@ -13,7 +19,7 @@ describe('local-desktop/tools.js unit coverage', () => {
     );
   });
 
-  it('createDesktopTools covers clipboard, screen, ocr, window, system_info, and Read-Only guards', async () => {
+  it('createDesktopTools covers clipboard, screen, ocr, window, and Read-Only guards', async () => {
     let clipboardText = 'initial';
     let lastGallery = null;
 
@@ -44,7 +50,14 @@ describe('local-desktop/tools.js unit coverage', () => {
     });
 
     const toolMap = new Map(tools.map((t) => [t.name, t]));
-    const rwCtx = {
+    /** @param {string} name */
+    const getTool = (name) => {
+      const t = toolMap.get(name);
+      assert.ok(t, `Missing tool ${name}`);
+      return t;
+    };
+
+    const rwCtx = /** @type {any} */ ({
       getDesktopSecurity: () => ({
         readOnly: false,
         allowClipboardWrite: true,
@@ -56,38 +69,58 @@ describe('local-desktop/tools.js unit coverage', () => {
         lastGallery = entry;
       },
       recordAudit: () => {},
-    };
-    const roCtx = {
+    });
+    const roCtx = /** @type {any} */ ({
       ...rwCtx,
       getDesktopSecurity: () => ({ readOnly: true, allowClipboardWrite: false, allowWindowControl: false }),
-    };
+    });
 
-    const call = (/** @type {string} */ name, /** @type {any} */ args, /** @type {any} */ ctx) =>
-      /** @type {Promise<any>} */ (/** @type {any} */ (toolMap.get(name)).handler(args, ctx));
-
-    const readRes = await call('clipboard_read', {}, rwCtx);
+    const readRes = /** @type {any} */ (await getTool('clipboard_read').handler({}, rwCtx));
     assert.equal(readRes.text, 'initial');
 
-    const writeRes = await call('clipboard_write', { text: 'updated' }, rwCtx);
+    const writeRes = /** @type {any} */ (await getTool('clipboard_write').handler({ text: 'updated' }, rwCtx));
     assert.equal(writeRes.ok, true);
     assert.equal(clipboardText, 'updated');
 
-    await assert.rejects(() => call('clipboard_write', { text: 'blocked' }, roCtx), /disabled/i);
+    await assert.rejects(() => getTool('clipboard_write').handler({ text: 'blocked' }, roCtx), /disabled/i);
 
-    const capRes = await call('screen_capture', {}, rwCtx);
+    const capRes = /** @type {any} */ (await getTool('screen_capture').handler({}, rwCtx));
     assert.ok(capRes.width > 0);
     assert.ok(lastGallery !== null);
 
-    const ocrRes = await call('screen_ocr', {}, rwCtx);
+    const ocrRes = /** @type {any} */ (await getTool('screen_ocr').handler({}, rwCtx));
     assert.equal(ocrRes.text, 'Detected text');
 
-    const winListRes = await call('window_list', {}, rwCtx);
+    const winListRes = /** @type {any} */ (await getTool('window_list').handler({}, rwCtx));
     assert.ok(winListRes);
 
-    const focusRes = await call('window_focus', { id: '42' }, rwCtx);
+    const focusRes = /** @type {any} */ (await getTool('window_focus').handler({ id: '42' }, rwCtx));
     assert.equal(focusRes.focused, true);
 
-    const resizeRes = await call('window_resize', { id: '42', width: 1024, height: 768 }, rwCtx);
+    const resizeRes = /** @type {any} */ (
+      await getTool('window_resize').handler({ id: '42', x: 0, y: 0, width: 1024, height: 768 }, rwCtx)
+    );
     assert.equal(resizeRes.resized, true);
+  });
+
+  it('queryActiveWindow, listDesktopWindows, focusDesktopWindow, and resizeDesktopWindow exercise platform paths', async () => {
+    const active = await queryActiveWindow();
+    assert.ok(active && typeof active === 'object');
+
+    const listed = await listDesktopWindows();
+    assert.ok(listed && typeof listed.supported === 'boolean');
+    assert.ok(Array.isArray(listed.windows));
+
+    await assert.rejects(() => focusDesktopWindow({ title: 'NonExistentWindow12345_LMCP' }));
+
+    await assert.rejects(() =>
+      resizeDesktopWindow({
+        title: 'NonExistentWindow12345_LMCP',
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+      }),
+    );
   });
 });
