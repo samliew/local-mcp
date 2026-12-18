@@ -55,6 +55,7 @@
     "install-startup": "node bin/local-mcp.js install-startup",
     "uninstall-startup": "node bin/local-mcp.js uninstall-startup",
     "setup:meshcentral": "node scripts/setup-meshcentral.mjs",
+    "postinstall": "node scripts/patch-meshcentral.mjs",
     "setup:mdm": "node scripts/setup-mdm.mjs",
     "build": "node scripts/build-assets.mjs",
     "build:check": "node scripts/build-assets.mjs --check",
@@ -104,18 +105,13 @@
   },
   "optionalDependencies": {
     "loadavg-windows": "1.1.1",
-    "node-windows": "0.1.14"
+    "node-windows": "^1.0.0-beta.8"
   },
   "overrides": {
     "meshcentral": {
       "compression": "^1.8.2",
       "node-forge": "^1.4.5",
       "ws": "^8.23.2"
-    },
-    "node-windows": {
-      "optimist": {
-        "minimist": "^1.2.8"
-      }
     }
   },
   "devDependencies": {
