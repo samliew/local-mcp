@@ -7,7 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
-import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
+import { buildRestartDaemonArgs, LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { writeLastBuildError } from '../../src/shared/self-repair.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 
@@ -446,6 +446,58 @@ server.listen(port, '127.0.0.1', () => {
       const dismissJson = /** @type {{ ok: boolean, diagnostics: unknown[] }} */ (await dismissRes.json());
       assert.equal(dismissJson.ok, true);
       assert.deepEqual(dismissJson.diagnostics, []);
+    } finally {
+      await orchestrator.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds hidden restart worker args preserving flags and passthrough args', () => {
+    const cli = '/app/bin/local-mcp.js';
+    assert.deepEqual(buildRestartDaemonArgs(['start', '--daemon', '--no-funnel'], cli), [
+      cli,
+      'restart',
+      '--no-funnel',
+      '--daemon-child',
+    ]);
+    assert.deepEqual(
+      buildRestartDaemonArgs(['restart', '--daemon-child', '--data-dir', '/tmp/d', '--', '--headless'], cli),
+      [cli, 'restart', '--data-dir', '/tmp/d', '--daemon-child', '--', '--headless']
+    );
+    assert.deepEqual(buildRestartDaemonArgs(['--no-tray'], cli), [cli, 'restart', '--no-tray', '--daemon-child']);
+  });
+
+  it('spawns a single hidden detached Node.js restart worker without cmd.exe or shell', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-restart-'));
+    const config = parseConfig(['start', '--no-tray', '--no-notify', '--data-dir', tmpDir], {});
+    const orchestrator = new LocalBrowserMcpOrchestrator({ config, log: () => {} });
+
+    /** @type {Array<{ cmd: string, args: string[], opts: Record<string, unknown> }>} */
+    const calls = [];
+    let unrefCalled = false;
+    const mockSpawn = /** @type {typeof import('node:child_process').spawn} */ (
+      /** @type {unknown} */ (
+        (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+          calls.push({ cmd, args, opts });
+          return {
+            unref() {
+              unrefCalled = true;
+            },
+          };
+        }
+      )
+    );
+
+    try {
+      await orchestrator._spawnRestartDaemon(mockSpawn);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].cmd, process.execPath);
+      assert.equal(calls[0].args[1], 'restart');
+      assert.ok(calls[0].args.includes('--daemon-child'));
+      assert.equal(calls[0].opts.detached, true);
+      assert.equal(calls[0].opts.shell, false);
+      assert.equal(calls[0].opts.windowsHide, true);
+      assert.equal(unrefCalled, true);
     } finally {
       await orchestrator.stop();
       await rm(tmpDir, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // @ts-check
 import { spawn } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,6 +135,7 @@ async function launchDaemon(config, rawArgv) {
   try {
     child = spawn(process.execPath, childArgs, {
       detached: true,
+      shell: false,
       stdio: ['ignore', outFd, outFd],
       windowsHide: true,
     });
@@ -485,23 +486,52 @@ async function main() {
   }
 
   /**
-   * Runs `npm run build` in the project root so asset bundles reflect recent changes.
+   * Runs `scripts/build-assets.mjs` directly via `process.execPath` (`shell: false`, `windowsHide: true`)
+   * so asset bundles reflect recent changes without spawning `cmd.exe` / `npm.cmd` console windows.
    *
    * @param {string} projectRoot
    * @returns {Promise<void>}
    */
   function runProjectBuild(projectRoot) {
+    const buildScript = path.join(projectRoot, 'scripts', 'build-assets.mjs');
+    if (!existsSync(buildScript)) {
+      return Promise.resolve();
+    }
     return new Promise((resolve, reject) => {
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      const child = spawn(npmBin, ['run', 'build'], {
+      const child = spawn(process.execPath, [buildScript], {
         cwd: projectRoot,
-        stdio: 'inherit',
-        shell: process.platform === 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: false,
+        windowsHide: true,
       });
+      let outputTail = '';
+      /**
+       * @param {Buffer | string} chunk
+       * @param {NodeJS.WriteStream} stream
+       */
+      const capture = (chunk, stream) => {
+        const text = String(chunk);
+        stream.write(text);
+        outputTail = (outputTail + text).slice(-4096);
+      };
+      child.stdout?.on('data', (chunk) => capture(chunk, process.stdout));
+      child.stderr?.on('data', (chunk) => capture(chunk, process.stderr));
       child.once('error', reject);
       child.once('exit', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`npm run build exited with code ${code ?? 'unknown'}`));
+        if (code === 0) {
+          resolve();
+          return;
+        }
+        const lines = outputTail
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-8);
+        const summary =
+          lines.length > 0 ? lines.join(' | ').slice(0, 800) : `build-assets exited with code ${code ?? 'unknown'}`;
+        const err = /** @type {Error & { exitCode?: number }} */ (new Error(summary));
+        err.exitCode = typeof code === 'number' ? code : 1;
+        reject(err);
       });
     });
   }
@@ -514,18 +544,24 @@ async function main() {
   if (config.command === 'restart') {
     await stopRunningInstance(config);
     const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-    console.log('Rebuilding project assets (npm run build)...');
+    console.log('Rebuilding project assets (scripts/build-assets.mjs)...');
     try {
       await runProjectBuild(projectRoot);
       await clearLastBuildError(config.dataDir);
     } catch (buildErr) {
-      const msg = buildErr instanceof Error ? buildErr.message : String(buildErr);
-      console.warn(`Warning: npm run build failed (${msg}). Proceeding with last-built assets.`);
-      await writeLastBuildError(config.dataDir, { message: msg }).catch(() => {});
+      const typedErr = /** @type {Error & { exitCode?: number }} */ (buildErr);
+      const msg = typedErr instanceof Error ? typedErr.message : String(buildErr);
+      const exitCode = typeof typedErr?.exitCode === 'number' ? typedErr.exitCode : 1;
+      console.warn(`Warning: asset build failed (${msg}). Proceeding with last-built assets.`);
+      await writeLastBuildError(config.dataDir, { exitCode, message: msg }).catch(() => {});
     }
-    const startArgv = rawArgv.map((a) => (a === 'restart' ? 'start' : a));
-    await launchDaemon(config, startArgv);
-    return;
+    if (!config.daemonChild) {
+      const startArgv = rawArgv.map((a) => (a === 'restart' ? 'start' : a));
+      await launchDaemon(config, startArgv);
+      return;
+    }
+    // When invoked as the detached hidden restart worker (`--daemon-child`), fall through
+    // and start the orchestrator directly in this process without spawning another child.
   }
 
   // Handle detached background daemon mode

@@ -3317,53 +3317,23 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
-   * Spawns a detached replacement daemon process after shutdown frees all loopback ports.
+   * Spawns a single detached, hidden Node.js restart worker (`bin/local-mcp.js restart ... --daemon-child`)
+   * after shutdown frees loopback ports, avoiding `cmd.exe` / `.bat` / PowerShell console flashes on Windows.
    *
+   * @param {typeof spawn} [spawnFn]
    * @returns {Promise<void>}
    */
-  async _spawnRestartDaemon() {
+  async _spawnRestartDaemon(spawnFn = spawn) {
     await mkdir(this.config.logsDir, { recursive: true, mode: 0o700 });
     const logFile = path.join(this.config.logsDir, 'daemon.log');
     const projectRoot = path.dirname(path.dirname(CLI_SCRIPT_PATH));
-    if (process.platform === 'win32') {
-      const batOut = openSync(logFile, 'a', 0o600);
-      try {
-        const batChild = spawn(process.env.ComSpec ?? 'cmd.exe', ['/c', path.join(projectRoot, 'restart.bat')], {
-          cwd: projectRoot,
-          detached: true,
-          stdio: ['ignore', batOut, batOut],
-          windowsHide: true,
-        });
-        batChild.unref();
-      } finally {
-        closeSync(batOut);
-      }
-      return;
-    }
-    const rawExtra = process.argv.slice(2).filter((a) => a !== '--daemon' && a !== '--daemon-child');
-    const hasSubcommand = rawExtra.length > 0 && !rawExtra[0].startsWith('-');
-    const passthroughIdx = rawExtra.indexOf('--');
-    const mainArgs = passthroughIdx === -1 ? rawExtra : rawExtra.slice(0, passthroughIdx);
-    const extraArgs = passthroughIdx === -1 ? [] : rawExtra.slice(passthroughIdx);
-    const childArgs = [
-      CLI_SCRIPT_PATH,
-      ...(hasSubcommand ? mainArgs : ['start', ...mainArgs]),
-      '--daemon-child',
-      ...extraArgs,
-    ];
+    const childArgs = buildRestartDaemonArgs(process.argv.slice(2), CLI_SCRIPT_PATH);
     const outFd = openSync(logFile, 'a', 0o600);
-    const errMarkerPath = path.join(this.config.dataDir, 'last-build-error.json');
-    const shellCmd =
-      'BUILD_ERR_FILE="$LMCP_BUILD_ERR_FILE"; ' +
-      'if npm run build; then rm -f "$BUILD_ERR_FILE"; ' +
-      'else CODE=$?; echo "[restart] WARNING: npm run build failed (exit $CODE). Continuing with last-built assets."; ' +
-      '"$0" -e "const fs=require(\'node:fs\'),p=require(\'node:path\');const f=process.env.LMCP_BUILD_ERR_FILE;fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify({timestamp:new Date().toISOString(),exitCode:Number(process.argv[1])||1,message:\'npm run build failed during restart\'},null,2));" "$CODE" || true; fi; ' +
-      'exec "$0" "$@"';
     try {
-      const child = spawn('/bin/sh', ['-c', shellCmd, process.execPath, ...childArgs], {
+      const child = spawnFn(process.execPath, childArgs, {
         cwd: projectRoot,
         detached: true,
-        env: { ...process.env, LMCP_BUILD_ERR_FILE: errMarkerPath },
+        shell: false,
         stdio: ['ignore', outFd, outFd],
         windowsHide: true,
       });
@@ -3372,6 +3342,24 @@ export class LocalBrowserMcpOrchestrator {
       closeSync(outFd);
     }
   }
+}
+
+/**
+ * Builds the `node` argv array for the hidden background restart worker (`bin/local-mcp.js restart ... --daemon-child`).
+ * Preserves user CLI flags and `--` Playwright passthrough arguments while stripping any prior subcommand or daemon flags.
+ *
+ * @param {string[]} rawArgv - Typically `process.argv.slice(2)`.
+ * @param {string} [cliScriptPath]
+ * @returns {string[]}
+ */
+export function buildRestartDaemonArgs(rawArgv, cliScriptPath = CLI_SCRIPT_PATH) {
+  const passthroughIdx = rawArgv.indexOf('--');
+  const rawMainArgs = (passthroughIdx === -1 ? rawArgv : rawArgv.slice(0, passthroughIdx)).filter(
+    (a) => a !== '--daemon' && a !== '--daemon-child'
+  );
+  const mainArgs = rawMainArgs.length > 0 && !rawMainArgs[0].startsWith('-') ? rawMainArgs.slice(1) : rawMainArgs;
+  const extraArgs = passthroughIdx === -1 ? [] : rawArgv.slice(passthroughIdx);
+  return [cliScriptPath, 'restart', ...mainArgs, '--daemon-child', ...extraArgs];
 }
 
 export const LocalMcpOrchestrator = LocalBrowserMcpOrchestrator;
