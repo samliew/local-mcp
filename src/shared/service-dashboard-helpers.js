@@ -460,19 +460,12 @@ export function renderExtraToolsCardHtml(extraTools) {
     return cat !== 'app' && cat !== 'operator';
   });
   if (items.length === 0) {
-    return `<div class="card overview-card">
-              <h2>Extra Tools</h2>
-              <div class="metric">0 / 0</div>
-              <div class="meta">Built-in helper tools</div>
-              <p class="muted mt-8 mb-0">No extra tools configured.</p>
-            </div>`;
+    return '';
   }
   const typeLabels = /** @type {Record<string, string>} */ ({
     combo: 'Helper',
     agent: 'Task Agent',
   });
-  const activeCount = items.filter((t) => (typeof t.active === 'boolean' ? t.active : Boolean(t.injected))).length;
-  const inactiveCount = items.length - activeCount;
   const sortedItems = [...items].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
   const rowsHtml = sortedItems
     .map((t) => {
@@ -489,8 +482,6 @@ export function renderExtraToolsCardHtml(extraTools) {
 
   return `<div class="card overview-card">
               <h2>Extra Tools</h2>
-              <div class="metric">${activeCount} / ${items.length}</div>
-              <div class="meta">${inactiveCount > 0 ? `${inactiveCount} inactive` : 'All extra tools active'}</div>
               <div class="table-wrap synthetic-tools-table-wrap">
                 <table class="synthetic-tools-table">
                   <thead>

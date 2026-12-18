@@ -285,12 +285,6 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately pause or resume all incoming requests from AI services.">
                   ${isPaused ? 'Resume Access' : 'Pause Access'}
                 </button>
-                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
-                  Restart Local MCP
-                </button>
-                <button type="button" class="btn" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
-                  Run Self-Repair
-                </button>
               </div>
             </div>
             <div class="card overview-card">
@@ -313,6 +307,18 @@ export function renderSharedDashboardView(state) {
               </div>
             </div>
             <div class="card overview-card">
+              <h2>Master Controls</h2>
+              <div class="field-desc" style="margin-top:6px;">Rebuild assets, restart the daemon, or run automated health checks and repairs.</div>
+              <div class="controls">
+                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
+                  Restart Local MCP
+                </button>
+                <button type="button" class="btn" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
+                  Run Self-Repair
+                </button>
+              </div>
+            </div>
+            <div class="card overview-card">
               <h2>Active Services</h2>
               <div class="metric" id="overview-services-count">${activeServicesCount} / ${state.services.length}</div>
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
@@ -320,11 +326,6 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
                 <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
               </div>
-            </div>
-            <div class="card overview-card">
-              <h2>Keyring Keys / OAuth Clients</h2>
-              <div class="metric" id="overview-auth-count">${state.keys.length} / ${state.oauthClients.length}</div>
-              <div class="meta" id="overview-auth-meta">Pending OAuth: ${state.pendingOAuth.length} • Mode: ${escapeHtml(state.linkMode.toUpperCase())}</div>
             </div>
             <div class="card overview-card">
               <h2>Task Agent</h2>
@@ -909,10 +910,6 @@ export function renderSharedDashboardView(state) {
               toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
             }
           });
-        }
-        if (Array.isArray(st.keys) && Array.isArray(st.oauthClients)) {
-          const authEl = document.getElementById('overview-auth-count');
-          if (authEl) authEl.textContent = st.keys.length + ' / ' + st.oauthClients.length;
         }
         if (Array.isArray(st.oauthClients)) {
           renderOAuthClients(st.oauthClients);

@@ -144,8 +144,23 @@ describe('Shared Dashboard View', () => {
     assert.match(html, /id="btn-funnel"/);
     assert.match(html, /data-action="toggle-funnel"/);
     assert.match(html, /https:\/\/demo\.ts\.net/);
+    assert.match(html, /<h2>Master Controls<\/h2>/);
+    assert.ok(
+      html.indexOf('<h2>Master Controls</h2>') < html.indexOf('<h2>Active Services</h2>'),
+      'Master Controls card should appear before Active Services'
+    );
+    assert.ok(
+      html.indexOf('id="btn-restart-daemon"') > html.indexOf('<h2>Master Controls</h2>'),
+      'Restart Local MCP button should be inside Master Controls'
+    );
+    assert.ok(
+      html.indexOf('id="btn-run-self-repair"') > html.indexOf('<h2>Master Controls</h2>'),
+      'Run Self-Repair button should be inside Master Controls'
+    );
     assert.match(html, /id="overview-services-count">1 \/ 2</);
-    assert.match(html, /id="overview-auth-count">1 \/ 1</);
+    assert.doesNotMatch(html, /Keyring Keys \/ OAuth Clients/);
+    assert.doesNotMatch(html, /id="overview-auth-count"/);
+    assert.doesNotMatch(html, /<h2>Extra Tools<\/h2>/);
     assert.ok(
       html.indexOf('id="sec-settings-io"') > html.indexOf('id="sec-shared-audit"'),
       'Export/Import settings section should be at the bottom'

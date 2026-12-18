@@ -56,8 +56,6 @@ describe('Dashboard UI markup and inline script contract', () => {
       'shots-strip',
       'global-approval-banner',
       'audit-tbody',
-      'synthetic-tools-count',
-      'synthetic-tools-meta',
       'synthetic-tools-list',
       'tel-total-requests',
       'tel-outcomes',
@@ -678,6 +676,8 @@ describe('Dashboard UI markup and inline script contract', () => {
   it('renders Extra Tools as a table without Injected labels, pills, or Panel/Control tools across dashboards', () => {
     const browserHtml = renderDashboardHtml();
     assert.match(browserHtml, /<h2>Extra Tools<\/h2>/);
+    assert.doesNotMatch(browserHtml, /synthetic-tools-count/);
+    assert.doesNotMatch(browserHtml, /synthetic-tools-meta/);
     assert.match(browserHtml, /<table class="synthetic-tools-table">/);
     assert.match(browserHtml, /cat !== 'app' && cat !== 'operator'/);
     assert.doesNotMatch(browserHtml, /' \+ items\.length \+ ' Injected'/);
@@ -691,7 +691,8 @@ describe('Dashboard UI markup and inline script contract', () => {
       { name: 'lmcp_operator_status', title: 'Operator Status', category: 'operator', active: true, reason: 'Active' },
     ]);
     assert.match(cardHtml, /<h2>Extra Tools<\/h2>/);
-    assert.match(cardHtml, /<div class="metric">1 \/ 2<\/div>/);
+    assert.doesNotMatch(cardHtml, /<div class="metric">/);
+    assert.doesNotMatch(cardHtml, /<div class="meta">/);
     assert.match(cardHtml, /<table class="synthetic-tools-table">/);
     assert.match(cardHtml, /terminal_run_task/);
     assert.match(cardHtml, /terminal_watch_until/);
@@ -703,6 +704,13 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.doesNotMatch(cardHtml, /\bclass="pill\b/);
     assert.doesNotMatch(cardHtml, /\bInjected\b/);
     assert.ok(cardHtml.indexOf('terminal_run_task') < cardHtml.indexOf('terminal_watch_until'));
+    assert.equal(renderExtraToolsCardHtml([]), '');
+    assert.equal(
+      renderExtraToolsCardHtml([
+        { name: 'terminal_open_panel', title: 'Local Terminal', category: 'app', active: true, reason: 'Active' },
+      ]),
+      ''
+    );
   });
 
   it('orders sections and wraps OAuth Clients title cleanly on Local Download and Shared dashboards', () => {

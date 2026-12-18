@@ -74,8 +74,6 @@ export function renderDashboardHtml(navItems) {
             </div>
             <div class="card overview-card">
               <h2>Extra Tools</h2>
-              <div class="metric" id="synthetic-tools-count">—</div>
-              <div class="meta" id="synthetic-tools-meta">Built-in helper tools</div>
               <div id="synthetic-tools-list" class="synthetic-tools-list"></div>
             </div>
           </div>
@@ -1030,27 +1028,19 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       function renderSyntheticTools() {
         const listEl = $('synthetic-tools-list');
-        const countEl = $('synthetic-tools-count');
-        const metaEl = $('synthetic-tools-meta');
-        if (!listEl || !countEl || !metaEl) return;
+        if (!listEl) return;
         const items = (Array.isArray(state?.syntheticTools) ? state.syntheticTools : []).filter((t) => {
           const cat = String(t?.category || '');
           return cat !== 'app' && cat !== 'operator';
         });
         if (!items.length) {
-          countEl.textContent = '—';
-          metaEl.textContent = 'Built-in helper tools';
           if (lastSyntheticToolsKey !== 'empty') {
             lastSyntheticToolsKey = 'empty';
             listEl.innerHTML = '<div class="meta">Waiting for status...</div>';
           }
           return;
         }
-        const activeCount = items.filter((t) => t.injected).length;
-        const inactiveCount = items.length - activeCount;
         const sortedItems = [...items].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
-        countEl.textContent = activeCount + ' / ' + items.length;
-        metaEl.textContent = inactiveCount > 0 ? inactiveCount + ' inactive' : 'All extra tools active';
         const sig = JSON.stringify(sortedItems.map((t) => [t.name, t.injected, t.category, t.reason]));
         if (sig === lastSyntheticToolsKey) return;
         lastSyntheticToolsKey = sig;
