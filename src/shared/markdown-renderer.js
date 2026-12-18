@@ -140,7 +140,19 @@ function renderInline(rawText, options) {
   // 1. Protect inline code spans first so inner punctuation is never formatted
   let out = escaped.replace(/`([^`\n]+)`/g, (_m, code) => stash(`<code>${code}</code>`));
 
-  // 2. Links: [label](href) — href was HTML-escaped, decode &amp; before scheme check
+  // 2. Images: ![alt](src) — handle standalone images and images nested inside links
+  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+(?:\s+"[^"]*")?)\)/g, (_m, alt, rawTarget) => {
+    const srcPart = String(rawTarget).replace(/\s+&quot;[^&]*&quot;$/, '');
+    const unescapedSrc = srcPart.replace(/&amp;/g, '&');
+    const safeSrc = sanitizeHref(unescapedSrc);
+    if (!safeSrc) {
+      return alt;
+    }
+    const resolvedSrc = resolveRelativeHref(safeSrc, options);
+    return stash(`<img src="${escapeHtml(resolvedSrc)}" alt="${alt}" loading="lazy" />`);
+  });
+
+  // 3. Links: [label](href) — href was HTML-escaped, decode &amp; before scheme check
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+(?:\s+"[^"]*")?)\)/g, (_m, label, rawTarget) => {
     const hrefPart = String(rawTarget).replace(/\s+&quot;[^&]*&quot;$/, '');
     const unescapedHref = hrefPart.replace(/&amp;/g, '&');
@@ -154,10 +166,10 @@ function renderInline(rawText, options) {
     return stash(`<a href="${escapeHtml(resolvedHref)}"${attrs}>${renderInlineNoLinks(label)}</a>`);
   });
 
-  // 3. Bold, strikethrough, italic
+  // 4. Bold, strikethrough, italic
   out = formatEmphasis(out);
 
-  // 4. Restore stashed HTML tokens (iterate in reverse to handle nested stashes if any)
+  // 5. Restore stashed HTML tokens (iterate in reverse to handle nested stashes if any)
   for (let i = placeholders.length - 1; i >= 0; i -= 1) {
     out = out.replaceAll(`\u0000PH${i}\u0000`, placeholders[i]);
   }

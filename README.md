@@ -44,7 +44,7 @@ Cross-cutting:
 
 Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** = passed through from the pinned `@playwright/mcp` (subject to `local-mcp` guardrails). 🤖 **Task agent** = requires a [configured LLM](#configuring-llms-for-task-agents). Every tool can be toggled under **Per-Tool Access** in its dashboard view.
 
-### Unified Gateway (`/mcp`) — Control Center & Localhost Operator
+### Unified Gateway (`/mcp`)
 
 | Group | Tools |
 | --- | --- |
@@ -64,7 +64,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | `browser_app_get_state`, `browser_app_get_screenshot` | ⭐ | Backing tools for the monitor MCP App. |
 | `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_take_screenshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`, `browser_tabs`, `browser_wait_for`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_resize`, `browser_pdf_save`, `browser_close` | 🎭 | Standard Playwright MCP browser tools. |
 
-### Local Folder (`/folder/mcp`) — all ⭐ native
+### Local Folder (`/folder/mcp`)
 
 | Group | Tools |
 | --- | --- |
@@ -78,7 +78,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `folder_open_panel`, `folder_app_get_state`, `folder_app_list_dir` |
 | 🤖 Task agent | `folder_run_task`, `folder_review_diff` |
 
-### Local Terminal (`/terminal/mcp`) — all ⭐ native
+### Local Terminal (`/terminal/mcp`)
 
 | Group | Tools |
 | --- | --- |
@@ -86,7 +86,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
 
-### Local Desktop (`/desktop/mcp`) — all ⭐ native
+### Local Desktop (`/desktop/mcp`)
 
 | Group | Tools |
 | --- | --- |
@@ -95,7 +95,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
 
-### Local Download (`/download/mcp`) — all ⭐ native
+### Local Download (`/download/mcp`)
 
 | Group | Tools |
 | --- | --- |

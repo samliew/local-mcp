@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.samliew/local-mcp",
+  "version": "0.10.0",
+  "description": "Extensible multi-service local MCP gateway with OAuth 2.1, keyring, tunnels, and dashboard.",
+  "repository": {
+    "url": "https://github.com/samliew/local-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@samliew/local-mcp",
+      "version": "0.10.0",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "start"
+        }
+      ]
+    }
+  ]
+}
