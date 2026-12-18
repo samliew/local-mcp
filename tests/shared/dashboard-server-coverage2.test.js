@@ -129,6 +129,10 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
       ['GET', '/api/uptime', undefined],
       ['POST', '/api/cache/clear', '{}'],
       ['GET', '/api/recipes', undefined],
+      ['GET', '/api/mcp/resources', undefined],
+      ['POST', '/api/mcp/resources/read', JSON.stringify({ uri: 'local://test' })],
+      ['GET', '/api/mcp/prompts', undefined],
+      ['POST', '/api/mcp/prompts/get', JSON.stringify({ name: 'test' })],
       ['POST', '/api/restart', '{}'],
     ];
     for (const [method, reqPath, body] of requests) {
