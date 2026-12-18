@@ -30,9 +30,13 @@ describe('KeyringStore and token utilities', () => {
 
   it('creates, persists, activates, rotates, scopes, and deletes named Master Keys', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-keyring-'));
+    /** @type {KeyringStore | null} */
+    let store = null;
+    /** @type {KeyringStore | null} */
+    let reloaded = null;
     try {
       const keysFile = path.join(tmpDir, 'keys.json');
-      const store = new KeyringStore(keysFile);
+      store = new KeyringStore(keysFile);
       const { activeKey, created } = await store.ensure();
       assert.equal(created, true);
       assert.ok(activeKey.secret.length >= 32);
@@ -70,7 +74,7 @@ describe('KeyringStore and token utilities', () => {
       assert.equal(store.redact(`token=${rotated.secret}`), 'token=[REDACTED]');
 
       // Reload from disk
-      const reloaded = new KeyringStore(keysFile);
+      reloaded = new KeyringStore(keysFile);
       const { created: created2 } = await reloaded.ensure();
       assert.equal(created2, false);
       assert.equal(reloaded.listPublicKeys().length, 4);
@@ -84,7 +88,9 @@ describe('KeyringStore and token utilities', () => {
       assert.equal(reloaded.listPublicKeys().length, 1);
       await assert.rejects(() => reloaded.deleteKey(rotated.id), /last remaining/i);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      if (store) await store.flush();
+      if (reloaded) await reloaded.flush();
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 

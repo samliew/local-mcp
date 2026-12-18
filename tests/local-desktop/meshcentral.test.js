@@ -810,9 +810,10 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       } finally {
         await gateway.stop();
         await desktopSvc.stop();
+        await keyring.flush();
       }
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

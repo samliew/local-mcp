@@ -14,8 +14,10 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-gw-'));
   /** @type {GatewayServer | null} */
   let gateway = null;
+  /** @type {KeyringStore | null} */
+  let keyring = null;
   try {
-    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     const { activeKey } = await keyring.ensure();
     const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
     const rateLimiter = new RateLimiter({ maxFailures: 2, windowMs: 60_000, lockoutMs: 60_000 });
@@ -103,7 +105,8 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
     assert.equal(locked.headers.get('cache-control'), 'no-store');
   } finally {
     if (gateway) await gateway.stop();
-    await rm(tmpDir, { recursive: true, force: true });
+    if (keyring) await keyring.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -111,8 +114,10 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-gw-sec-'));
   /** @type {GatewayServer | null} */
   let gateway = null;
+  /** @type {KeyringStore | null} */
+  let keyring = null;
   try {
-    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     await keyring.ensure();
     const browserOnly = await keyring.createKey({
       name: 'Browser Only',
@@ -254,6 +259,7 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
     assert.match(corsRes.headers.get('access-control-expose-headers') || '', /Mcp-Session-Id/);
   } finally {
     if (gateway) await gateway.stop();
-    await rm(tmpDir, { recursive: true, force: true });
+    if (keyring) await keyring.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

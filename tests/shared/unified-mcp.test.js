@@ -281,7 +281,8 @@ describe('Unified /mcp Gateway', () => {
 
   after(async () => {
     await gateway.stop();
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    if (keyring) await keyring.flush();
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   /**
