@@ -30,7 +30,7 @@ describe('BrowserTaskAgent', () => {
       const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       await secretsStore.load();
 
-      const settings = mergeUserSettings({ agentMaxSteps: 8 }, DEFAULT_USER_SETTINGS);
+      const settings = mergeUserSettings({ agentMaxSteps: 8, humanizeMode: 'off' }, DEFAULT_USER_SETTINGS);
       /** @type {string[]} */
       const llmPromptsSeen = [];
       let llmTurn = 0;
@@ -373,7 +373,7 @@ describe('BrowserTaskAgent', () => {
       let hangLlm = false;
       /** @type {string[]} */
       let toolNamesSentToLlm = [];
-      let settings = mergeUserSettings({ agentTimeoutMs: 10_000 }, DEFAULT_USER_SETTINGS);
+      let settings = mergeUserSettings({ agentTimeoutMs: 10_000, humanizeMode: 'off' }, DEFAULT_USER_SETTINGS);
 
       /** @type {typeof fetch} */
       const fakeFetch = async (input, init) => {
@@ -474,7 +474,17 @@ describe('BrowserTaskAgent', () => {
 
       // 2. Task-level deadline aborts hanging LLM call
       hangLlm = true;
-      settings = { ...settings, agentTimeoutMs: 120 };
+      settings = {
+        ...settings,
+        agentTimeoutMs: 120,
+        services: {
+          ...settings.services,
+          browser: {
+            ...settings.services.browser,
+            taskAgent: { ...settings.services.browser.taskAgent, timeoutMs: 120 },
+          },
+        },
+      };
       const timeoutRes = await agent.runTask({
         args: { task: 'Hang forever' },
         clientIp: '198.51.100.12',
@@ -869,9 +879,10 @@ describe('BrowserTaskAgent', () => {
       const recipeStore = new RecipeStore(path.join(tmpDir, 'recipes.json'));
       await recipeStore.load();
 
+      const settings = mergeUserSettings({ humanizeMode: 'off' }, DEFAULT_USER_SETTINGS);
       let llmCalls = 0;
       const router = new LlmProviderRouter({
-        getSettings: () => DEFAULT_USER_SETTINGS,
+        getSettings: () => settings,
         secretsStore,
         fetchFn: async (input) => {
           const url = String(input);
@@ -910,7 +921,7 @@ describe('BrowserTaskAgent', () => {
 
       const agent = new BrowserTaskAgent({
         llmRouter: router,
-        getSettings: () => DEFAULT_USER_SETTINGS,
+        getSettings: () => settings,
         getPolicy: () => ({
           readOnlyMode: false,
           blockInternalUrls: true,
@@ -1599,7 +1610,7 @@ describe('BrowserTaskAgent', () => {
     try {
       const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
       await secretsStore.load();
-      const settings = mergeUserSettings({ agentMaxSteps: 14 }, DEFAULT_USER_SETTINGS);
+      const settings = mergeUserSettings({ agentMaxSteps: 14, humanizeMode: 'off' }, DEFAULT_USER_SETTINGS);
 
       let llmCalls = 0;
       let turnCounter = 0;
