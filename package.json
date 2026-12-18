@@ -8,7 +8,7 @@
   "homepage": "https://samliew.github.io/local-mcp/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/samliew/local-mcp.git"
+    "url": "git+https://github.com/samliew/local-mcp.git"
   },
   "bugs": {
     "url": "https://github.com/samliew/local-mcp/issues"
@@ -40,7 +40,7 @@
     "node": ">=24.0.0"
   },
   "bin": {
-    "local-mcp": "./bin/local-mcp.js"
+    "local-mcp": "bin/local-mcp.js"
   },
   "scripts": {
     "start": "node bin/local-mcp.js start",
