@@ -21,7 +21,7 @@ describe('code-intel.js unit coverage', () => {
     await mkdir(path.join(tmpDir, 'src'), { recursive: true });
     await writeFile(
       path.join(tmpDir, 'src', 'app.js'),
-      'export function greet(name) {\n  console.log(name);\n  return `hi ${name}`;\n}\n',
+      'export function greet(name) {\n  console.log(name);\n  return `hi ${name}`;\n}\n'
     );
     await writeFile(path.join(tmpDir, '.env'), 'SECRET_KEY=supersecret\n');
   });
@@ -63,19 +63,19 @@ describe('code-intel.js unit coverage', () => {
     const jsonOutline = extractAstOutline('{\n  "name": "pkg",\n  "version": "1.0.0"\n}\n', 'package.json');
     assert.deepEqual(
       jsonOutline.map((e) => e.name),
-      ['name', 'version'],
+      ['name', 'version']
     );
 
     const pyOutline = extractAstOutline('def foo(a):\n  return a\n\ndef bar():\n  pass\n', 'mod.py');
     assert.deepEqual(
       pyOutline.map((e) => e.name),
-      ['foo', 'bar'],
+      ['foo', 'bar']
     );
 
     const rsOutline = extractAstOutline('pub fn run() {}\nstruct Config {}\n', 'main.rs');
     assert.deepEqual(
       rsOutline.map((e) => e.name),
-      ['run', 'Config'],
+      ['run', 'Config']
     );
   });
 
@@ -146,7 +146,7 @@ describe('code-intel.js unit coverage', () => {
     const mockCtx = {
       mounts: {
         resolveMount: () => ({ name: 'ws', root: tmpDir }),
-        resolvePath: async ({ mount, path: p }) => ({
+        resolvePath: async (/** @type {any} */ { mount, path: p }) => ({
           mount: { name: mount || 'ws', rootPath: tmpDir },
           absPath: path.join(tmpDir, p || ''),
         }),
@@ -158,22 +158,25 @@ describe('code-intel.js unit coverage', () => {
       recordAudit: () => {},
     };
 
+    /** @type {any} */
     const searchRes = await astSearch.handler(
       { mount: 'ws', pattern: 'console.log($ARG)', language: 'javascript' },
-      /** @type {any} */ (mockCtx),
+      /** @type {any} */ (mockCtx)
     );
     assert.ok(!searchRes.isError);
     assert.equal(searchRes.matches.length, 1);
 
+    /** @type {any} */
     const badLangRes = await astSearch.handler(
       { mount: 'ws', pattern: 'foo', language: 'brainfuck' },
-      /** @type {any} */ (mockCtx),
+      /** @type {any} */ (mockCtx)
     );
     assert.equal(badLangRes.matches.length, 0);
 
+    /** @type {any} */
     const dryRunRes = await astReplace.handler(
       { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: true },
-      /** @type {any} */ (mockCtx),
+      /** @type {any} */ (mockCtx)
     );
     assert.ok(!dryRunRes.isError);
     assert.equal(dryRunRes.dryRun, true);
@@ -187,9 +190,9 @@ describe('code-intel.js unit coverage', () => {
       () =>
         astReplace.handler(
           { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: false },
-          /** @type {any} */ (roCtx),
+          /** @type {any} */ (roCtx)
         ),
-      /Read-Only mode/,
+      /Read-Only mode/
     );
   });
 });

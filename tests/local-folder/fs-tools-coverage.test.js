@@ -71,7 +71,7 @@ describe('fs-tools.js unit coverage', () => {
 
     await assert.rejects(
       () => toolMap.get('get_file_info').handler({ mount: 'ws', path: '.env' }, mockCtx),
-      /Secret Guard|blocked/i,
+      /Secret Guard|blocked/i
     );
   });
 
@@ -81,14 +81,17 @@ describe('fs-tools.js unit coverage', () => {
       .handler({ mount: 'ws', path: 'hello.txt', startLine: 2, endLine: 3 }, mockCtx);
     assert.equal(rangeRes.content.trim(), 'line2\nline3');
 
-    await assert.rejects(() => toolMap.get('read_file').handler({ mount: 'ws', path: 'bin.dat' }, mockCtx), /Binary file/);
+    await assert.rejects(
+      () => toolMap.get('read_file').handler({ mount: 'ws', path: 'bin.dat' }, mockCtx),
+      /Binary file/
+    );
 
     const multiRes = await toolMap.get('read_files').handler(
       {
         mount: 'ws',
         paths: ['hello.txt', 'does-not-exist.txt'],
       },
-      mockCtx,
+      mockCtx
     );
     assert.equal(multiRes.files.length, 2);
     assert.ok(multiRes.files[0].content.includes('line1'));
@@ -103,11 +106,13 @@ describe('fs-tools.js unit coverage', () => {
 
     await assert.rejects(
       () => toolMap.get('write_file').handler({ mount: 'ws', path: 'new.txt', content: 'hi' }, roCtx),
-      /Read-Only/,
+      /Read-Only/
     );
 
     await toolMap.get('create_directory').handler({ mount: 'ws', path: 'created-dir' }, mockCtx);
-    await toolMap.get('write_file').handler({ mount: 'ws', path: 'created-dir/a.txt', content: 'alpha\nbeta\n' }, mockCtx);
+    await toolMap
+      .get('write_file')
+      .handler({ mount: 'ws', path: 'created-dir/a.txt', content: 'alpha\nbeta\n' }, mockCtx);
 
     const editRes = await toolMap.get('edit_file').handler(
       {
@@ -116,7 +121,7 @@ describe('fs-tools.js unit coverage', () => {
         oldText: 'beta',
         newText: 'gamma',
       },
-      mockCtx,
+      mockCtx
     );
     assert.equal(editRes.ok, true);
     const updated = await readFile(path.join(tmpDir, 'created-dir/a.txt'), 'utf8');

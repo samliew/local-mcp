@@ -6,8 +6,11 @@ import { createDesktopTools, focusDesktopWindow, resizeDesktopWindow } from '../
 describe('local-desktop/tools.js unit coverage', () => {
   it('focusDesktopWindow and resizeDesktopWindow reject invalid inputs', async () => {
     await assert.rejects(() => focusDesktopWindow({}), /window id or non-empty title/i);
-    await assert.rejects(() => resizeDesktopWindow({}), /window id or non-empty title/i);
-    await assert.rejects(() => resizeDesktopWindow({ id: 123, width: -10, height: 100 }), /width|height|positive|>=/i);
+    await assert.rejects(() => resizeDesktopWindow(/** @type {any} */ ({})), /window id or non-empty title/i);
+    await assert.rejects(
+      () => resizeDesktopWindow({ id: '123', x: 0, y: 0, width: -10, height: 100 }),
+      /width|height|positive|>=/i
+    );
   });
 
   it('createDesktopTools covers clipboard, screen, ocr, window, system_info, and Read-Only guards', async () => {
@@ -25,16 +28,18 @@ describe('local-desktop/tools.js unit coverage', () => {
         capture: async () =>
           Buffer.from(
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-            'base64',
+            'base64'
           ),
         listDisplays: async () => [{ id: '0', name: 'Primary', width: 1920, height: 1080, primary: true }],
       },
-      ocr: async () => ({ text: 'Detected text', confidence: 0.95 }),
+      ocr: async () => ({ text: 'Detected text', confidence: 0.95, language: 'eng' }),
       window: {
-        queryActive: async () => ({ title: 'Editor', processName: 'code.exe', pid: 42 }),
-        list: async () => [{ title: 'Editor', processName: 'code.exe', pid: 42 }],
-        focus: async () => ({ ok: true, focused: 'Editor' }),
-        resize: async () => ({ ok: true, width: 1024, height: 768 }),
+        list: async () => ({
+          supported: true,
+          windows: [{ id: '42', title: 'Editor', processName: 'code.exe', pid: 42 }],
+        }),
+        focus: async () => ({ focused: true, title: 'Editor' }),
+        resize: async () => ({ resized: true }),
       },
     });
 
@@ -57,29 +62,32 @@ describe('local-desktop/tools.js unit coverage', () => {
       getDesktopSecurity: () => ({ readOnly: true, allowClipboardWrite: false, allowWindowControl: false }),
     };
 
-    const readRes = await toolMap.get('clipboard_read').handler({}, rwCtx);
+    const call = (/** @type {string} */ name, /** @type {any} */ args, /** @type {any} */ ctx) =>
+      /** @type {Promise<any>} */ (/** @type {any} */ (toolMap.get(name)).handler(args, ctx));
+
+    const readRes = await call('clipboard_read', {}, rwCtx);
     assert.equal(readRes.text, 'initial');
 
-    const writeRes = await toolMap.get('clipboard_write').handler({ text: 'updated' }, rwCtx);
+    const writeRes = await call('clipboard_write', { text: 'updated' }, rwCtx);
     assert.equal(writeRes.ok, true);
     assert.equal(clipboardText, 'updated');
 
-    await assert.rejects(() => toolMap.get('clipboard_write').handler({ text: 'blocked' }, roCtx), /disabled/i);
+    await assert.rejects(() => call('clipboard_write', { text: 'blocked' }, roCtx), /disabled/i);
 
-    const capRes = await toolMap.get('screen_capture').handler({}, rwCtx);
+    const capRes = await call('screen_capture', {}, rwCtx);
     assert.ok(capRes.width > 0);
     assert.ok(lastGallery !== null);
 
-    const ocrRes = await toolMap.get('screen_ocr').handler({}, rwCtx);
+    const ocrRes = await call('screen_ocr', {}, rwCtx);
     assert.equal(ocrRes.text, 'Detected text');
 
-    const winListRes = await toolMap.get('window_list').handler({}, rwCtx);
+    const winListRes = await call('window_list', {}, rwCtx);
     assert.ok(winListRes);
 
-    const focusRes = await toolMap.get('window_focus').handler({ id: 42 }, rwCtx);
-    assert.equal(focusRes.ok, true);
+    const focusRes = await call('window_focus', { id: '42' }, rwCtx);
+    assert.equal(focusRes.focused, true);
 
-    const resizeRes = await toolMap.get('window_resize').handler({ id: 42, width: 1024, height: 768 }, rwCtx);
-    assert.equal(resizeRes.ok, true);
+    const resizeRes = await call('window_resize', { id: '42', width: 1024, height: 768 }, rwCtx);
+    assert.equal(resizeRes.resized, true);
   });
 });

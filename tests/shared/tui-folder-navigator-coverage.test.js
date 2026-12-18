@@ -33,7 +33,7 @@ test('FolderNavigatorState: render, moveUp/moveDown, enterSelected, goParent, an
     assert.match(rendered, /Folder Navigator/);
     assert.match(rendered, /Blocked: Test warning/);
     assert.match(rendered, /> \[ \] alpha\//);
-    assert.match(rendered, /  \[ \] beta\//);
+    assert.match(rendered, / {2}\[ \] beta\//);
 
     // Enter selected subdir (empty)
     await nav.openSelected();

@@ -14,7 +14,14 @@ test('renderOverviewView: renders services, read-only, paused, meshcentral, and 
     settings: { readOnlyMode: true },
     proxy: { paused: false },
     services: [
-      { id: 'browser', name: 'Browser', state: 'running', totalRequests: 12, activeSessions: 2, routePrefix: '/browser' },
+      {
+        id: 'browser',
+        name: 'Browser',
+        state: 'running',
+        totalRequests: 12,
+        activeSessions: 2,
+        routePrefix: '/browser',
+      },
       { id: 'folder', name: 'Folder', enabled: false, state: 'stopped' },
       {
         id: 'desktop',

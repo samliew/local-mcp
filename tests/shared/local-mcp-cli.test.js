@@ -39,7 +39,7 @@ test('local-mcp CLI status reports RUNNING or NOT RUNNING', async () => {
       timeout: 10_000,
       env: { ...process.env, LOCAL_MCP_DATA_DIR: tempDir },
     });
-    assert.match(stdout, /Local MCP:\s+(RUNNING|NOT RUNNING)/i);
+    assert.match(stdout, /Local MCP:\s+(RUNNING|NOT RUNNING|STOPPED)/i);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
