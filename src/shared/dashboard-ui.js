@@ -73,19 +73,6 @@ export function renderDashboardHtml(navItems) {
               </div>
             </div>
             <div class="card overview-card">
-              <h2>Task Agent</h2>
-              <div class="metric" id="agent-status">—</div>
-              <div class="meta" id="agent-meta">Scanning local &amp; cloud AI providers...</div>
-              <div class="controls">
-                <button type="button" id="btn-agent-probe" class="btn primary" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">Scan Local AI</button>
-                <button type="button" id="btn-agent-test" class="btn" data-tooltip="Send a quick test prompt to check the active AI provider.">Test AI</button>
-              </div>
-              <div id="agent-test-result" class="inline-test-result" role="status">
-                <span id="agent-test-result-text"></span>
-                <button type="button" id="btn-close-test-result" class="inline-test-close" aria-label="Dismiss test result">×</button>
-              </div>
-            </div>
-            <div class="card overview-card">
               <h2>Extra Tools</h2>
               <div class="metric" id="synthetic-tools-count">—</div>
               <div class="meta" id="synthetic-tools-meta">Built-in helper tools</div>
@@ -488,16 +475,6 @@ export function renderDashboardHtml(navItems) {
         if (el) el.textContent = String(msg ?? '');
       };
 
-      function showTestResult(ok, text) {
-        const box = $('agent-test-result');
-        $('agent-test-result-text').textContent = text;
-        box.className = 'inline-test-result show ' + (ok ? 'ok' : 'err');
-      }
-
-      $('btn-close-test-result').addEventListener('click', () => {
-        $('agent-test-result').classList.remove('show');
-      });
-
       function isPageSetupDismissed(s) {
         const pages = s && s.dashboardSetupDismissedPages;
         if (pages && typeof pages === 'object' && Object.prototype.hasOwnProperty.call(pages, 'browser')) {
@@ -838,17 +815,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       function renderAgentSection() {
         const agent = state?.agent;
         if (!agent) return;
-
-        if (!agent.agentEnabled) {
-          $('agent-status').textContent = 'DISABLED';
-          $('agent-meta').textContent = 'browser_run_task is turned off in settings';
-        } else if (agent.available && agent.activeProvider) {
-          $('agent-status').textContent = agent.activeProvider.toUpperCase() + (agent.activeKind === 'cloud' ? ' (CLOUD)' : ' (LOCAL)');
-          $('agent-meta').textContent = 'Model: ' + (agent.activeModel || 'default') + ' • Online local: ' + (agent.localRunners || []).filter((r) => r.online && r.enabled).length;
-        } else {
-          $('agent-status').textContent = 'STANDBY';
-          $('agent-meta').textContent = 'No enabled runner or cloud key detected (tool hidden)';
-        }
 
         const settings = state?.settings || {};
         const ta = settings.services?.browser?.taskAgent || {};
@@ -1249,36 +1215,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         try { await apiPost('/api/audit/clear'); showToast('Audit view cleared'); }
         catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
         finally { if (btn) btn.disabled = false; }
-      });
-      $('btn-agent-probe').addEventListener('click', async () => {
-        const btn = $('btn-agent-probe');
-        if (btn) btn.disabled = true;
-        try { showToast('Scanning local & cloud AI providers...'); await apiPost('/api/agent/probe'); showToast('AI provider scan complete', { type: 'success' }); }
-        catch (err) { showToast('Probe error: ' + err.message, { type: 'error' }); }
-        finally { if (btn) btn.disabled = false; }
-      });
-      $('btn-agent-test').addEventListener('click', async () => {
-        const btn = $('btn-agent-test');
-        btn.disabled = true;
-        try {
-          showToast('Testing active AI provider...');
-          const res = await apiPost('/api/agent/test', {});
-          if (res.ok) {
-            const msg = 'LLM OK (' + res.providerId + ' / ' + res.model + ' in ' + res.latencyMs + 'ms): ' + res.reply;
-            showToast(msg, { type: 'success', durationMs: 5000 });
-            showTestResult(true, msg);
-          } else {
-            const msg = 'LLM Test Failed: ' + (res.error || 'Unknown error');
-            showToast(msg, { type: 'error', durationMs: 10000 });
-            showTestResult(false, msg);
-          }
-        } catch (err) {
-          const msg = 'Test error: ' + err.message;
-          showToast(msg, { type: 'error', durationMs: 10000 });
-          showTestResult(false, msg);
-        } finally {
-          btn.disabled = false;
-        }
       });
 
       wireAutoSave('sec-security', collectSecuritySettingsPatch);

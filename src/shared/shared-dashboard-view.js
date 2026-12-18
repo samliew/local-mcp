@@ -320,6 +320,19 @@ export function renderSharedDashboardView(state) {
               <div class="metric" id="overview-auth-count">${state.keys.length} / ${state.oauthClients.length}</div>
               <div class="meta" id="overview-auth-meta">Pending OAuth: ${state.pendingOAuth.length} • Mode: ${escapeHtml(state.linkMode.toUpperCase())}</div>
             </div>
+            <div class="card overview-card">
+              <h2>Task Agent</h2>
+              <div class="metric" id="agent-status">—</div>
+              <div class="meta" id="agent-meta">Scanning local &amp; cloud AI providers...</div>
+              <div class="controls">
+                <button type="button" id="btn-agent-probe" class="btn primary" data-action="probe-agent" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">Scan Local AI</button>
+                <button type="button" id="btn-agent-test" class="btn" data-action="test-agent" data-tooltip="Send a quick test prompt to check the active AI provider.">Test AI</button>
+              </div>
+              <div id="agent-test-result" class="inline-test-result" role="status">
+                <span id="agent-test-result-text"></span>
+                <button type="button" id="btn-close-test-result" class="inline-test-close" data-action="close-test-result" aria-label="Dismiss test result">×</button>
+              </div>
+            </div>
             ${renderExtraToolsCardHtml(state.extraTools)}
           </div>
         </div>
@@ -1210,14 +1223,23 @@ export function renderSharedDashboardView(state) {
             el.disabled = true;
             try {
               const res = await window.lmcpPostJson('/api/agent/test', {});
+              const box = document.getElementById('agent-test-result');
+              const txt = document.getElementById('agent-test-result-text');
               if (res && res.ok) {
-                window.showToast('Provider test OK (' + (res.providerId || 'agent') + ' • ' + (res.latencyMs || 0) + 'ms)');
+                const msg = 'LLM OK (' + (res.providerId || 'agent') + ' / ' + (res.model || 'default') + ' in ' + (res.latencyMs || 0) + 'ms): ' + (res.reply || '');
+                window.showToast(msg, { type: 'success', durationMs: 5000 });
+                if (box && txt) { txt.textContent = msg; box.className = 'inline-test-result show ok'; }
               } else {
-                window.showToast('Provider test failed: ' + ((res && res.error) || 'No ready provider'), { type: 'error' });
+                const msg = 'LLM Test Failed: ' + ((res && res.error) || 'No ready provider');
+                window.showToast(msg, { type: 'error', durationMs: 10000 });
+                if (box && txt) { txt.textContent = msg; box.className = 'inline-test-result show err'; }
               }
             } finally {
               el.disabled = false;
             }
+          } else if (action === 'close-test-result') {
+            const box = document.getElementById('agent-test-result');
+            if (box) box.classList.remove('show');
           } else if (action === 'clear-audit') {
             const confirmed = await window.lmcpConfirm({
               title: 'Clear Audit Log',
@@ -1518,6 +1540,17 @@ export function renderSharedDashboardView(state) {
       function renderSharedProviderGrids() {
         const agent = sharedAgentState;
         const settings = sharedSettingsState || {};
+        const statusEl = document.getElementById('agent-status');
+        const metaEl = document.getElementById('agent-meta');
+        if (statusEl && metaEl && agent) {
+          if (agent.available && agent.activeProvider) {
+            statusEl.textContent = agent.activeProvider.toUpperCase() + (agent.activeKind === 'cloud' ? ' (CLOUD)' : ' (LOCAL)');
+            metaEl.textContent = 'Model: ' + (agent.activeModel || 'default') + ' • Online local: ' + (agent.localRunners || []).filter((r) => r.online && r.enabled).length;
+          } else {
+            statusEl.textContent = 'STANDBY';
+            metaEl.textContent = 'No enabled runner or cloud key detected';
+          }
+        }
         const summaryEl = document.getElementById('shared-agent-summary');
         if (summaryEl && agent) {
           const onlineCount = (agent.localRunners || []).filter((r) => r.online && r.enabled).length;
