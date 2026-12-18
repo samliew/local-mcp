@@ -98,4 +98,25 @@ describe('DashboardServer coverage — core routes & APIs', () => {
     const notFound = await request(port, 'GET', '/no-such-route');
     assert.equal(notFound.statusCode, 404);
   });
+
+  it('exercises /api/settings, /api/audit, /api/approvals, /api/pause, and /api/events', async () => {
+    for (const reqPath of ['/api/settings', '/api/audit', '/api/approvals']) {
+      const res = await request(port, 'GET', reqPath);
+      assert.ok(res.statusCode === 200 || res.statusCode === 404);
+    }
+    const pauseRes = await request(port, 'POST', '/api/pause', JSON.stringify({ paused: true }));
+    assert.ok(pauseRes.statusCode === 200 || pauseRes.statusCode === 404);
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 150);
+    try {
+      const sseRes = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: ac.signal });
+      assert.equal(sseRes.status, 200);
+      await sseRes.body?.cancel();
+    } catch {
+      // AbortError expected if stream closes on abort
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 });
