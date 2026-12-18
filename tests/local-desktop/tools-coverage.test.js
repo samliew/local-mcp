@@ -120,7 +120,7 @@ describe('local-desktop/tools.js unit coverage', () => {
         y: 0,
         width: 800,
         height: 600,
-      }),
+      })
     );
   });
 });

@@ -106,7 +106,16 @@ test('runTui: covers SSE events, resize, clipboardWrite, and action keypresses',
 test('runTui: handles ctrl+c keypress exit cleanly', async () => {
   const srv = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ proxy: { paused: false, running: true, port: 8932 }, settings: {}, services: [], pending: [], snapshots: [], entries: [] }));
+    res.end(
+      JSON.stringify({
+        proxy: { paused: false, running: true, port: 8932 },
+        settings: {},
+        services: [],
+        pending: [],
+        snapshots: [],
+        entries: [],
+      })
+    );
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(undefined)));
   const addr = /** @type {{ port: number }} */ (srv.address());
@@ -117,7 +126,14 @@ test('runTui: handles ctrl+c keypress exit cleanly', async () => {
     stdin.setRawMode = () => {};
     stdout.isTTY = true;
     let quit = false;
-    const promise = runTui({ stdin, stdout, port: addr.port, onQuit: () => { quit = true; } });
+    const promise = runTui({
+      stdin,
+      stdout,
+      port: addr.port,
+      onQuit: () => {
+        quit = true;
+      },
+    });
     setTimeout(() => {
       stdin.emit('keypress', '\x03', { name: 'c', ctrl: true });
     }, 30);

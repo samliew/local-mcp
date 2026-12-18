@@ -30,7 +30,10 @@ describe('mount-manager.js coverage', () => {
     const resolved = await mm.resolvePath({ mount: mount.name, path: 'a.txt' });
     assert.ok(resolved.absPath.endsWith('a.txt'));
 
-    await assert.rejects(() => mm.resolvePath({ mount: mount.name, path: '../../outside.txt' }), /traversal|outside|escape/i);
+    await assert.rejects(
+      () => mm.resolvePath({ mount: mount.name, path: '../../outside.txt' }),
+      /traversal|outside|escape/i
+    );
     await assert.rejects(() => mm.resolvePath({ mount: 'unknown', path: 'a.txt' }), /unknown|not found/i);
 
     assert.equal(mm.removeMount(mount.name), true);
