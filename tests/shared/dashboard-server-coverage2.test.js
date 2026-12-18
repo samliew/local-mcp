@@ -105,6 +105,10 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
       ['POST', '/api/llm/test', JSON.stringify({ provider: 'ollama' })],
       ['GET', '/api/telemetry', undefined],
       ['GET', '/api/metrics', undefined],
+      ['GET', '/api/folder/browse', undefined],
+      ['GET', '/api/desktop/status', undefined],
+      ['GET', '/api/download/status', undefined],
+      ['GET', '/api/terminal/sessions', undefined],
       ['POST', '/api/restart', '{}'],
     ];
     for (const [method, reqPath, body] of requests) {
