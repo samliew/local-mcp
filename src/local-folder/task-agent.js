@@ -23,7 +23,7 @@ const READ_LOOP_TOOL_NAMES = [
   'git_show',
 ];
 
-const WRITE_LOOP_TOOL_NAMES = ['edit_file', 'apply_patch', 'write_file', 'create_directory', 'run_preset'];
+const WRITE_LOOP_TOOL_NAMES = ['edit_file', 'apply_patch', 'write_file', 'create_directory', 'folder_run_preset'];
 
 /**
  * Creates `folder_run_task` and `folder_review_diff` synthetic Task Agent tools.

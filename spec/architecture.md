@@ -59,6 +59,7 @@
 |   |   |-- orchestrator.js         # Full runtime composition, service registry, state.json, shutdown
 |   |   |-- path-safety.js          # Shared `validateMountPathSafety()` blocklist (re-exported by `mount-manager.js`)
 |   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
+|   |   |-- preset-runner.js        # Shared allowlisted preset & concurrent check executor (`buildScrubbedEnv`, `resolvePresetExecSpec`, `runPresetProcess`, `runChecksBatch`)
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
 |   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
 |   |   |-- self-repair.js          # Bounded startup self-repair, tunnel renewal & non-fatal build-error markers
@@ -99,14 +100,14 @@
 |   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
 |   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
 |   |   |-- task-agent.js           # `folder_run_task` & `folder_review_diff`
-|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js` (+ `git_inspect`), `code-intel.js`, `batch-tools.js` (`batch_edit`, `batch_search`, `read_slices`, `batch_stat`, `list_directories`, `batch_file_ops`), `preset-shell-tools.js` (`run_preset`, `create_preset`, `run_checks`, shell/jobs), `web-tools.js`, `output-schemas.js`
+|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js` (+ `git_inspect`), `code-intel.js`, `batch-tools.js` (`batch_edit`, `batch_search`, `read_slices`, `batch_stat`, `list_directories`, `batch_file_ops`), `preset-shell-tools.js` (`folder_run_preset`, `folder_create_preset`, `folder_run_checks`, shell/jobs), `web-tools.js`, `output-schemas.js`
 |   |-- local-terminal/
-|   |   |-- dashboard-view.js       # `/terminal` dashboard view
+|   |   |-- dashboard-view.js       # `/terminal` dashboard view (incl. `#sec-terminal-presets` Command Presets card)
 |   |   |-- mcp-app/                # Local Terminal MCP App (`app.js`, `template.html`, `panel.html`; `hideFloatingComposer`)
 |   |   |-- pty-manager.js          # `node-pty` + `spawn` fallback, `strip-ansi`, `tree-kill`
 |   |   |-- service.js              # `LocalTerminalService` (`extends McpServiceBase`)
 |   |   |-- task-agent.js           # `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure`
-|   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`
+|   |   `-- tools.js                # `terminal_list/read/create/write/resize/kill/exec`, `terminal_run_preset`, `terminal_create_preset`, `terminal_run_checks`
 |   |-- local-desktop/
 |   |   |-- dashboard-view.js       # `/desktop` dashboard view (`#sec-desktop-meshcentral`, Overview card, Setup Guide)
 |   |   |-- mcp-app/                # Local Desktop & Remote Access MCP App (`app.js`, `template.html`, `panel.html`)

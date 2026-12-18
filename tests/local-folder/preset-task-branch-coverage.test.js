@@ -85,25 +85,26 @@ describe('local-folder preset-shell-tools & task-agent branch coverage', () => {
     });
 
     try {
-      // run_preset guards
+      // folder_run_preset guards
       await assert.rejects(
-        () => byName('run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ readOnly: true })),
+        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ readOnly: true })),
         /Read-Only/
       );
       await assert.rejects(
-        () => byName('run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ mountReadOnly: true })),
+        () =>
+          byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ mountReadOnly: true })),
         /read-only/
       );
       await assert.rejects(
-        () => byName('run_preset').handler({ mount: 'repo', presetId: 'missing' }, makeCtx()),
+        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'missing' }, makeCtx()),
         /Unknown command preset/
       );
       await assert.rejects(
-        () => byName('run_preset').handler({ mount: 'repo', presetId: 'p-other' }, makeCtx()),
+        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-other' }, makeCtx()),
         /restricted to mount/
       );
 
-      const presetOk = await byName('run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx());
+      const presetOk = await byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx());
       assert.equal(presetOk.ok, true);
       assert.ok(presetOk.stdout.includes('hi'));
 

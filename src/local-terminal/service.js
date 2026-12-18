@@ -44,6 +44,8 @@ export class LocalTerminalService extends McpServiceBase {
    *   maxSessions?: number,
    *   idleTimeoutMs?: number,
    *   allowedShells?: string[],
+   *   presets?: import('./tools.js').TerminalPreset[],
+   *   addPreset?: (preset: import('./tools.js').TerminalPreset) => Promise<void> | void,
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
@@ -73,6 +75,8 @@ export class LocalTerminalService extends McpServiceBase {
     this.approvalRequired = options.approvalRequired ?? true;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this.allowedShells = options.allowedShells ? [...options.allowedShells] : [];
+    /** @type {import('./tools.js').TerminalPreset[]} */
+    this.presets = options.presets ? [...options.presets] : [];
     this.disabledTools = new Set(options.disabledTools ?? []);
     this.state = /** @type {'stopped'} */ ('stopped');
 
@@ -90,7 +94,17 @@ export class LocalTerminalService extends McpServiceBase {
     };
 
     for (const t of [
-      ...createTerminalTools(),
+      ...createTerminalTools({
+        getPresets: () => this.presets,
+        addPreset: async (preset) => {
+          if (options.addPreset) {
+            await options.addPreset(preset);
+          } else {
+            this.presets.push(preset);
+          }
+          this.notifyToolsListChanged();
+        },
+      }),
       ...createTerminalTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
@@ -266,12 +280,29 @@ export class LocalTerminalService extends McpServiceBase {
   }
 
   /**
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} t
+   * @param {string[] | undefined} grantedScopes
+   * @returns {boolean}
+   */
+  _isToolVisible(t, grantedScopes) {
+    if (t.name === 'terminal_run_preset' && this.presets.length === 0) return false;
+    return super._isToolVisible(t, grantedScopes);
+  }
+
+  /**
    * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
    */
   _onToolExecuted(tool) {
     this._telemetry.totalRequests += 1;
     if (tool.name === 'terminal_create') this._telemetry.sessionsCreated += 1;
-    if (tool.name === 'terminal_write' || tool.name === 'terminal_exec') this._telemetry.commandsExecuted += 1;
+    if (
+      tool.name === 'terminal_write' ||
+      tool.name === 'terminal_exec' ||
+      tool.name === 'terminal_run_preset' ||
+      tool.name === 'terminal_run_checks'
+    ) {
+      this._telemetry.commandsExecuted += 1;
+    }
   }
 
   /**

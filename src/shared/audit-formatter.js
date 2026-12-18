@@ -151,8 +151,11 @@ function summarizeParsedJson(toolName, parsed) {
     const extra = obj.ref || obj.path || obj.mount;
     return `git ${sub}${extra ? ` ${clip(String(extra), 50)}` : ''}`;
   }
-  if (rawTool === 'run_preset' && obj.preset) {
-    return `ran preset ${clip(String(obj.preset), 60)}`;
+  if (
+    (rawTool === 'folder_run_preset' || rawTool === 'terminal_run_preset' || rawTool === 'run_preset') &&
+    (obj.preset || obj.presetId)
+  ) {
+    return `ran preset ${clip(String(obj.preset || obj.presetId), 60)}`;
   }
   if (rawTool === 'fetch_url' && obj.url) {
     return `fetched ${clip(String(obj.url), 66)}`;
@@ -500,8 +503,8 @@ export function getAuditClientScript() {
           const extra = obj.ref || obj.path || obj.mount;
           return 'git ' + sub + (extra ? ' ' + auditClip(String(extra), 50) : '');
         }
-        if (rawTool === 'run_preset' && obj.preset) {
-          return 'ran preset ' + auditClip(String(obj.preset), 60);
+        if ((rawTool === 'folder_run_preset' || rawTool === 'terminal_run_preset' || rawTool === 'run_preset') && (obj.preset || obj.presetId)) {
+          return 'ran preset ' + auditClip(String(obj.preset || obj.presetId), 60);
         }
         if (rawTool === 'fetch_url' && obj.url) {
           return 'fetched ' + auditClip(String(obj.url), 66);

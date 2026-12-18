@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
 import { LocalTerminalService } from '../../src/local-terminal/service.js';
 
 /**
@@ -210,5 +211,95 @@ test('LocalTerminalService Task Agent tools handle run_task, watch_until, and di
     )
   );
   assert.equal(diagRes.rootCause, 'Missing module');
+  await svc.stop();
+});
+
+test('LocalTerminalService preset tools (terminal_create_preset, terminal_run_preset, terminal_run_checks) & Command Presets card', async () => {
+  const svc = new LocalTerminalService({ approvalRequired: false });
+  // terminal_run_preset hidden until at least one preset exists
+  let names = svc.listActiveTools(['terminal:read', 'terminal:write']).map((t) => t.name);
+  assert.equal(names.includes('terminal_run_preset'), false);
+  assert.equal(names.includes('terminal_create_preset'), true);
+  assert.equal(names.includes('terminal_run_checks'), true);
+
+  // Create a preset
+  const created = /** @type {any} */ (
+    await svc.callTool(
+      'terminal_create_preset',
+      { name: 'node-hi', command: process.execPath, args: ['-e', 'console.log("term_preset_ok")'] },
+      { scopes: ['terminal:write'] }
+    )
+  );
+  assert.equal(created.ok, true);
+  assert.equal(created.preset.name, 'node-hi');
+
+  // Duplicate preset name rejected (case-insensitive)
+  await assert.rejects(
+    () =>
+      svc.callTool(
+        'terminal_create_preset',
+        { name: 'NODE-HI', command: process.execPath, args: ['-v'] },
+        { scopes: ['terminal:write'] }
+      ),
+    /already exists/
+  );
+
+  // Now terminal_run_preset is visible and executes the preset
+  names = svc.listActiveTools(['terminal:read', 'terminal:write']).map((t) => t.name);
+  assert.equal(names.includes('terminal_run_preset'), true);
+
+  const runRes = /** @type {any} */ (
+    await svc.callTool('terminal_run_preset', { presetId: 'node-hi' }, { scopes: ['terminal:write'] })
+  );
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.preset, 'node-hi');
+  assert.ok(runRes.stdout.includes('term_preset_ok'));
+
+  // terminal_run_checks runs presets and raw commands concurrently
+  const checksRes = /** @type {any} */ (
+    await svc.callTool(
+      'terminal_run_checks',
+      {
+        outputMode: 'full',
+        checks: [
+          { presetId: 'node-hi' },
+          { name: 'node-ver', command: process.execPath, args: ['-e', 'console.log("raw_ok")'] },
+        ],
+      },
+      { scopes: ['terminal:write'] }
+    )
+  );
+  assert.equal(checksRes.ok, true);
+  assert.equal(checksRes.passed, 2);
+  assert.equal(checksRes.failed, 0);
+  assert.ok(checksRes.results[0].stdout.includes('term_preset_ok'));
+  assert.ok(checksRes.results[1].stdout.includes('raw_ok'));
+
+  // Command Presets dashboard card omits Suggest from Mount and mount alias, places Run before Remove with confirm dialogs
+  const html = renderTerminalDashboardView({
+    services: [svc.getStatus()],
+    sessions: [],
+    presets: svc.presets,
+    readOnly: false,
+    approvalRequired: true,
+    maxSessions: 8,
+    disabledTools: [],
+    registeredTools: svc.listRegisteredTools(),
+    audit: [],
+  });
+  assert.match(html, /id="sec-terminal-presets"/);
+  assert.match(html, /Command Presets \(1\)/);
+  assert.doesNotMatch(html, /Suggest from Mount/);
+  assert.doesNotMatch(html, /Optional mount alias/);
+  assert.doesNotMatch(html, /id="preset-cwd"/);
+  const runIdx = html.indexOf('data-action="run-preset"');
+  const delIdx = html.indexOf('data-action="delete-preset"');
+  assert.ok(runIdx > 0 && delIdx > runIdx, 'Run button should appear before Remove button');
+  assert.match(html, /title:\s*'Run Command Preset'/);
+  assert.match(html, /confirmLabel:\s*'Run'/);
+  assert.match(html, /title:\s*'Remove Command Preset'/);
+  assert.match(html, /confirmLabel:\s*'Remove'/);
+  assert.match(html, /\/api\/terminal\/presets\/run/);
+
   await svc.stop();
 });

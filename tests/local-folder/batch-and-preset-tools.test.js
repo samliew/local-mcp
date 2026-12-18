@@ -20,8 +20,8 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       'list_directories',
       'git_inspect',
       'batch_file_ops',
-      'create_preset',
-      'run_checks',
+      'folder_create_preset',
+      'folder_run_checks',
     ]) {
       assert.ok(TOOL_OUTPUT_SCHEMAS[name], `Missing TOOL_OUTPUT_SCHEMAS entry for ${name}`);
     }
@@ -306,15 +306,18 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
     try {
       await writeFile(path.join(tmpDir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }), 'utf8');
 
-      // Read-Only blocks create_preset
+      // Read-Only blocks folder_create_preset
       await assert.rejects(
         () =>
-          byName('create_preset').handler({ mount: 'repo', fromSuggested: 'npm:test' }, makeCtx({ readOnly: true })),
+          byName('folder_create_preset').handler(
+            { mount: 'repo', fromSuggested: 'npm:test' },
+            makeCtx({ readOnly: true })
+          ),
         /Read-Only/
       );
 
       // Suggested preset allowed with shellEnabled: false
-      const created = await byName('create_preset').handler(
+      const created = await byName('folder_create_preset').handler(
         { mount: 'repo', fromSuggested: 'npm:test' },
         makeCtx({ shellEnabled: false })
       );
@@ -326,14 +329,17 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       // Duplicate name rejected (case-insensitive)
       await assert.rejects(
         () =>
-          byName('create_preset').handler({ mount: 'repo', fromSuggested: 'npm:test', name: 'NPM:TEST' }, makeCtx()),
+          byName('folder_create_preset').handler(
+            { mount: 'repo', fromSuggested: 'npm:test', name: 'NPM:TEST' },
+            makeCtx()
+          ),
         /already exists/
       );
 
       // Arbitrary preset blocked when shellEnabled: false
       await assert.rejects(
         () =>
-          byName('create_preset').handler(
+          byName('folder_create_preset').handler(
             { mount: 'repo', name: 'node-ver', command: process.execPath, args: ['-v'] },
             makeCtx({ shellEnabled: false })
           ),
@@ -343,7 +349,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       // Arbitrary preset blocked when missing folder:shell scope
       await assert.rejects(
         () =>
-          byName('create_preset').handler(
+          byName('folder_create_preset').handler(
             { mount: 'repo', name: 'node-ver', command: process.execPath, args: ['-v'] },
             makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write'] })
           ),
@@ -351,25 +357,25 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       );
 
       // Arbitrary preset succeeds with shellEnabled: true and folder:shell
-      const arb = await byName('create_preset').handler(
+      const arb = await byName('folder_create_preset').handler(
         { mount: 'repo', name: 'node-ok', command: process.execPath, args: ['-e', 'console.log("ok_out")'] },
         makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write', 'folder:shell'] })
       );
       assert.equal(arb.ok, true);
       assert.equal(arb.suggested, false);
 
-      // run_checks: Read-Only block
+      // folder_run_checks: Read-Only block
       await assert.rejects(
         () =>
-          byName('run_checks').handler(
+          byName('folder_run_checks').handler(
             { mount: 'repo', checks: [{ presetId: 'node-ok' }] },
             makeCtx({ readOnly: true })
           ),
         /Read-Only/
       );
 
-      // run_checks: presetId allowed with shellEnabled: false (compact mode)
-      const compact = await byName('run_checks').handler(
+      // folder_run_checks: presetId allowed with shellEnabled: false (compact mode)
+      const compact = await byName('folder_run_checks').handler(
         { mount: 'repo', checks: [{ presetId: 'node-ok' }], outputMode: 'compact' },
         makeCtx({ shellEnabled: false })
       );
@@ -379,28 +385,28 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       assert.equal(compact.results[0].summary, 'ok_out');
       assert.equal(compact.results[0].stdout, undefined);
 
-      // run_checks: raw command blocked when shellEnabled: false
+      // folder_run_checks: raw command blocked when shellEnabled: false
       await assert.rejects(
         () =>
-          byName('run_checks').handler(
+          byName('folder_run_checks').handler(
             { mount: 'repo', checks: [{ command: process.execPath, args: ['-v'] }] },
             makeCtx({ shellEnabled: false })
           ),
         /Shell execution enabled/
       );
 
-      // run_checks: raw command blocked when missing folder:shell
+      // folder_run_checks: raw command blocked when missing folder:shell
       await assert.rejects(
         () =>
-          byName('run_checks').handler(
+          byName('folder_run_checks').handler(
             { mount: 'repo', checks: [{ command: process.execPath, args: ['-v'] }] },
             makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write'] })
           ),
         /folder:shell/
       );
 
-      // run_checks: full mode with raw command
-      const full = await byName('run_checks').handler(
+      // folder_run_checks: full mode with raw command
+      const full = await byName('folder_run_checks').handler(
         {
           mount: 'repo',
           outputMode: 'full',

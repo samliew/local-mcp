@@ -141,7 +141,7 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
     },
     required: ['ok', 'applied', 'failed', 'results'],
   },
-  create_preset: {
+  folder_create_preset: {
     type: 'object',
     properties: {
       ok: { type: 'boolean' },
@@ -160,7 +160,7 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
     },
     required: ['ok', 'preset', 'suggested'],
   },
-  run_checks: {
+  folder_run_checks: {
     type: 'object',
     properties: {
       ok: { type: 'boolean' },

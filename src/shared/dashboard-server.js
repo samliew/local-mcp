@@ -77,6 +77,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getTerminalDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateTerminalSettings]
+ * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateTerminalPresets]
+ * @property {(presetId: string, cwd?: string) => Promise<Record<string, unknown>>} [runTerminalPreset]
  * @property {(sessionId: string) => Promise<Record<string, unknown>>} [killTerminalSession]
  * @property {() => Promise<Record<string, unknown>>} [getDesktopDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDesktopSettings]
@@ -120,6 +122,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Array<Record<string, unknown>>>} [listFolderSnapshots]
  * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
+ * @property {(presetId: string, mountName?: string) => Promise<Record<string, unknown>>} [runFolderPreset]
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
  * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
  * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
@@ -1744,6 +1747,24 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/folder/presets/run') {
+        if (!this._controller.runFolderPreset) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : '';
+        if (!presetId) {
+          sendJson(res, 400, { error: 'Missing "presetId".' });
+          return;
+        }
+        const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
+        const result = await this._controller.runFolderPreset(presetId, mountName);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/folder/presets/suggest') {
         if (!this._controller.suggestFolderPresets) {
           sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
@@ -1822,6 +1843,42 @@ export class DashboardServer {
         }
         const body = await readJsonBody(req);
         const result = await this._controller.updateTerminalSettings(body);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/presets') {
+        if (!this._controller.updateTerminalPresets) {
+          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.presets)) {
+          sendJson(res, 400, { error: 'Missing "presets" array.' });
+          return;
+        }
+        const result = await this._controller.updateTerminalPresets(
+          /** @type {Array<Record<string, unknown>>} */ (body.presets)
+        );
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/presets/run') {
+        if (!this._controller.runTerminalPreset) {
+          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : '';
+        if (!presetId) {
+          sendJson(res, 400, { error: 'Missing "presetId".' });
+          return;
+        }
+        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined;
+        const result = await this._controller.runTerminalPreset(presetId, cwd);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

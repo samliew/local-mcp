@@ -1,146 +1,21 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import {
+  buildScrubbedEnv,
+  killChildProcessTree,
+  runChecksBatch,
+  runPresetProcess,
+  spawnWithTreeTimeout,
+} from '../../shared/preset-runner.js';
+
+export { buildScrubbedEnv };
 
 const MAX_ACTIVE_JOBS = 20;
-
-/**
- * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, passwords, and cloud/MCP vars
- * before spawning child presets or shell jobs.
- *
- * @returns {NodeJS.ProcessEnv}
- */
-export function buildScrubbedEnv() {
-  /** @type {NodeJS.ProcessEnv} */
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (
-      /(_API_KEY|_SECRET|_TOKEN|_PASSWORD|_CREDENTIALS|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$)/i.test(
-        k
-      )
-    ) {
-      continue;
-    }
-    env[k] = v;
-  }
-  return env;
-}
-
-/**
- * Executes a child process with full process-tree termination on timeout and capped output buffers.
- *
- * @param {string} bin
- * @param {string[]} args
- * @param {{ cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffer: number, signal?: AbortSignal }} opts
- * @returns {Promise<{ stdout: string, stderr: string }>}
- */
-function spawnWithTreeTimeout(bin, args, opts) {
-  return new Promise((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      reject(new Error('Command aborted by caller.'));
-      return;
-    }
-    const child = spawn(bin, args, {
-      cwd: opts.cwd,
-      env: opts.env,
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    });
-    const stdoutDecoder = new StringDecoder('utf8');
-    const stderrDecoder = new StringDecoder('utf8');
-    let stdout = '';
-    let stderr = '';
-    let totalBytes = 0;
-    let settled = false;
-    /** @param {Error | null} err */
-    const finish = (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', onAbort);
-      if (err) reject(err);
-      else resolve({ stdout, stderr });
-    };
-    const onAbort = () => {
-      killProcessTree(child);
-      finish(new Error('Command aborted by caller.'));
-    };
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => {
-      killProcessTree(child);
-      finish(new Error(`Command timed out after ${opts.timeoutMs}ms`));
-    }, opts.timeoutMs);
-    timer.unref?.();
-
-    const appendChunk = (/** @type {'stdout' | 'stderr'} */ stream, /** @type {string} */ s) => {
-      if (!s) return;
-      totalBytes += Buffer.byteLength(s, 'utf8');
-      if (totalBytes > opts.maxBuffer) {
-        killProcessTree(child);
-        finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
-        return;
-      }
-      if (stream === 'stdout') stdout += s;
-      else stderr += s;
-    };
-
-    child.stdout?.on('data', (chunk) => {
-      appendChunk('stdout', Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk));
-    });
-    child.stderr?.on('data', (chunk) => {
-      appendChunk('stderr', Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk));
-    });
-    child.stdout?.on('close', () => appendChunk('stdout', stdoutDecoder.end()));
-    child.stderr?.on('close', () => appendChunk('stderr', stderrDecoder.end()));
-    child.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
-    child.on('close', (code) => {
-      if (code === 0) finish(null);
-      else
-        finish(new Error(`Command exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`));
-    });
-  });
-}
-
-/**
- * Kills a spawned process tree cleanly on both Windows (`taskkill /T /F`) and POSIX.
- *
- * @param {import('node:child_process').ChildProcess} child
- */
-function killProcessTree(child) {
-  if (!child.pid) return;
-  try {
-    if (process.platform === 'win32') {
-      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
-    } else {
-      const pid = child.pid;
-      try {
-        process.kill(-pid, 'SIGTERM');
-      } catch {
-        child.kill('SIGTERM');
-      }
-      const forceTimer = setTimeout(() => {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // Already exited.
-          }
-        }
-      }, 1500);
-      forceTimer.unref?.();
-    }
-  } catch {
-    // Ignore already exited processes.
-  }
-}
 
 /**
  * Inspects a mounted directory's manifest files (`package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`)
@@ -198,7 +73,7 @@ export async function suggestPresetsForMount(absPath) {
  */
 
 /**
- * Builds allowlisted preset runner (`run_preset`, `run_checks`), preset creator (`create_preset`),
+ * Builds allowlisted preset runner (`folder_run_preset`, `folder_run_checks`), preset creator (`folder_create_preset`),
  * and gated shell/background job tools (`execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs`).
  *
  * @param {{ getPresets: () => CommandPreset[], addPreset?: (preset: CommandPreset) => Promise<void> | void }} options
@@ -213,7 +88,7 @@ export function createPresetAndShellTools(options) {
   const stopAllJobs = () => {
     for (const job of jobs.values()) {
       if (job.status === 'running') {
-        killProcessTree(job._child);
+        killChildProcessTree(job._child);
         job.status = 'stopped';
       }
     }
@@ -222,7 +97,7 @@ export function createPresetAndShellTools(options) {
   /** @type {import('./fs-tools.js').FolderToolDefinition[]} */
   const tools = [
     {
-      name: 'run_preset',
+      name: 'folder_run_preset',
       category: 'preset',
       requiredScope: 'folder:write',
       description: 'Run an operator-allowlisted command preset inside a mounted folder (shell: false).',
@@ -248,53 +123,8 @@ export function createPresetAndShellTools(options) {
         if (preset.mount && preset.mount !== mount.name) {
           throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
         }
-        const env = buildScrubbedEnv();
-        const winShimExt =
-          process.platform === 'win32'
-            ? /\.(cmd|bat)$/i.test(preset.command)
-              ? ''
-              : preset.command === 'npm' || preset.command === 'npx'
-                ? '.cmd'
-                : !path.isAbsolute(preset.command) && !/\.exe$/i.test(preset.command)
-                  ? (() => {
-                      const pathEnv = Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] || '';
-                      for (const dir of pathEnv.split(path.delimiter)) {
-                        if (!dir) continue;
-                        if (existsSync(path.join(dir, `${preset.command}.cmd`))) return '.cmd';
-                        if (existsSync(path.join(dir, `${preset.command}.bat`))) return '.bat';
-                      }
-                      return null;
-                    })()
-                  : null
-            : null;
-        const isWinCmdShim = winShimExt !== null;
-        let execBin = preset.command;
-        let execArgs = preset.args;
-        if (isWinCmdShim) {
-          // Prefer invoking npm-cli.js / npx-cli.js directly via Node to bypass cmd.exe completely.
-          const nodeDir = path.dirname(process.execPath);
-          const npmCli =
-            preset.command === 'npm'
-              ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
-              : preset.command === 'npx'
-                ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js')
-                : null;
-          if (npmCli && existsSync(npmCli)) {
-            execBin = process.execPath;
-            execArgs = [npmCli, ...preset.args];
-          } else {
-            for (const a of [preset.command, ...preset.args]) {
-              if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
-                throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
-              }
-            }
-            execBin = process.env.ComSpec || 'cmd.exe';
-            execArgs = ['/d', '/s', '/c', `${preset.command}${winShimExt}`, ...preset.args];
-          }
-        }
-        const { stdout, stderr } = await spawnWithTreeTimeout(execBin, execArgs, {
+        const { stdout, stderr } = await runPresetProcess(preset, {
           cwd: absPath,
-          env,
           timeoutMs: 60_000,
           maxBuffer: 2 * 1024 * 1024,
           signal: ctx.signal,
@@ -303,7 +133,7 @@ export function createPresetAndShellTools(options) {
       },
     },
     {
-      name: 'create_preset',
+      name: 'folder_create_preset',
       category: 'preset',
       requiredScope: 'folder:write',
       description:
@@ -383,7 +213,7 @@ export function createPresetAndShellTools(options) {
       },
     },
     {
-      name: 'run_checks',
+      name: 'folder_run_checks',
       category: 'preset',
       requiredScope: 'folder:write',
       description:
@@ -415,10 +245,10 @@ export function createPresetAndShellTools(options) {
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
-        if (sec.readOnly) throw new Error('run_checks is blocked in Read-Only mode.');
+        if (sec.readOnly) throw new Error('folder_run_checks is blocked in Read-Only mode.');
         const checks = Array.isArray(args.checks) ? args.checks : [];
         if (checks.length === 0) throw new Error('checks must be a non-empty array.');
-        if (checks.length > 12) throw new Error('run_checks supports at most 12 checks per call.');
+        if (checks.length > 12) throw new Error('folder_run_checks supports at most 12 checks per call.');
 
         const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : '';
         const concurrency = Math.min(8, Math.max(1, Number(args.concurrency) || 4));
@@ -451,10 +281,12 @@ export function createPresetAndShellTools(options) {
             });
           } else {
             if (!sec.shellEnabled) {
-              throw new Error('Raw commands in run_checks require Shell execution enabled in Local Folder settings.');
+              throw new Error(
+                'Raw commands in folder_run_checks require Shell execution enabled in Local Folder settings.'
+              );
             }
             if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
-              throw new Error('Insufficient scope: raw commands in run_checks require "folder:shell".');
+              throw new Error('Insufficient scope: raw commands in folder_run_checks require "folder:shell".');
             }
             const command = String(item.command || '').trim();
             if (!command) throw new Error('Each check requires either presetId or command.');
@@ -468,56 +300,7 @@ export function createPresetAndShellTools(options) {
           }
         }
 
-        const env = buildScrubbedEnv();
-        /** @type {Array<{ name: string, ok: boolean, exitCode: number, durationMs: number, summary: string, stdout?: string, stderr?: string }>} */
-        const results = new Array(planned.length);
-        let nextIdx = 0;
-        const workers = Math.min(concurrency, planned.length);
-        await Promise.all(
-          Array.from({ length: workers }, async () => {
-            while (nextIdx < planned.length) {
-              const idx = nextIdx++;
-              const job = planned[idx];
-              const started = Date.now();
-              try {
-                const { stdout, stderr } = await spawnWithTreeTimeout(job.bin, job.args, {
-                  cwd: job.cwd,
-                  env,
-                  timeoutMs,
-                  maxBuffer: 2 * 1024 * 1024,
-                  signal: ctx.signal,
-                });
-                const durationMs = Date.now() - started;
-                const summary = (stdout || stderr || 'ok').trim().split(/\r?\n/).slice(-1)[0].slice(0, 200);
-                results[idx] = {
-                  name: job.name,
-                  ok: true,
-                  exitCode: 0,
-                  durationMs,
-                  summary,
-                  ...(outputMode === 'full' ? { stdout, stderr } : {}),
-                };
-              } catch (err) {
-                const durationMs = Date.now() - started;
-                const msg = err instanceof Error ? err.message : String(err);
-                const codeMatch = /exited with code (\d+)/.exec(msg);
-                const exitCode = codeMatch ? Number(codeMatch[1]) : 1;
-                results[idx] = {
-                  name: job.name,
-                  ok: false,
-                  exitCode,
-                  durationMs,
-                  summary: msg.slice(0, 200),
-                  ...(outputMode === 'full' ? { stderr: msg } : {}),
-                };
-              }
-            }
-          })
-        );
-
-        const passed = results.filter((r) => r.ok).length;
-        const failed = results.length - passed;
-        return { ok: failed === 0, passed, failed, results };
+        return runChecksBatch(planned, { concurrency, timeoutMs, outputMode, signal: ctx.signal });
       },
     },
     {
@@ -669,7 +452,7 @@ export function createPresetAndShellTools(options) {
         const job = jobs.get(String(args.jobId || ''));
         if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
         if (job.status === 'running') {
-          killProcessTree(job._child);
+          killChildProcessTree(job._child);
           job.status = 'stopped';
         }
         return { ok: true, jobId: job.id, status: job.status };

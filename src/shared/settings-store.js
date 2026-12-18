@@ -55,6 +55,13 @@ import { validateMountPathSafety } from './path-safety.js';
  */
 
 /**
+ * @typedef {Object} TerminalPresetSetting
+ * @property {string} name
+ * @property {string} command
+ * @property {string[]} args
+ */
+
+/**
  * @typedef {Object} TaskAgentSettings
  * @property {boolean} enabled
  * @property {boolean} fallbackEnabled
@@ -100,6 +107,7 @@ import { validateMountPathSafety } from './path-safety.js';
  * @property {number} maxSessions
  * @property {number} idleTimeoutMs
  * @property {string[]} allowedShells
+ * @property {TerminalPresetSetting[]} presets
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
  */
@@ -409,6 +417,7 @@ export const DEFAULT_USER_SETTINGS = {
       maxSessions: 8,
       idleTimeoutMs: 15 * 60_000,
       allowedShells: [],
+      presets: [],
       disabledTools: [],
       taskAgent: {
         ...DEFAULT_TASK_AGENT_SETTINGS,
@@ -1023,6 +1032,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         ...DEFAULT_USER_SETTINGS.services.terminal,
         ...(base.services?.terminal ?? {}),
         allowedShells: [...(base.services?.terminal?.allowedShells ?? [])],
+        presets: [...(base.services?.terminal?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
         disabledTools: [...(base.services?.terminal?.disabledTools ?? [])],
         taskAgent: mergeTaskAgentSettings(base.services?.terminal?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
       },
@@ -1183,6 +1193,21 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           tp.allowedShells,
           next.services.terminal.allowedShells
         );
+      }
+      if (Array.isArray(tp.presets)) {
+        /** @type {TerminalPresetSetting[]} */
+        const normalizedTerminalPresets = [];
+        for (const item of tp.presets) {
+          if (!item || typeof item !== 'object') continue;
+          const p = /** @type {Record<string, unknown>} */ (item);
+          const name = typeof p.name === 'string' ? p.name.trim() : '';
+          const cmd = typeof p.command === 'string' ? p.command.trim() : '';
+          const args = Array.isArray(p.args) ? p.args.filter((a) => typeof a === 'string').map((a) => String(a)) : [];
+          if (name && cmd && !/[\r\n\0]/.test(cmd)) {
+            normalizedTerminalPresets.push({ name: name.slice(0, 64), command: cmd, args });
+          }
+        }
+        next.services.terminal.presets = normalizedTerminalPresets;
       }
       if (tp.disabledTools !== undefined) {
         next.services.terminal.disabledTools = normalizeStringList(

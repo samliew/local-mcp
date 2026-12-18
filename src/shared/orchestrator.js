@@ -14,6 +14,7 @@ import { DashboardServer, getLanDashboardUrls } from './dashboard-server.js';
 import { GatewayServer } from './gateway-server.js';
 import { forceKillPort } from './force-stop.js';
 import { KeyringStore } from './keyring-store.js';
+import { runPresetProcess } from './preset-runner.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
@@ -455,6 +456,28 @@ export class LocalBrowserMcpOrchestrator {
       maxSessions: initialSettings.services.terminal.maxSessions,
       idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
       allowedShells: initialSettings.services.terminal.allowedShells,
+      presets: (initialSettings.services.terminal.presets ?? []).map((p, idx) => ({
+        id: `preset_${idx}_${p.name}`,
+        name: p.name,
+        command: p.command,
+        args: [...(p.args ?? [])],
+      })),
+      addPreset: async (preset) => {
+        this.terminalService.presets.push(preset);
+        await this.settingsStore.update({
+          services: /** @type {any} */ ({
+            terminal: {
+              presets: this.terminalService.presets.map((p) => ({
+                name: p.name,
+                command: p.command,
+                args: [...(p.args ?? [])],
+              })),
+            },
+          }),
+        });
+        this.gateway.getUnifiedMcp().notifyToolsListChanged();
+        this._scheduleStateBroadcast();
+      },
       disabledTools: initialSettings.services.terminal.disabledTools,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
@@ -764,6 +787,7 @@ export class LocalBrowserMcpOrchestrator {
             enableOpenApi: Boolean(s.services?.terminal?.enableOpenApi),
             maxSessions: this.terminalService.pty.maxSessions,
             idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
+            presets: this.terminalService.presets,
             disabledTools: Array.from(this.terminalService.disabledTools),
             availableTools: this.terminalService.listActiveTools(),
             registeredTools: this.terminalService.listRegisteredTools(),
@@ -820,6 +844,75 @@ export class LocalBrowserMcpOrchestrator {
         killTerminalSession: async (sessionId) => {
           const killed = await this.terminalService.pty.killSession(sessionId);
           return { killed };
+        },
+        updateTerminalPresets: async (presets) => {
+          const list = Array.isArray(presets) ? presets : [];
+          const seenNames = new Set();
+          /** @type {import('../local-terminal/tools.js').TerminalPreset[]} */
+          const normalized = [];
+          for (let idx = 0; idx < list.length; idx++) {
+            const p = list[idx];
+            const name = String(p?.name ?? '').trim();
+            if (!name) {
+              const err = new Error('Preset name cannot be empty.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            const command = String(p?.command ?? '').trim();
+            if (!command) {
+              const err = new Error(`Preset "${name}" command cannot be empty.`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            const key = name.toLowerCase();
+            if (seenNames.has(key)) {
+              const err = new Error(`Duplicate preset name "${name}".`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            seenNames.add(key);
+            const rawArgs = Array.isArray(p?.args) ? p.args : [];
+            const args = rawArgs.map((/** @type {unknown} */ a) => String(a));
+            normalized.push({
+              id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
+              name,
+              command,
+              args,
+            });
+          }
+          this.terminalService.presets = normalized;
+          await this.settingsStore.update({
+            services: /** @type {any} */ ({
+              terminal: {
+                presets: normalized.map((p) => ({ name: p.name, command: p.command, args: [...p.args] })),
+              },
+            }),
+          });
+          this.terminalService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
+          return { presets: this.terminalService.presets };
+        },
+        runTerminalPreset: async (presetId, cwd) => {
+          if (this.terminalService.readOnly || this.settingsStore.get().readOnlyMode) {
+            const err = new Error('Command presets are blocked in Read-Only mode.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+            throw err;
+          }
+          const key = String(presetId || '').trim();
+          const preset = this.terminalService.presets.find((p) => p.id === key || p.name === key);
+          if (!preset) {
+            const err = new Error(`Unknown command preset "${key}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
+          const resolvedCwd = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : process.cwd();
+          const { stdout, stderr } = await runPresetProcess(preset, {
+            cwd: resolvedCwd,
+            timeoutMs: 60_000,
+            maxBuffer: 2 * 1024 * 1024,
+          });
+          this.terminalService._telemetry.commandsExecuted += 1;
+          return { ok: true, preset: preset.name, cwd: resolvedCwd, stdout, stderr };
         },
         getDesktopDashboardState: async () => {
           const s = this.settingsStore.get();
@@ -2022,7 +2115,50 @@ export class LocalBrowserMcpOrchestrator {
           this.folderService.presets = normalized;
           await this._persistFolderSettings();
           this.folderService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { presets: this.folderService.presets };
+        },
+        runFolderPreset: async (presetId, mountName) => {
+          if (this.folderService.readOnly || this.settingsStore.get().readOnlyMode) {
+            const err = new Error('Command presets are blocked in Read-Only mode.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+            throw err;
+          }
+          const key = String(presetId || '').trim();
+          const preset = this.folderService.presets.find((p) => p.id === key || p.name === key);
+          if (!preset) {
+            const err = new Error(`Unknown command preset "${key}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+            throw err;
+          }
+          const mounts = this.folderService.mounts.listMounts();
+          const targetMountName =
+            typeof mountName === 'string' && mountName.trim()
+              ? mountName.trim()
+              : preset.mount || (mounts[0]?.name ?? '');
+          if (!targetMountName) {
+            const err = new Error('Mount a folder first before running a preset.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+            throw err;
+          }
+          const { mount, absPath } = await this.folderService.mounts.resolvePath({ mount: targetMountName, path: '' });
+          if (mount.readOnly) {
+            const err = new Error(`Mount "${mount.name}" is read-only.`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+            throw err;
+          }
+          if (preset.mount && preset.mount !== mount.name) {
+            const err = new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+            throw err;
+          }
+          const { stdout, stderr } = await runPresetProcess(preset, {
+            cwd: absPath,
+            timeoutMs: 60_000,
+            maxBuffer: 2 * 1024 * 1024,
+          });
+          this.folderService._telemetry.commandsRun += 1;
+          return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
         },
         suggestFolderPresets: async (mountName) => {
           const m = this.folderService.mounts.getMount(mountName);
@@ -2247,6 +2383,18 @@ export class LocalBrowserMcpOrchestrator {
       this.terminalService.readOnly = updated.services.terminal.readOnly;
       this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
       this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
+      const terminalPatch =
+        svcPatch.terminal && typeof svcPatch.terminal === 'object'
+          ? /** @type {Record<string, unknown>} */ (svcPatch.terminal)
+          : null;
+      if (terminalPatch && Array.isArray(terminalPatch.presets)) {
+        this.terminalService.presets = (updated.services.terminal.presets ?? []).map((p, idx) => ({
+          id: `preset_${idx}_${p.name}`,
+          name: p.name,
+          command: p.command,
+          args: [...(p.args ?? [])],
+        }));
+      }
       if (updated.services.terminal.enabled && this.terminalService.getStatus().state !== 'running') {
         await this.terminalService.start().catch(() => {});
       } else if (!updated.services.terminal.enabled && this.terminalService.getStatus().state === 'running') {
@@ -2968,6 +3116,12 @@ export class LocalBrowserMcpOrchestrator {
       command: p.command,
       args: p.args,
       mount: p.mountName ?? null,
+    }));
+    this.terminalService.presets = (loadedSettings.services.terminal.presets ?? []).map((p, idx) => ({
+      id: `preset_${idx}_${p.name}`,
+      name: p.name,
+      command: p.command,
+      args: [...(p.args ?? [])],
     }));
 
     const assertNotStopping = () => {

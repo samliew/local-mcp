@@ -76,7 +76,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Code intelligence | `file_outline`, `read_symbol` |
 | Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `create_directory`, `move_file`, `delete_file` |
 | Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches` |
-| Shell & jobs | `run_preset`, `execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs` |
+| Shell & jobs | `folder_run_preset`, `folder_create_preset`, `folder_run_checks`, `execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs` |
 | Web | `fetch_url` |
 | MCP App Panel | `folder_open_panel`, `folder_app_get_state`, `folder_app_list_dir` |
 | 🤖 Task agent | `folder_run_task`, `folder_review_diff` |
@@ -86,6 +86,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Group | Tools |
 | --- | --- |
 | Sessions | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_write`, `terminal_resize`, `terminal_kill`, `terminal_exec` |
+| Command Presets | `terminal_run_preset`, `terminal_create_preset`, `terminal_run_checks` |
 | MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
 

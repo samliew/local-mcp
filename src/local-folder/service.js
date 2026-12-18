@@ -357,13 +357,13 @@ export class LocalFolderService extends McpServiceBase {
     if (effectiveReadOnly && (t.category === 'write' || t.category === 'preset' || t.category === 'shell'))
       return false;
     if (!this.shellEnabled && t.category === 'shell') return false;
-    if (t.name === 'run_preset' && this.presets.length === 0) return false;
-    if (t.name === 'run_checks' && this.presets.length === 0 && !this.shellEnabled) return false;
+    if (t.name === 'folder_run_preset' && this.presets.length === 0) return false;
+    if (t.name === 'folder_run_checks' && this.presets.length === 0 && !this.shellEnabled) return false;
     if (
       grantedScopes &&
       !grantedScopes.includes(t.requiredScope) &&
       !(
-        (t.name === 'run_preset' || t.name === 'run_checks' || t.name === 'create_preset') &&
+        (t.name === 'folder_run_preset' || t.name === 'folder_run_checks' || t.name === 'folder_create_preset') &&
         grantedScopes.includes('folder:shell')
       )
     ) {
@@ -427,7 +427,9 @@ export class LocalFolderService extends McpServiceBase {
     }
     if (!authContext.scopes.includes(tool.requiredScope)) {
       if (!(
-        (tool.name === 'run_preset' || tool.name === 'run_checks' || tool.name === 'create_preset') &&
+        (tool.name === 'folder_run_preset' ||
+          tool.name === 'folder_run_checks' ||
+          tool.name === 'folder_create_preset') &&
         authContext.scopes.includes('folder:shell')
       )) {
         throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);

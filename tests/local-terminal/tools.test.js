@@ -60,9 +60,9 @@ function makeMockContext() {
   return { calls, approvals, ctx };
 }
 
-test('createTerminalTools returns all 7 expected tools with valid schemas', () => {
+test('createTerminalTools returns all 10 expected tools with valid schemas', () => {
   const tools = createTerminalTools();
-  assert.equal(tools.length, 7);
+  assert.equal(tools.length, 10);
   const names = tools.map((t) => t.name);
   assert.deepEqual(names, [
     'terminal_list',
@@ -72,6 +72,9 @@ test('createTerminalTools returns all 7 expected tools with valid schemas', () =
     'terminal_resize',
     'terminal_kill',
     'terminal_exec',
+    'terminal_run_preset',
+    'terminal_create_preset',
+    'terminal_run_checks',
   ]);
   for (const t of tools) {
     assert.ok(t.zodSchema);

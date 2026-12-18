@@ -68,7 +68,9 @@ export function renderFolderDashboardView(state) {
     'create_directory',
     'move_file',
     'delete_file',
-    'run_preset',
+    'folder_run_preset',
+    'folder_create_preset',
+    'folder_run_checks',
     'run_command',
     'stop_job',
   ]);
@@ -151,7 +153,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml([p.command, ...(p.args ?? [])].join(' '))}</button></td>
                   <td class="mono">${escapeHtml(p.mount ?? '(any mount)')}</td>
-                  <td class="text-right"><button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td class="text-right nowrap"><button type="button" class="btn primary" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -587,7 +589,7 @@ export function renderFolderDashboardView(state) {
         const el = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
         if (!el) return;
         const action = el.getAttribute('data-action');
-        const disableDuringAction = el instanceof HTMLButtonElement && ['add-mount', 'remove-mount', 'add-preset', 'suggest-presets', 'delete-preset', 'stop-job', 'undo-snapshot', 'toggle-service', 'restart-service', 'rotate-token', 'clear-audit'].includes(action || '');
+        const disableDuringAction = el instanceof HTMLButtonElement && ['add-mount', 'remove-mount', 'add-preset', 'run-preset', 'suggest-presets', 'delete-preset', 'stop-job', 'undo-snapshot', 'toggle-service', 'restart-service', 'rotate-token', 'clear-audit'].includes(action || '');
         if (disableDuringAction) el.disabled = true;
         try {
           if (action === 'setup-step') {
@@ -757,6 +759,27 @@ export function renderFolderDashboardView(state) {
                 restore();
               }
             });
+          } else if (action === 'run-preset') {
+            const idx = Number(el.getAttribute('data-index'));
+            const preset = currentPresets[idx];
+            if (!preset) return;
+            const presetName = preset.name || ('#' + (idx + 1));
+            const cmdLine = [preset.command, ...(preset.args || [])].join(' ');
+            const confirmed = await window.lmcpConfirm({
+              title: 'Run Command Preset',
+              message: 'Run command preset "' + presetName + '"?',
+              details: cmdLine + (preset.mount ? ' (mount: ' + preset.mount + ')' : ''),
+              confirmLabel: 'Run',
+              cancelLabel: 'Cancel',
+            });
+            if (!confirmed) return;
+            const res = await window.lmcpPostJson('/api/folder/presets/run', {
+              presetId: preset.id || preset.name,
+              mount: preset.mount || undefined,
+            });
+            const out = String(res.result?.stdout || res.result?.stderr || '').trim().split(/\\r?\\n/).slice(-1)[0] || '';
+            window.showToast('Ran preset "' + presetName + '"' + (out ? ': ' + out.slice(0, 120) : ''), { type: 'success' });
+            await refreshFolderView();
           } else if (action === 'delete-preset') {
             const idx = Number(el.getAttribute('data-index'));
             const presetName = currentPresets[idx]?.name || ('#' + (idx + 1));

@@ -1,0 +1,285 @@
+// @ts-check
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+
+/**
+ * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, passwords, and cloud/MCP vars
+ * before spawning child presets or shell jobs.
+ *
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildScrubbedEnv() {
+  /** @type {NodeJS.ProcessEnv} */
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (
+      /(_API_KEY|_SECRET|_TOKEN|_PASSWORD|_CREDENTIALS|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$)/i.test(
+        k
+      )
+    ) {
+      continue;
+    }
+    env[k] = v;
+  }
+  return env;
+}
+
+/**
+ * Kills a spawned process tree cleanly on both Windows (`taskkill /T /F` hidden) and POSIX.
+ *
+ * @param {import('node:child_process').ChildProcess} child
+ */
+export function killChildProcessTree(child) {
+  if (!child.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } else {
+      const pid = child.pid;
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        child.kill('SIGTERM');
+      }
+      const forceTimer = setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+      }, 1500);
+      forceTimer.unref?.();
+    }
+  } catch {
+    // Ignore already exited processes.
+  }
+}
+
+/**
+ * Executes a child process with full process-tree termination on timeout and capped output buffers.
+ *
+ * @param {string} bin
+ * @param {string[]} args
+ * @param {{ cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, maxBuffer: number, signal?: AbortSignal }} opts
+ * @returns {Promise<{ stdout: string, stderr: string }>}
+ */
+export function spawnWithTreeTimeout(bin, args, opts) {
+  return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(new Error('Command aborted by caller.'));
+      return;
+    }
+    const child = spawn(bin, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    let stdout = '';
+    let stderr = '';
+    let totalBytes = 0;
+    let settled = false;
+    /** @param {Error | null} err */
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve({ stdout, stderr });
+    };
+    const onAbort = () => {
+      killChildProcessTree(child);
+      finish(new Error('Command aborted by caller.'));
+    };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+      killChildProcessTree(child);
+      finish(new Error(`Command timed out after ${opts.timeoutMs}ms`));
+    }, opts.timeoutMs);
+    timer.unref?.();
+
+    const appendChunk = (/** @type {'stdout' | 'stderr'} */ stream, /** @type {string} */ s) => {
+      if (!s) return;
+      totalBytes += Buffer.byteLength(s, 'utf8');
+      if (totalBytes > opts.maxBuffer) {
+        killChildProcessTree(child);
+        finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
+        return;
+      }
+      if (stream === 'stdout') stdout += s;
+      else stderr += s;
+    };
+
+    child.stdout?.on('data', (chunk) => {
+      appendChunk('stdout', Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk));
+    });
+    child.stderr?.on('data', (chunk) => {
+      appendChunk('stderr', Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk));
+    });
+    child.stdout?.on('close', () => appendChunk('stdout', stdoutDecoder.end()));
+    child.stderr?.on('close', () => appendChunk('stderr', stderrDecoder.end()));
+    child.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    child.on('close', (code) => {
+      if (code === 0) finish(null);
+      else
+        finish(new Error(`Command exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`));
+    });
+  });
+}
+
+/**
+ * Resolves a command and argument array for safe `shell: false` execution,
+ * handling Windows `.cmd`/`.bat` shims (`npm-cli.js`/`npx-cli.js` direct Node invocation
+ * or validated `cmd.exe /d /s /c`).
+ *
+ * @param {string} command
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ bin: string, args: string[] }}
+ */
+export function resolvePresetExecSpec(command, args, env) {
+  const winShimExt =
+    process.platform === 'win32'
+      ? /\.(cmd|bat)$/i.test(command)
+        ? ''
+        : command === 'npm' || command === 'npx'
+          ? '.cmd'
+          : !path.isAbsolute(command) && !/\.exe$/i.test(command)
+            ? (() => {
+                const pathEnv = Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] || '';
+                for (const dir of pathEnv.split(path.delimiter)) {
+                  if (!dir) continue;
+                  if (existsSync(path.join(dir, `${command}.cmd`))) return '.cmd';
+                  if (existsSync(path.join(dir, `${command}.bat`))) return '.bat';
+                }
+                return null;
+              })()
+            : null
+      : null;
+
+  if (winShimExt === null) {
+    return { bin: command, args: [...args] };
+  }
+
+  // Prefer invoking npm-cli.js / npx-cli.js directly via Node to bypass cmd.exe completely.
+  const nodeDir = path.dirname(process.execPath);
+  const npmCli =
+    command === 'npm'
+      ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+      : command === 'npx'
+        ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js')
+        : null;
+  if (npmCli && existsSync(npmCli)) {
+    return { bin: process.execPath, args: [npmCli, ...args] };
+  }
+
+  for (const a of [command, ...args]) {
+    if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
+      throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
+    }
+  }
+  return {
+    bin: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `${command}${winShimExt}`, ...args],
+  };
+}
+
+/**
+ * Executes a single allowlisted preset in `cwd` using scrubbed environment variables.
+ *
+ * @param {{ command: string, args: string[] }} preset
+ * @param {{ cwd: string, timeoutMs?: number, maxBuffer?: number, signal?: AbortSignal }} opts
+ * @returns {Promise<{ stdout: string, stderr: string }>}
+ */
+export async function runPresetProcess(preset, opts) {
+  const env = buildScrubbedEnv();
+  const spec = resolvePresetExecSpec(preset.command, preset.args ?? [], env);
+  return spawnWithTreeTimeout(spec.bin, spec.args, {
+    cwd: opts.cwd,
+    env,
+    timeoutMs: opts.timeoutMs ?? 60_000,
+    maxBuffer: opts.maxBuffer ?? 2 * 1024 * 1024,
+    signal: opts.signal,
+  });
+}
+
+/**
+ * Runs 1–12 planned checks concurrently with bounded concurrency, timeout, and compact/full output.
+ *
+ * @param {Array<{ name: string, bin: string, args: string[], cwd: string }>} planned
+ * @param {{ concurrency?: number, timeoutMs?: number, outputMode?: 'compact' | 'full', signal?: AbortSignal }} [opts]
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   passed: number,
+ *   failed: number,
+ *   results: Array<{ name: string, ok: boolean, exitCode: number, durationMs: number, summary: string, stdout?: string, stderr?: string }>
+ * }>}
+ */
+export async function runChecksBatch(planned, opts = {}) {
+  const concurrency = Math.min(8, Math.max(1, Number(opts.concurrency) || 4));
+  const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || 60_000));
+  const outputMode = opts.outputMode === 'full' ? 'full' : 'compact';
+  const env = buildScrubbedEnv();
+  /** @type {Array<{ name: string, ok: boolean, exitCode: number, durationMs: number, summary: string, stdout?: string, stderr?: string }>} */
+  const results = new Array(planned.length);
+  let nextIdx = 0;
+  const workers = Math.min(concurrency, planned.length);
+
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < planned.length) {
+        const idx = nextIdx++;
+        const job = planned[idx];
+        const started = Date.now();
+        try {
+          const spec = resolvePresetExecSpec(job.bin, job.args, env);
+          const { stdout, stderr } = await spawnWithTreeTimeout(spec.bin, spec.args, {
+            cwd: job.cwd,
+            env,
+            timeoutMs,
+            maxBuffer: 2 * 1024 * 1024,
+            signal: opts.signal,
+          });
+          const durationMs = Date.now() - started;
+          const summary = (stdout || stderr || 'ok').trim().split(/\r?\n/).slice(-1)[0].slice(0, 200);
+          results[idx] = {
+            name: job.name,
+            ok: true,
+            exitCode: 0,
+            durationMs,
+            summary,
+            ...(outputMode === 'full' ? { stdout, stderr } : {}),
+          };
+        } catch (err) {
+          const durationMs = Date.now() - started;
+          const msg = err instanceof Error ? err.message : String(err);
+          const codeMatch = /exited with code (\d+)/.exec(msg);
+          const exitCode = codeMatch ? Number(codeMatch[1]) : 1;
+          results[idx] = {
+            name: job.name,
+            ok: false,
+            exitCode,
+            durationMs,
+            summary: msg.slice(0, 200),
+            ...(outputMode === 'full' ? { stderr: msg } : {}),
+          };
+        }
+      }
+    })
+  );
+
+  const passed = results.filter((r) => r.ok).length;
+  const failed = results.length - passed;
+  return { ok: failed === 0, passed, failed, results };
+}
