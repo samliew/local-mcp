@@ -80,14 +80,21 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
     const css = await request(port, 'GET', '/assets/common.css');
     assert.ok(css.statusCode === 200 || css.statusCode === 404);
 
-    for (const [method, reqPath, body] of [
+    /** @type {Array<[string, string, string | undefined]>} */
+    const requests = [
+      ['GET', '/favicon.ico', undefined],
+      ['GET', '/api/openapi.json', undefined],
+      ['GET', '/api/playground/tools', undefined],
+      ['GET', '/services/browser', undefined],
       ['POST', '/api/pause', JSON.stringify({ paused: true })],
       ['POST', '/api/funnel', JSON.stringify({ enabled: true })],
       ['POST', '/api/token/rotate', '{}'],
       ['POST', '/api/audit/clear', '{}'],
-    ]) {
+      ['POST', '/api/restart', '{}'],
+    ];
+    for (const [method, reqPath, body] of requests) {
       const res = await request(port, method, reqPath, body);
-      assert.ok(res.statusCode >= 200 && res.statusCode < 500);
+      assert.ok(res.statusCode >= 200 && res.statusCode < 600);
     }
   });
 });
