@@ -178,6 +178,7 @@ async function setupHarness(opts = {}) {
     cleanup: async () => {
       await gateway.stop();
       await folderSvc.stop();
+      await oauth.flush();
       await keyring.flush();
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     },

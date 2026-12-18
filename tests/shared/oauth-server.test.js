@@ -12,6 +12,8 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-'));
   /** @type {http.Server | null} */
   let server = null;
+  /** @type {OAuthServer | null} */
+  let oauthToFlush = null;
   try {
     const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     await keyring.ensure();
@@ -20,6 +22,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
       oauthFile: path.join(tmpDir, 'oauth.json'),
       keyring,
     });
+    oauthToFlush = oauth;
     await oauth.load();
 
     server = http.createServer((req, res) => {
@@ -180,7 +183,8 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.equal(oauth.verifyAccessToken(refTok.access_token, { requiredScope: 'folder:read' }).valid, false);
   } finally {
     if (server) await new Promise((r) => server?.close(() => r(undefined)));
-    await rm(tmpDir, { recursive: true, force: true });
+    if (oauthToFlush) await oauthToFlush.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -188,6 +192,8 @@ test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while su
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-multi-'));
   /** @type {http.Server | null} */
   let server = null;
+  /** @type {OAuthServer | null} */
+  let oauthToFlush = null;
   try {
     const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     await keyring.ensure();
@@ -196,6 +202,7 @@ test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while su
       oauthFile: path.join(tmpDir, 'oauth.json'),
       keyring,
     });
+    oauthToFlush = oauth;
     await oauth.load();
 
     server = http.createServer((req, res) => {
@@ -236,12 +243,15 @@ test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while su
     assert.equal(rootRegRes.status, 201);
   } finally {
     if (server) await new Promise((r) => server?.close(() => r(undefined)));
-    await rm(tmpDir, { recursive: true, force: true });
+    if (oauthToFlush) await oauthToFlush.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
 test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and no tokens', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-prune-'));
+  /** @type {OAuthServer | null} */
+  let oauthToFlush = null;
   try {
     const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     await keyring.ensure();
@@ -273,6 +283,7 @@ test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and
     );
 
     const oauth = new OAuthServer({ oauthFile, keyring });
+    oauthToFlush = oauth;
     await oauth.load();
     const clients = oauth.listClients();
     assert.equal(clients.length, 1);
@@ -282,7 +293,8 @@ test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and
     assert.equal(persisted.clients.length, 1);
     assert.equal(persisted.clients[0].clientId, 'lmcp_client_verified');
   } finally {
-    await rm(tmpDir, { recursive: true, force: true });
+    if (oauthToFlush) await oauthToFlush.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -290,9 +302,12 @@ test('OAuthServer refresh_token rotation supports 30s grace window for same clie
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-grace-'));
   const keysFile = path.join(tmpDir, 'keys.json');
   const oauthFile = path.join(tmpDir, 'oauth.json');
+  /** @type {OAuthServer | null} */
+  let oauthToFlush = null;
   try {
     const keyring = new KeyringStore(keysFile);
     const oauth = new OAuthServer({ oauthFile, keyring });
+    oauthToFlush = oauth;
     await oauth.load();
     const initial = await oauth._issueTokenPair('lmcp_client_multi', ['folder:read', 'terminal:read'], null);
 
@@ -372,6 +387,7 @@ test('OAuthServer refresh_token rotation supports 30s grace window for same clie
     });
     assert.equal(afterRevoke.status, 400);
   } finally {
-    await rm(tmpDir, { recursive: true, force: true });
+    if (oauthToFlush) await oauthToFlush.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

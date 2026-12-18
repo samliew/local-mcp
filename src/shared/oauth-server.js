@@ -307,6 +307,15 @@ export class OAuthServer {
   }
 
   /**
+   * Waits for any in-flight background OAuth state persistence to finish.
+   *
+   * @returns {Promise<void>}
+   */
+  async flush() {
+    await this._persistQueue;
+  }
+
+  /**
    * Updates `lastUsedAt` for an OAuth client and throttles background disk persistence.
    *
    * @param {string} clientId

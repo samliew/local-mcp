@@ -810,6 +810,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       } finally {
         await gateway.stop();
         await desktopSvc.stop();
+        await oauth.flush();
         await keyring.flush();
       }
     } finally {

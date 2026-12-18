@@ -160,6 +160,8 @@ test('OAuthServer POST /oauth/consent security checks, master token verification
     assert.equal(reusedCodeRes.status, 400);
   } finally {
     await new Promise((resolve) => server.close(() => resolve(undefined)));
-    await rm(tempDir, { recursive: true, force: true });
+    await oauth.flush();
+    await keyring.flush();
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

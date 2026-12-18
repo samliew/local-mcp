@@ -16,10 +16,13 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
   let gateway = null;
   /** @type {KeyringStore | null} */
   let keyring = null;
+  /** @type {OAuthServer | null} */
+  let oauthToFlush = null;
   try {
     keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     const { activeKey } = await keyring.ensure();
     const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+    oauthToFlush = oauth;
     const rateLimiter = new RateLimiter({ maxFailures: 2, windowMs: 60_000, lockoutMs: 60_000 });
     const registry = new ServiceRegistry();
 
@@ -105,6 +108,7 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
     assert.equal(locked.headers.get('cache-control'), 'no-store');
   } finally {
     if (gateway) await gateway.stop();
+    if (oauthToFlush) await oauthToFlush.flush();
     if (keyring) await keyring.flush();
     await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
@@ -116,6 +120,8 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
   let gateway = null;
   /** @type {KeyringStore | null} */
   let keyring = null;
+  /** @type {OAuthServer | null} */
+  let oauthToFlush = null;
   try {
     keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
     await keyring.ensure();
@@ -125,6 +131,7 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
       allowedScopes: ['browser:read'],
     });
     const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+    oauthToFlush = oauth;
     const rateLimiter = new RateLimiter({ maxFailures: 2, windowMs: 60_000, lockoutMs: 60_000 });
     const registry = new ServiceRegistry();
     let paused = false;
@@ -259,6 +266,7 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
     assert.match(corsRes.headers.get('access-control-expose-headers') || '', /Mcp-Session-Id/);
   } finally {
     if (gateway) await gateway.stop();
+    if (oauthToFlush) await oauthToFlush.flush();
     if (keyring) await keyring.flush();
     await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
