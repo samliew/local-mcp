@@ -1,10 +1,11 @@
 # Local MCP (`local-mcp`)
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://samliew.github.io/local-mcp/)
 [![CI](https://github.com/samliew/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/samliew/local-mcp/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/%40samliew%2Flocal-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
+
 [![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
 
 Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, and **downloads** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
@@ -302,4 +303,3 @@ Specs live in [`spec/`](spec/) (`requirements.md`, `architecture.md`, `rules.md`
 ## License
 
 Released under the [MIT License](LICENCE).
-
