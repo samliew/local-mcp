@@ -74,19 +74,20 @@ describe('KeyringStore and token utilities', () => {
       assert.equal(store.redact(`token=${rotated.secret}`), 'token=[REDACTED]');
 
       // Reload from disk
-      reloaded = new KeyringStore(keysFile);
-      const { created: created2 } = await reloaded.ensure();
+      const reloadedStore = new KeyringStore(keysFile);
+      reloaded = reloadedStore;
+      const { created: created2 } = await reloadedStore.ensure();
       assert.equal(created2, false);
-      assert.equal(reloaded.listPublicKeys().length, 4);
-      assert.equal(reloaded.verify(rotated.secret).valid, true);
-      assert.equal(reloaded.verify(c1.secret).valid, true);
-      assert.equal(reloaded.verify(c2.secret).valid, true);
+      assert.equal(reloadedStore.listPublicKeys().length, 4);
+      assert.equal(reloadedStore.verify(rotated.secret).valid, true);
+      assert.equal(reloadedStore.verify(c1.secret).valid, true);
+      assert.equal(reloadedStore.verify(c2.secret).valid, true);
 
-      await reloaded.deleteKey(c1.id);
-      await reloaded.deleteKey(c2.id);
-      await reloaded.deleteKey(scoped.id);
-      assert.equal(reloaded.listPublicKeys().length, 1);
-      await assert.rejects(() => reloaded.deleteKey(rotated.id), /last remaining/i);
+      await reloadedStore.deleteKey(c1.id);
+      await reloadedStore.deleteKey(c2.id);
+      await reloadedStore.deleteKey(scoped.id);
+      assert.equal(reloadedStore.listPublicKeys().length, 1);
+      await assert.rejects(() => reloadedStore.deleteKey(rotated.id), /last remaining/i);
     } finally {
       if (store) await store.flush();
       if (reloaded) await reloaded.flush();
