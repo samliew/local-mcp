@@ -1,6 +1,6 @@
 {
   "name": "@samliew/local-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "mcpName": "io.github.samliew/local-mcp",
   "description": "Extensible multi-service local MCP gateway (local-browser, local-folder, and future services) with root OAuth 2.1, Master Keyring, Tailscale/Cloudflare tunnels, per-service trays, and a unified loopback dashboard.",
   "license": "MIT",
