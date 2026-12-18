@@ -97,6 +97,10 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
       ['GET', '/api/snapshots', undefined],
       ['GET', '/api/doctor', undefined],
       ['POST', '/api/snapshots/snap-1/rollback', '{}'],
+      ['GET', '/api/mcp/tools', undefined],
+      ['POST', '/api/mcp/call', JSON.stringify({ name: 'ping', arguments: {} })],
+      ['GET', '/api/service/browser', undefined],
+      ['POST', '/api/service/browser/toggle', '{}'],
       ['POST', '/api/restart', '{}'],
     ];
     for (const [method, reqPath, body] of requests) {
