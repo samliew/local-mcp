@@ -393,6 +393,15 @@ export class KeyringStore {
   }
 
   /**
+   * Waits for any in-flight background keyring persistence to finish.
+   *
+   * @returns {Promise<void>}
+   */
+  async flush() {
+    await this._saveQueue;
+  }
+
+  /**
    * Atomically persists the keyring file with owner-only `0o600` permissions,
    * serialized to prevent concurrent rename races on Windows NTFS.
    *
