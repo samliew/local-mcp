@@ -2,6 +2,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://samliew.github.io/local-mcp/)
 [![CI](https://github.com/samliew/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/samliew/local-mcp/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@samliew/local-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
 
 Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, and **downloads** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
@@ -158,6 +159,16 @@ Every request is authenticated, rate-limited, checked against per-service policy
 
 ## Installation
 
+**From npm (recommended):**
+
+```powershell
+npx @samliew/local-mcp doctor   # verify Node, Playwright, sharp, Tailscale, and ports
+# or install globally:
+npm install -g @samliew/local-mcp
+```
+
+**From source:**
+
 ```powershell
 git clone https://github.com/samliew/local-mcp.git
 cd local-mcp
@@ -167,6 +178,13 @@ npm run doctor   # verify Node, Playwright, sharp, Tailscale, and ports
 ```
 
 ## Quick Start
+
+```powershell
+npx @samliew/local-mcp start              # foreground: Gateway :8932, Dashboard :8933, Playwright :8931
+npx @samliew/local-mcp start --no-funnel  # loopback only (no Funnel)
+```
+
+Or from a source checkout:
 
 ```powershell
 npm start                 # foreground: Gateway :8932, Dashboard :8933, Playwright :8931
