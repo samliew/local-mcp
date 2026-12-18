@@ -92,7 +92,7 @@ export async function sendCompressedJson(req, res, statusCode, payload, opts = {
 
 /**
  * Reads an incoming HTTP request body up to `maxBytes`, throwing {@link PayloadTooLargeError}
- * if exceeded and destroying the request stream.
+ * if exceeded and pausing (or destroying when `destroyOnOverflow` is true) the request stream.
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {number} [maxBytes]
@@ -109,14 +109,21 @@ export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}
     const chunks = [];
     let total = 0;
     let settled = false;
+    const cleanup = () => {
+      req.removeListener?.('data', onData);
+      req.removeListener?.('end', onEnd);
+      req.removeListener?.('error', onError);
+      req.removeListener?.('close', onClose);
+    };
     const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
       if (settled) return;
       settled = true;
+      cleanup();
       if (err) reject(err);
       else resolve(value);
     };
 
-    req.on('data', (chunk) => {
+    const onData = (/** @type {Buffer | string} */ chunk) => {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
@@ -138,12 +145,18 @@ export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}
         return;
       }
       chunks.push(buf);
-    });
+    };
+    const onEnd = () => finish(null, Buffer.concat(chunks).toString('utf8'));
+    const onError = (/** @type {unknown} */ err) => finish(err instanceof Error ? err : new Error(String(err)));
+    const onClose = () => {
+      if (!settled) {
+        finish(new Error(disconnectMessage));
+      }
+    };
 
-    req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
-    req.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
-    req.on('close', () => {
-      if (!settled) finish(new Error(disconnectMessage));
-    });
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('close', onClose);
   });
 }

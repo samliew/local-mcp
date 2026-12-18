@@ -194,6 +194,10 @@ export async function searchWithRipgrep(opts) {
             const lineNum = Number(msg.data?.line_number) || 0;
             const text = String(msg.data?.lines?.text || '').replace(/\r?\n$/, '');
             if (rawRel && lineNum > 0) {
+              if (msg.type === 'match') {
+                if (matchCount >= opts.maxResults) return;
+                matchCount += 1;
+              }
               events.push({ rel: rawRel, type: msg.type, line: lineNum, text });
             }
           }

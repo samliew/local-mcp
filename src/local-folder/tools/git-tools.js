@@ -88,6 +88,34 @@ function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
 }
 
 /**
+ * Validates a git ref/range and checks any embedded `:path` blob specifiers against Secret Guard.
+ *
+ * @param {string} ref
+ * @param {string} mountName
+ * @param {import('./fs-tools.js').FolderToolContext} ctx
+ * @param {boolean} sgEnabled
+ * @param {string} toolName
+ */
+async function validateGitRef(ref, mountName, ctx, sgEnabled, toolName) {
+  if (ref.startsWith('-') || /^:\d+:/.test(ref) || !SAFE_GIT_REF_RE.test(ref)) {
+    throw new Error(`Invalid git ref "${ref}".`);
+  }
+  const parts = ref.split(/\.{2,3}/);
+  for (const part of parts) {
+    const colonIdx = part.indexOf(':');
+    if (colonIdx === -1) continue;
+    const blobPath = part.slice(colonIdx + 1);
+    if (blobPath.includes(':')) {
+      throw new Error(`Invalid git ref "${ref}".`);
+    }
+    const resolved = await ctx.mounts.resolvePath({ mount: mountName, path: blobPath });
+    if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+      throw new Error(`Secret Guard blocked ${toolName} on sensitive path.`);
+    }
+  }
+}
+
+/**
  * Builds read-only Git tools (`git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`).
  *
  * @returns {import('./fs-tools.js').FolderToolDefinition[]}
@@ -109,7 +137,7 @@ export function createGitTools() {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const raw = await runGit(absPath, ['status', '--short', '--branch', '--', '.']);
+        const raw = await runGit(absPath, ['status', '--short', '--branch', '--', '.'], ctx.signal);
         const output = sgEnabled
           ? raw
               .split(/\r?\n/)
@@ -150,17 +178,7 @@ export function createGitTools() {
         if (args.staged) gitArgs.push('--staged');
         if (typeof args.ref === 'string' && args.ref.trim()) {
           const ref = args.ref.trim();
-          if (ref.startsWith('-') || /^:\d+:/.test(ref) || !SAFE_GIT_REF_RE.test(ref)) {
-            throw new Error(`Invalid git ref "${ref}".`);
-          }
-          const colonIdx = ref.lastIndexOf(':');
-          if (colonIdx !== -1) {
-            const blobPath = ref.slice(colonIdx + 1);
-            const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: blobPath });
-            if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
-              throw new Error('Secret Guard blocked git_diff on sensitive path.');
-            }
-          }
+          await validateGitRef(ref, mount.name, ctx, sgEnabled, 'git_diff');
           gitArgs.push(ref);
         }
         if (typeof args.path === 'string' && args.path.trim()) {
@@ -177,7 +195,7 @@ export function createGitTools() {
           }
           gitArgs.push('--', resolved.relPath);
         }
-        const rawOutput = await runGit(absPath, gitArgs);
+        const rawOutput = await runGit(absPath, gitArgs, ctx.signal);
         const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
         return { mount: mount.name, output: output.slice(0, 64 * 1024) };
       },
@@ -199,7 +217,7 @@ export function createGitTools() {
       handler: async (args, ctx) => {
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const limit = Math.min(50, Math.max(1, Number(args.limit) || 15));
-        const output = await runGit(absPath, ['log', `-n`, String(limit), '--oneline']);
+        const output = await runGit(absPath, ['log', `-n`, String(limit), '--oneline'], ctx.signal);
         return { mount: mount.name, output };
       },
     },
@@ -222,17 +240,7 @@ export function createGitTools() {
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const ref = String(args.ref || 'HEAD').trim();
-        if (ref.startsWith('-') || /^:\d+:/.test(ref) || !SAFE_GIT_REF_RE.test(ref)) {
-          throw new Error('Invalid git ref.');
-        }
-        const colonIdx = ref.lastIndexOf(':');
-        if (colonIdx !== -1) {
-          const blobPath = ref.slice(colonIdx + 1);
-          const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: blobPath });
-          if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
-            throw new Error('Secret Guard blocked git_show on sensitive path.');
-          }
-        }
+        await validateGitRef(ref, mount.name, ctx, sgEnabled, 'git_show');
         const rawOutput = await runGit(
           absPath,
           ['show', '--no-ext-diff', '--stat', '--patch', '--relative', ref, '--', '.'],
@@ -255,7 +263,7 @@ export function createGitTools() {
       },
       handler: async (args, ctx) => {
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const output = await runGit(absPath, ['branch', '-a']);
+        const output = await runGit(absPath, ['branch', '-a'], ctx.signal);
         return { mount: mount.name, output };
       },
     },

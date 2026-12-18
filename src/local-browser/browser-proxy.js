@@ -1671,7 +1671,10 @@ export class AuthProxyServer {
                     }
                   })
                   .catch(() => {});
-                cb();
+                void sseQueue.then(
+                  () => cb(),
+                  () => cb()
+                );
                 return;
               }
               const frames = sseRemainder.split(/\r?\n\r?\n/);

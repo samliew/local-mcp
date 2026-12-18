@@ -161,10 +161,6 @@ export class McpServiceBase {
     this._totalRequests = 0;
     /** @type {Map<string, number>} */
     this._activeSessions = new Map();
-    /** @type {Map<string, import('node:http').ServerResponse>} */
-    this._sseClients = new Map();
-    /** @type {Map<string, string>} */
-    this._sseClientOwners = new Map();
     this._sseManager = new McpSseSessionManager();
     /** @type {Map<string, AbortController>} */
     this._inflight = new Map();
@@ -267,8 +263,6 @@ export class McpServiceBase {
     }
     this._inflight.clear();
     this._sseManager.closeAll();
-    this._sseClients.clear();
-    this._sseClientOwners.clear();
     this._sessionLogLevels.clear();
     this.state = 'stopped';
   }
@@ -312,35 +306,17 @@ export class McpServiceBase {
       params: { level, logger: this.id, data },
     };
     if (sessionKey) {
-      if (this._sseClients.has(sessionKey)) {
-        const res = this._sseClients.get(sessionKey);
-        if (res && !res.writableEnded && !res.destroyed) {
-          try {
-            res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
-          } catch {
-            this._sseClients.delete(sessionKey);
-            this._sseClientOwners.delete(sessionKey);
-          }
-        }
+      const payload = `event: message\ndata: ${JSON.stringify(msg)}\n\n`;
+      if (this._sseManager.has(sessionKey)) {
+        this._sseManager.sendFrame(sessionKey, payload);
         return;
       }
       // Streamable HTTP sessionKey is `callerIdentity` or `callerIdentity:mcpSessionId`.
       // Deliver only to SSE streams owned by the same callerIdentity (never cross-client).
-      const payload = `event: message\ndata: ${JSON.stringify(msg)}\n\n`;
-      for (const [id, res] of this._sseClients.entries()) {
-        const owner = this._sseClientOwners.get(id);
+      for (const [id] of this._sseManager.entries()) {
+        const owner = this._sseManager.getOwner(id);
         if (!owner || (owner !== sessionKey && !sessionKey.startsWith(`${owner}:`))) continue;
-        if (res.writableEnded || res.destroyed) {
-          this._sseClients.delete(id);
-          this._sseClientOwners.delete(id);
-          continue;
-        }
-        try {
-          res.write(payload);
-        } catch {
-          this._sseClients.delete(id);
-          this._sseClientOwners.delete(id);
-        }
+        this._sseManager.sendFrame(id, payload);
       }
       return;
     }
@@ -353,18 +329,7 @@ export class McpServiceBase {
    * @param {Record<string, unknown>} message
    */
   _broadcast(message) {
-    const payload = `event: message\ndata: ${JSON.stringify(message)}\n\n`;
-    for (const [id, res] of this._sseClients.entries()) {
-      if (res.writableEnded || res.destroyed) {
-        this._sseClients.delete(id);
-        continue;
-      }
-      try {
-        res.write(payload);
-      } catch {
-        this._sseClients.delete(id);
-      }
-    }
+    this._sseManager.broadcastMessage(message);
   }
 
   /**
@@ -373,7 +338,7 @@ export class McpServiceBase {
    * @param {string} sessionKey
    */
   _touchSession(sessionKey) {
-    if (!sessionKey || this._sseClients.has(sessionKey)) return;
+    if (!sessionKey || this._sseManager.has(sessionKey)) return;
     if (this._activeSessions.has(sessionKey)) {
       this._activeSessions.delete(sessionKey);
     } else if (this._activeSessions.size >= 500) {
@@ -393,7 +358,7 @@ export class McpServiceBase {
     for (const [key, ts] of this._activeSessions.entries()) {
       if (ts < cutoff) this._activeSessions.delete(key);
     }
-    return this._sseClients.size + this._activeSessions.size;
+    return this._sseManager.size + this._activeSessions.size;
   }
 
   /** @returns {import('./service-plugin.js').ServiceHealthStatus} */
@@ -923,32 +888,7 @@ export class McpServiceBase {
         res.write(': connected\n\n');
       }
       const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
-      this._sseClients.set(sessionId, res);
-      this._sseClientOwners.set(sessionId, callerIdentity);
-      const keepalive = setInterval(() => {
-        if (res.writableEnded || res.destroyed) {
-          clearInterval(keepalive);
-          this._sseClients.delete(sessionId);
-          this._sseClientOwners.delete(sessionId);
-          return;
-        }
-        try {
-          res.write(': keepalive\n\n');
-        } catch {
-          clearInterval(keepalive);
-          this._sseClients.delete(sessionId);
-          this._sseClientOwners.delete(sessionId);
-        }
-      }, 25_000);
-      keepalive.unref?.();
-      const cleanupSse = () => {
-        clearInterval(keepalive);
-        this._sseClients.delete(sessionId);
-        this._sseClientOwners.delete(sessionId);
-      };
-      res.on('error', cleanupSse);
-      res.on('close', cleanupSse);
-      req.on('close', cleanupSse);
+      this._sseManager.add(sessionId, res, req, { owner: callerIdentity });
       return;
     }
 
@@ -986,7 +926,7 @@ export class McpServiceBase {
       return;
     }
     const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
-    const sseRes = sseSessionId ? (this._sseClients.get(sseSessionId) ?? null) : null;
+    const sseRes = sseSessionId ? (this._sseManager.get(sseSessionId) ?? null) : null;
     if (subPath === '/messages' && (!sseRes || sseRes.writableEnded || sseRes.destroyed)) {
       sendJson(res, 404, { error: 'Unknown or expired SSE session' });
       return;
@@ -1008,7 +948,7 @@ export class McpServiceBase {
         try {
           sseRes.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
         } catch {
-          if (sseSessionId) this._sseClients.delete(sseSessionId);
+          if (sseSessionId) this._sseManager.remove(sseSessionId);
         }
         return;
       }
@@ -1068,7 +1008,7 @@ export class McpServiceBase {
           res.end();
           return;
         } catch {
-          if (sseSessionId) this._sseClients.delete(sseSessionId);
+          if (sseSessionId) this._sseManager.remove(sseSessionId);
           sendJson(res, 410, { error: 'SSE session closed' });
           return;
         }
@@ -1112,7 +1052,7 @@ export class McpServiceBase {
         res.end();
         return;
       } catch {
-        if (sseSessionId) this._sseClients.delete(sseSessionId);
+        if (sseSessionId) this._sseManager.remove(sseSessionId);
         await sendCompressedJson(req, res, 410, { error: 'SSE session closed' });
         return;
       }

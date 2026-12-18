@@ -89,10 +89,25 @@ export class McpSseSessionManager {
 
   /**
    * @param {string} sessionId
+   * @returns {boolean}
+   */
+  has(sessionId) {
+    return this._clients.has(sessionId);
+  }
+
+  /**
+   * @param {string} sessionId
    * @returns {import('node:http').ServerResponse | undefined}
    */
   get(sessionId) {
     return this._clients.get(sessionId);
+  }
+
+  /**
+   * @returns {Array<[string, import('node:http').ServerResponse]>}
+   */
+  entries() {
+    return [...this._clients.entries()];
   }
 
   /**
