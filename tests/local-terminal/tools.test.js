@@ -125,3 +125,17 @@ test('createTerminalTools aborts without calling ctx.pty when requireApproval re
   }
   assert.equal(calls.length, 0);
 });
+
+test('createTerminalTools handlers handle omitted optional arguments with defaults', async () => {
+  const tools = new Map(createTerminalTools().map((t) => [t.name, t]));
+  const { calls, ctx } = makeMockContext();
+
+  await tools.get('terminal_read')?.handler({ sessionId: 's1' }, ctx);
+  await tools.get('terminal_create')?.handler({}, ctx);
+  await tools.get('terminal_write')?.handler({ sessionId: 's1', input: 'pwd\n' }, ctx);
+  await tools.get('terminal_exec')?.handler({ command: 'pwd' }, ctx);
+
+  assert.deepEqual(calls[0].args, ['s1', { offset: undefined, maxChars: undefined, strip: true }]);
+  assert.deepEqual(calls[1].args, [{ shell: undefined, cwd: undefined, cols: undefined, rows: undefined }]);
+  assert.equal(calls[3].method, 'execOneShot');
+});
