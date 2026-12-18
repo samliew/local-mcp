@@ -136,4 +136,44 @@ describe('fs-tools.js unit coverage', () => {
     const delRes = await toolMap.get('delete_file').handler({ mount: 'ws', path: 'created-dir/b.txt' }, mockCtx);
     assert.equal(delRes.ok, true);
   });
+
+  it('file_outline, read_symbol, find_files, search_files, write_files, and apply_patch work', async () => {
+    const writeFilesRes = await toolMap.get('write_files').handler(
+      {
+        mount: 'ws',
+        files: [
+          {
+            path: 'mod.js',
+            content: 'export function alpha() {\n  return 1;\n}\nexport function beta() {\n  return 2;\n}\n',
+          },
+        ],
+      },
+      mockCtx
+    );
+    assert.equal(writeFilesRes.ok, true);
+
+    const outlineRes = await toolMap.get('file_outline').handler({ mount: 'ws', path: 'mod.js' }, mockCtx);
+    assert.ok(outlineRes.symbols.some((/** @type {any} */ s) => s.name === 'alpha'));
+
+    const symRes = await toolMap.get('read_symbol').handler({ mount: 'ws', path: 'mod.js', symbol: 'alpha' }, mockCtx);
+    assert.ok(symRes.matches.length >= 1);
+
+    const findRes = await toolMap.get('find_files').handler({ mount: 'ws', pattern: '**/*.js' }, mockCtx);
+    assert.ok(findRes.matches.some((/** @type {string} */ f) => f.endsWith('mod.js')));
+
+    const searchRes = await toolMap.get('search_files').handler({ mount: 'ws', query: 'alpha' }, mockCtx);
+    assert.ok(searchRes);
+
+    const patch = [
+      '--- a/mod.js',
+      '+++ b/mod.js',
+      '@@ -1,3 +1,3 @@',
+      ' export function alpha() {',
+      '-  return 1;',
+      '+  return 42;',
+      ' }',
+    ].join('\n');
+    const patchRes = await toolMap.get('apply_patch').handler({ mount: 'ws', path: 'mod.js', patch }, mockCtx);
+    assert.equal(patchRes.ok, true);
+  });
 });
