@@ -172,3 +172,41 @@ test('PtyManager execOneShot handles non-zero exit code and pre-aborted signal',
   ac.abort();
   await assert.rejects(() => mgr.execOneShot('echo hi', { signal: ac.signal }), /Request cancelled/i);
 });
+
+test('PtyManager createSession spawns and kills a real shell session', async () => {
+  const mgr = new PtyManager({ maxSessions: 2, idleTimeoutMs: 5000 });
+  const created = await mgr.createSession({ cols: 80, rows: 24 });
+  assert.ok(created.id);
+  assert.equal(created.alive, true);
+
+  let received = '';
+  const unsub = mgr.subscribe(created.id, (chunk) => {
+    received += chunk;
+  });
+  const unsubThrow = mgr.subscribe(created.id, () => {
+    throw new Error('subscriber boom');
+  });
+
+  await mgr.writeSession(created.id, 'echo hello-pty\n', { waitMs: 200 });
+  const read = mgr.readSession(created.id, { strip: true });
+  assert.equal(typeof read.output, 'string');
+  assert.equal(typeof received, 'string');
+
+  mgr.resizeSession(created.id, 100, 30);
+  unsub();
+  unsubThrow();
+
+  const killed = await mgr.killSession(created.id);
+  assert.equal(killed, true);
+  await mgr.stopAll();
+});
+
+test('PtyManager execOneShot handles timeout', async () => {
+  const mgr = new PtyManager();
+  const res = await mgr.execOneShot(`"${process.execPath}" -e "setTimeout(() => {}, 5000)"`, {
+    timeoutMs: 150,
+    strip: true,
+  });
+  assert.equal(res.timedOut, true);
+  await mgr.stopAll();
+});
