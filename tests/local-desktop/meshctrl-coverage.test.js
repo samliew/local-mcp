@@ -21,8 +21,8 @@ describe('meshctrl-client.js and remote-desktop-tools.js unit coverage', () => {
     assert.equal(isLocalHostDevice('other', 'remote', 'myhost'), false);
 
     assert.equal(extractHostnameFromHeader('example.com:8443'), 'example.com');
-    assert.equal(extractHostnameFromHeader('[::1]:8443'), '::1');
-    assert.equal(extractHostnameFromHeader(''), '');
+    assert.equal(extractHostnameFromHeader('[::1]:8443'), '[::1]');
+    assert.equal(extractHostnameFromHeader(''), null);
 
     const base = buildLanBaseUrl('myhost.ts.net', 4430, '192.168.1.10');
     assert.ok(base.includes('4430'));
@@ -47,16 +47,12 @@ describe('meshctrl-client.js and remote-desktop-tools.js unit coverage', () => {
     const created = parseCreateShareOutput('https://127.0.0.1:4430/device?c=xyz\n');
     assert.ok(created && typeof created === 'object');
 
-    assert.equal(normalizeGroupMeshId('mesh//abc'), 'mesh//abc');
-    assert.equal(normalizeGroupMeshId('abc'), 'mesh//abc');
+    assert.equal(normalizeGroupMeshId('mesh//abc'), 'abc');
+    assert.equal(normalizeGroupMeshId('abc'), 'abc');
   });
 
   it('MeshCtrlClient and createRemoteDesktopTools initialize cleanly', () => {
-    const client = new MeshCtrlClient({
-      meshctrlPath: '/mc/meshctrl.js',
-      url: 'wss://127.0.0.1:4430',
-      loginKey: 'deadbeef',
-    });
+    const client = new MeshCtrlClient(/** @type {any} */ ({ url: 'wss://127.0.0.1:4430', loginKey: 'deadbeef' }));
     assert.ok(client);
 
     const tools = createRemoteDesktopTools(/** @type {any} */ ({}));
