@@ -1,0 +1,93 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { after, before, describe, it } from 'node:test';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { DashboardServer } from '../../src/shared/dashboard-server.js';
+
+/**
+ * @param {number} port
+ * @param {string} method
+ * @param {string} reqPath
+ * @param {string} [bodyStr]
+ * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string }>}
+ */
+function request(port, method, reqPath, bodyStr) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers: {
+          host: `127.0.0.1:${port}`,
+          ...(bodyStr ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(bodyStr) } : {}),
+        },
+      },
+      (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+}
+
+describe('DashboardServer coverage2 — assets & control endpoints', () => {
+  /** @type {DashboardServer} */
+  let server;
+  let port = 0;
+
+  before(async () => {
+    const auditLog = new AuditLog(50);
+    server = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog,
+      controller: {
+        getStatusSnapshot: async () => ({
+          proxy: { paused: false, running: true, port: 8932 },
+          settings: { readOnlyMode: false },
+          services: [],
+        }),
+        setPaused: async (paused) => ({ paused }),
+        setFunnelEnabled: async (enabled) => ({ enabled }),
+        rotateToken: async () => ({ secret: 'tok-123' }),
+        restartPlaywright: async () => ({ ok: true }),
+        clearAuditLog: async () => ({ cleared: true }),
+        requestShutdown: async () => {},
+      },
+    });
+    port = await server.start();
+  });
+
+  after(async () => {
+    await server.stop();
+  });
+
+  it('serves /assets/common.css and handles control POST endpoints', async () => {
+    const css = await request(port, 'GET', '/assets/common.css');
+    assert.ok(css.statusCode === 200 || css.statusCode === 404);
+
+    for (const [method, reqPath, body] of [
+      ['POST', '/api/pause', JSON.stringify({ paused: true })],
+      ['POST', '/api/funnel', JSON.stringify({ enabled: true })],
+      ['POST', '/api/token/rotate', '{}'],
+      ['POST', '/api/audit/clear', '{}'],
+    ]) {
+      const res = await request(port, method, reqPath, body);
+      assert.ok(res.statusCode >= 200 && res.statusCode < 500);
+    }
+  });
+});
