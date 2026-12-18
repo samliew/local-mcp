@@ -136,3 +136,39 @@ test('PtyManager exec runs a quick command and stopAll cleans up', async () => {
   await mgr.stopAll();
   assert.deepEqual(mgr.listSessions(), []);
 });
+
+test('PtyManager createSession enforces maxSessions limit', async () => {
+  const mgr = new PtyManager({ maxSessions: 1 });
+  mgr._sessions.set('existing', {
+    id: 'existing',
+    shell: 'sh',
+    cwd: process.cwd(),
+    pid: 123,
+    backend: /** @type {'pipe'} */ ('pipe'),
+    alive: true,
+    exitCode: /** @type {number | null} */ (null),
+    cols: 80,
+    rows: 24,
+    buffer: '',
+    baseOffset: 0,
+    nextOffset: 0,
+    createdAt: new Date().toISOString(),
+    lastActivityMs: Date.now(),
+    write: () => {},
+    resize: () => {},
+    kill: async () => {},
+  });
+
+  await assert.rejects(() => mgr.createSession({}), /Maximum active terminal sessions reached/i);
+});
+
+test('PtyManager execOneShot handles non-zero exit code and pre-aborted signal', async () => {
+  const mgr = new PtyManager();
+  const failRes = await mgr.execOneShot('exit 2', { timeoutMs: 5000, strip: false });
+  assert.notEqual(failRes.exitCode, 0);
+  assert.equal(failRes.timedOut, false);
+
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(() => mgr.execOneShot('echo hi', { signal: ac.signal }), /Request cancelled/i);
+});
