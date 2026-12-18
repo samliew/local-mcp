@@ -10,7 +10,7 @@ jobs:
   verify:
     name: Verify (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 3
+    timeout-minutes: 6
     strategy:
       fail-fast: false
       matrix:
