@@ -1,5 +1,9 @@
 # Local MCP (`local-mcp`)
 
+[![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://samliew.github.io/local-mcp/)
+[![CI](https://github.com/samliew/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/samliew/local-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
+
 Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, and **downloads** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
 ## Contents
@@ -58,7 +62,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | `browser_scroll_capture` | ⭐ | Scroll and capture long pages. |
 | `browser_open_monitor` | ⭐ | Open the live monitor MCP App. |
 | `browser_app_get_state`, `browser_app_get_screenshot` | ⭐ | Backing tools for the monitor MCP App. |
-| `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_wait_for`, `browser_evaluate`, … | 🎭 | Standard Playwright MCP browser tools. |
+| `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_take_screenshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`, `browser_tabs`, `browser_wait_for`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_resize`, `browser_pdf_save`, `browser_close` | 🎭 | Standard Playwright MCP browser tools. |
 
 ### Local Folder (`/folder/mcp`) — all ⭐ native
 

@@ -8,6 +8,7 @@ export default [
     ignores: [
       'node_modules/**',
       'coverage/**',
+      'dist/**',
       '.git/**',
       'src/**/mcp-app/inspector.html',
       'src/**/mcp-app/control-center.html',

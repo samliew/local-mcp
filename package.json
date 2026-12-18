@@ -1,8 +1,40 @@
 {
-  "name": "local-mcp",
-  "private": true,
+  "name": "@samliew/local-mcp",
   "version": "0.10.0",
+  "mcpName": "io.github.samliew/local-mcp",
   "description": "Extensible multi-service local MCP gateway (local-browser, local-folder, and future services) with root OAuth 2.1, Master Keyring, Tailscale/Cloudflare tunnels, per-service trays, and a unified loopback dashboard.",
+  "license": "MIT",
+  "author": "Sam Liew <samliew@gmail.com>",
+  "homepage": "https://samliew.github.io/local-mcp/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/samliew/local-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/samliew/local-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "playwright",
+    "browser-automation",
+    "local-mcp",
+    "tailscale",
+    "cloudflare-tunnel"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/setup-meshcentral.mjs",
+    "scripts/setup-mdm.mjs",
+    "LICENCE",
+    "README.md",
+    "server.json"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
@@ -26,6 +58,8 @@
     "setup:mdm": "node scripts/setup-mdm.mjs",
     "build": "node scripts/build-assets.mjs",
     "build:check": "node scripts/build-assets.mjs --check",
+    "build:pages": "node scripts/build-pages.mjs",
+    "prepublishOnly": "npm run build:check",
     "build:app": "node scripts/build-assets.mjs",
     "build:app:check": "node scripts/build-assets.mjs --check",
     "lint": "eslint .",
