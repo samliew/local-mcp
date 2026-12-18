@@ -101,6 +101,10 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
       ['POST', '/api/mcp/call', JSON.stringify({ name: 'ping', arguments: {} })],
       ['GET', '/api/service/browser', undefined],
       ['POST', '/api/service/browser/toggle', '{}'],
+      ['GET', '/api/llm/providers', undefined],
+      ['POST', '/api/llm/test', JSON.stringify({ provider: 'ollama' })],
+      ['GET', '/api/telemetry', undefined],
+      ['GET', '/api/metrics', undefined],
       ['POST', '/api/restart', '{}'],
     ];
     for (const [method, reqPath, body] of requests) {
