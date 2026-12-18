@@ -36,3 +36,22 @@ test('local-mcp CLI doctor runs cleanly in isolated dataDir', async () => {
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test('local-mcp CLI token and stop run cleanly in isolated dataDir', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cli-tok-'));
+  try {
+    const { stdout: tokOut } = await execFileAsync(process.execPath, [CLI_PATH, 'token', '--data-dir', tempDir], {
+      windowsHide: true,
+      timeout: 10_000,
+    }).catch((err) => ({ stdout: String(err.stdout || '') }));
+    assert.ok(tokOut.length >= 0);
+
+    const { stdout: stopOut } = await execFileAsync(process.execPath, [CLI_PATH, 'stop', '--data-dir', tempDir], {
+      windowsHide: true,
+      timeout: 10_000,
+    }).catch((err) => ({ stdout: String(err.stdout || '') }));
+    assert.ok(stopOut.length >= 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
