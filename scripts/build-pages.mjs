@@ -178,24 +178,11 @@ function buildSitemapXml(pagesUrl, isoDate) {
  * @returns {string}
  */
 function buildIndexHtml(params) {
-  const {
-    name,
-    version,
-    description,
-    license,
-    pagesUrl,
-    repoUrl,
-    googleSiteVerification,
-    html,
-    headings,
-  } = params;
+  const { name, version, description, license, pagesUrl, repoUrl, googleSiteVerification, html, headings } = params;
 
   const tocItems = headings
     .filter((h) => h.level === 2 || h.level === 3)
-    .map(
-      (h) =>
-        `<li class="toc-level-${h.level}"><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`
-    )
+    .map((h) => `<li class="toc-level-${h.level}"><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`)
     .join('\n          ');
 
   const npmUrl = `${NPM_PACKAGE_BASE}${name}`;
@@ -301,9 +288,7 @@ export async function buildPages(opts = {}) {
 
   const name = String(pkg.name ?? 'local-mcp');
   const version = String(pkg.version ?? '0.0.0');
-  const description = String(
-    pkg.description ?? 'Extensible multi-service local MCP gateway.'
-  ).trim();
+  const description = String(pkg.description ?? 'Extensible multi-service local MCP gateway.').trim();
   const license = String(pkg.license ?? 'MIT');
   const pagesUrl = normalizePagesUrl(opts.pagesUrl ?? pkg.homepage);
   const repoUrl = normalizeRepoUrl(
@@ -344,11 +329,7 @@ export async function buildPages(opts = {}) {
     ),
     writeFile(path.join(outDir, 'robots.txt'), buildRobotsTxt(pagesUrl), 'utf8'),
     writeFile(path.join(outDir, 'sitemap.xml'), buildSitemapXml(pagesUrl, isoDate), 'utf8'),
-    writeFile(
-      path.join(outDir, 'llms.txt'),
-      buildLlmsTxt({ name, version, description, pagesUrl, repoUrl }),
-      'utf8'
-    ),
+    writeFile(path.join(outDir, 'llms.txt'), buildLlmsTxt({ name, version, description, pagesUrl, repoUrl }), 'utf8'),
     writeFile(path.join(outDir, '.nojekyll'), '', 'utf8'),
   ]);
 
@@ -362,8 +343,7 @@ export async function buildPages(opts = {}) {
 }
 
 const isCli =
-  process.argv[1] !== undefined &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isCli) {
   const result = await buildPages();
