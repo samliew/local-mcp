@@ -83,22 +83,32 @@ test('runTui: covers SSE events, resize, clipboardWrite, and action keypresses',
       },
     });
 
-    setTimeout(() => {
-      stdout.emit('resize');
-      stdin.emit('keypress', 'c', { name: 'c' });
-      stdin.emit('keypress', 'p', { name: 'p' });
-      stdin.emit('keypress', '2', { name: '2' });
-      stdin.emit('keypress', 'y', { name: 'y' });
-      stdin.emit('keypress', 'n', { name: 'n' });
-      stdin.emit('keypress', '3', { name: '3' });
-      stdin.emit('keypress', 'z', { name: 'z' });
-      stdin.emit('keypress', 'q', { name: 'q' });
-    }, 40);
+    /** @param {import('node:events').EventEmitter} stream */
+    const waitForKeypressListener = (stream) =>
+      new Promise((resolve) => {
+        const check = () => {
+          if (stream.listenerCount('keypress') > 0) return resolve(undefined);
+          setTimeout(check, 5);
+        };
+        check();
+      });
+
+    await waitForKeypressListener(stdin);
+    stdout.emit('resize');
+    stdin.emit('keypress', 'c', { name: 'c' });
+    stdin.emit('keypress', 'p', { name: 'p' });
+    stdin.emit('keypress', '2', { name: '2' });
+    stdin.emit('keypress', 'y', { name: 'y' });
+    stdin.emit('keypress', 'n', { name: 'n' });
+    stdin.emit('keypress', '3', { name: '3' });
+    stdin.emit('keypress', 'z', { name: 'z' });
+    stdin.emit('keypress', 'q', { name: 'q' });
 
     await promise;
     assert.equal(quitCalled, true);
     assert.equal(typeof copiedText, 'string');
   } finally {
+    srv.closeAllConnections?.();
     await new Promise((resolve) => srv.close(() => resolve(undefined)));
   }
 });
@@ -134,12 +144,21 @@ test('runTui: handles ctrl+c keypress exit cleanly', async () => {
         quit = true;
       },
     });
-    setTimeout(() => {
-      stdin.emit('keypress', '\x03', { name: 'c', ctrl: true });
-    }, 30);
+    /** @param {import('node:events').EventEmitter} stream */
+    const waitForKeypressListener = (stream) =>
+      new Promise((resolve) => {
+        const check = () => {
+          if (stream.listenerCount('keypress') > 0) return resolve(undefined);
+          setTimeout(check, 5);
+        };
+        check();
+      });
+    await waitForKeypressListener(stdin);
+    stdin.emit('keypress', '\x03', { name: 'c', ctrl: true });
     await promise;
     assert.equal(quit, true);
   } finally {
+    srv.closeAllConnections?.();
     await new Promise((resolve) => srv.close(() => resolve(undefined)));
   }
 });

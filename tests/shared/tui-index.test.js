@@ -139,32 +139,42 @@ test('runTui: renders tabs and handles keypress navigation against mock server',
       },
     });
 
-    setTimeout(() => {
-      stdin.emit('keypress', '2', { name: '2' });
-      stdin.emit('keypress', '', { name: 'down' });
-      stdin.emit('keypress', '', { name: 'up' });
-      stdin.emit('keypress', 'y', { name: 'y' });
-      stdin.emit('keypress', 'n', { name: 'n' });
-      stdin.emit('keypress', '3', { name: '3' });
-      stdin.emit('keypress', '', { name: 'return' });
-      stdin.emit('keypress', 'z', { name: 'z' });
-      stdin.emit('keypress', '4', { name: '4' });
-      stdin.emit('keypress', 'e', { name: 'e' });
-      stdin.emit('keypress', 'a', { name: 'a' });
-      stdin.emit('keypress', '5', { name: '5' });
-      stdin.emit('keypress', ' ', { name: 'space' });
-      stdin.emit('keypress', 's', { name: 's' });
-      stdin.emit('keypress', '1', { name: '1' });
-      stdin.emit('keypress', 'p', { name: 'p' });
-      stdin.emit('keypress', 'r', { name: 'r' });
-      stdin.emit('keypress', 'f', { name: 'f' });
-      stdin.emit('keypress', 'c', { name: 'c' });
-      stdin.emit('keypress', 'q', { name: 'q' });
-    }, 30);
+    /** @param {import('node:events').EventEmitter} stream */
+    const waitForKeypressListener = (stream) =>
+      new Promise((resolve) => {
+        const check = () => {
+          if (stream.listenerCount('keypress') > 0) return resolve(undefined);
+          setTimeout(check, 5);
+        };
+        check();
+      });
+
+    await waitForKeypressListener(stdin);
+    stdin.emit('keypress', '2', { name: '2' });
+    stdin.emit('keypress', '', { name: 'down' });
+    stdin.emit('keypress', '', { name: 'up' });
+    stdin.emit('keypress', 'y', { name: 'y' });
+    stdin.emit('keypress', 'n', { name: 'n' });
+    stdin.emit('keypress', '3', { name: '3' });
+    stdin.emit('keypress', '', { name: 'return' });
+    stdin.emit('keypress', 'z', { name: 'z' });
+    stdin.emit('keypress', '4', { name: '4' });
+    stdin.emit('keypress', 'e', { name: 'e' });
+    stdin.emit('keypress', 'a', { name: 'a' });
+    stdin.emit('keypress', '5', { name: '5' });
+    stdin.emit('keypress', ' ', { name: 'space' });
+    stdin.emit('keypress', 's', { name: 's' });
+    stdin.emit('keypress', '1', { name: '1' });
+    stdin.emit('keypress', 'p', { name: 'p' });
+    stdin.emit('keypress', 'r', { name: 'r' });
+    stdin.emit('keypress', 'f', { name: 'f' });
+    stdin.emit('keypress', 'c', { name: 'c' });
+    stdin.emit('keypress', 'q', { name: 'q' });
 
     await promise;
     assert.equal(quitCalled, true);
   } finally {
+    srv.closeAllConnections?.();
     await new Promise((resolve) => srv.close(() => resolve(undefined)));
   }
 });
