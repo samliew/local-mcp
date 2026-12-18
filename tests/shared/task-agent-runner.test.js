@@ -79,4 +79,46 @@ describe('task-agent-runner', () => {
     });
     assert.equal(singleRes.text, 'Done: echoed hi');
   });
+
+  it('handles tool execution errors and maxSteps limit in runLlmToolLoop', async () => {
+    let calls = 0;
+    const mockRouter = /** @type {any} */ ({
+      completeWithFallback: async () => {
+        calls += 1;
+        return {
+          text: '',
+          toolCalls: [{ id: `c${calls}`, name: 'fail_tool', arguments: {} }],
+          providerId: 'ollama',
+          providerName: 'Ollama',
+          kind: 'local',
+          model: 'qwen',
+          latencyMs: 2,
+          fellBack: false,
+          attempts: [],
+        };
+      },
+    });
+
+    const res = await runLlmToolLoop({
+      llmRouter: mockRouter,
+      serviceId: 'terminal',
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      tools: [{ name: 'fail_tool', description: 'fails', parameters: { type: 'object', properties: {} } }],
+      executeTool: async () => {
+        throw new Error('boom');
+      },
+      maxSteps: 1,
+      timeoutMs: 5000,
+    });
+    assert.equal(res.steps, 1);
+    assert.equal(res.toolCalls.length, 1);
+    assert.equal(res.toolCalls[0].ok, false);
+    assert.match(res.toolCalls[0].error ?? '', /boom/);
+  });
+
+  it('returns null for empty or malformed JSON in parseJsonFromLlmText', () => {
+    assert.equal(parseJsonFromLlmText(''), null);
+    assert.equal(parseJsonFromLlmText('{not: valid json}'), null);
+  });
 });

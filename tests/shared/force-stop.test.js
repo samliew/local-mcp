@@ -1,7 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { forceKillPidIfNameMatches, forceKillPort, parseNetstatListeners } from '../../src/shared/force-stop.js';
+import {
+  findListeningPids,
+  forceKillPidIfNameMatches,
+  forceKillPort,
+  parseNetstatListeners,
+} from '../../src/shared/force-stop.js';
 
 const NETSTAT = [
   '  Proto  Local Address          Foreign Address        State           PID',
@@ -62,4 +67,27 @@ test('forceKillPidIfNameMatches kills matching win32 process and skips reused PI
   );
   assert.equal(skipped, false);
   assert.equal(mismatchCalls.length, 1);
+});
+
+test('findListeningPids parses lsof output on POSIX', async () => {
+  const pids = await findListeningPids(
+    8933,
+    async (file, args) => {
+      assert.equal(file, 'lsof');
+      assert.deepEqual(args, ['-t', '-iTCP:8933', '-sTCP:LISTEN']);
+      return '101\n202\ninvalid\n0\n';
+    },
+    'linux'
+  );
+  assert.deepEqual(pids, [101, 202]);
+});
+
+test('forceKillPidIfNameMatches handles invalid PIDs, self PID, empty name, and POSIX mismatch', async () => {
+  const noopExec = async () => '';
+  assert.equal(await forceKillPidIfNameMatches(0, 'node', noopExec, 'win32'), false);
+  assert.equal(await forceKillPidIfNameMatches(-5, 'node', noopExec, 'win32'), false);
+  assert.equal(await forceKillPidIfNameMatches(process.pid, 'node', noopExec, 'win32'), false);
+  assert.equal(await forceKillPidIfNameMatches(99999, '   ', noopExec, 'win32'), false);
+  assert.equal(await forceKillPidIfNameMatches(99999, 'node', async () => 'INFO: No tasks', 'win32'), false);
+  assert.equal(await forceKillPidIfNameMatches(99999, 'node', async () => 'python3\n', 'linux'), false);
 });
