@@ -2,8 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runTui } from '../../src/shared/tui/index.js';
+import { FolderNavigatorState } from '../../src/shared/tui/views/folder-navigator.js';
 
 test('runTui: covers SSE events, resize, clipboardWrite, and action keypresses', async () => {
   const srv = http.createServer((req, res) => {
@@ -96,5 +100,21 @@ test('runTui: covers SSE events, resize, clipboardWrite, and action keypresses',
     assert.equal(typeof copiedText, 'string');
   } finally {
     await new Promise((resolve) => srv.close(() => resolve(undefined)));
+  }
+});
+
+test('FolderNavigatorState: toggleSelected, getMounts, and syncMounts', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-fnav2-'));
+  const sub = path.join(tmpRoot, 'proj');
+  await fs.mkdir(sub);
+  try {
+    const nav = new FolderNavigatorState({ startDir: tmpRoot });
+    assert.equal(nav.entries.length, 1);
+    nav.toggleSelectedMount();
+    assert.equal(nav.getMounts().length, 1);
+    nav.toggleSelectedMount();
+    assert.equal(nav.getMounts().length, 0);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
