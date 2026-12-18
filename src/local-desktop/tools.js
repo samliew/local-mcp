@@ -166,17 +166,20 @@ export async function listDesktopWindows() {
  * @returns {Promise<{ focused: boolean, title?: string }>}
  */
 export async function focusDesktopWindow(target) {
+  const hasId = target?.id !== undefined && String(target.id).trim() !== '';
+  const hasTitle = Boolean(target?.title && String(target.title).trim());
+  if (!hasId && !hasTitle) {
+    throw new Error('Either a valid window id or non-empty title is required.');
+  }
   if (process.platform === 'win32') {
     let useId = false;
     let idNum = 0;
-    if (target.id !== undefined && target.id !== '') {
+    if (hasId) {
       idNum = Number(target.id);
       if (!Number.isSafeInteger(idNum) || idNum <= 0) {
         throw new Error(`Invalid window id "${target.id}". Expected a positive integer.`);
       }
       useId = true;
-    } else if (!target.title || !String(target.title).trim()) {
-      throw new Error('Either a valid window id or non-empty title is required.');
     }
     const ps = [
       'Add-Type -TypeDefinition @"',
@@ -235,17 +238,25 @@ export async function focusDesktopWindow(target) {
  * @returns {Promise<{ resized: boolean }>}
  */
 export async function resizeDesktopWindow(target) {
+  const hasId = target?.id !== undefined && String(target.id).trim() !== '';
+  const hasTitle = Boolean(target?.title && String(target.title).trim());
+  if (!hasId && !hasTitle) {
+    throw new Error('Either a valid window id or non-empty title is required.');
+  }
+  const width = Number(target.width);
+  const height = Number(target.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error('Window width and height must be positive numbers.');
+  }
   if (process.platform === 'win32') {
     let useId = false;
     let idNum = 0;
-    if (target.id !== undefined && target.id !== '') {
+    if (hasId) {
       idNum = Number(target.id);
       if (!Number.isSafeInteger(idNum) || idNum <= 0) {
         throw new Error(`Invalid window id "${target.id}". Expected a positive integer.`);
       }
       useId = true;
-    } else if (!target.title || !String(target.title).trim()) {
-      throw new Error('Either a valid window id or non-empty title is required.');
     }
     const ps = [
       'Add-Type -TypeDefinition @"',
