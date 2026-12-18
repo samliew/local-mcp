@@ -21,6 +21,47 @@ test('runFolderPickerTui: returns null in non-TTY stream', async () => {
   assert.match(output, /Non-interactive terminal detected/);
 });
 
+test('runFolderPickerTui: TTY keypress q cancels and returns null', async () => {
+  const stdin = /** @type {any} */ (new PassThrough());
+  const stdout = /** @type {any} */ (new PassThrough());
+  stdin.isTTY = true;
+  stdin.isRaw = false;
+  stdin.setRawMode = () => {};
+  stdout.isTTY = true;
+  stdout.columns = 80;
+  stdout.rows = 24;
+
+  const promise = runFolderPickerTui({ stdin, stdout, initialMounts: [] });
+  setImmediate(() => {
+    stdin.emit('keypress', 'q', { name: 'q' });
+  });
+  const result = await promise;
+  assert.equal(result, null);
+});
+
+test('runFolderPickerTui: TTY navigation and s confirms mounts', async () => {
+  const stdin = /** @type {any} */ (new PassThrough());
+  const stdout = /** @type {any} */ (new PassThrough());
+  stdin.isTTY = true;
+  stdin.isRaw = true;
+  stdin.setRawMode = () => {};
+  stdout.isTTY = true;
+  stdout.columns = 100;
+  stdout.rows = 28;
+
+  const promise = runFolderPickerTui({ stdin, stdout, initialMounts: [] });
+  setImmediate(() => {
+    stdin.emit('keypress', '', { name: 'down' });
+    stdin.emit('keypress', '', { name: 'up' });
+    stdin.emit('keypress', ' ', { name: 'space' });
+    stdin.emit('keypress', '', { name: 'return' });
+    stdin.emit('keypress', '', { name: 'backspace' });
+    stdin.emit('keypress', 's', { name: 's' });
+  });
+  const result = await promise;
+  assert.ok(Array.isArray(result));
+});
+
 test('runTui: rejects cleanly when dashboard port is unreachable', async () => {
   const stdin = /** @type {any} */ (new PassThrough());
   const stdout = /** @type {any} */ (new PassThrough());
@@ -79,12 +120,24 @@ test('runTui: renders tabs and handles keypress navigation against mock server',
 
     setTimeout(() => {
       stdin.emit('keypress', '2', { name: '2' });
+      stdin.emit('keypress', '', { name: 'down' });
+      stdin.emit('keypress', '', { name: 'up' });
+      stdin.emit('keypress', 'y', { name: 'y' });
+      stdin.emit('keypress', 'n', { name: 'n' });
       stdin.emit('keypress', '3', { name: '3' });
+      stdin.emit('keypress', '', { name: 'return' });
+      stdin.emit('keypress', 'z', { name: 'z' });
       stdin.emit('keypress', '4', { name: '4' });
       stdin.emit('keypress', 'e', { name: 'e' });
       stdin.emit('keypress', 'a', { name: 'a' });
       stdin.emit('keypress', '5', { name: '5' });
+      stdin.emit('keypress', ' ', { name: 'space' });
+      stdin.emit('keypress', 's', { name: 's' });
       stdin.emit('keypress', '1', { name: '1' });
+      stdin.emit('keypress', 'p', { name: 'p' });
+      stdin.emit('keypress', 'r', { name: 'r' });
+      stdin.emit('keypress', 'f', { name: 'f' });
+      stdin.emit('keypress', 'c', { name: 'c' });
       stdin.emit('keypress', 'q', { name: 'q' });
     }, 30);
 
