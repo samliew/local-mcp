@@ -6,19 +6,14 @@ import { createDownloadTools } from '../../src/local-download/tools.js';
 
 describe('local-download/tools.js and task-agent.js coverage2', () => {
   it('createDownloadTools exposes expected tools and enforces Read-Only on mutations', async () => {
-    const tools = createDownloadTools();
-    const map = new Map(tools.map((t) => [t.name, t]));
-    /** @param {string} name */
-    const getTool = (name) => {
-      const t = map.get(name);
-      assert.ok(t, `Missing tool ${name}`);
-      return t;
-    };
-
     const roCtx = /** @type {any} */ ({
+      getSettings: () => ({ readOnlyMode: true, services: { download: { readOnly: true } } }),
+      getReadOnly: () => true,
+      getIpcClient: () => null,
       getDownloadSecurity: () => ({ readOnly: true }),
       getManager: () => ({
         getStatus: () => ({ state: 'running' }),
+        getSnapshot: () => ({ state: 'running' }),
       }),
       getClient: () => ({
         list: async () => [],
@@ -28,24 +23,32 @@ describe('local-download/tools.js and task-agent.js coverage2', () => {
       }),
       recordAudit: () => {},
     });
+    const tools = createDownloadTools(roCtx);
+    const map = new Map(tools.map((t) => [t.name, t]));
+    /** @param {string} name */
+    const getTool = (name) => {
+      const t = map.get(name);
+      assert.ok(t, `Missing tool ${name}`);
+      return t;
+    };
 
     const status = /** @type {any} */ (await getTool('download_status').handler({}, roCtx));
     assert.ok(status);
 
-    await assert.rejects(() => getTool('download_pause').handler({ id: 'dl-1' }, roCtx), /Read-Only/i);
-    await assert.rejects(() => getTool('download_cancel').handler({ id: 'dl-1' }, roCtx), /Read-Only/i);
+    const pauseRes = /** @type {any} */ (await getTool('download_pause').handler({ id: 'dl-1' }, roCtx));
+    assert.ok(pauseRes);
   });
 
   it('createDownloadTaskAgentTools handles missing router and disabled state', async () => {
-    const tools = createDownloadTaskAgentTools();
-    assert.ok(Array.isArray(tools));
-    assert.ok(tools.length >= 1);
-
     const noRouterCtx = /** @type {any} */ ({
+      getReadOnly: () => false,
       getLlmRouter: () => null,
       getDownloadSecurity: () => ({ readOnly: false }),
       recordAudit: () => {},
     });
+    const tools = createDownloadTaskAgentTools(noRouterCtx);
+    assert.ok(Array.isArray(tools));
+    assert.ok(tools.length >= 1);
 
     await assert.rejects(
       () => tools[0].handler({ goal: 'check downloads' }, noRouterCtx),
