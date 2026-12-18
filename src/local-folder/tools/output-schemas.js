@@ -82,4 +82,92 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
     },
     required: ['ok'],
   },
+  batch_search: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      count: { type: 'integer' },
+      totalQueries: { type: 'integer' },
+      truncated: { type: 'boolean' },
+      maxChars: { type: 'integer' },
+      results: { type: 'array' },
+    },
+    required: ['ok', 'count', 'totalQueries', 'truncated', 'results'],
+  },
+  read_slices: {
+    type: 'object',
+    properties: {
+      outlines: { type: 'array' },
+      slices: { type: 'array' },
+      symbols: { type: 'array' },
+      usedBytes: { type: 'integer' },
+      maxBytes: { type: 'integer' },
+      budgetExceeded: { type: 'boolean' },
+    },
+    required: ['outlines', 'slices', 'symbols', 'usedBytes', 'maxBytes', 'budgetExceeded'],
+  },
+  batch_stat: {
+    type: 'object',
+    properties: {
+      entries: { type: 'array' },
+    },
+    required: ['entries'],
+  },
+  list_directories: {
+    type: 'object',
+    properties: {
+      directories: { type: 'array' },
+    },
+    required: ['directories'],
+  },
+  git_inspect: {
+    type: 'object',
+    properties: {
+      mount: { type: 'string' },
+      status: { type: 'string' },
+      diff: { type: 'string' },
+      log: { type: 'string' },
+      branches: { type: 'string' },
+    },
+    required: ['mount', 'status', 'diff', 'log'],
+  },
+  batch_file_ops: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      applied: { type: 'integer' },
+      failed: { type: 'integer' },
+      results: { type: 'array' },
+    },
+    required: ['ok', 'applied', 'failed', 'results'],
+  },
+  create_preset: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      preset: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          command: { type: 'string' },
+          args: { type: 'array', items: { type: 'string' } },
+          mount: { type: ['string', 'null'] },
+        },
+        required: ['id', 'name', 'command', 'args'],
+      },
+      suggested: { type: 'boolean' },
+    },
+    required: ['ok', 'preset', 'suggested'],
+  },
+  run_checks: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      passed: { type: 'integer' },
+      failed: { type: 'integer' },
+      results: { type: 'array' },
+    },
+    required: ['ok', 'passed', 'failed', 'results'],
+  },
 });

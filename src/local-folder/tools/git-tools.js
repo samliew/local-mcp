@@ -267,5 +267,91 @@ export function createGitTools() {
         return { mount: mount.name, output };
       },
     },
+    {
+      name: 'git_inspect',
+      category: 'git',
+      requiredScope: 'folder:read',
+      description: 'Return combined git status, diff (stat or scoped patch), log, and optional branches in one call.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          ref: { type: 'string', description: 'Optional git ref or range to diff against.' },
+          statOnly: { type: 'boolean', description: 'Return diff --stat summary only (default: true).' },
+          paths: { type: 'array', items: { type: 'string' }, description: 'Optional paths to scope the diff.' },
+          logLimit: { type: 'number', description: 'Number of recent commits to include (1-50, default: 5).' },
+          includeBranches: { type: 'boolean', description: 'Include git branch -a output (default: true).' },
+        },
+        required: ['mount'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const statOnly = args.statOnly !== false;
+        const includeBranches = args.includeBranches !== false;
+        const logLimit = Math.min(50, Math.max(1, Number(args.logLimit) || 5));
+
+        const diffArgs = ['diff', '--no-ext-diff', '--relative'];
+        if (statOnly) diffArgs.push('--stat');
+        if (typeof args.ref === 'string' && args.ref.trim()) {
+          const ref = args.ref.trim();
+          await validateGitRef(ref, mount.name, ctx, sgEnabled, 'git_inspect');
+          diffArgs.push(ref);
+        }
+        if (Array.isArray(args.paths) && args.paths.length > 0) {
+          /** @type {string[]} */
+          const safePaths = [];
+          for (const raw of args.paths) {
+            const rawPath = String(raw || '').trim();
+            if (!rawPath) continue;
+            if (rawPath.startsWith(':(')) {
+              throw new Error('Git pathspec magic syntax is not allowed.');
+            }
+            const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: rawPath });
+            if (resolved.relPath.startsWith(':')) {
+              throw new Error('Git pathspec magic syntax is not allowed.');
+            }
+            if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+              throw new Error('Secret Guard blocked git_inspect on sensitive path.');
+            }
+            safePaths.push(resolved.relPath);
+          }
+          if (safePaths.length > 0) diffArgs.push('--', ...safePaths);
+        }
+
+        const [rawStatus, rawDiff, logOut, branchesOut] = await Promise.all([
+          runGit(absPath, ['status', '--short', '--branch', '--', '.'], ctx.signal),
+          runGit(absPath, diffArgs, ctx.signal),
+          runGit(absPath, ['log', '-n', String(logLimit), '--oneline'], ctx.signal),
+          includeBranches ? runGit(absPath, ['branch', '-a'], ctx.signal) : Promise.resolve(undefined),
+        ]);
+
+        const status = sgEnabled
+          ? rawStatus
+              .split(/\r?\n/)
+              .filter((line) => {
+                if (!line || line.startsWith('##')) return true;
+                const parts = line.slice(3).trim().split(' -> ');
+                return parts.every((p) => {
+                  const clean = unquoteGitPath(p);
+                  return !clean.startsWith('../') && !clean.startsWith('..\\') && !checkSecretGuard(clean).blocked;
+                });
+              })
+              .join('\n')
+          : rawStatus;
+
+        const diff = filterDiffBySecretGuard(rawDiff, sgEnabled).slice(0, 64 * 1024);
+
+        return {
+          mount: mount.name,
+          status,
+          diff,
+          log: logOut,
+          ...(includeBranches ? { branches: branchesOut } : {}),
+        };
+      },
+    },
   ];
 }

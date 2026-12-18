@@ -441,6 +441,11 @@ export class LocalBrowserMcpOrchestrator {
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'folder'),
       snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      addPreset: async (preset) => {
+        this.folderService.presets.push(preset);
+        await this._persistFolderSettings();
+        this._scheduleStateBroadcast();
+      },
     });
     this.terminalService = new LocalTerminalService({
       enabled: initialSettings.services.terminal.enabled,

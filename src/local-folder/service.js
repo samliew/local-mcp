@@ -56,6 +56,7 @@ export class LocalFolderService extends McpServiceBase {
    *   shellEnabled?: boolean,
    *   initialMounts?: import('./mount-manager.js').FolderMount[],
    *   presets?: import('./tools/preset-shell-tools.js').CommandPreset[],
+   *   addPreset?: (preset: import('./tools/preset-shell-tools.js').CommandPreset) => Promise<void> | void,
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
@@ -122,6 +123,14 @@ export class LocalFolderService extends McpServiceBase {
       listJobsPublic,
     } = createPresetAndShellTools({
       getPresets: () => this.presets,
+      addPreset: async (preset) => {
+        if (options.addPreset) {
+          await options.addPreset(preset);
+        } else {
+          this.presets.push(preset);
+        }
+        this.notifyToolsListChanged();
+      },
     });
     this._stopAllJobs = stopAllJobs;
     this.listJobs = listJobsPublic;
@@ -349,10 +358,14 @@ export class LocalFolderService extends McpServiceBase {
       return false;
     if (!this.shellEnabled && t.category === 'shell') return false;
     if (t.name === 'run_preset' && this.presets.length === 0) return false;
+    if (t.name === 'run_checks' && this.presets.length === 0 && !this.shellEnabled) return false;
     if (
       grantedScopes &&
       !grantedScopes.includes(t.requiredScope) &&
-      !(t.name === 'run_preset' && grantedScopes.includes('folder:shell'))
+      !(
+        (t.name === 'run_preset' || t.name === 'run_checks' || t.name === 'create_preset') &&
+        grantedScopes.includes('folder:shell')
+      )
     ) {
       return false;
     }
@@ -413,7 +426,10 @@ export class LocalFolderService extends McpServiceBase {
       }
     }
     if (!authContext.scopes.includes(tool.requiredScope)) {
-      if (!(tool.name === 'run_preset' && authContext.scopes.includes('folder:shell'))) {
+      if (!(
+        (tool.name === 'run_preset' || tool.name === 'run_checks' || tool.name === 'create_preset') &&
+        authContext.scopes.includes('folder:shell')
+      )) {
         throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
       }
     }

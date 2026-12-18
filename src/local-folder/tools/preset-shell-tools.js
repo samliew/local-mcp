@@ -198,10 +198,10 @@ export async function suggestPresetsForMount(absPath) {
  */
 
 /**
- * Builds allowlisted preset runner (`run_preset`) and gated shell/background job tools
- * (`execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs`).
+ * Builds allowlisted preset runner (`run_preset`, `run_checks`), preset creator (`create_preset`),
+ * and gated shell/background job tools (`execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs`).
  *
- * @param {{ getPresets: () => CommandPreset[] }} options
+ * @param {{ getPresets: () => CommandPreset[], addPreset?: (preset: CommandPreset) => Promise<void> | void }} options
  * @returns {{ tools: import('./fs-tools.js').FolderToolDefinition[], stopAllJobs: () => void, listJobsPublic: () => Array<Omit<BackgroundJobRecord, '_child'>> }}
  */
 export function createPresetAndShellTools(options) {
@@ -300,6 +300,224 @@ export function createPresetAndShellTools(options) {
           signal: ctx.signal,
         });
         return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
+      },
+    },
+    {
+      name: 'create_preset',
+      category: 'preset',
+      requiredScope: 'folder:write',
+      description:
+        'Create and persist a command preset. Presets matching suggestPresetsForMount are allowed with folder:write; arbitrary commands require Shell toggle ON and folder:shell scope.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          name: { type: 'string' },
+          command: { type: 'string' },
+          args: { type: 'array', items: { type: 'string' } },
+          fromSuggested: { type: 'string', description: 'Exact name of a preset returned by suggestPresetsForMount.' },
+          restrictToMount: {
+            type: 'boolean',
+            description: 'Restrict the preset to the specified mount (default: true).',
+          },
+        },
+        required: ['mount'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Creating presets is blocked in Read-Only mode.');
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
+
+        const fromSuggested = typeof args.fromSuggested === 'string' ? args.fromSuggested.trim() : '';
+        /** @type {string} */
+        let name;
+        /** @type {string} */
+        let command;
+        /** @type {string[]} */
+        let cmdArgs;
+
+        if (fromSuggested) {
+          const suggestedList = await suggestPresetsForMount(absPath);
+          const match = suggestedList.find((s) => s.name.toLowerCase() === fromSuggested.toLowerCase());
+          if (!match) {
+            throw new Error(`Suggested preset "${fromSuggested}" not found for mount "${mount.name}".`);
+          }
+          name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : match.name;
+          command = match.command;
+          cmdArgs = [...match.args];
+        } else {
+          const scopes = /** @type {{ scopes?: string[] }} */ (ctx).scopes;
+          if (!sec.shellEnabled) {
+            throw new Error('Arbitrary preset creation requires Shell execution enabled in Local Folder settings.');
+          }
+          if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
+            throw new Error('Insufficient scope: arbitrary preset creation requires "folder:shell".');
+          }
+          name = String(args.name || '').trim();
+          command = String(args.command || '').trim();
+          cmdArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : [];
+          if (!name) throw new Error('Preset name is required.');
+          if (!command) throw new Error('Preset command is required.');
+        }
+
+        const existing = options.getPresets();
+        if (existing.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`A preset named "${name}" already exists.`);
+        }
+
+        const restrictToMount = args.restrictToMount !== false;
+        /** @type {CommandPreset} */
+        const preset = {
+          id: `preset_${crypto.randomBytes(4).toString('hex')}`,
+          name,
+          command,
+          args: cmdArgs,
+          mount: restrictToMount ? mount.name : null,
+        };
+        if (options.addPreset) {
+          await options.addPreset(preset);
+        }
+        return { ok: true, preset, suggested: Boolean(fromSuggested) };
+      },
+    },
+    {
+      name: 'run_checks',
+      category: 'preset',
+      requiredScope: 'folder:write',
+      description:
+        'Run 1-12 presetId entries and/or raw commands concurrently (default concurrency: 4). Raw commands require Shell toggle ON and folder:shell scope.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          checks: {
+            type: 'array',
+            maxItems: 12,
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                presetId: { type: 'string' },
+                mount: { type: 'string' },
+                command: { type: 'string' },
+                args: { type: 'array', items: { type: 'string' } },
+              },
+            },
+          },
+          concurrency: { type: 'number', description: 'Max concurrent checks (1-8, default: 4).' },
+          timeoutMs: { type: 'number', description: 'Per-check timeout in ms (1000-120000, default: 60000).' },
+          outputMode: { type: 'string', enum: ['compact', 'full'] },
+        },
+        required: ['checks'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('run_checks is blocked in Read-Only mode.');
+        const checks = Array.isArray(args.checks) ? args.checks : [];
+        if (checks.length === 0) throw new Error('checks must be a non-empty array.');
+        if (checks.length > 12) throw new Error('run_checks supports at most 12 checks per call.');
+
+        const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : '';
+        const concurrency = Math.min(8, Math.max(1, Number(args.concurrency) || 4));
+        const timeoutMs = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 60_000));
+        const outputMode = args.outputMode === 'full' ? 'full' : 'compact';
+        const scopes = /** @type {{ scopes?: string[] }} */ (ctx).scopes;
+        const presets = options.getPresets();
+
+        // Validate all checks upfront before spawning any process
+        /** @type {Array<{ name: string, bin: string, args: string[], cwd: string }>} */
+        const planned = [];
+        for (const raw of checks) {
+          const item = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {});
+          const mountName = typeof item.mount === 'string' && item.mount.trim() ? item.mount.trim() : defaultMount;
+          const { mount, absPath } = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
+          if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
+
+          if (typeof item.presetId === 'string' && item.presetId.trim()) {
+            const presetId = item.presetId.trim();
+            const preset = presets.find((p) => p.id === presetId || p.name === presetId);
+            if (!preset) throw new Error(`Unknown command preset "${presetId}".`);
+            if (preset.mount && preset.mount !== mount.name) {
+              throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
+            }
+            planned.push({
+              name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : preset.name,
+              bin: preset.command,
+              args: [...preset.args],
+              cwd: absPath,
+            });
+          } else {
+            if (!sec.shellEnabled) {
+              throw new Error('Raw commands in run_checks require Shell execution enabled in Local Folder settings.');
+            }
+            if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
+              throw new Error('Insufficient scope: raw commands in run_checks require "folder:shell".');
+            }
+            const command = String(item.command || '').trim();
+            if (!command) throw new Error('Each check requires either presetId or command.');
+            const cmdArgs = Array.isArray(item.args) ? item.args.map((a) => String(a)) : [];
+            planned.push({
+              name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : command,
+              bin: command,
+              args: cmdArgs,
+              cwd: absPath,
+            });
+          }
+        }
+
+        const env = buildScrubbedEnv();
+        /** @type {Array<{ name: string, ok: boolean, exitCode: number, durationMs: number, summary: string, stdout?: string, stderr?: string }>} */
+        const results = new Array(planned.length);
+        let nextIdx = 0;
+        const workers = Math.min(concurrency, planned.length);
+        await Promise.all(
+          Array.from({ length: workers }, async () => {
+            while (nextIdx < planned.length) {
+              const idx = nextIdx++;
+              const job = planned[idx];
+              const started = Date.now();
+              try {
+                const { stdout, stderr } = await spawnWithTreeTimeout(job.bin, job.args, {
+                  cwd: job.cwd,
+                  env,
+                  timeoutMs,
+                  maxBuffer: 2 * 1024 * 1024,
+                  signal: ctx.signal,
+                });
+                const durationMs = Date.now() - started;
+                const summary = (stdout || stderr || 'ok').trim().split(/\r?\n/).slice(-1)[0].slice(0, 200);
+                results[idx] = {
+                  name: job.name,
+                  ok: true,
+                  exitCode: 0,
+                  durationMs,
+                  summary,
+                  ...(outputMode === 'full' ? { stdout, stderr } : {}),
+                };
+              } catch (err) {
+                const durationMs = Date.now() - started;
+                const msg = err instanceof Error ? err.message : String(err);
+                const codeMatch = /exited with code (\d+)/.exec(msg);
+                const exitCode = codeMatch ? Number(codeMatch[1]) : 1;
+                results[idx] = {
+                  name: job.name,
+                  ok: false,
+                  exitCode,
+                  durationMs,
+                  summary: msg.slice(0, 200),
+                  ...(outputMode === 'full' ? { stderr: msg } : {}),
+                };
+              }
+            }
+          })
+        );
+
+        const passed = results.filter((r) => r.ok).length;
+        const failed = results.length - passed;
+        return { ok: failed === 0, passed, failed, results };
       },
     },
     {

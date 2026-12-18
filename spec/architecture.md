@@ -98,7 +98,7 @@
 |   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
 |   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
 |   |   |-- task-agent.js           # `folder_run_task` & `folder_review_diff`
-|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js`, `code-intel.js`, `batch-tools.js`, `preset-shell-tools.js`, `web-tools.js`, `output-schemas.js`
+|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js` (+ `git_inspect`), `code-intel.js`, `batch-tools.js` (`batch_edit`, `batch_search`, `read_slices`, `batch_stat`, `list_directories`, `batch_file_ops`), `preset-shell-tools.js` (`run_preset`, `create_preset`, `run_checks`, shell/jobs), `web-tools.js`, `output-schemas.js`
 |   |-- local-terminal/
 |   |   |-- dashboard-view.js       # `/terminal` dashboard view
 |   |   |-- mcp-app/                # Local Terminal MCP App (`app.js`, `template.html`, `panel.html`; `hideFloatingComposer`)
@@ -130,7 +130,7 @@
 `-- tests/
     |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
-    |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`
+    |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`, `batch-and-preset-tools.test.js`
     |-- local-terminal/             # `terminal.test.js`
     |-- local-desktop/              # 7 desktop, MeshCentral setup/manager/dashboard, synthetic tools & E2E suites
     |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`, `download-tools.test.js`, `download-dashboard.test.js`

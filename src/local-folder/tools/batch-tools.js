@@ -1,5 +1,62 @@
 // @ts-check
+import { readFile, stat } from 'node:fs/promises';
+import { checkSecretGuard } from '../secret-guard.js';
 import { createFsTools } from './fs-tools.js';
+
+const MAX_SAFE_READ_BYTES = 5 * 1024 * 1024;
+const READ_FILES_TOTAL_BUDGET = 1024 * 1024;
+const DEFAULT_BATCH_SEARCH_CHARS = 8500;
+const HARD_MAX_BATCH_SEARCH_CHARS = 32768;
+const BATCH_SEARCH_CONCURRENCY = 4;
+
+/**
+ * Runs an async worker over items with bounded concurrency, preserving output order.
+ *
+ * @template T, R
+ * @param {T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number) => Promise<R>} worker
+ * @returns {Promise<R[]>}
+ */
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const count = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (nextIdx < items.length) {
+        const idx = nextIdx++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+
+/**
+ * Parses a `"path:start-end,s2-e2"` lineRanges specification string.
+ *
+ * @param {string} spec
+ * @returns {{ path: string, ranges: Array<[number, number]> } | null}
+ */
+function parseLineRangeSpec(spec) {
+  const trimmed = spec.trim();
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx <= 0) return null;
+  const filePath = trimmed.slice(0, colonIdx).trim();
+  const rangePart = trimmed.slice(colonIdx + 1).trim();
+  if (!filePath || !rangePart) return null;
+  /** @type {Array<[number, number]>} */
+  const ranges = [];
+  for (const token of rangePart.split(',')) {
+    const m = /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/.exec(token);
+    if (!m) return null;
+    const start = Math.max(1, Number(m[1]));
+    const end = m[2] ? Math.max(start, Number(m[2])) : start;
+    ranges.push([start, end]);
+  }
+  return ranges.length > 0 ? { path: filePath, ranges } : null;
+}
 
 /**
  * Creates tools that collapse many round trips into one call.
@@ -7,8 +64,22 @@ import { createFsTools } from './fs-tools.js';
  * @returns {import('./fs-tools.js').FolderToolDefinition[]}
  */
 export function createBatchTools() {
-  const editTool = createFsTools().find((t) => t.name === 'edit_file');
-  if (!editTool) throw new Error('edit_file tool is required by batch_edit.');
+  const fsTools = createFsTools();
+  const findTool = (/** @type {string} */ name) => {
+    const tool = fsTools.find((t) => t.name === name);
+    if (!tool) throw new Error(`${name} tool is required by batch-tools.`);
+    return tool;
+  };
+  const editTool = findTool('edit_file');
+  const findFilesTool = findTool('find_files');
+  const searchFilesTool = findTool('search_files');
+  const outlineTool = findTool('file_outline');
+  const readSymbolTool = findTool('read_symbol');
+  const listDirTool = findTool('list_directory');
+  const mkdirTool = findTool('create_directory');
+  const moveTool = findTool('move_file');
+  const deleteTool = findTool('delete_file');
+
   return [
     {
       name: 'batch_edit',
@@ -56,6 +127,464 @@ export function createBatchTools() {
           }
           ctx.reportProgress?.(i + 1, files.length, `Edited ${itemPath}`);
         }
+        return { ok: failed === 0, applied: results.length - failed, failed, results };
+      },
+    },
+    {
+      name: 'batch_search',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description: 'Run up to 20 text, regex, or glob queries concurrently with a shared character budget.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          maxChars: { type: 'number', description: 'Shared character budget (default: 8500, max: 32768).' },
+          queries: {
+            type: 'array',
+            maxItems: 20,
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string', enum: ['text', 'regex', 'glob'] },
+                pattern: { type: 'string' },
+                mount: { type: 'string' },
+                path: { type: 'string' },
+                glob: { type: 'string' },
+                maxResults: { type: 'number' },
+                caseSensitive: { type: 'boolean' },
+                contextLines: { type: 'number' },
+              },
+              required: ['type', 'pattern'],
+            },
+          },
+        },
+        required: ['queries'],
+      },
+      handler: async (args, ctx) => {
+        const queries = Array.isArray(args.queries) ? args.queries : [];
+        if (queries.length === 0) throw new Error('queries must be a non-empty array.');
+        if (queries.length > 20) throw new Error('batch_search supports at most 20 queries per call.');
+        const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        const maxChars = Math.min(
+          HARD_MAX_BATCH_SEARCH_CHARS,
+          Math.max(200, Number(args.maxChars) || DEFAULT_BATCH_SEARCH_CHARS)
+        );
+
+        const rawResults = await mapWithConcurrency(queries, BATCH_SEARCH_CONCURRENCY, async (raw) => {
+          if (ctx.signal?.aborted) throw new Error('Request cancelled.');
+          const q = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {});
+          const type = String(q.type || 'text');
+          const pattern = String(q.pattern ?? '');
+          const mount = typeof q.mount === 'string' && q.mount.trim() ? q.mount.trim() : defaultMount;
+          try {
+            if (type === 'glob') {
+              const res = await findFilesTool.handler(
+                {
+                  ...(mount ? { mount } : {}),
+                  ...(typeof q.path === 'string' ? { path: q.path } : {}),
+                  pattern,
+                  ...(typeof q.maxResults === 'number' ? { maxResults: q.maxResults } : {}),
+                },
+                ctx
+              );
+              return { type, pattern, mount, ok: true, result: res };
+            }
+            if (type === 'text' || type === 'regex') {
+              const res = await searchFilesTool.handler(
+                {
+                  ...(mount ? { mount } : {}),
+                  query: pattern,
+                  isRegex: type === 'regex',
+                  ...(typeof q.glob === 'string' ? { glob: q.glob } : {}),
+                  ...(typeof q.caseSensitive === 'boolean' ? { caseSensitive: q.caseSensitive } : {}),
+                  ...(typeof q.contextLines === 'number' ? { contextLines: q.contextLines } : {}),
+                  ...(typeof q.maxResults === 'number' ? { maxResults: q.maxResults } : {}),
+                },
+                ctx
+              );
+              return { type, pattern, mount, ok: true, result: res };
+            }
+            return { type, pattern, mount, ok: false, error: `Unsupported query type "${type}".` };
+          } catch (err) {
+            return { type, pattern, mount, ok: false, error: err instanceof Error ? err.message : String(err) };
+          }
+        });
+
+        let usedChars = 0;
+        let truncated = false;
+        /** @type {Array<Record<string, unknown>>} */
+        const results = [];
+        for (const item of rawResults) {
+          const serialized = JSON.stringify(item);
+          if (usedChars + serialized.length > maxChars && results.length > 0) {
+            truncated = true;
+            break;
+          }
+          usedChars += serialized.length;
+          results.push(item);
+        }
+
+        return { ok: true, count: results.length, totalQueries: queries.length, truncated, maxChars, results };
+      },
+    },
+    {
+      name: 'read_slices',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description:
+        'Fetch AST outlines, disjoint line ranges (slices or lineRanges strings), and named symbols in one call with a shared byte budget.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          outlines: { type: 'array', items: { type: 'string' } },
+          slices: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                mount: { type: 'string' },
+                path: { type: 'string' },
+                ranges: {
+                  type: 'array',
+                  items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+                },
+              },
+              required: ['path', 'ranges'],
+            },
+          },
+          lineRanges: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Shorthand slice specs like "path/to/file.js:1-20,40-60".',
+          },
+          symbols: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                mount: { type: 'string' },
+                path: { type: 'string' },
+                symbol: { type: 'string' },
+              },
+              required: ['path', 'symbol'],
+            },
+          },
+          maxBytes: { type: 'number' },
+        },
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        const maxBytes = Math.min(
+          READ_FILES_TOTAL_BUDGET,
+          Math.max(1024, Number(args.maxBytes) || READ_FILES_TOTAL_BUDGET)
+        );
+        let usedBytes = 0;
+        let budgetExceeded = false;
+
+        /** @param {unknown} payload */
+        const consumeBudget = (payload) => {
+          const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+          if (usedBytes + bytes > maxBytes) {
+            budgetExceeded = true;
+            return false;
+          }
+          usedBytes += bytes;
+          return true;
+        };
+
+        /** @type {Array<Record<string, unknown>>} */
+        const outlinesOut = [];
+        const outlines = Array.isArray(args.outlines) ? args.outlines : [];
+        for (const rawPath of outlines) {
+          if (budgetExceeded) break;
+          const p = String(rawPath || '');
+          try {
+            const res = await outlineTool.handler({ ...(defaultMount ? { mount: defaultMount } : {}), path: p }, ctx);
+            if (!consumeBudget(res)) break;
+            outlinesOut.push({ path: p, ok: true, result: res });
+          } catch (err) {
+            outlinesOut.push({ path: p, ok: false, error: err instanceof Error ? err.message : String(err) });
+          }
+        }
+
+        /** @type {Array<{ mount?: string, path: string, ranges: Array<[number, number]> }>} */
+        const allSlices = [];
+        if (Array.isArray(args.slices)) {
+          for (const s of args.slices) {
+            if (!s || typeof s !== 'object') continue;
+            const item = /** @type {Record<string, unknown>} */ (s);
+            const ranges = Array.isArray(item.ranges)
+              ? item.ranges
+                  .filter((r) => Array.isArray(r) && r.length >= 2)
+                  .map(
+                    (r) =>
+                      /** @type {[number, number]} */ ([Math.max(1, Number(r[0]) || 1), Math.max(1, Number(r[1]) || 1)])
+                  )
+              : [];
+            allSlices.push({
+              mount: typeof item.mount === 'string' && item.mount.trim() ? item.mount.trim() : defaultMount,
+              path: String(item.path || ''),
+              ranges,
+            });
+          }
+        }
+        if (Array.isArray(args.lineRanges)) {
+          for (const spec of args.lineRanges) {
+            const parsed = parseLineRangeSpec(String(spec || ''));
+            if (parsed) {
+              allSlices.push({ mount: defaultMount, path: parsed.path, ranges: parsed.ranges });
+            } else {
+              allSlices.push({ mount: defaultMount, path: String(spec || ''), ranges: [] });
+            }
+          }
+        }
+
+        /** @type {Array<Record<string, unknown>>} */
+        const slicesOut = [];
+        for (const s of allSlices) {
+          if (budgetExceeded) break;
+          if (s.ranges.length === 0) {
+            slicesOut.push({ path: s.path, ok: false, error: `Invalid line range specification "${s.path}".` });
+            continue;
+          }
+          try {
+            const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+              mount: s.mount,
+              path: s.path,
+              mustExist: true,
+            });
+            const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
+            if (guard.blocked) throw new Error(guard.reason);
+            const st = await stat(absPath);
+            if (!st.isFile()) throw new Error(`Path "${relPath}" is not a file.`);
+            if (st.size > MAX_SAFE_READ_BYTES) {
+              throw new Error(`File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).`);
+            }
+            const buf = await readFile(absPath);
+            if (buf.includes(0)) throw new Error(`Binary file "${relPath}" cannot be read as text.`);
+            const lines = buf.toString('utf8').split(/\r?\n/);
+            const excerpts = s.ranges.map(([startRaw, endRaw]) => {
+              const startLine = Math.min(Math.max(1, startRaw), Math.max(1, lines.length));
+              const endLine = Math.min(Math.max(startLine, endRaw), lines.length);
+              return {
+                startLine,
+                endLine,
+                content: lines.slice(startLine - 1, endLine).join('\n'),
+              };
+            });
+            const entry = { mount: mount.name, path: relPath, totalLines: lines.length, ok: true, excerpts };
+            if (!consumeBudget(entry)) break;
+            slicesOut.push(entry);
+          } catch (err) {
+            slicesOut.push({ path: s.path, ok: false, error: err instanceof Error ? err.message : String(err) });
+          }
+        }
+
+        /** @type {Array<Record<string, unknown>>} */
+        const symbolsOut = [];
+        const symbols = Array.isArray(args.symbols) ? args.symbols : [];
+        for (const rawSym of symbols) {
+          if (budgetExceeded) break;
+          if (!rawSym || typeof rawSym !== 'object') continue;
+          const item = /** @type {Record<string, unknown>} */ (rawSym);
+          const mount = typeof item.mount === 'string' && item.mount.trim() ? item.mount.trim() : defaultMount;
+          const p = String(item.path || '');
+          const symbol = String(item.symbol || '');
+          try {
+            const res = await readSymbolTool.handler({ ...(mount ? { mount } : {}), path: p, symbol }, ctx);
+            if (!consumeBudget(res)) break;
+            symbolsOut.push({ path: p, symbol, ok: true, result: res });
+          } catch (err) {
+            symbolsOut.push({ path: p, symbol, ok: false, error: err instanceof Error ? err.message : String(err) });
+          }
+        }
+
+        return {
+          outlines: outlinesOut,
+          slices: slicesOut,
+          symbols: symbolsOut,
+          usedBytes,
+          maxBytes,
+          budgetExceeded,
+        };
+      },
+    },
+    {
+      name: 'batch_stat',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description: 'Stat up to 50 paths in one call (existence, type, size, mtimeMs, and Secret Guard status).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          paths: { type: 'array', maxItems: 50, items: { type: 'string' } },
+        },
+        required: ['paths'],
+      },
+      handler: async (args, ctx) => {
+        const paths = Array.isArray(args.paths) ? args.paths : [];
+        if (paths.length === 0) throw new Error('paths must be a non-empty array.');
+        if (paths.length > 50) throw new Error('batch_stat supports at most 50 paths per call.');
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+
+        const entries = await Promise.all(
+          paths.map(async (rawPath) => {
+            const p = String(rawPath || '');
+            try {
+              const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+                mount: defaultMount,
+                path: p,
+                mustExist: false,
+              });
+              const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
+              if (guard.blocked) {
+                return { mount: mount.name, path: relPath, exists: false, secretBlocked: true };
+              }
+              try {
+                const st = await stat(absPath);
+                return {
+                  mount: mount.name,
+                  path: relPath,
+                  exists: true,
+                  type: st.isDirectory() ? 'dir' : 'file',
+                  size: st.size,
+                  mtimeMs: st.mtimeMs,
+                };
+              } catch {
+                return { mount: mount.name, path: relPath, exists: false };
+              }
+            } catch (err) {
+              return { path: p, exists: false, error: err instanceof Error ? err.message : String(err) };
+            }
+          })
+        );
+
+        return { entries };
+      },
+    },
+    {
+      name: 'list_directories',
+      category: 'read',
+      requiredScope: 'folder:read',
+      description: 'List up to 20 directories in one call with a per-directory entry cap.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          paths: { type: 'array', maxItems: 20, items: { type: 'string' } },
+          maxEntriesPerDir: {
+            type: 'number',
+            description: 'Optional max entries returned per directory (default: 100).',
+          },
+        },
+        required: ['paths'],
+      },
+      handler: async (args, ctx) => {
+        const paths = Array.isArray(args.paths) ? args.paths : [];
+        if (paths.length === 0) throw new Error('paths must be a non-empty array.');
+        if (paths.length > 20) throw new Error('list_directories supports at most 20 directories per call.');
+        const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        const maxEntries = Math.min(500, Math.max(1, Number(args.maxEntriesPerDir) || 100));
+
+        const directories = await Promise.all(
+          paths.map(async (rawPath) => {
+            const p = String(rawPath ?? '');
+            try {
+              const res = /** @type {{ mount: string, path: string, items: Array<{ name: string, type: string }> }} */ (
+                await listDirTool.handler({ ...(defaultMount ? { mount: defaultMount } : {}), path: p }, ctx)
+              );
+              const truncated = res.items.length > maxEntries;
+              const entries = truncated ? res.items.slice(0, maxEntries) : res.items;
+              return { mount: res.mount, path: res.path, entries, truncated };
+            } catch (err) {
+              return { path: p, error: err instanceof Error ? err.message : String(err) };
+            }
+          })
+        );
+
+        return { directories };
+      },
+    },
+    {
+      name: 'batch_file_ops',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description:
+        'Execute sequential mkdir, move, or delete file operations (up to 50 ops) with per-op Undo snapshots. Stops on first error unless continueOnError is true.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          continueOnError: { type: 'boolean' },
+          ops: {
+            type: 'array',
+            maxItems: 50,
+            items: {
+              type: 'object',
+              properties: {
+                op: { type: 'string', enum: ['mkdir', 'move', 'delete'] },
+                mount: { type: 'string' },
+                path: { type: 'string' },
+                destination: { type: 'string' },
+                recursive: { type: 'boolean' },
+              },
+              required: ['op', 'path'],
+            },
+          },
+        },
+        required: ['ops'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('batch_file_ops is blocked in Read-Only mode.');
+        const ops = Array.isArray(args.ops) ? args.ops : [];
+        if (ops.length === 0) throw new Error('ops must be a non-empty array.');
+        if (ops.length > 50) throw new Error('batch_file_ops supports at most 50 operations per call.');
+        const continueOnError = args.continueOnError === true;
+        /** @type {Array<{ op: string, path: string, ok: boolean, result?: unknown, error?: string }>} */
+        const results = [];
+        let failed = 0;
+
+        for (const [i, raw] of ops.entries()) {
+          if (ctx.signal?.aborted) throw new Error('Request cancelled.');
+          const item = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {});
+          const op = String(item.op || '');
+          const itemPath = String(item.path ?? '');
+          const mount = typeof item.mount === 'string' && item.mount.trim() ? item.mount.trim() : undefined;
+          try {
+            /** @type {unknown} */
+            let result;
+            if (op === 'mkdir') {
+              result = await mkdirTool.handler({ ...(mount ? { mount } : {}), path: itemPath }, ctx);
+            } else if (op === 'move') {
+              const destination = String(item.destination ?? '');
+              if (!destination) throw new Error('destination is required for move operations.');
+              result = await moveTool.handler({ ...(mount ? { mount } : {}), from: itemPath, to: destination }, ctx);
+            } else if (op === 'delete') {
+              result = await deleteTool.handler({ ...(mount ? { mount } : {}), path: itemPath }, ctx);
+            } else {
+              throw new Error(`Unsupported file operation "${op}".`);
+            }
+            results.push({ op, path: itemPath, ok: true, result });
+          } catch (err) {
+            failed += 1;
+            results.push({ op, path: itemPath, ok: false, error: err instanceof Error ? err.message : String(err) });
+            if (!continueOnError) break;
+          }
+          ctx.reportProgress?.(i + 1, ops.length, `${op} ${itemPath}`);
+        }
+
         return { ok: failed === 0, applied: results.length - failed, failed, results };
       },
     },
