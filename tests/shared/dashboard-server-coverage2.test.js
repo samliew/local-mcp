@@ -94,6 +94,9 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
       ['POST', '/api/folder/mounts', JSON.stringify({ mounts: [] })],
       ['POST', '/api/read-only', JSON.stringify({ readOnlyMode: true })],
       ['POST', '/api/approvals/test-id/decide', JSON.stringify({ approved: true })],
+      ['GET', '/api/snapshots', undefined],
+      ['GET', '/api/doctor', undefined],
+      ['POST', '/api/snapshots/snap-1/rollback', '{}'],
       ['POST', '/api/restart', '{}'],
     ];
     for (const [method, reqPath, body] of requests) {
