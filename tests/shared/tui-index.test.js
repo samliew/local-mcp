@@ -85,14 +85,25 @@ test('runTui: renders tabs and handles keypress navigation against mock server',
       return;
     }
     if (req.url?.startsWith('/api/approvals')) {
-      res.end(JSON.stringify({ pending: [] }));
+      res.end(
+        JSON.stringify({
+          pending: [{ id: 'apr-1', toolName: 'write_file', argsSummary: '{}', expiresAt: Date.now() + 10000 }],
+        })
+      );
       return;
     }
     if (req.url?.startsWith('/api/logs')) {
-      res.end(JSON.stringify({ entries: [] }));
+      res.end(JSON.stringify({ entries: [{ timestamp: '2026-01-01T00:00:00Z', toolName: 'ping', outcome: 'allowed' }] }));
       return;
     }
-    res.end(JSON.stringify({ snapshots: [], mounts: [] }));
+    res.end(
+      JSON.stringify({
+        snapshots: [
+          { id: 'snap-1', mountName: 'repo', relPath: 'a.js', addedLines: 1, removedLines: 0, tool: 'edit_file', diff: '+a' },
+        ],
+        mounts: [],
+      })
+    );
   });
 
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(undefined)));
