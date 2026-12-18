@@ -15,6 +15,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { killProcessTree } from '../shared/force-stop.js';
+import { processRegistry } from '../shared/process-registry.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -984,6 +985,7 @@ export class MdmCliClient {
         env: this._buildEnv(),
       });
       this._activeChildren.add(child);
+      processRegistry.registerChild(child, { name: cliBin, label: 'mdm-cli' });
 
       let settled = false;
       let stdoutBuf = '';

@@ -12,6 +12,7 @@ import {
   runPresetProcess,
   spawnWithTreeTimeout,
 } from '../../shared/preset-runner.js';
+import { processRegistry } from '../../shared/process-registry.js';
 
 export { buildScrubbedEnv };
 
@@ -378,6 +379,7 @@ export function createPresetAndShellTools(options) {
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
+        processRegistry.registerChild(child, { name: shellBin, label: 'folder-job' });
         /** @type {BackgroundJobRecord} */
         const rec = {
           id,

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { processRegistry } from './process-registry.js';
 
 /**
  * @typedef {'quick' | 'named'} CloudflareTunnelMode
@@ -221,6 +222,7 @@ export class CloudflareManager {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       this._child = child;
+      processRegistry.registerChild(child, { name: bin, label: 'cloudflared' });
 
       let rollingOutput = '';
       /** @param {Buffer | string} chunk */
@@ -322,6 +324,7 @@ export class CloudflareManager {
         stdio: 'ignore',
       });
       this._child = child;
+      processRegistry.registerChild(child, { name: bin, label: 'cloudflared' });
 
       const readyTimer = setTimeout(() => {
         if (!settled) {

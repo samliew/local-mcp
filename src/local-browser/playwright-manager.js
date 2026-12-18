@@ -10,6 +10,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { redactToken } from '../shared/keyring-store.js';
+import { processRegistry } from '../shared/process-registry.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -750,6 +751,7 @@ export class PlaywrightManager extends EventEmitter {
     }
 
     this._child = child;
+    processRegistry.registerChild(child, { label: 'playwright' });
     let exited = false;
     let reachedRunning = false;
 

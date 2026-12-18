@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { processRegistry } from './process-registry.js';
 
 /**
  * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, passwords, and cloud/MCP vars
@@ -83,6 +84,7 @@ export function spawnWithTreeTimeout(bin, args, opts) {
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
+    processRegistry.registerChild(child, { name: bin, label: 'preset' });
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     let stdout = '';

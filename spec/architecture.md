@@ -60,6 +60,7 @@
 |   |   |-- path-safety.js          # Shared `validateMountPathSafety()` blocklist (re-exported by `mount-manager.js`)
 |   |   |-- perf.js                 # Shared `LruCache` and `Semaphore`
 |   |   |-- preset-runner.js        # Shared allowlisted preset & concurrent check executor (`buildScrubbedEnv`, `resolvePresetExecSpec`, `runPresetProcess`, `runChecksBatch`)
+|   |   |-- process-registry.js     # Central subprocess registry (`ProcessRegistry`, `processRegistry`) persisted to `state.json` and swept on stop/restart/`stop.bat`
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
 |   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
 |   |   |-- self-repair.js          # Bounded startup self-repair, tunnel renewal & non-fatal build-error markers

@@ -21,6 +21,7 @@ import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import { validateMountPathSafety } from '../shared/path-safety.js';
+import { processRegistry } from '../shared/process-registry.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, mergeDownloadSettings } from '../shared/settings-store.js';
 import { killProcessTree, MdmCliClient, MdmIpcClient, readIpcEndpoint } from './mdm-client.js';
 import { resolveDefaultMdmBinDir, resolveMdmBinaries } from './mdm-installer.js';
@@ -722,6 +723,7 @@ export class MdmManager extends EventEmitter {
       });
 
       this._child = child;
+      processRegistry.registerChild(child, { name: bins.appBin, label: 'mdm-sidecar' });
       this._runningPid = child.pid ?? null;
       this._runningDataDir = this._dataDir;
       this._runningDownloadDir = dirPrep.effectiveDownloadDir;

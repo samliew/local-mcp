@@ -7,6 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
 import { killProcessTree } from '../shared/force-stop.js';
+import { processRegistry } from '../shared/process-registry.js';
 
 const DEFAULT_BUFFER_LIMIT = 512 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
@@ -332,8 +333,10 @@ export class PtyManager {
         startedPty = true;
         session.backend = 'pty';
         session.pid = typeof ptyProc.pid === 'number' ? ptyProc.pid : null;
+        const unregisterPty = processRegistry.registerPid(session.pid, { name: shell, label: 'terminal-pty' });
         ptyProc.onData((/** @type {string} */ data) => appendOutput(data));
         ptyProc.onExit((/** @type {{ exitCode?: number }} */ ev) => {
+          unregisterPty();
           session.alive = false;
           session.exitCode = typeof ev?.exitCode === 'number' ? ev.exitCode : 0;
           this._onChange?.();
@@ -373,6 +376,7 @@ export class PtyManager {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      processRegistry.registerChild(child, { name: shell, label: 'terminal-pipe' });
       session.backend = 'pipe';
       session.pid = child.pid ?? null;
       child.stdin?.on('error', () => {});
@@ -545,6 +549,10 @@ export class PtyManager {
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+      });
+      processRegistry.registerChild(child, {
+        name: typeof execShell === 'string' ? execShell : process.platform === 'win32' ? 'cmd' : 'sh',
+        label: 'terminal-exec',
       });
       this._activeOneShotChildren.add(child);
       const trackKill = (/** @type {number} */ pid) => {

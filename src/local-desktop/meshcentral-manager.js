@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from '../shared/force-stop.js';
+import { processRegistry } from '../shared/process-registry.js';
 import {
   ensureDefaultDeviceGroup,
   ensureMeshCentralBootstrapped,
@@ -893,6 +894,7 @@ export class MeshCentralManager extends EventEmitter {
       child.stdin?.on('error', () => {});
 
       this._child = child;
+      processRegistry.registerChild(child, { name: this._nodeExecPath, label: 'meshcentral' });
       this._runningPort = startPort;
       this._runningLoginUser = startLoginUser;
       let exited = false;

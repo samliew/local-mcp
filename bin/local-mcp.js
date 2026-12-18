@@ -2,7 +2,7 @@
 // @ts-check
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
@@ -21,7 +21,7 @@ import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
  * Reads runtime state metadata if an instance is running.
  *
  * @param {string} stateFile
- * @returns {Promise<{ dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null } | null>}
+ * @returns {Promise<{ pid?: number, dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null, trackedProcesses?: Array<{ pid?: number, name?: string, label?: string }> } | null>}
  */
 async function readStateFile(stateFile) {
   try {
@@ -364,6 +364,55 @@ async function main() {
   }
 
   /**
+   * Best-effort sweep of all tracked subprocesses recorded in `state.json` (plus legacy
+   * `mdmPid`, `cloudflaredPid`, and daemon `pid`) using PID-reuse-safe name matching and tree kill.
+   *
+   * @param {Awaited<ReturnType<typeof readStateFile>>} state
+   * @param {number[]} [alreadyKilled]
+   * @returns {Promise<number[]>}
+   */
+  async function cleanupTrackedProcesses(state, alreadyKilled = []) {
+    if (!state) return [];
+    /** @type {Set<number>} */
+    const seen = new Set(alreadyKilled);
+    /** @type {number[]} */
+    const killed = [];
+    /** @type {Array<{ pid: number, name: string }>} */
+    const candidates = [];
+
+    if (Array.isArray(state.trackedProcesses)) {
+      for (const entry of state.trackedProcesses) {
+        if (typeof entry?.pid === 'number' && Number.isInteger(entry.pid) && entry.pid > 0) {
+          candidates.push({ pid: entry.pid, name: typeof entry.name === 'string' ? entry.name : '' });
+        }
+      }
+    }
+    if (typeof state.mdmPid === 'number' && Number.isInteger(state.mdmPid) && state.mdmPid > 0) {
+      candidates.push({ pid: state.mdmPid, name: 'misterdownloadmanager' });
+    }
+    if (
+      typeof state.cloudflaredPid === 'number' &&
+      Number.isInteger(state.cloudflaredPid) &&
+      state.cloudflaredPid > 0
+    ) {
+      candidates.push({ pid: state.cloudflaredPid, name: 'cloudflared' });
+    }
+    if (typeof state.pid === 'number' && Number.isInteger(state.pid) && state.pid > 0 && state.pid !== process.pid) {
+      candidates.push({ pid: state.pid, name: 'node' });
+    }
+
+    for (const c of candidates) {
+      if (seen.has(c.pid) || c.pid === process.pid) continue;
+      seen.add(c.pid);
+      if (c.name) {
+        const ok = await forceKillPidIfNameMatches(c.pid, c.name).catch(() => false);
+        if (ok) killed.push(c.pid);
+      }
+    }
+    return killed;
+  }
+
+  /**
    * Stops any running Local MCP instance cleanly (with force-kill fallback) and cleans up Funnel.
    *
    * @param {import('../src/shared/config.js').AppConfig} config
@@ -411,26 +460,8 @@ async function main() {
         ]) {
           if (typeof p === 'number' && p !== dashPort) killed.push(...(await forceKillPort(p)));
         }
-        if (
-          typeof state?.mdmPid === 'number' &&
-          Number.isInteger(state.mdmPid) &&
-          state.mdmPid > 0 &&
-          !killed.includes(state.mdmPid)
-        ) {
-          if (await forceKillPidIfNameMatches(state.mdmPid, 'misterdownloadmanager')) {
-            killed.push(state.mdmPid);
-          }
-        }
-        if (
-          typeof state?.cloudflaredPid === 'number' &&
-          Number.isInteger(state.cloudflaredPid) &&
-          state.cloudflaredPid > 0 &&
-          !killed.includes(state.cloudflaredPid)
-        ) {
-          if (await forceKillPidIfNameMatches(state.cloudflaredPid, 'cloudflared')) {
-            killed.push(state.cloudflaredPid);
-          }
-        }
+        killed.push(...(await cleanupTrackedProcesses(state, killed)));
+        await unlink(config.stateFile).catch(() => {});
         if (killed.length === 0) {
           const finalProbe = await callDashboardApi(dashPort, '/api/status', 'GET');
           if (!finalProbe.reachable) {
@@ -455,19 +486,19 @@ async function main() {
         }
         return;
       }
-      // Best-effort cleanup of any lingering sidecar or cloudflared PIDs after graceful shutdown
-      if (typeof state?.mdmPid === 'number' && Number.isInteger(state.mdmPid) && state.mdmPid > 0) {
-        await forceKillPidIfNameMatches(state.mdmPid, 'misterdownloadmanager').catch(() => false);
-      }
-      if (
-        typeof state?.cloudflaredPid === 'number' &&
-        Number.isInteger(state.cloudflaredPid) &&
-        state.cloudflaredPid > 0
-      ) {
-        await forceKillPidIfNameMatches(state.cloudflaredPid, 'cloudflared').catch(() => false);
-      }
+      // Best-effort sweep of any lingering tracked subprocesses after graceful shutdown
+      await cleanupTrackedProcesses(state);
       console.log('Shutdown signal delivered to running Local MCP instance.');
       return;
+    }
+
+    // Dashboard unreachable: sweep any orphaned tracked subprocesses from stale state.json
+    if (state) {
+      const swept = await cleanupTrackedProcesses(state);
+      await unlink(config.stateFile).catch(() => {});
+      if (swept.length > 0) {
+        console.log(`Cleaned up lingering subprocess PID(s): ${[...new Set(swept)].join(', ')}`);
+      }
     }
 
     const ts = new TailscaleManager({

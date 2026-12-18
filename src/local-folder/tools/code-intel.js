@@ -11,6 +11,7 @@ import { glob } from 'tinyglobby';
 import ts from 'typescript';
 import { z } from 'zod';
 import { LruCache } from '../../shared/perf.js';
+import { processRegistry } from '../../shared/process-registry.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const OUTLINE_CACHE = new LruCache(256, 5 * 60_000);
@@ -130,6 +131,7 @@ export async function searchWithRipgrep(opts) {
       windowsHide: true,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
+    processRegistry.registerChild(child, { name: rgPath, label: 'ripgrep' });
 
     const timeoutMs = opts.timeoutMs ?? 5_000;
     const timer = setTimeout(() => {

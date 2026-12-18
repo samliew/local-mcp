@@ -15,6 +15,7 @@ import { GatewayServer } from './gateway-server.js';
 import { forceKillPort } from './force-stop.js';
 import { KeyringStore } from './keyring-store.js';
 import { runPresetProcess } from './preset-runner.js';
+import { processRegistry } from './process-registry.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
@@ -3305,6 +3306,18 @@ export class LocalBrowserMcpOrchestrator {
 
       await this._writeStateFile();
 
+      this._unsubscribeProcessRegistry?.();
+      this._unsubscribeProcessRegistry = processRegistry.onChange(() => {
+        if (!this._startedAt || this._stopping) return;
+        if (this._statePersistTimer) return;
+        this._statePersistTimer = setTimeout(() => {
+          this._statePersistTimer = null;
+          if (!this._startedAt || this._stopping) return;
+          void this._writeStateFile().catch(() => {});
+        }, 150);
+        this._statePersistTimer.unref?.();
+      });
+
       // Run initial LLM runner probe in background so startup stays sub-second
       void this.llmRouter
         .probeAll({ force: true })
@@ -3377,6 +3390,11 @@ export class LocalBrowserMcpOrchestrator {
       mdmPid: mdmSnap.pid,
       mdmIpcPort: mdmSnap.ipcPort,
       cloudflaredPid: cfSnap.pid,
+      trackedProcesses: processRegistry.listActive().map((p) => ({
+        pid: p.pid,
+        name: p.name,
+        label: p.label,
+      })),
     };
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
@@ -3426,6 +3444,12 @@ export class LocalBrowserMcpOrchestrator {
       clearTimeout(this._stateBroadcastTimer);
       this._stateBroadcastTimer = null;
     }
+    if (this._statePersistTimer) {
+      clearTimeout(this._statePersistTimer);
+      this._statePersistTimer = null;
+    }
+    this._unsubscribeProcessRegistry?.();
+    this._unsubscribeProcessRegistry = null;
 
     const safeStop = async (/** @type {string} */ label, /** @type {() => Promise<unknown>} */ fn) => {
       try {
@@ -3456,6 +3480,7 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('dashboard', () => this.dashboard.stop());
     await safeStop('proxy', () => this.proxy.stop());
     await safeStop('playwright', () => this.playwright.stop());
+    await safeStop('processRegistry', () => processRegistry.killAll());
     await safeStop('auditLog', async () => {
       await this.auditLog.flush();
       this.auditLog.close();
