@@ -2,7 +2,8 @@
 
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://samliew.github.io/local-mcp/)
 [![CI](https://github.com/samliew/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/samliew/local-mcp/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/@samliew/local-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
+[![npm version](https://img.shields.io/npm/v/%40samliew%2Flocal-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
+[![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
 
 Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, and **downloads** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
@@ -45,14 +46,14 @@ Cross-cutting:
 
 Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** = passed through from the pinned `@playwright/mcp` (subject to `local-mcp` guardrails). 🤖 **Task agent** = requires a [configured LLM](#configuring-llms-for-task-agents). Every tool can be toggled under **Per-Tool Access** in its dashboard view.
 
-### Unified Gateway (`/mcp`)
+### Unified Gateway
 
 | Group | Tools |
 | --- | --- |
 | MCP App Panel | `lmcp_open_control_center`, `lmcp_control_center_get_state` (internal `app` state) |
 | Same-machine Operator (`localhost` only) | `lmcp_operator_status`, `lmcp_decide_approval`, `lmcp_update_settings`, `lmcp_set_service_enabled` |
 
-### Local Browser (`/browser/mcp`)
+### Local Browser
 
 | Tool | Origin | Purpose |
 | --- | --- | --- |
@@ -65,7 +66,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | `browser_app_get_state`, `browser_app_get_screenshot` | ⭐ | Backing tools for the monitor MCP App. |
 | `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_take_screenshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`, `browser_tabs`, `browser_wait_for`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_resize`, `browser_pdf_save`, `browser_close` | 🎭 | Standard Playwright MCP browser tools. |
 
-### Local Folder (`/folder/mcp`)
+### Local Folder
 
 | Group | Tools |
 | --- | --- |
@@ -79,7 +80,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `folder_open_panel`, `folder_app_get_state`, `folder_app_list_dir` |
 | 🤖 Task agent | `folder_run_task`, `folder_review_diff` |
 
-### Local Terminal (`/terminal/mcp`)
+### Local Terminal
 
 | Group | Tools |
 | --- | --- |
@@ -87,7 +88,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
 
-### Local Desktop (`/desktop/mcp`)
+### Local Desktop
 
 | Group | Tools |
 | --- | --- |
@@ -96,7 +97,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
 
-### Local Download (`/download/mcp`)
+### Local Download
 
 | Group | Tools |
 | --- | --- |
