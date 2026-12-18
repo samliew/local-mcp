@@ -22,7 +22,11 @@ describe('local-desktop/tools.js unit coverage', () => {
         },
       },
       screenshot: {
-        capture: async () => Buffer.from('fake-png'),
+        capture: async () =>
+          Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+            'base64',
+          ),
         listDisplays: async () => [{ id: '0', name: 'Primary', width: 1920, height: 1080, primary: true }],
       },
       ocr: async () => ({ text: 'Detected text', confidence: 0.95 }),
