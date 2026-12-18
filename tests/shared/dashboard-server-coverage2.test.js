@@ -117,6 +117,10 @@ describe('DashboardServer coverage2 — assets & control endpoints', () => {
       ['POST', '/api/tunnel/regenerate', '{}'],
       ['GET', '/api/logs', undefined],
       ['POST', '/api/shutdown', '{}'],
+      ['GET', '/api/approvals/history', undefined],
+      ['POST', '/api/approvals/clear', '{}'],
+      ['GET', '/api/audit/export', undefined],
+      ['GET', '/api/health', undefined],
       ['POST', '/api/restart', '{}'],
     ];
     for (const [method, reqPath, body] of requests) {
