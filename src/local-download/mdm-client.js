@@ -227,6 +227,7 @@ export async function readIpcEndpoint(dataDir) {
  * @returns {Promise<void>}
  */
 export function killProcessTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
     const finish = () => {

@@ -238,10 +238,9 @@ export function waitForLocalPort(port, timeoutMs, shouldAbort, probeFn = isLocal
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for MeshCentral on 127.0.0.1:${port}.`));
         return;
       }
-      const timer = setTimeout(() => {
+      setTimeout(() => {
         void attempt();
       }, 200);
-      timer.unref?.();
     };
     void attempt();
   });
@@ -275,6 +274,7 @@ export async function waitForLocalPortRelease(port, timeoutMs = 3_000, probeFn =
  * @returns {Promise<void>}
  */
 export function killMeshCentralTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
     const finish = () => {

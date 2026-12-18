@@ -245,6 +245,7 @@ export async function searchWithRipgrep(opts) {
 
       /** @type {RipgrepSearchHit[]} */
       const hits = [];
+      const realMountRoot = await realpath(opts.mountRoot).catch(() => path.resolve(opts.mountRoot));
       for (const [relFromSearch, fileEvents] of byFile.entries()) {
         if (hits.length >= opts.maxResults) break;
         const absFile = path.resolve(opts.searchRoot, relFromSearch);
@@ -252,7 +253,7 @@ export async function searchWithRipgrep(opts) {
         let canonicalRel;
         try {
           const realFile = await realpath(absFile);
-          const relToMount = path.relative(opts.mountRoot, realFile);
+          const relToMount = path.relative(realMountRoot, realFile);
           if (relToMount === '..' || relToMount.startsWith(`..${path.sep}`) || path.isAbsolute(relToMount)) {
             continue;
           }

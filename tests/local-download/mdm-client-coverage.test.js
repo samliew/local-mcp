@@ -47,9 +47,10 @@ describe('mdm-client.js unit coverage', () => {
     assert.equal(ep.token, 'tok-123');
   });
 
-  it('killProcessTree safely ignores invalid PIDs', () => {
-    assert.doesNotThrow(() => killProcessTree(0));
-    assert.doesNotThrow(() => killProcessTree(-1));
+  it('killProcessTree safely ignores invalid and self PIDs', async () => {
+    await assert.doesNotReject(() => killProcessTree(0));
+    await assert.doesNotReject(() => killProcessTree(-1));
+    await assert.doesNotReject(() => killProcessTree(process.pid));
   });
 
   it('MdmIpcClient and MdmCliClient initialize cleanly', () => {
