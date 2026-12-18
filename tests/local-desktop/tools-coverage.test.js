@@ -21,14 +21,8 @@ describe('local-desktop/tools.js unit coverage', () => {
           clipboardText = text;
         },
       },
-      screen: {
-        capture: async () => ({
-          buffer: Buffer.from('fake-png'),
-          mimeType: 'image/png',
-          width: 800,
-          height: 600,
-          displayId: '0',
-        }),
+      screenshot: {
+        capture: async () => Buffer.from('fake-png'),
         listDisplays: async () => [{ id: '0', name: 'Primary', width: 1920, height: 1080, primary: true }],
       },
       ocr: async () => ({ text: 'Detected text', confidence: 0.95 }),
