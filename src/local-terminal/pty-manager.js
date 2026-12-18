@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
-import treeKill from 'tree-kill';
+import { killProcessTree } from '../shared/force-stop.js';
 
 const DEFAULT_BUFFER_LIMIT = 512 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
@@ -39,56 +39,6 @@ export function defaultShell() {
     return process.env.COMSPEC || 'powershell.exe';
   }
   return process.env.SHELL || '/bin/sh';
-}
-
-/**
- * Kills a process tree cleanly via `tree-kill`, falling back to `process.kill`.
- *
- * @param {number} pid
- * @returns {Promise<void>}
- */
-function killProcessTree(pid) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(fallbackTimer);
-      resolve(undefined);
-    };
-    const tk = /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
-      /** @type {unknown} */ (treeKill)
-    );
-    const escalate = () => {
-      try {
-        tk(pid, 'SIGKILL', () => finish());
-      } catch {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // Already exited.
-        }
-        finish();
-      }
-    };
-    const fallbackTimer = setTimeout(() => {
-      if (process.platform !== 'win32') escalate();
-      else finish();
-    }, 1500);
-    fallbackTimer.unref?.();
-    try {
-      tk(pid, 'SIGTERM', (err) => {
-        if (err && process.platform !== 'win32') {
-          escalate();
-        } else {
-          finish();
-        }
-      });
-    } catch {
-      escalate();
-    }
-  });
 }
 
 /**

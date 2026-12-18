@@ -9,7 +9,9 @@ import treeKill from 'tree-kill';
 /** @type {ExecFn} */
 const defaultExec = (file, args) =>
   new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 10_000 }, (_err, stdout) => resolve(String(stdout ?? '')));
+    execFile(file, args, { shell: false, windowsHide: true, timeout: 10_000 }, (_err, stdout) =>
+      resolve(String(stdout ?? ''))
+    );
   });
 
 /**
@@ -123,4 +125,71 @@ export async function forceKillPidIfNameMatches(
     )(pid, 'SIGKILL', () => resolve(undefined));
   });
   return true;
+}
+
+/**
+ * Terminates a process tree cleanly. On Windows, invokes `taskkill /PID <pid> /T /F` via
+ * `execFile` (`shell: false`, `windowsHide: true`) instead of `tree-kill`'s `exec()` call so
+ * no console window flashes. On POSIX, uses `tree-kill` with `SIGTERM` -> `SIGKILL` escalation.
+ *
+ * @param {number} pid
+ * @param {{ exec?: ExecFn, platform?: NodeJS.Platform }} [options]
+ * @returns {Promise<void>}
+ */
+export async function killProcessTree(pid, options = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
+  const platform = options.platform ?? process.platform;
+  const exec = options.exec ?? defaultExec;
+  if (platform === 'win32') {
+    try {
+      await exec('taskkill', ['/PID', String(pid), '/T', '/F']);
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Process already exited.
+      }
+    }
+    return;
+  }
+
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallbackTimer);
+      resolve(undefined);
+    };
+    const tk = /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+      /** @type {unknown} */ (treeKill)
+    );
+    const escalate = () => {
+      try {
+        tk(pid, 'SIGKILL', () => finish());
+      } catch {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Process already exited.
+        }
+        finish();
+      }
+    };
+    const fallbackTimer = setTimeout(() => {
+      escalate();
+    }, 1_500);
+    fallbackTimer.unref?.();
+    try {
+      tk(pid, 'SIGTERM', (err) => {
+        if (err) {
+          escalate();
+        } else {
+          finish();
+        }
+      });
+    } catch {
+      escalate();
+    }
+  });
 }

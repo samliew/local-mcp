@@ -14,7 +14,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
-import treeKill from 'tree-kill';
+import { killProcessTree } from '../shared/force-stop.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -220,55 +220,7 @@ export async function readIpcEndpoint(dataDir) {
   return { port, token, mtimeMs: st.mtimeMs };
 }
 
-/**
- * Terminates a process tree cleanly via `tree-kill`, escalating from `SIGTERM` to `SIGKILL`.
- *
- * @param {number} pid
- * @returns {Promise<void>}
- */
-export function killProcessTree(pid) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(fallbackTimer);
-      resolve(undefined);
-    };
-    const tk = /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
-      /** @type {unknown} */ (treeKill)
-    );
-    const escalate = () => {
-      try {
-        tk(pid, 'SIGKILL', () => finish());
-      } catch {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // Already exited.
-        }
-        finish();
-      }
-    };
-    const fallbackTimer = setTimeout(() => {
-      if (process.platform !== 'win32') escalate();
-      else finish();
-    }, 1_500);
-    fallbackTimer.unref?.();
-    try {
-      tk(pid, 'SIGTERM', (err) => {
-        if (err && process.platform !== 'win32') {
-          escalate();
-        } else {
-          finish();
-        }
-      });
-    } catch {
-      escalate();
-    }
-  });
-}
+export { killProcessTree };
 
 /** @type {MdmCliExecFileFn} */
 const defaultCliExecFile = (file, args, options) =>

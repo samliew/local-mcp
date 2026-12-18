@@ -32,6 +32,7 @@ export async function pickFolderNative() {
     try {
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
         timeout: 120_000,
+        windowsHide: true,
       });
       const selected = stdout.trim();
       return selected || null;

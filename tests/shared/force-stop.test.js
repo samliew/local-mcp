@@ -5,6 +5,7 @@ import {
   findListeningPids,
   forceKillPidIfNameMatches,
   forceKillPort,
+  killProcessTree,
   parseNetstatListeners,
 } from '../../src/shared/force-stop.js';
 
@@ -90,4 +91,21 @@ test('forceKillPidIfNameMatches handles invalid PIDs, self PID, empty name, and 
   assert.equal(await forceKillPidIfNameMatches(99999, '   ', noopExec, 'win32'), false);
   assert.equal(await forceKillPidIfNameMatches(99999, 'node', async () => 'INFO: No tasks', 'win32'), false);
   assert.equal(await forceKillPidIfNameMatches(99999, 'node', async () => 'python3\n', 'linux'), false);
+});
+
+test('killProcessTree uses hidden taskkill on win32 and ignores invalid or self PIDs', async () => {
+  /** @type {string[][]} */
+  const calls = [];
+  const mockExec = async (/** @type {string} */ file, /** @type {string[]} */ args) => {
+    calls.push([file, ...args]);
+    return '';
+  };
+
+  await killProcessTree(0, { exec: mockExec, platform: 'win32' });
+  await killProcessTree(-1, { exec: mockExec, platform: 'win32' });
+  await killProcessTree(process.pid, { exec: mockExec, platform: 'win32' });
+  assert.equal(calls.length, 0);
+
+  await killProcessTree(54321, { exec: mockExec, platform: 'win32' });
+  assert.deepEqual(calls, [['taskkill', '/PID', '54321', '/T', '/F']]);
 });
