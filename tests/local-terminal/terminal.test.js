@@ -35,7 +35,7 @@ async function connectTerminal(t, opts = {}, scopes = ['terminal:read', 'termina
 }
 
 test('LocalTerminalService runs interactive sessions, strips ANSI, exposes resources, and cleans up', async (t) => {
-  const { client } = await connectTerminal(t);
+  const { client } = await connectTerminal(t, { approvalRequired: false });
   const { tools } = await client.listTools();
   assert.ok(tools.some((x) => x.name === 'terminal_exec'));
 
@@ -85,6 +85,12 @@ test('LocalTerminalService enforces Read-Only mode and ApprovalQueue gating', as
   queue.once('requested', (item) => queue.decide(item.id, true));
   const ok = await client.callTool({ name: 'terminal_exec', arguments: { command: 'echo approved' } });
   assert.equal(ok.isError, false);
+
+  // Fail closed when approvalRequired is true but no ApprovalQueue is configured
+  const { client: noQueueClient } = await connectTerminal(t, { approvalRequired: true, approvalQueue: null });
+  const noQueueCall = await noQueueClient.callTool({ name: 'terminal_exec', arguments: { command: 'echo hi' } });
+  assert.equal(noQueueCall.isError, true);
+  assert.match(/** @type {Array<{ text: string }>} */ (noQueueCall.content)[0].text, /approval queue is unavailable/i);
 
   // Read-only blocks write tools
   const { client: roClient } = await connectTerminal(t, { readOnly: true });

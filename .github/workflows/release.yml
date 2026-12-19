@@ -58,15 +58,13 @@ jobs:
 
       - name: Install mcp-publisher CLI (pinned release)
         env:
-          MCP_PUBLISHER_VERSION: v1.3.8
-          MCP_PUBLISHER_SHA256: ""
+          MCP_PUBLISHER_VERSION: v1.8.41
+          MCP_PUBLISHER_SHA256: 19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821
         run: |
-          ARCHIVE="mcp-publisher_${MCP_PUBLISHER_VERSION#v}_linux_amd64.tar.gz"
+          ARCHIVE="mcp-publisher_linux_amd64.tar.gz"
           URL="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${ARCHIVE}"
           curl -fsSL "$URL" -o /tmp/mcp-publisher.tar.gz
-          if [ -n "$MCP_PUBLISHER_SHA256" ]; then
-            echo "${MCP_PUBLISHER_SHA256}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
-          fi
+          echo "${MCP_PUBLISHER_SHA256}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
           tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
           rm -f /tmp/mcp-publisher.tar.gz
           chmod +x /tmp/mcp-publisher
