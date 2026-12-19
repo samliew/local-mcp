@@ -1,7 +1,7 @@
 // @ts-check
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, statSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -960,6 +960,13 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         updateDesktopSettings: async (patch) => {
+          if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
+            if (this._desktopOpPromise) {
+              const err = new Error('A Remote Desktop operation is already in progress. Please wait and retry.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+              throw err;
+            }
+          }
           if (typeof patch.readOnly === 'boolean') this.desktopService.readOnly = patch.readOnly;
           if (typeof patch.allowScreenCapture === 'boolean') {
             this.desktopService.allowScreenCapture = patch.allowScreenCapture;
@@ -995,11 +1002,6 @@ export class LocalBrowserMcpOrchestrator {
           /** @type {string | undefined} */
           let warning;
           if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
-            if (this._desktopOpPromise) {
-              const err = new Error('A Remote Desktop operation is already in progress. Please wait and retry.');
-              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
-              throw err;
-            }
             const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
             await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral).catch(
               () => {}
@@ -1059,25 +1061,28 @@ export class LocalBrowserMcpOrchestrator {
               requestHost: requestHost ?? null,
             });
             this.desktopService._telemetry.remoteSessionsCreated += 1;
-            this.auditLog.record({
-              clientIp: clientIp || '127.0.0.1',
-              httpMethod: 'POST',
-              transport: 'desktop',
-              path: '/api/desktop/remote/launch',
-              rpcMethod: 'dashboard/remote_launch',
-              toolName: 'remote_desktop_launch',
-              argsSummary: JSON.stringify({
-                nodeId: created.nodeId,
-                durationMinutes: created.durationMinutes,
-                type: created.type,
-                interactive: created.interactive,
-                consent: created.consent,
-              }),
-              statusCode: 200,
-              durationMs: Date.now() - startedAt,
-              outcome: 'allowed',
-              note: `Created share ${created.shareId} (URL redacted)`,
-            });
+            this.auditLog.record(
+              {
+                clientIp: clientIp || '127.0.0.1',
+                httpMethod: 'POST',
+                transport: 'desktop',
+                path: '/api/desktop/remote/launch',
+                rpcMethod: 'dashboard/remote_launch',
+                toolName: 'remote_desktop_launch',
+                argsSummary: JSON.stringify({
+                  nodeId: created.nodeId,
+                  durationMinutes: created.durationMinutes,
+                  type: created.type,
+                  interactive: created.interactive,
+                  consent: created.consent,
+                }),
+                statusCode: 200,
+                durationMs: Date.now() - startedAt,
+                outcome: 'allowed',
+                note: `Created share ${created.shareId} (URL redacted)`,
+              },
+              this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+            );
             return {
               ok: true,
               statusCode: 200,
@@ -1196,19 +1201,22 @@ export class LocalBrowserMcpOrchestrator {
           const startedAt = Date.now();
           try {
             const res = await this.desktopService.meshctrl.revokeShare(cleaned);
-            this.auditLog.record({
-              clientIp: clientIp || '127.0.0.1',
-              httpMethod: 'POST',
-              transport: 'desktop',
-              path: '/api/desktop/remote/revoke',
-              rpcMethod: 'dashboard/remote_revoke',
-              toolName: 'remote_desktop_share_revoke',
-              argsSummary: JSON.stringify({ nodeId: res.nodeId, shareId: res.shareId }),
-              statusCode: 200,
-              durationMs: Date.now() - startedAt,
-              outcome: 'allowed',
-              note: `Revoked active share link ${res.shareId}`,
-            });
+            this.auditLog.record(
+              {
+                clientIp: clientIp || '127.0.0.1',
+                httpMethod: 'POST',
+                transport: 'desktop',
+                path: '/api/desktop/remote/revoke',
+                rpcMethod: 'dashboard/remote_revoke',
+                toolName: 'remote_desktop_share_revoke',
+                argsSummary: JSON.stringify({ nodeId: res.nodeId, shareId: res.shareId }),
+                statusCode: 200,
+                durationMs: Date.now() - startedAt,
+                outcome: 'allowed',
+                note: `Revoked active share link ${res.shareId}`,
+              },
+              this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+            );
             return { ok: true, statusCode: 200, shareId: res.shareId, nodeId: res.nodeId };
           } catch (err) {
             const msg = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
@@ -1303,19 +1311,22 @@ export class LocalBrowserMcpOrchestrator {
             const fallback = await this.meshcentral.revokeAllActiveShares();
             revoked = fallback.revoked;
           }
-          this.auditLog.record({
-            clientIp: clientIp || '127.0.0.1',
-            httpMethod: 'POST',
-            transport: 'desktop',
-            path: '/api/desktop/remote/revoke-all',
-            rpcMethod: 'dashboard/remote_revoke_all',
-            toolName: 'remote_desktop_revoke_all',
-            argsSummary: JSON.stringify({ nodeId, revoked }),
-            statusCode: 200,
-            durationMs: Date.now() - startedAt,
-            outcome: 'allowed',
-            note: `Revoked ${revoked} active share link(s)`,
-          });
+          this.auditLog.record(
+            {
+              clientIp: clientIp || '127.0.0.1',
+              httpMethod: 'POST',
+              transport: 'desktop',
+              path: '/api/desktop/remote/revoke-all',
+              rpcMethod: 'dashboard/remote_revoke_all',
+              toolName: 'remote_desktop_revoke_all',
+              argsSummary: JSON.stringify({ nodeId, revoked }),
+              statusCode: 200,
+              durationMs: Date.now() - startedAt,
+              outcome: 'allowed',
+              note: `Revoked ${revoked} active share link(s)`,
+            },
+            this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+          );
           return { ok: true, statusCode: 200, revoked, nodeId };
         },
         restartMeshCentral: async () => {
@@ -1621,19 +1632,22 @@ export class LocalBrowserMcpOrchestrator {
             url: urlCheck.url,
             dir: dirCheck.dir,
           });
-          this.auditLog.record({
-            clientIp: clientIp || '127.0.0.1',
-            httpMethod: 'POST',
-            transport: 'download',
-            path: '/api/download/add',
-            rpcMethod: 'dashboard/download_add',
-            toolName: 'download_add',
-            argsSummary: JSON.stringify(sanitized).slice(0, 200),
-            statusCode: 200,
-            durationMs: Date.now() - startedAt,
-            outcome: 'allowed',
-            note: null,
-          });
+          this.auditLog.record(
+            {
+              clientIp: clientIp || '127.0.0.1',
+              httpMethod: 'POST',
+              transport: 'download',
+              path: '/api/download/add',
+              rpcMethod: 'dashboard/download_add',
+              toolName: 'download_add',
+              argsSummary: JSON.stringify(sanitized).slice(0, 200),
+              statusCode: 200,
+              durationMs: Date.now() - startedAt,
+              outcome: 'allowed',
+              note: null,
+            },
+            this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+          );
           return { ok: true, statusCode: 200, result: res };
         },
         actDownloadFromDashboard: async ({ action, ids, clientIp } = {}) => {
@@ -1669,19 +1683,22 @@ export class LocalBrowserMcpOrchestrator {
             const statusCode = code === 'invalid_argument' ? 400 : 502;
             return { ok: false, statusCode, error: err instanceof Error ? err.message : String(err) };
           }
-          this.auditLog.record({
-            clientIp: clientIp || '127.0.0.1',
-            httpMethod: 'POST',
-            transport: 'download',
-            path: '/api/download/action',
-            rpcMethod: `dashboard/download_${String(action)}`,
-            toolName: `download_${String(action)}`,
-            argsSummary: JSON.stringify({ action, ids }),
-            statusCode: 200,
-            durationMs: Date.now() - startedAt,
-            outcome: 'allowed',
-            note: null,
-          });
+          this.auditLog.record(
+            {
+              clientIp: clientIp || '127.0.0.1',
+              httpMethod: 'POST',
+              transport: 'download',
+              path: '/api/download/action',
+              rpcMethod: `dashboard/download_${String(action)}`,
+              toolName: `download_${String(action)}`,
+              argsSummary: JSON.stringify({ action, ids }),
+              statusCode: 200,
+              durationMs: Date.now() - startedAt,
+              outcome: 'allowed',
+              note: null,
+            },
+            this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+          );
           return { ok: true, statusCode: 200, result: res };
         },
         controlDownloadQueueFromDashboard: async ({ action, queue, clientIp } = {}) => {
@@ -1711,19 +1728,22 @@ export class LocalBrowserMcpOrchestrator {
             const statusCode = code === 'invalid_argument' ? 400 : 502;
             return { ok: false, statusCode, error: err instanceof Error ? err.message : String(err) };
           }
-          this.auditLog.record({
-            clientIp: clientIp || '127.0.0.1',
-            httpMethod: 'POST',
-            transport: 'download',
-            path: '/api/download/queue',
-            rpcMethod: `dashboard/${String(action)}`,
-            toolName: 'download_queue_control',
-            argsSummary: JSON.stringify({ action, queue }),
-            statusCode: 200,
-            durationMs: Date.now() - startedAt,
-            outcome: 'allowed',
-            note: null,
-          });
+          this.auditLog.record(
+            {
+              clientIp: clientIp || '127.0.0.1',
+              httpMethod: 'POST',
+              transport: 'download',
+              path: '/api/download/queue',
+              rpcMethod: `dashboard/${String(action)}`,
+              toolName: 'download_queue_control',
+              argsSummary: JSON.stringify({ action, queue }),
+              statusCode: 200,
+              durationMs: Date.now() - startedAt,
+              outcome: 'allowed',
+              note: null,
+            },
+            this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+          );
           return { ok: true, statusCode: 200, result: res };
         },
         updateSharedSettings: async (patch) => {
@@ -1754,6 +1774,7 @@ export class LocalBrowserMcpOrchestrator {
             this.terminalService.notifyToolsListChanged();
             this.desktopService.notifyToolsListChanged();
             this.downloadService.notifyToolsListChanged();
+            this.gateway.getUnifiedMcp().notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
           this.auditLog.retentionDays = updated.auditRetentionDays;
@@ -1887,6 +1908,13 @@ export class LocalBrowserMcpOrchestrator {
               cur.download.trayEnabled = enabled;
             }
           });
+          if (enabled && !this.settingsStore.get().trayEnabled) {
+            return {
+              id: serviceId,
+              trayEnabled: enabled,
+              warning: 'Global tray icon setting is currently disabled.',
+            };
+          }
           await this.trayManager.setServiceTrayEnabled(serviceId, enabled, this._buildTrayConfig(svc));
           return { id: serviceId, trayEnabled: enabled };
         },
@@ -2323,8 +2351,10 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.playwrightNoTabGroup = updated.playwrightNoTabGroup;
       this.playwright.options.playwrightExtensionToken = updated.playwrightExtensionToken;
       this.playwright.options.playwrightOutputDir = updated.playwrightOutputDir || this.config.playwrightOutputDir;
-      this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
-      await this.playwright.restart();
+      if (updated.services.browser.enabled) {
+        this._log('[playwright] Browser options changed; restarting @playwright/mcp...');
+        await this.playwright.restart();
+      }
     }
 
     const patchObj = patch && typeof patch === 'object' ? patch : {};
@@ -2353,15 +2383,35 @@ export class LocalBrowserMcpOrchestrator {
           ? /** @type {Record<string, unknown>} */ (svcPatch.folder)
           : null;
       if (folderPatch && Array.isArray(folderPatch.mounts)) {
-        for (const existing of this.folderService.mounts.listMounts()) {
-          this.folderService.mounts.removeMount(existing.name);
-        }
+        /** @type {import('./settings-store.js').FolderMountSetting[]} */
+        const validMounts = [];
         for (const m of updated.services.folder.mounts) {
-          try {
-            this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
-          } catch {
-            // Skip missing or invalid mount path during import.
+          const check = validateMountPathSafety(m.path);
+          if (!check.safe) {
+            this._log(`[folder] Skipped unsafe imported mount path: ${check.reason || m.path}`);
+            continue;
           }
+          try {
+            if (statSync(check.resolvedPath).isDirectory()) {
+              validMounts.push(m);
+            }
+          } catch {
+            // Skip missing mount path during import.
+          }
+        }
+        if (validMounts.length > 0 || updated.services.folder.mounts.length === 0) {
+          for (const existing of this.folderService.mounts.listMounts()) {
+            this.folderService.mounts.removeMount(existing.name);
+          }
+          for (const m of validMounts) {
+            try {
+              this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
+            } catch {
+              // Skip missing or invalid mount path during import.
+            }
+          }
+        } else {
+          this._log('[folder] Imported mounts had no valid directories; keeping existing mounts.');
         }
         await this._persistFolderSettings();
       }
@@ -2613,6 +2663,7 @@ export class LocalBrowserMcpOrchestrator {
               services: /** @type {any} */ ({ browser: { readOnly: !cur } }),
             });
           }
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           this._syncTray();
           this._scheduleStateBroadcast();
         },
@@ -2638,6 +2689,7 @@ export class LocalBrowserMcpOrchestrator {
           this.terminalService.notifyToolsListChanged();
           this.desktopService.notifyToolsListChanged();
           this.downloadService.notifyToolsListChanged();
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
           this._syncTray();
           this._scheduleStateBroadcast();
         },
@@ -2802,10 +2854,12 @@ export class LocalBrowserMcpOrchestrator {
   _getPublicBaseUrl() {
     const tunnelUrl = this.tunnelManager.getStatus().publicBaseUrl;
     if (tunnelUrl) return tunnelUrl;
-    const ts = this.tailscale.getLastSnapshot();
-    if (ts?.active && ts?.dnsName) {
-      const portSuffix = ts.httpsPort && ts.httpsPort !== 443 ? `:${ts.httpsPort}` : '';
-      return `https://${ts.dnsName}${portSuffix}`;
+    if (this.tunnelManager.provider === 'tailscale') {
+      const ts = this.tailscale.getLastSnapshot();
+      if (ts?.active && ts?.dnsName) {
+        const portSuffix = ts.httpsPort && ts.httpsPort !== 443 ? `:${ts.httpsPort}` : '';
+        return `https://${ts.dnsName}${portSuffix}`;
+      }
     }
     return null;
   }
@@ -3023,7 +3077,7 @@ export class LocalBrowserMcpOrchestrator {
       }
     }
 
-    if (this.config.funnelEnabled && loadedSettings.tunnelProvider !== 'none') {
+    if (loadedSettings.funnelEnabled && loadedSettings.tunnelProvider !== 'none') {
       const prov = loadedSettings.tunnelProvider || 'tailscale';
       const curTunnel = this.tunnelManager.getStatus();
       const healthState = /** @type {{ state?: string } | null} */ (curTunnel.details?.health ?? null)?.state;

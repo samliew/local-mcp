@@ -21,7 +21,7 @@ import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
  * Reads runtime state metadata if an instance is running.
  *
  * @param {string} stateFile
- * @returns {Promise<{ pid?: number, dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null, trackedProcesses?: Array<{ pid?: number, name?: string, label?: string }> } | null>}
+ * @returns {Promise<{ pid?: number, dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, playwrightPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null, trackedProcesses?: Array<{ pid?: number, name?: string, label?: string }> } | null>}
  */
 async function readStateFile(stateFile) {
   try {
@@ -454,7 +454,7 @@ async function main() {
         }
         for (const p of [
           state?.proxyPort ?? config.proxyPort,
-          config.playwrightPort,
+          state?.playwrightPort ?? config.playwrightPort,
           state?.meshcentralPort ?? 4430,
           fallbackMdmPort,
         ]) {
@@ -492,9 +492,34 @@ async function main() {
       return;
     }
 
-    // Dashboard unreachable: sweep any orphaned tracked subprocesses from stale state.json
+    // Dashboard unreachable: sweep any orphaned tracked subprocesses and recorded ports from stale state.json
     if (state) {
-      const swept = await cleanupTrackedProcesses(state);
+      /** @type {number[]} */
+      const swept = [];
+      let fallbackMdmPort = typeof state.mdmIpcPort === 'number' ? state.mdmIpcPort : null;
+      if (!fallbackMdmPort) {
+        try {
+          const mdmIpcRaw = await readFile(path.join(config.downloadDir, 'data', 'ipc.json'), 'utf8');
+          const parsedIpc = JSON.parse(mdmIpcRaw);
+          if (typeof parsedIpc?.port === 'number' && Number.isInteger(parsedIpc.port)) {
+            fallbackMdmPort = parsedIpc.port;
+          }
+        } catch {
+          // No ipc.json fallback present.
+        }
+      }
+      for (const p of [
+        state.dashboardPort,
+        state.proxyPort,
+        state.playwrightPort,
+        state.meshcentralPort,
+        fallbackMdmPort,
+      ]) {
+        if (typeof p === 'number' && p > 0) {
+          swept.push(...(await forceKillPort(p).catch(() => [])));
+        }
+      }
+      swept.push(...(await cleanupTrackedProcesses(state, swept)));
       await unlink(config.stateFile).catch(() => {});
       if (swept.length > 0) {
         console.log(`Cleaned up lingering subprocess PID(s): ${[...new Set(swept)].join(', ')}`);

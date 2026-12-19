@@ -17,7 +17,7 @@ export function buildScrubbedEnv() {
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (
-      /(_API_KEY|_SECRET|_TOKEN|_PASSWORD|_CREDENTIALS|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$)/i.test(
+      /(^|_)API_KEY$|(^|_)SECRET$|(^|_)TOKEN$|(^|_)PASSWORD$|(^|_)PRIVATE_KEY$|(^|_)ACCESS_KEY$|(^|_)SIGNING_KEY$|_CREDENTIALS$|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^LOCALMCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$/i.test(
         k
       )
     ) {
@@ -29,23 +29,35 @@ export function buildScrubbedEnv() {
 }
 
 /**
- * Kills a spawned process tree cleanly on both Windows (`taskkill /T /F` hidden) and POSIX.
+ * Kills a spawned process tree cleanly on both Windows (`taskkill /T /F` hidden) and POSIX,
+ * returning a Promise that resolves once termination completes (or the child exits).
  *
  * @param {import('node:child_process').ChildProcess} child
+ * @returns {Promise<void>}
  */
 export function killChildProcessTree(child) {
-  if (!child.pid) return;
-  try {
-    if (process.platform === 'win32') {
-      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
-    } else {
-      const pid = child.pid;
-      try {
-        process.kill(-pid, 'SIGTERM');
-      } catch {
-        child.kill('SIGTERM');
+  if (!child.pid) return Promise.resolve();
+  const pid = child.pid;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(undefined);
+    };
+    try {
+      if (process.platform === 'win32') {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true }, () => {
+          finish();
+        });
+        return;
       }
+      const onExit = () => {
+        clearTimeout(forceTimer);
+        finish();
+      };
       const forceTimer = setTimeout(() => {
+        child.off?.('exit', onExit);
         try {
           process.kill(-pid, 'SIGKILL');
         } catch {
@@ -55,12 +67,25 @@ export function killChildProcessTree(child) {
             // Already exited.
           }
         }
+        finish();
       }, 1500);
       forceTimer.unref?.();
+      child.once?.('exit', onExit);
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          clearTimeout(forceTimer);
+          child.off?.('exit', onExit);
+          finish();
+        }
+      }
+    } catch {
+      finish();
     }
-  } catch {
-    // Ignore already exited processes.
-  }
+  });
 }
 
 /**
@@ -112,10 +137,10 @@ export function spawnWithTreeTimeout(bin, args, opts) {
     timer.unref?.();
 
     const appendChunk = (/** @type {'stdout' | 'stderr'} */ stream, /** @type {string} */ s) => {
-      if (!s) return;
+      if (settled || !s) return;
       totalBytes += Buffer.byteLength(s, 'utf8');
       if (totalBytes > opts.maxBuffer) {
-        killChildProcessTree(child);
+        void killChildProcessTree(child);
         finish(new Error(`Command output exceeded ${opts.maxBuffer} byte limit`));
         return;
       }
@@ -134,8 +159,14 @@ export function spawnWithTreeTimeout(bin, args, opts) {
     child.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))));
     child.on('close', (code) => {
       if (code === 0) finish(null);
-      else
-        finish(new Error(`Command exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`));
+      else {
+        const err = new Error(
+          `Command exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`
+        );
+        /** @type {Error & { stdout?: string, stderr?: string }} */ (err).stdout = stdout;
+        /** @type {Error & { stdout?: string, stderr?: string }} */ (err).stderr = stderr;
+        finish(err);
+      }
     });
   });
 }
@@ -151,50 +182,77 @@ export function spawnWithTreeTimeout(bin, args, opts) {
  * @returns {{ bin: string, args: string[] }}
  */
 export function resolvePresetExecSpec(command, args, env) {
-  const winShimExt =
-    process.platform === 'win32'
-      ? /\.(cmd|bat)$/i.test(command)
-        ? ''
-        : command === 'npm' || command === 'npx'
-          ? '.cmd'
-          : !path.isAbsolute(command) && !/\.exe$/i.test(command)
-            ? (() => {
-                const pathEnv = Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] || '';
-                for (const dir of pathEnv.split(path.delimiter)) {
-                  if (!dir) continue;
-                  if (existsSync(path.join(dir, `${command}.cmd`))) return '.cmd';
-                  if (existsSync(path.join(dir, `${command}.bat`))) return '.bat';
-                }
-                return null;
-              })()
-            : null
-      : null;
-
-  if (winShimExt === null) {
-    return { bin: command, args: [...args] };
-  }
-
-  // Prefer invoking npm-cli.js / npx-cli.js directly via Node to bypass cmd.exe completely.
-  const nodeDir = path.dirname(process.execPath);
-  const npmCli =
-    command === 'npm'
-      ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
-      : command === 'npx'
-        ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js')
-        : null;
-  if (npmCli && existsSync(npmCli)) {
-    return { bin: process.execPath, args: [npmCli, ...args] };
-  }
-
-  for (const a of [command, ...args]) {
-    if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
-      throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
+  if (process.platform === 'win32') {
+    const isCmdOrBat = /\.(cmd|bat)$/i.test(command);
+    const isExe = /\.exe$/i.test(command);
+    /** @type {string | null} */
+    let resolvedShim = null;
+    if (isCmdOrBat) {
+      resolvedShim = command;
+    } else if (!path.isAbsolute(command) && !isExe) {
+      const pathEnv = Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] || '';
+      const rawPathext = Object.entries(env).find(([k]) => k.toLowerCase() === 'pathext')?.[1] || '.EXE;.CMD;.BAT';
+      const exts = rawPathext
+        .split(';')
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e === '.exe' || e === '.cmd' || e === '.bat');
+      const orderedExts = ['.exe', ...exts.filter((e) => e !== '.exe')];
+      let foundExe = null;
+      for (const dir of pathEnv.split(path.delimiter)) {
+        const trimmed = dir.trim();
+        if (!trimmed || trimmed === '.' || trimmed === './' || trimmed === '.\\') continue;
+        for (const ext of orderedExts) {
+          const candidate = path.join(trimmed, `${command}${ext}`);
+          if (existsSync(candidate)) {
+            if (ext === '.exe') {
+              foundExe = candidate;
+            } else {
+              resolvedShim = candidate;
+            }
+            break;
+          }
+        }
+        if (foundExe || resolvedShim) break;
+      }
+      if (foundExe) {
+        return { bin: foundExe, args: [...args] };
+      }
+      if (!resolvedShim && (command === 'npm' || command === 'npx')) {
+        resolvedShim = `${command}.cmd`;
+      }
     }
+
+    if (resolvedShim === null) {
+      return { bin: command, args: [...args] };
+    }
+
+    // Prefer invoking npm-cli.js / npx-cli.js directly via Node to bypass cmd.exe completely.
+    const nodeDir = path.dirname(process.execPath);
+    const npmCli =
+      command === 'npm'
+        ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+        : command === 'npx'
+          ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js')
+          : null;
+    if (npmCli && existsSync(npmCli)) {
+      return { bin: process.execPath, args: [npmCli, ...args] };
+    }
+
+    for (const a of [command, ...args]) {
+      if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
+        throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
+      }
+    }
+    if (/[\r\n\0"&|<>^%!]/.test(resolvedShim)) {
+      throw new Error('Resolved preset path contains disallowed Windows cmd.exe metacharacters.');
+    }
+    return {
+      bin: process.env.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', resolvedShim, ...args],
+    };
   }
-  return {
-    bin: process.env.ComSpec || 'cmd.exe',
-    args: ['/d', '/s', '/c', `${command}${winShimExt}`, ...args],
-  };
+
+  return { bin: command, args: [...args] };
 }
 
 /**
@@ -266,6 +324,7 @@ export async function runChecksBatch(planned, opts = {}) {
         } catch (err) {
           const durationMs = Date.now() - started;
           const msg = err instanceof Error ? err.message : String(err);
+          const errWithStreams = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
           const codeMatch = /exited with code (\d+)/.exec(msg);
           const exitCode = codeMatch ? Number(codeMatch[1]) : 1;
           results[idx] = {
@@ -274,7 +333,12 @@ export async function runChecksBatch(planned, opts = {}) {
             exitCode,
             durationMs,
             summary: msg.slice(0, 200),
-            ...(outputMode === 'full' ? { stderr: msg } : {}),
+            ...(outputMode === 'full'
+              ? {
+                  stdout: errWithStreams?.stdout ?? '',
+                  stderr: errWithStreams?.stderr || msg,
+                }
+              : {}),
           };
         }
       }

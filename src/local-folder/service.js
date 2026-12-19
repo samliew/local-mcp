@@ -87,7 +87,22 @@ export class LocalFolderService extends McpServiceBase {
     this.state = /** @type {'stopped'} */ ('stopped');
 
     this.mounts = new MountManager(options.initialMounts ?? []);
-    this.mounts.onChange = () => this.notifyResourcesListChanged();
+    this.mounts.onChange = () => {
+      const liveNames = new Set(this.mounts.listMounts().map((m) => m.name));
+      for (const [uri, sub] of this._subscriptions.entries()) {
+        try {
+          const parsed = parseResourceUri(uri);
+          if (!liveNames.has(parsed.mount)) {
+            sub.close();
+            this._subscriptions.delete(uri);
+          }
+        } catch {
+          sub.close();
+          this._subscriptions.delete(uri);
+        }
+      }
+      this.notifyResourcesListChanged();
+    };
     this.snapshots = new SnapshotStore({ dbPath: options.snapshotDbPath ?? null });
     /** @type {{ totalRequests: number, filesRead: number, filesWritten: number, commandsRun: number, snapshotsCreated: number, snapshotsReverted: number }} */
     this._telemetry = {
@@ -174,7 +189,10 @@ export class LocalFolderService extends McpServiceBase {
       secretGuardEnabled: this.secretGuardEnabled,
       shellEnabled: this.shellEnabled,
       mounts: this.mounts.listMounts(),
-      dashboardUrl: 'http://127.0.0.1:8933/folder',
+      dashboardUrl:
+        typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl
+          ? `${ctx.dashboardUrl}/folder`
+          : 'http://127.0.0.1:8933/folder',
       ...(activeTab ? { activeTab } : {}),
     });
 
@@ -283,7 +301,7 @@ export class LocalFolderService extends McpServiceBase {
   async stop() {
     for (const sub of this._subscriptions.values()) sub.close();
     this._subscriptions.clear();
-    this._stopAllJobs();
+    await this._stopAllJobs();
     await super.stop();
     this.snapshots.close();
     this.state = 'stopped';
@@ -436,7 +454,6 @@ export class LocalFolderService extends McpServiceBase {
       }
     }
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
-    this._telemetry.totalRequests += 1;
     if (effectiveReadOnly && (tool.category === 'write' || tool.category === 'preset' || tool.category === 'shell')) {
       throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
     }
@@ -451,6 +468,7 @@ export class LocalFolderService extends McpServiceBase {
       }
       validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
     }
+    this._telemetry.totalRequests += 1;
     const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
     const running = this._toolLimiter.run(
       () =>

@@ -34,7 +34,7 @@ export class ProcessRegistry {
    * @param {{ killFn?: (pid: number) => Promise<void> }} [options]
    */
   constructor(options = {}) {
-    /** @type {Map<number, TrackedProcessRecord>} */
+    /** @type {Map<number, TrackedProcessRecord & { _token?: symbol }>} */
     this._entries = new Map();
     /** @type {Set<() => void>} */
     this._listeners = new Set();
@@ -79,15 +79,21 @@ export class ProcessRegistry {
     }
     const name = normalizeProcessName(meta.name);
     const label = String(meta.label ?? 'subprocess').trim() || 'subprocess';
+    const token = Symbol('proc-entry');
     this._entries.set(pid, {
       pid,
       name,
       label,
       startedAt: new Date().toISOString(),
+      _token: token,
     });
     this._notify();
     return () => {
-      this.unregisterPid(pid);
+      const cur = this._entries.get(pid);
+      if (cur && cur._token === token) {
+        this._entries.delete(pid);
+        this._notify();
+      }
     };
   }
 
@@ -95,7 +101,7 @@ export class ProcessRegistry {
    * Registers a `ChildProcess` (or child-like emitter with `.pid`) and automatically
    * unregisters it when it exits, closes, or errors.
    *
-   * @param {import('node:child_process').ChildProcess | { pid?: number, once?: (ev: string, fn: (...args: any[]) => void) => unknown } | null | undefined} child
+   * @param {import('node:child_process').ChildProcess | { pid?: number, once?: (ev: string, fn: (...args: any[]) => void) => unknown, off?: (ev: string, fn: (...args: any[]) => void) => unknown, removeListener?: (ev: string, fn: (...args: any[]) => void) => unknown } | null | undefined} child
    * @param {{ name?: string, label?: string }} [meta]
    * @returns {() => void} Unregister callback.
    */
@@ -105,16 +111,32 @@ export class ProcessRegistry {
     }
     const pid = child.pid;
     const inferredName =
-      meta.name ??
+      meta.name ||
       (typeof (/** @type {any} */ (child).spawnfile) === 'string' ? /** @type {any} */ (child).spawnfile : '');
-    const unregister = this.registerPid(pid, { name: inferredName, label: meta.label });
+    const unregisterEntry = this.registerPid(pid, { name: inferredName, label: meta.label });
+    const removeFn =
+      typeof child.off === 'function'
+        ? child.off.bind(child)
+        : typeof child.removeListener === 'function'
+          ? child.removeListener.bind(child)
+          : null;
+    let cleaned = false;
+    const done = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (removeFn) {
+        removeFn('exit', done);
+        removeFn('close', done);
+        removeFn('error', done);
+      }
+      unregisterEntry();
+    };
     if (typeof child.once === 'function') {
-      const done = () => unregister();
       child.once('exit', done);
       child.once('close', done);
       child.once('error', done);
     }
-    return unregister;
+    return done;
   }
 
   /**
@@ -139,7 +161,7 @@ export class ProcessRegistry {
    */
   listActive() {
     return Array.from(this._entries.values())
-      .map((e) => ({ ...e }))
+      .map(({ _token: _unused, ...rest }) => ({ ...rest }))
       .sort((a, b) => a.pid - b.pid);
   }
 

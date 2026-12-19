@@ -151,8 +151,8 @@ export function createTerminalTaskAgentTools(deps) {
               typeof (/** @type {Record<string, unknown>} */ (out).id) === 'string'
             ) {
               lastSessionId = /** @type {string} */ (/** @type {Record<string, unknown>} */ (out).id);
-            } else if (typeof toolArgs.sessionId === 'string' && toolArgs.sessionId) {
-              lastSessionId = toolArgs.sessionId;
+            } else if (typeof validated.sessionId === 'string' && validated.sessionId) {
+              lastSessionId = validated.sessionId;
             }
             return out;
           },
@@ -190,7 +190,7 @@ export function createTerminalTaskAgentTools(deps) {
       zodSchema: z.object({
         sessionId: z.string().min(1),
         condition: z.string().min(1),
-        timeoutMs: z.number().int().min(1000).optional(),
+        timeoutMs: z.number().int().min(1000).max(600_000).optional(),
         pollIntervalMs: z.number().int().min(500).max(30_000).optional(),
       }),
       inputSchema: {
@@ -259,6 +259,18 @@ export function createTerminalTaskAgentTools(deps) {
                 model: resp.model,
               };
             }
+          }
+
+          if (snap && snap.alive === false && !chunk) {
+            return {
+              matched: false,
+              status: 'exited',
+              elapsedMs: Date.now() - startedAt,
+              reason: `Session "${sessionId}" exited before condition "${condition}" was observed.`,
+              matchedOutput: accumulated.slice(-2000),
+              providerId: null,
+              model: null,
+            };
           }
 
           if (Date.now() - startedAt + pollMs >= maxWait) break;

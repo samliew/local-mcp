@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
@@ -127,7 +128,19 @@ export function createWebTools(options = {}) {
         const rawUrl = String(args.url || '').trim();
         const format = args.format === 'text' || args.format === 'raw' ? args.format : 'markdown';
         const maxChars = Math.min(64_000, Math.max(500, Number(args.maxChars) || 16_000));
-        const cacheKey = `${rawUrl}|${format}|${maxChars}`;
+        let safeUrlKey = rawUrl.replace(/([?#]).*$/, '');
+        try {
+          const parsedUrl = new URL(rawUrl);
+          if (parsedUrl.search) {
+            const qHash = crypto.createHash('sha256').update(parsedUrl.search).digest('hex').slice(0, 12);
+            safeUrlKey = `${parsedUrl.origin}${parsedUrl.pathname}?h=${qHash}`;
+          } else {
+            safeUrlKey = `${parsedUrl.origin}${parsedUrl.pathname}`;
+          }
+        } catch {
+          // Keep fragment/query stripped fallback key.
+        }
+        const cacheKey = `${safeUrlKey}|${format}|${maxChars}`;
         const cached = /** @type {{ at: number, etag?: string, out: Record<string, unknown> } | undefined} */ (
           etagFetchCache.get(cacheKey)
         );

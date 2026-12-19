@@ -303,6 +303,7 @@ export class TailscaleManager {
       );
       if (snapshot.dnsName) {
         this._cachedDnsName = snapshot.dnsName;
+        this._cachedDnsNameAt = Date.now();
       }
       this._lastSnapshot = snapshot;
       return snapshot;

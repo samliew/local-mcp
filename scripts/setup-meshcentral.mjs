@@ -604,8 +604,23 @@ export async function provisionTailscaleMeshCentralCert(options = {}) {
 
     await chmod(tmpCert, 0o600).catch(() => {});
     await chmod(tmpKey, 0o600).catch(() => {});
-    await rename(tmpCert, paths.webCertFile);
-    await rename(tmpKey, paths.webKeyFile);
+    const backupCert = `${paths.webCertFile}.bak-${process.pid}`;
+    const backupKey = `${paths.webKeyFile}.bak-${process.pid}`;
+    const hadPrevCert = existsSync(paths.webCertFile);
+    const hadPrevKey = existsSync(paths.webKeyFile);
+    if (hadPrevCert) await rename(paths.webCertFile, backupCert);
+    if (hadPrevKey) await rename(paths.webKeyFile, backupKey);
+    try {
+      await rename(tmpCert, paths.webCertFile);
+      await rename(tmpKey, paths.webKeyFile);
+    } catch (renameErr) {
+      if (hadPrevCert && existsSync(backupCert)) await rename(backupCert, paths.webCertFile).catch(() => {});
+      if (hadPrevKey && existsSync(backupKey)) await rename(backupKey, paths.webKeyFile).catch(() => {});
+      throw renameErr;
+    } finally {
+      await unlink(backupCert).catch(() => {});
+      await unlink(backupKey).catch(() => {});
+    }
     await chmod(paths.webCertFile, 0o600).catch(() => {});
     await chmod(paths.webKeyFile, 0o600).catch(() => {});
 

@@ -204,6 +204,16 @@ export class RestRouter {
     if (!auth) return;
 
     if (this._isPaused()) {
+      this._recordRestAudit(
+        req,
+        pathname,
+        '',
+        {},
+        503,
+        Date.now() - startedAt,
+        'paused',
+        'Server is paused by operator.'
+      );
       sendJson(res, 503, { error: 'Server is paused by operator.' });
       return;
     }
@@ -293,7 +303,7 @@ export class RestRouter {
       plugin,
       {
         jsonrpc: '2.0',
-        id: `rest-${Date.now()}`,
+        id: `rest-${crypto.randomUUID()}`,
         method: 'tools/call',
         params: { name: toolName, arguments: toolArgs },
       },
@@ -395,7 +405,7 @@ export class RestRouter {
    * @param {Record<string, unknown>} toolArgs
    * @param {number} statusCode
    * @param {number} durationMs
-   * @param {'allowed' | 'policy_blocked' | 'approval_denied' | 'error'} outcome
+   * @param {'allowed' | 'policy_blocked' | 'approval_denied' | 'paused' | 'error'} outcome
    * @param {string | null} note
    */
   _recordRestAudit(req, pathname, toolName, toolArgs, statusCode, durationMs, outcome, note) {

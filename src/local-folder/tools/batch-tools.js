@@ -572,7 +572,10 @@ export function createBatchTools() {
               if (!destination) throw new Error('destination is required for move operations.');
               result = await moveTool.handler({ ...(mount ? { mount } : {}), from: itemPath, to: destination }, ctx);
             } else if (op === 'delete') {
-              result = await deleteTool.handler({ ...(mount ? { mount } : {}), path: itemPath }, ctx);
+              result = await deleteTool.handler(
+                { ...(mount ? { mount } : {}), path: itemPath, ...(item.recursive ? { recursive: true } : {}) },
+                ctx
+              );
             } else {
               throw new Error(`Unsupported file operation "${op}".`);
             }

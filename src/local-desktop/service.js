@@ -168,7 +168,10 @@ export class LocalDesktopService extends McpServiceBase {
         allowClipboardWrite: this.allowClipboardWrite,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
-        dashboardUrl: 'http://127.0.0.1:8933/desktop',
+        dashboardUrl:
+          typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl
+            ? `${ctx.dashboardUrl}/desktop`
+            : 'http://127.0.0.1:8933/desktop',
         remotePlugin: mcSnap
           ? {
               state: mcSnap.state,
@@ -352,6 +355,7 @@ export class LocalDesktopService extends McpServiceBase {
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
+    const aq = this._approvalQueue;
     return {
       ...super._buildToolContext(runtime),
       getDesktopSecurity: () => ({
@@ -368,10 +372,9 @@ export class LocalDesktopService extends McpServiceBase {
             this._screenshotGallery?.add({ ...item, serviceId: 'desktop' });
           }
         : undefined,
-      requestApproval: this._approvalQueue
+      requestApproval: aq
         ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
-            if (!this._approvalQueue) return { approved: true };
-            return this._approvalQueue.requestApproval({
+            return aq.requestApproval({
               toolName,
               argsSummary: JSON.stringify(args).slice(0, 200),
               clientIp: 'mcp',

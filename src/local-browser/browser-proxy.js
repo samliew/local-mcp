@@ -539,12 +539,11 @@ export class AuthProxyServer {
     /** @type {Map<string, AbortController>} */
     this._activeAgentByRequestId = new Map();
 
-    // Transparent stale-session recovery state
-    /** @type {Buffer | null} */
-    this._lastInitBody = null;
-    this._lastInitAccept = 'application/json, text/event-stream';
+    // Transparent stale-session recovery state (scoped per session/client)
     /** @type {Map<string, { body: Buffer, accept: string }>} */
     this._sessionInitCache = new Map();
+    /** @type {Map<string, { body: Buffer, accept: string }>} */
+    this._clientInitCache = new Map();
     /** @type {Map<string, string>} */
     this._sessionMap = new Map();
     /** @type {Map<string, Promise<string | null>>} */
@@ -842,17 +841,49 @@ export class AuthProxyServer {
   }
 
   /**
+   * Inserts an `initialize` payload into a bounded cache map (FIFO cap of 100 entries).
+   *
+   * @param {Map<string, { body: Buffer, accept: string }>} cache
+   * @param {string} key
+   * @param {{ body: Buffer, accept: string }} entry
+   */
+  _setBoundedInitEntry(cache, key, entry) {
+    if (!cache.has(key) && cache.size >= 100) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, entry);
+  }
+
+  /**
+   * Looks up a cached `initialize` payload scoped strictly to this session or client IP.
+   *
+   * @param {string | null | undefined} clientSessionId
+   * @param {string | null | undefined} mappedSessionId
+   * @param {string | null | undefined} clientIp
+   * @returns {{ body: Buffer, accept: string } | null}
+   */
+  _getInitEntry(clientSessionId, mappedSessionId, clientIp) {
+    return (
+      (clientSessionId ? this._sessionInitCache.get(clientSessionId) : undefined) ??
+      (mappedSessionId ? this._sessionInitCache.get(mappedSessionId) : undefined) ??
+      (clientIp ? this._clientInitCache.get(clientIp) : undefined) ??
+      null
+    );
+  }
+
+  /**
    * Re-initializes a fresh upstream MCP session using the cached `initialize` payload
    * and returns the new upstream `Mcp-Session-Id`.
    *
    * @param {string | null} [clientSessionId]
    * @param {AbortSignal} [signal]
+   * @param {string | null} [clientIp]
    * @returns {Promise<string | null>}
    */
-  async _reinitializeUpstreamSession(clientSessionId = null, signal = undefined) {
-    const cached =
-      (clientSessionId ? this._sessionInitCache.get(clientSessionId) : null) ??
-      (this._lastInitBody ? { body: this._lastInitBody, accept: this._lastInitAccept } : null);
+  async _reinitializeUpstreamSession(clientSessionId = null, signal = undefined, clientIp = null) {
+    const mapped = clientSessionId ? this._sessionMap.get(clientSessionId) : undefined;
+    const cached = this._getInitEntry(clientSessionId, mapped, clientIp);
     if (!cached) return null;
     try {
       const initRes = await this._internalUpstreamPost(
@@ -893,17 +924,23 @@ export class AuthProxyServer {
    *
    * @param {string} clientSessionId
    * @param {AbortSignal} [signal]
+   * @param {string | null} [clientIp]
    * @returns {Promise<string | null>}
    */
-  async _recoverUpstreamSession(clientSessionId, signal) {
+  async _recoverUpstreamSession(clientSessionId, signal, clientIp = null) {
     const existing = this._sessionRecoveryInFlight.get(clientSessionId);
     if (existing) {
       return existing;
     }
     const promise = (async () => {
-      const newId = await this._reinitializeUpstreamSession(clientSessionId, signal);
+      const mapped = this._sessionMap.get(clientSessionId);
+      const cached = this._getInitEntry(clientSessionId, mapped, clientIp);
+      const newId = await this._reinitializeUpstreamSession(clientSessionId, signal, clientIp);
       if (newId) {
         this._setSessionMapping(clientSessionId, newId);
+        if (cached) {
+          this._setBoundedInitEntry(this._sessionInitCache, newId, cached);
+        }
         this._telemetry?.recordSessionRecovered();
       }
       return newId;
@@ -1317,9 +1354,15 @@ export class AuthProxyServer {
         bodyBuf = Buffer.from(bodyText, 'utf8');
       }
     }
+    const rawEarlySession = req.headers['mcp-session-id'];
+    const earlyClientSessionId = Array.isArray(rawEarlySession) ? rawEarlySession[0] : (rawEarlySession ?? null);
+    /** @type {{ body: Buffer, accept: string } | null} */
+    let pendingInit = null;
     if (parsed.endpoint === 'mcp' && httpMethod === 'POST' && batchInfo.hasInitialize && bodyBuf) {
+      /** @type {Buffer | null} */
+      let initBuf = null;
       if (!batchInfo.isBatch) {
-        this._lastInitBody = Buffer.from(bodyBuf);
+        initBuf = Buffer.from(bodyBuf);
       } else {
         try {
           const arr = JSON.parse(bodyText);
@@ -1327,15 +1370,23 @@ export class AuthProxyServer {
             ? arr.find((item) => item && typeof item === 'object' && item.method === 'initialize')
             : null;
           if (initItem) {
-            this._lastInitBody = Buffer.from(JSON.stringify(initItem), 'utf8');
+            initBuf = Buffer.from(JSON.stringify(initItem), 'utf8');
           }
         } catch {
           // Ignore malformed JSON.
         }
       }
-      const acceptHdr = req.headers.accept;
-      this._lastInitAccept =
-        typeof acceptHdr === 'string' && acceptHdr ? acceptHdr : 'application/json, text/event-stream';
+      if (initBuf) {
+        const acceptHdr = req.headers.accept;
+        const acceptStr =
+          typeof acceptHdr === 'string' && acceptHdr ? acceptHdr : 'application/json, text/event-stream';
+        pendingInit = { body: initBuf, accept: acceptStr };
+        if (earlyClientSessionId) {
+          this._setBoundedInitEntry(this._sessionInitCache, earlyClientSessionId, pendingInit);
+        } else {
+          this._setBoundedInitEntry(this._clientInitCache, clientIp, pendingInit);
+        }
+      }
     }
 
     // 6. Forward to Playwright MCP on 127.0.0.1
@@ -1411,7 +1462,7 @@ export class AuthProxyServer {
         const parsedReq = JSON.parse(bodyText);
         const reqId = parsedReq?.params?.requestId;
         if (reqId !== undefined && reqId !== null) {
-          const sessionKey = clientSessionId ?? legacySseSessionId ?? clientIp;
+          const sessionKey = clientSessionId ?? mappedSessionId ?? legacySseSessionId ?? clientIp;
           const exact = this._activeAgentByRequestId.get(`${sessionKey}:${String(reqId)}`);
           if (exact) {
             exact.abort(new Error('Request cancelled by client.'));
@@ -1450,6 +1501,23 @@ export class AuthProxyServer {
               return false;
             });
             if (hasLocalItem) {
+              this._telemetry?.recordOutcome('blocked');
+              this._auditLog.record(
+                {
+                  clientIp,
+                  httpMethod,
+                  transport: parsed.endpoint,
+                  path: rawUrl,
+                  rpcMethod: 'batch',
+                  toolName: null,
+                  argsSummary: null,
+                  statusCode: 200,
+                  durationMs: Date.now() - startedAt,
+                  outcome: 'policy_blocked',
+                  note: 'Rejected batch containing local synthetic tool or resources/* call',
+                },
+                activeToken
+              );
               sendJson(res, 200, {
                 jsonrpc: '2.0',
                 id: null,
@@ -1527,6 +1595,7 @@ export class AuthProxyServer {
               syntheticToolName: /** @type {any} */ (rpcInfo.toolName),
               clientSessionId,
               mappedSessionId,
+              legacySseSessionId,
               clientEncoding,
               rpcInfo,
               clientIp,
@@ -1551,6 +1620,7 @@ export class AuthProxyServer {
           policy,
           rpcInfo,
           batchInfo,
+          pendingInit,
           clientIp,
           httpMethod,
           rawUrl,
@@ -1688,6 +1758,7 @@ export class AuthProxyServer {
           let sseRemainder = '';
           const sseDecoder = new StringDecoder('utf8');
           let sseQueue = Promise.resolve();
+          let pendingSseFrames = 0;
           const msgTransformer = new Transform({
             decodeStrings: false,
             transform(chunk, _enc, cb) {
@@ -1714,6 +1785,14 @@ export class AuthProxyServer {
               }
               const frames = sseRemainder.split(/\r?\n\r?\n/);
               sseRemainder = frames.pop() ?? '';
+              if (frames.length === 0) {
+                cb();
+                return;
+              }
+              pendingSseFrames += frames.length;
+              if (pendingSseFrames > 16 && !upstreamRes.destroyed) {
+                upstreamRes.pause();
+              }
               sseQueue = sseQueue
                 .then(async () => {
                   for (const frame of frames) {
@@ -1723,7 +1802,13 @@ export class AuthProxyServer {
                     }
                   }
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                  pendingSseFrames = Math.max(0, pendingSseFrames - frames.length);
+                  if (pendingSseFrames <= 8 && !upstreamRes.destroyed && !res.writableEnded && !res.destroyed) {
+                    upstreamRes.resume();
+                  }
+                });
               void sseQueue.then(
                 () => cb(),
                 () => cb()
@@ -1920,6 +2005,7 @@ export class AuthProxyServer {
    *   policy: import('./policy-engine.js').ToolPolicyConfig,
    *   rpcInfo: import('../shared/audit-log.js').ParsedRpcInfo,
    *   batchInfo?: { hasInitialize: boolean, hasToolsList: boolean, hasToolsCall: boolean, hasResourceMethod: boolean, isBatch: boolean },
+   *   pendingInit?: { body: Buffer, accept: string } | null,
    *   clientIp: string,
    *   httpMethod: string,
    *   rawUrl: string,
@@ -1940,6 +2026,7 @@ export class AuthProxyServer {
       policy,
       rpcInfo,
       batchInfo,
+      pendingInit = null,
       clientIp,
       httpMethod,
       rawUrl,
@@ -2085,6 +2172,15 @@ export class AuthProxyServer {
                       }
                     });
                 });
+                let settledSse = false;
+                const finishSse = (/** @type {Error | null} */ err) => {
+                  if (settledSse) return;
+                  settledSse = true;
+                  if (entry) this._inFlight.delete(entry);
+                  if (err) reject(err);
+                  else
+                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
+                };
                 upstreamRes.on('end', () => {
                   const tail = rem + decoder.end();
                   frameQueue = frameQueue
@@ -2096,14 +2192,14 @@ export class AuthProxyServer {
                     .catch(() => {
                       if (!res.writableEnded && !res.destroyed) res.end();
                     });
-                  void frameQueue.then(() => {
-                    if (entry) this._inFlight.delete(entry);
-                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
-                  });
+                  void frameQueue.then(() => finishSse(null));
                 });
-                upstreamRes.on('error', (err) => {
-                  if (entry) this._inFlight.delete(entry);
-                  reject(err);
+                upstreamRes.on('error', (err) => finishSse(err));
+                upstreamRes.once('close', () => {
+                  if (!settledSse && !upstreamRes.complete) {
+                    if (!res.writableEnded && !res.destroyed) res.end();
+                    finishSse(new Error('Upstream SSE stream closed prematurely'));
+                  }
                 });
               } catch (err) {
                 if (entry) this._inFlight.delete(entry);
@@ -2159,12 +2255,22 @@ export class AuthProxyServer {
       if (
         this._isSessionRecoveryEnabled() &&
         clientSessionId &&
-        this._lastInitBody &&
+        this._getInitEntry(clientSessionId, mappedSessionId, clientIp) &&
         (upstream.statusCode === 400 || upstream.statusCode === 404) &&
         /session not found/i.test(upstream.body.toString('utf8'))
       ) {
-        const newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId);
-        if (newUpstreamSessionId) {
+        const recoverAbort = new AbortController();
+        const onDisconnect = () => {
+          if (!res.writableEnded) recoverAbort.abort();
+        };
+        res.once('close', onDisconnect);
+        let newUpstreamSessionId = null;
+        try {
+          newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, recoverAbort.signal, clientIp);
+        } finally {
+          res.off('close', onDisconnect);
+        }
+        if (newUpstreamSessionId && !recoverAbort.signal.aborted) {
           recoveredSession = true;
           upstream = await executeAttempt(newUpstreamSessionId);
         }
@@ -2203,16 +2309,19 @@ export class AuthProxyServer {
       const respSid = upstream.headers['mcp-session-id'];
       const sidStr = Array.isArray(respSid) ? respSid[0] : respSid;
       if (batchInfo?.hasInitialize && sidStr) {
-        if (this._sessionInitCache.size >= 100) {
-          const oldest = this._sessionInitCache.keys().next().value;
-          if (oldest !== undefined) this._sessionInitCache.delete(oldest);
-        }
         const acceptStr =
           typeof req.headers.accept === 'string' && req.headers.accept
             ? req.headers.accept
             : 'application/json, text/event-stream';
-        const initBuf = this._lastInitBody ? Buffer.from(this._lastInitBody) : Buffer.from(bodyBuf);
-        this._sessionInitCache.set(sidStr, { body: initBuf, accept: acceptStr });
+        const initEntry = pendingInit ?? { body: Buffer.from(bodyBuf), accept: acceptStr };
+        this._setBoundedInitEntry(this._sessionInitCache, sidStr, initEntry);
+        if (clientSessionId && clientSessionId !== sidStr) {
+          this._setBoundedInitEntry(this._sessionInitCache, clientSessionId, initEntry);
+        }
+        if (this._clientInitCache.get(clientIp) === pendingInit) {
+          this._clientInitCache.delete(clientIp);
+        }
+        this._setBoundedInitEntry(this._clientInitCache, clientIp, initEntry);
       }
       const durationMs = Date.now() - startedAt;
       this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, upstream.statusCode >= 500 ? 'error' : 'allowed');
@@ -2240,16 +2349,19 @@ export class AuthProxyServer {
       const respSid = upstream.headers['mcp-session-id'];
       const sidStr = Array.isArray(respSid) ? respSid[0] : respSid;
       if (sidStr) {
-        if (this._sessionInitCache.size >= 100) {
-          const oldest = this._sessionInitCache.keys().next().value;
-          if (oldest !== undefined) this._sessionInitCache.delete(oldest);
-        }
         const acceptStr =
           typeof req.headers.accept === 'string' && req.headers.accept
             ? req.headers.accept
             : 'application/json, text/event-stream';
-        const initBuf = this._lastInitBody ? Buffer.from(this._lastInitBody) : Buffer.from(bodyBuf);
-        this._sessionInitCache.set(sidStr, { body: initBuf, accept: acceptStr });
+        const initEntry = pendingInit ?? { body: Buffer.from(bodyBuf), accept: acceptStr };
+        this._setBoundedInitEntry(this._sessionInitCache, sidStr, initEntry);
+        if (clientSessionId && clientSessionId !== sidStr) {
+          this._setBoundedInitEntry(this._sessionInitCache, clientSessionId, initEntry);
+        }
+        if (this._clientInitCache.get(clientIp) === pendingInit) {
+          this._clientInitCache.delete(clientIp);
+        }
+        this._setBoundedInitEntry(this._clientInitCache, clientIp, initEntry);
       }
     }
 
@@ -2269,26 +2381,7 @@ export class AuthProxyServer {
       upstream.statusCode < 300 &&
       (batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list')
     ) {
-      /** @type {Array<Record<string, unknown>>} */
-      const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
-      if (this._isLocalhostRequest(req)) {
-        injected.push(BROWSER_APP_DECIDE_APPROVAL_TOOL, BROWSER_APP_SET_READ_ONLY_TOOL);
-      }
-      if (this._browserAgent) {
-        injected.push(
-          BROWSER_BATCH_STEPS_TOOL,
-          BROWSER_INSPECT_PAGE_TOOL,
-          BROWSER_EXTRACT_TOOL,
-          BROWSER_SCROLL_CAPTURE_TOOL
-        );
-        if (this._llmRouter && this._isAgentEnabled()) {
-          const hasProvider = await this._llmRouter.hasAvailableProvider().catch(() => false);
-          if (hasProvider) {
-            injected.push(BROWSER_RUN_TASK_TOOL);
-          }
-        }
-      }
-      extraTools = injected;
+      extraTools = await this._buildInjectedTools(this._isLocalhostRequest(req));
     }
 
     if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
@@ -2837,7 +2930,8 @@ export class AuthProxyServer {
 
   /**
    * Handles incoming MCP `tools/call` for synthetic local tools (`browser_run_task`, `browser_batch_steps`,
-   * `browser_open_monitor`, `browser_app_get_state`, `browser_app_get_screenshot`),
+   * `browser_inspect_page`, `browser_extract`, `browser_scroll_capture`, `browser_open_monitor`,
+   * `browser_app_get_state`, `browser_app_get_screenshot`, `browser_app_decide_approval`, `browser_app_set_read_only`),
    * sharing the caller's Playwright MCP session (with stale-session recovery) and streaming SSE
    * `notifications/progress` heartbeats when the client accepts `text/event-stream`.
    *
@@ -2846,9 +2940,10 @@ export class AuthProxyServer {
    *   res: http.ServerResponse,
    *   sseTargetRes?: http.ServerResponse | null,
    *   rpcReq: Record<string, unknown>,
-   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_inspect_page' | 'browser_extract' | 'browser_scroll_capture' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot',
+   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_inspect_page' | 'browser_extract' | 'browser_scroll_capture' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only',
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
+   *   legacySseSessionId?: string | null,
    *   clientEncoding: 'br' | 'gzip' | null,
    *   rpcInfo: import('../shared/audit-log.js').ParsedRpcInfo,
    *   clientIp: string,
@@ -2869,6 +2964,7 @@ export class AuthProxyServer {
       syntheticToolName,
       clientSessionId,
       mappedSessionId,
+      legacySseSessionId = null,
       clientEncoding,
       rpcInfo,
       clientIp,
@@ -2982,7 +3078,7 @@ export class AuthProxyServer {
     this._activeAgentControllers.add(abortController);
     const cancelKey =
       rpcReq.id !== undefined && rpcReq.id !== null
-        ? `${clientSessionId ?? mappedSessionId ?? clientIp}:${String(rpcReq.id)}`
+        ? `${clientSessionId ?? mappedSessionId ?? legacySseSessionId ?? clientIp}:${String(rpcReq.id)}`
         : null;
     if (cancelKey) {
       this._activeAgentByRequestId.set(cancelKey, abortController);
@@ -3030,11 +3126,15 @@ export class AuthProxyServer {
       if (
         this._isSessionRecoveryEnabled() &&
         clientSessionId &&
-        this._lastInitBody &&
+        this._getInitEntry(clientSessionId, activeUpstreamSession, clientIp) &&
         (resp.statusCode === 400 || resp.statusCode === 404) &&
         /session not found/i.test(resp.body.toString('utf8'))
       ) {
-        const newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, abortController.signal);
+        const newUpstreamSessionId = await this._recoverUpstreamSession(
+          clientSessionId,
+          abortController.signal,
+          clientIp
+        );
         if (newUpstreamSessionId) {
           activeUpstreamSession = newUpstreamSessionId;
           recoveredSession = true;

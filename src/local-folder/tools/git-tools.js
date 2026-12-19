@@ -1,9 +1,8 @@
 // @ts-check
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { processRegistry } from '../../shared/process-registry.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
-const execFileAsync = promisify(execFile);
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
 
 /**
@@ -15,19 +14,25 @@ const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
  * @returns {Promise<string>}
  */
 async function runGit(cwd, args, signal) {
-  const { stdout } = await execFileAsync(
-    'git',
-    ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args],
-    {
-      cwd,
-      shell: false,
-      windowsHide: true,
-      timeout: 15_000,
-      maxBuffer: 2 * 1024 * 1024,
-      signal,
-    }
-  );
-  return stdout;
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'git',
+      ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args],
+      {
+        cwd,
+        shell: false,
+        windowsHide: true,
+        timeout: 15_000,
+        maxBuffer: 2 * 1024 * 1024,
+        signal,
+      },
+      (err, stdout) => {
+        if (err) reject(err);
+        else resolve(String(stdout ?? ''));
+      }
+    );
+    processRegistry.registerChild(child, { name: 'git', label: 'folder-git' });
+  });
 }
 
 /**

@@ -164,7 +164,10 @@ export class LocalDownloadService extends McpServiceBase {
         isLocalhost: Boolean(ctx.isLocalhost),
         ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
         readOnly: this.readOnly || this._isGlobalReadOnly(),
-        dashboardUrl: 'http://127.0.0.1:8933/download',
+        dashboardUrl:
+          typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl
+            ? `${ctx.dashboardUrl}/download`
+            : 'http://127.0.0.1:8933/download',
         plugin: mdmSnap
           ? {
               state: mdmSnap.state,
@@ -434,14 +437,14 @@ export class LocalDownloadService extends McpServiceBase {
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
+    const aq = this._approvalQueue;
     return {
       ...super._buildToolContext(runtime),
       getDownloadSettings: () => this._getDownloadSettings(),
-      requestApproval: this._approvalQueue
+      requestApproval: aq
         ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
-            if (!this._approvalQueue) return { approved: true };
             const sanitized = this.sanitizeAuditArgs(toolName, args);
-            return this._approvalQueue.requestApproval({
+            return aq.requestApproval({
               toolName,
               argsSummary: JSON.stringify(sanitized).slice(0, 200),
               clientIp: 'mcp',

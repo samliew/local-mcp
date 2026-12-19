@@ -362,7 +362,8 @@ export function createDesktopTaskAgentTools(deps) {
             throw new Error('Clipboard writes are disabled in Local Desktop settings.');
           }
         }
-        const clipRes = await readTool.handler({}, toolCtx);
+        const clipRun = readTool.handler({}, toolCtx);
+        const clipRes = await (ctx?.signal ? raceAbort(clipRun, ctx.signal) : clipRun);
         const clipText = String(/** @type {Record<string, unknown>} */ (clipRes)?.text ?? '');
 
         const resp = await runSingleLlmTurn({
@@ -391,7 +392,8 @@ export function createDesktopTaskAgentTools(deps) {
             throw new Error('Clipboard writes were disabled in Local Desktop settings.');
           }
           if (!writeTool) throw new Error('clipboard_write tool is not registered.');
-          await writeTool.handler({ text: resultText }, toolCtx);
+          const writeRun = writeTool.handler({ text: resultText }, toolCtx);
+          await (ctx?.signal ? raceAbort(writeRun, ctx.signal) : writeRun);
           wroteBack = true;
         }
 
@@ -648,7 +650,10 @@ export function createDesktopTaskAgentTools(deps) {
           if (preferredLocal) {
             const evtRes = await client
               .listEvents({ nodeId: preferredLocal.nodeId, limit: 15, signal: ctx?.signal })
-              .catch(() => ({ nodeId: preferredLocal.nodeId, events: [] }));
+              .catch((err) => {
+                if (ctx?.signal?.aborted) throw err;
+                return { nodeId: preferredLocal.nodeId, events: [] };
+              });
             events = evtRes.events;
           }
         }

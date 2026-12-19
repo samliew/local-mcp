@@ -227,8 +227,14 @@ export class AuditStore {
       params.push(filter.to);
     }
     if (filter.q) {
-      clauses.push('(tool_name LIKE ? OR args_summary LIKE ? OR args_payload LIKE ? OR note LIKE ? OR path LIKE ?)');
-      const like = `%${filter.q}%`;
+      // Cap search term length and escape SQLite LIKE wildcards to keep args_payload scans bounded.
+      const escaped = String(filter.q)
+        .slice(0, 200)
+        .replace(/[\\%_]/g, '\\$&');
+      clauses.push(
+        "(tool_name LIKE ? ESCAPE '\\' OR args_summary LIKE ? ESCAPE '\\' OR args_payload LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\')"
+      );
+      const like = `%${escaped}%`;
       params.push(like, like, like, like, like);
     }
 

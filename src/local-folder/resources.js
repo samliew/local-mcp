@@ -83,7 +83,7 @@ export function parseResourceUri(uri) {
       .map((s) => decodeURIComponent(s));
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('Unsupported resource URI scheme:')) throw err;
-    throw new Error(`Invalid resource URI: ${uri}`);
+    throw new Error('Invalid resource URI.');
   }
   const [mount, ...rest] = segments;
   if (!mount) throw new Error('Resource URI is missing a mount name.');
@@ -143,8 +143,11 @@ export async function readResourceContents(mounts, uri, opts = {}) {
     mustExist: true,
   });
   const sg = opts.secretGuardEnabled !== false;
-  if (relPath && checkSecretGuard(relPath, { enabled: sg }).blocked) {
-    throw new Error(checkSecretGuard(relPath, { enabled: sg }).reason ?? 'Blocked by Secret Guard.');
+  if (relPath) {
+    const sgRes = checkSecretGuard(relPath, { enabled: sg });
+    if (sgRes.blocked) {
+      throw new Error(sgRes.reason ?? 'Blocked by Secret Guard.');
+    }
   }
   const st = await stat(absPath);
   if (st.isDirectory()) {

@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -518,6 +519,8 @@ export class DashboardServer {
     this._server = null;
     /** @type {Set<http.ServerResponse>} */
     this._sseClients = new Set();
+    /** @type {Set<http.ServerResponse>} */
+    this._terminalStreams = new Set();
     /** @type {Set<import('node:net').Socket>} */
     this._sockets = new Set();
     /** @type {ReturnType<typeof setInterval> | null} */
@@ -697,6 +700,14 @@ export class DashboardServer {
       }
     }
     this._sseClients.clear();
+    for (const stream of this._terminalStreams) {
+      try {
+        stream.end();
+      } catch {
+        // Ignore already closed terminal streams.
+      }
+    }
+    this._terminalStreams.clear();
 
     const server = this._server;
     this._server = null;
@@ -1088,7 +1099,7 @@ export class DashboardServer {
         const rpcRes = await maybeBase._dispatchRpc(
           {
             jsonrpc: '2.0',
-            id: `pg-${Date.now()}`,
+            id: `pg-${crypto.randomUUID()}`,
             method: 'tools/call',
             params: { name: toolName, arguments: toolArgs },
           },
@@ -1102,8 +1113,8 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/terminal/stream') {
-        if (this._sseClients.size >= MAX_SSE_CLIENTS) {
-          sendJson(res, 503, { error: 'Too many SSE clients connected.' });
+        if (this._terminalStreams.size >= MAX_SSE_CLIENTS) {
+          sendJson(res, 503, { error: 'Too many terminal streams connected.' });
           return;
         }
         const sid = parsedUrl.searchParams.get('id') || '';
@@ -1122,7 +1133,7 @@ export class DashboardServer {
           if (cleaned) return;
           cleaned = true;
           unsub();
-          this._sseClients.delete(res);
+          this._terminalStreams.delete(res);
           if (!res.writableEnded && !res.destroyed) {
             try {
               res.end();
@@ -1140,7 +1151,7 @@ export class DashboardServer {
             connection: 'keep-alive',
             'x-content-type-options': 'nosniff',
           });
-          this._sseClients.add(res);
+          this._terminalStreams.add(res);
           if (replay) {
             res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
           }
@@ -1190,8 +1201,8 @@ export class DashboardServer {
       if (method === 'POST' && pathname === '/api/terminal/resize') {
         const body = await readJsonBody(req);
         const sid = typeof body.id === 'string' ? body.id : '';
-        const cols = Number(body.cols) || 120;
-        const rows = Number(body.rows) || 32;
+        const cols = Math.min(500, Math.max(10, Math.floor(Number(body.cols) || 120)));
+        const rows = Math.min(200, Math.max(4, Math.floor(Number(body.rows) || 32)));
         const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
           this._registry?.get('terminal')
         );

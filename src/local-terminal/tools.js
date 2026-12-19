@@ -16,7 +16,7 @@ const terminalListSchema = z.object({});
 const terminalReadSchema = z.object({
   sessionId: z.string().min(1),
   offset: z.number().int().min(0).optional(),
-  maxChars: z.number().int().min(1).optional(),
+  maxChars: z.number().int().min(256).max(64_000).optional(),
   stripAnsi: z.boolean().optional(),
 });
 const terminalCreateSchema = z.object({
@@ -28,7 +28,7 @@ const terminalCreateSchema = z.object({
 const terminalWriteSchema = z.object({
   sessionId: z.string().min(1),
   input: z.string(),
-  waitMs: z.number().min(0).max(60_000).optional(),
+  waitMs: z.number().min(0).max(10_000).optional(),
   stripAnsi: z.boolean().optional(),
 });
 const terminalResizeSchema = z.object({
@@ -42,7 +42,7 @@ const terminalKillSchema = z.object({
 const terminalExecSchema = z.object({
   command: z.string().min(1),
   cwd: z.string().optional(),
-  timeoutMs: z.number().int().min(100).max(120_000).optional(),
+  timeoutMs: z.number().int().min(500).max(120_000).optional(),
   stripAnsi: z.boolean().optional(),
 });
 const terminalRunPresetSchema = z.object({

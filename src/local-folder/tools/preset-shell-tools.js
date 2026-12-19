@@ -78,7 +78,7 @@ export async function suggestPresetsForMount(absPath) {
  * and gated shell/background job tools (`execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs`).
  *
  * @param {{ getPresets: () => CommandPreset[], addPreset?: (preset: CommandPreset) => Promise<void> | void }} options
- * @returns {{ tools: import('./fs-tools.js').FolderToolDefinition[], stopAllJobs: () => void, listJobsPublic: () => Array<Omit<BackgroundJobRecord, '_child'>> }}
+ * @returns {{ tools: import('./fs-tools.js').FolderToolDefinition[], stopAllJobs: () => Promise<void>, listJobsPublic: () => Array<Omit<BackgroundJobRecord, '_child'>> }}
  */
 export function createPresetAndShellTools(options) {
   /** @type {Map<string, BackgroundJobRecord>} */
@@ -86,13 +86,16 @@ export function createPresetAndShellTools(options) {
 
   const listJobsPublic = () => Array.from(jobs.values()).map(({ _child: _unused, ...pub }) => pub);
 
-  const stopAllJobs = () => {
+  const stopAllJobs = async () => {
+    /** @type {Promise<void>[]} */
+    const kills = [];
     for (const job of jobs.values()) {
       if (job.status === 'running') {
-        killChildProcessTree(job._child);
+        kills.push(killChildProcessTree(job._child));
         job.status = 'stopped';
       }
     }
+    await Promise.all(kills);
   };
 
   /** @type {import('./fs-tools.js').FolderToolDefinition[]} */
@@ -425,6 +428,7 @@ export function createPresetAndShellTools(options) {
       name: 'job_status',
       category: 'shell',
       requiredScope: 'folder:shell',
+      readOnlyAllowed: true,
       description: 'Inspect status and recent output of a background job.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
@@ -454,7 +458,7 @@ export function createPresetAndShellTools(options) {
         const job = jobs.get(String(args.jobId || ''));
         if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
         if (job.status === 'running') {
-          killChildProcessTree(job._child);
+          await killChildProcessTree(job._child);
           job.status = 'stopped';
         }
         return { ok: true, jobId: job.id, status: job.status };
@@ -464,6 +468,7 @@ export function createPresetAndShellTools(options) {
       name: 'list_jobs',
       category: 'shell',
       requiredScope: 'folder:shell',
+      readOnlyAllowed: true,
       description: 'List all background jobs started in this session.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },

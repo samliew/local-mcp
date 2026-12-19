@@ -4,6 +4,8 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { killProcessTree } from './force-stop.js';
+import { buildScrubbedEnv } from './preset-runner.js';
 import { processRegistry } from './process-registry.js';
 
 /**
@@ -54,6 +56,8 @@ export class CloudflareManager {
     this._publicUrl = null;
     /** @type {string | null} */
     this._lastError = null;
+    /** @type {Promise<void> | null} */
+    this._stopPromise = null;
     /** @type {Promise<string> | null} */
     this._downloadPromise = null;
   }
@@ -123,7 +127,7 @@ export class CloudflareManager {
     const destPath = path.join(this.binDir, exeName);
     const tmpPath = `${destPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
     const releaseMetaUrl = 'https://api.github.com/repos/cloudflare/cloudflared/releases/latest';
-    const url = `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
+    const fallbackUrl = `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
 
     this._downloadPromise = (async () => {
       try {
@@ -138,11 +142,14 @@ export class CloudflareManager {
             `Failed to fetch cloudflared release metadata (${metaRes.status} ${metaRes.statusText}) from ${releaseMetaUrl}`
           );
         }
-        const metaJson = /** @type {{ body?: string }} */ (await metaRes.json());
+        const metaJson =
+          /** @type {{ body?: string, assets?: Array<{ name?: string, browser_download_url?: string }> }} */ (
+            await metaRes.json()
+          );
         const releaseBody = typeof metaJson?.body === 'string' ? metaJson.body : '';
         const escapedAsset = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const shaRe = new RegExp(
-          `(?:${escapedAsset}[^0-9a-f\\n]*([0-9a-f]{64})|([0-9a-f]{64})\\s+\\*?${escapedAsset})`,
+          `(?:${escapedAsset}[^0-9a-f\\n]*(?:sha256[:=]\\s*)?([0-9a-f]{64})|([0-9a-f]{64})\\s+\\*?${escapedAsset})`,
           'i'
         );
         const shaMatch = shaRe.exec(releaseBody);
@@ -151,6 +158,10 @@ export class CloudflareManager {
           throw new Error(`Missing SHA-256 checksum for ${asset} in cloudflared release metadata.`);
         }
 
+        const matchedAsset = Array.isArray(metaJson?.assets)
+          ? metaJson.assets.find((a) => a && a.name === asset && typeof a.browser_download_url === 'string')
+          : undefined;
+        const url = matchedAsset?.browser_download_url || fallbackUrl;
         const res = await this._fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
         if (!res.ok) {
           throw new Error(`Failed to download cloudflared (${res.status} ${res.statusText}) from ${url}`);
@@ -317,18 +328,40 @@ export class CloudflareManager {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let rollingErr = '';
       const child = this._spawn(bin, args, {
         shell: false,
         windowsHide: true,
-        env: { ...process.env, TUNNEL_TOKEN: tunnelToken.trim() },
-        stdio: 'ignore',
+        env: { ...buildScrubbedEnv(), TUNNEL_TOKEN: tunnelToken.trim() },
+        stdio: ['ignore', 'ignore', 'pipe'],
       });
       this._child = child;
       processRegistry.registerChild(child, { name: bin, label: 'cloudflared' });
 
+      const onStderr = (/** @type {Buffer | string} */ chunk) => {
+        rollingErr = (rollingErr + String(chunk)).slice(-2048);
+        if (!settled && /registered tunnel connection|connection registered/i.test(rollingErr)) {
+          settled = true;
+          clearTimeout(readyTimer);
+          child.stderr?.off('data', onStderr);
+          child.stderr?.resume?.();
+          resolve(this.getStatus());
+        } else if (!settled && /failed to parse|invalid tunnel token|unauthorized|err\s+failed/i.test(rollingErr)) {
+          settled = true;
+          clearTimeout(readyTimer);
+          child.stderr?.off('data', onStderr);
+          this._lastError = `cloudflared named tunnel failed: ${rollingErr.trim().slice(0, 300)}`;
+          void this.stop().catch(() => {});
+          reject(new Error(this._lastError));
+        }
+      };
+      child.stderr?.on('data', onStderr);
+
       const readyTimer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          child.stderr?.off('data', onStderr);
+          child.stderr?.resume?.();
           resolve(this.getStatus());
         }
       }, 1_500);
@@ -338,6 +371,7 @@ export class CloudflareManager {
         if (settled) return;
         settled = true;
         clearTimeout(readyTimer);
+        child.stderr?.off('data', onStderr);
         this._lastError = `Failed to launch cloudflared: ${err.message}`;
         reject(new Error(this._lastError));
       });
@@ -350,7 +384,9 @@ export class CloudflareManager {
         if (!settled) {
           settled = true;
           clearTimeout(readyTimer);
-          this._lastError = `cloudflared named tunnel exited immediately (code=${code ?? 'null'}).`;
+          child.stderr?.off('data', onStderr);
+          const detail = rollingErr.trim() ? `: ${rollingErr.trim().slice(0, 200)}` : '';
+          this._lastError = `cloudflared named tunnel exited immediately (code=${code ?? 'null'})${detail}.`;
           reject(new Error(this._lastError));
         }
       });
@@ -369,40 +405,50 @@ export class CloudflareManager {
   }
 
   /**
-   * Stops any running `cloudflared` child process cleanly (`SIGTERM` -> `SIGKILL` after `graceMs`).
+   * Stops any running `cloudflared` child process cleanly, serialized via `_stopPromise`.
    *
    * @param {number} [graceMs]
    * @returns {Promise<void>}
    */
   async stop(graceMs = 3_000) {
+    if (this._stopPromise) {
+      return this._stopPromise;
+    }
     const child = this._child;
     this._child = null;
     this._publicUrl = null;
     this._mode = null;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise((resolve) => {
+    this._stopPromise = new Promise((resolve) => {
       let resolved = false;
-      const killTimer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // Ignore.
-        }
-        done();
-      }, graceMs);
-      killTimer.unref?.();
-      function done() {
+      const done = () => {
         if (resolved) return;
         resolved = true;
         clearTimeout(killTimer);
         resolve(undefined);
-      }
+      };
+      const killTimer = setTimeout(() => {
+        if (typeof child.pid === 'number') {
+          void killProcessTree(child.pid).finally(done);
+        } else {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Ignore.
+          }
+          done();
+        }
+      }, graceMs);
+      killTimer.unref?.();
       child.once('exit', done);
       try {
         child.kill('SIGTERM');
       } catch {
         done();
       }
+    }).finally(() => {
+      this._stopPromise = null;
     });
+    return this._stopPromise;
   }
 }

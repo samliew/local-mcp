@@ -135,7 +135,10 @@ export class LocalTerminalService extends McpServiceBase {
       approvalRequired: this.approvalRequired,
       maxSessions: this.pty.maxSessions,
       sessions: this.pty.listSessions(),
-      dashboardUrl: 'http://127.0.0.1:8933/terminal',
+      dashboardUrl:
+        typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl
+          ? `${ctx.dashboardUrl}/terminal`
+          : 'http://127.0.0.1:8933/terminal',
       ...(activeTab ? { activeTab } : {}),
     });
 
@@ -373,7 +376,7 @@ export class LocalTerminalService extends McpServiceBase {
         return { jsonrpc: '2.0', id, result: { contents: uiRes.contents } };
       }
       const m = /^lmcp-terminal:\/\/\/sessions\/([^/?#]+)$/.exec(uri);
-      if (!m) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid terminal resource URI: ${uri}` } };
+      if (!m) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid terminal resource URI.' } };
       try {
         const read = this.pty.readSession(decodeURIComponent(m[1]), { strip: true });
         return { jsonrpc: '2.0', id, result: { contents: [{ uri, mimeType: 'text/plain', text: read.output }] } };

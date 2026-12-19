@@ -759,18 +759,27 @@ export class PlaywrightManager extends EventEmitter {
     const stderrDecoder = new StringDecoder('utf8');
     let stdoutBuf = '';
     let stderrBuf = '';
+    const MAX_LINE_BUF = 64 * 1024;
     /** @param {'stdout' | 'stderr'} stream @param {string} chunkStr @param {boolean} flush */
     const pushLines = (stream, chunkStr, flush) => {
       if (stream === 'stdout') {
         stdoutBuf += chunkStr;
         const parts = stdoutBuf.split(/\r?\n/);
         stdoutBuf = flush ? '' : (parts.pop() ?? '');
+        if (!flush && stdoutBuf.length > MAX_LINE_BUF) {
+          parts.push(stdoutBuf.slice(0, MAX_LINE_BUF));
+          stdoutBuf = '';
+        }
         const text = parts.join('\n').trim();
         if (text) this._appendLog('stdout', text);
       } else {
         stderrBuf += chunkStr;
         const parts = stderrBuf.split(/\r?\n/);
         stderrBuf = flush ? '' : (parts.pop() ?? '');
+        if (!flush && stderrBuf.length > MAX_LINE_BUF) {
+          parts.push(stderrBuf.slice(0, MAX_LINE_BUF));
+          stderrBuf = '';
+        }
         const text = parts.join('\n').trim();
         if (text) this._appendLog('stderr', text);
       }

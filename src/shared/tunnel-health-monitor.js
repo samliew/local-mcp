@@ -281,7 +281,7 @@ export class TunnelHealthMonitor {
       this._lastRecoveryAt = new Date().toISOString();
       this._lastHealthyAt = this._lastRecoveryAt;
       this._lastError = null;
-      this._probeUrl = newUrl ? `${newUrl.replace(/\/+$/, '')}/mcp` : null;
+      this._probeUrl = newUrl ? `${newUrl.replace(/\/+$/, '')}/.well-known/oauth-authorization-server` : null;
       this._setState('HEALTHY');
       this._onRecovered?.({ oldUrl, newUrl, attempt });
     } catch (err) {

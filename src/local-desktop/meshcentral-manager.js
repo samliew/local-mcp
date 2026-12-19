@@ -904,6 +904,7 @@ export class MeshCentralManager extends EventEmitter {
       const stderrDecoder = new StringDecoder('utf8');
       let stdoutBuf = '';
       let stderrBuf = '';
+      const MAX_LINE_BUF = 64 * 1024;
       const flushStreamLines = (
         /** @type {'stdout' | 'stderr'} */ stream,
         /** @type {string} */ text,
@@ -911,7 +912,11 @@ export class MeshCentralManager extends EventEmitter {
       ) => {
         const combined = (stream === 'stdout' ? stdoutBuf : stderrBuf) + text;
         const lines = combined.split(/\r?\n/);
-        const remainder = flushAll ? '' : (lines.pop() ?? '');
+        let remainder = flushAll ? '' : (lines.pop() ?? '');
+        if (!flushAll && remainder.length > MAX_LINE_BUF) {
+          lines.push(remainder.slice(0, MAX_LINE_BUF));
+          remainder = '';
+        }
         if (stream === 'stdout') {
           stdoutBuf = remainder;
         } else {

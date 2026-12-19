@@ -578,7 +578,15 @@ export class PtyManager {
 
       const timer = setTimeout(() => {
         timedOut = true;
-        if (child.pid) trackKill(child.pid);
+        if (child.pid) {
+          trackKill(child.pid);
+        } else {
+          try {
+            child.kill();
+          } catch {
+            // Already exited.
+          }
+        }
       }, timeoutMs);
       timer.unref?.();
 

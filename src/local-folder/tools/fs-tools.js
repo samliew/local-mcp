@@ -38,6 +38,7 @@ import { fileIntelCache } from '../perf.js';
  * @property {string} requiredScope
  * @property {string} description
  * @property {{ readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean }} [annotations]
+ * @property {boolean} [readOnlyAllowed]
  * @property {Record<string, unknown>} inputSchema
  * @property {(args: Record<string, unknown>, ctx: FolderToolContext) => Promise<unknown>} handler
  */
@@ -68,8 +69,8 @@ const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
  */
 async function readSnapshotTextIfSafe(absPath, maxBytes = SNAPSHOT_MAX_BYTES) {
   try {
-    const st = await stat(absPath);
-    if (!st.isFile() || st.size > maxBytes) return null;
+    const st = await lstat(absPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
     const buf = await readFile(absPath);
     if (buf.includes(0)) return null;
     return utf8FatalDecoder.decode(buf);
@@ -1320,7 +1321,14 @@ export function createFsTools() {
         if (!srcStat.isFile()) {
           throw new Error('move_file only supports regular files, not directories.');
         }
-        if (existsSync(dst.absPath)) {
+        let dstExists = false;
+        try {
+          await lstat(dst.absPath);
+          dstExists = true;
+        } catch (err) {
+          if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') throw err;
+        }
+        if (dstExists) {
           throw new Error(`Destination "${dst.relPath}" already exists.`);
         }
         const sgOpts = { isWrite: true, shellEnabled: sec.shellEnabled, enabled: sec.secretGuardEnabled !== false };

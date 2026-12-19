@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { Lang, parse as astParse } from '@ast-grep/napi';
@@ -150,6 +150,8 @@ export async function searchWithRipgrep(opts) {
     const events = [];
     let matchCount = 0;
 
+    const MAX_LINE_BUF = 64 * 1024;
+    const MAX_BUFFERED_EVENTS = Math.max(200, opts.maxResults * 12);
     const processStdoutText = (/** @type {string} */ chunkStr, /** @type {boolean} */ flush) => {
       stdoutBuf += chunkStr;
       let nlIdx = stdoutBuf.indexOf('\n');
@@ -166,7 +168,7 @@ export async function searchWithRipgrep(opts) {
               .replace(/^\.\//, '');
             const lineNum = Number(msg.data?.line_number) || 0;
             const text = String(msg.data?.lines?.text || '').replace(/\r?\n$/, '');
-            if (rawRel && lineNum > 0) {
+            if (rawRel && lineNum > 0 && events.length < MAX_BUFFERED_EVENTS) {
               events.push({ rel: rawRel, type: msg.type, line: lineNum, text });
               if (msg.type === 'match') {
                 matchCount += 1;
@@ -183,6 +185,9 @@ export async function searchWithRipgrep(opts) {
         } catch {
           // Ignore malformed JSON lines.
         }
+      }
+      if (!flush && stdoutBuf.length > MAX_LINE_BUF) {
+        stdoutBuf = stdoutBuf.slice(-1024);
       }
       if (flush && stdoutBuf.trim()) {
         const line = stdoutBuf.trim();
@@ -718,7 +723,14 @@ export function createAstTools() {
           const updated = root.commitEdits(edits);
           if (updated !== content) {
             if (!dryRun) {
-              await writeFile(realFile, updated, 'utf8');
+              const tmpPath = `${realFile}.lmcp-ast-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+              try {
+                await writeFile(tmpPath, updated, 'utf8');
+                await rename(tmpPath, realFile);
+              } catch (err) {
+                await unlink(tmpPath).catch(() => {});
+                throw err;
+              }
               ctx.snapshots?.record?.({
                 tool: 'ast_replace',
                 mountName: mount.name,

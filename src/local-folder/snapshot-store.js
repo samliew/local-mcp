@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmodSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -55,6 +56,11 @@ export class SnapshotStore {
     if (this.dbPath) {
       mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });
       this._db = new DatabaseSync(this.dbPath);
+      try {
+        chmodSync(this.dbPath, 0o600);
+      } catch {
+        // Ignore on filesystems without POSIX mode bits.
+      }
       this._db.exec(`
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS snapshots (
@@ -325,7 +331,14 @@ export class SnapshotStore {
 
       if (rec.existedBefore && rec.beforeContent !== null) {
         await mkdir(path.dirname(rec.absPath), { recursive: true });
-        await writeFile(rec.absPath, rec.beforeContent, 'utf8');
+        const tmpPath = `${rec.absPath}.lmcp-restore-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+        try {
+          await writeFile(tmpPath, rec.beforeContent, 'utf8');
+          await rename(tmpPath, rec.absPath);
+        } catch (err) {
+          await unlink(tmpPath).catch(() => {});
+          throw err;
+        }
         rec.reverted = true;
         this._db?.prepare('UPDATE snapshots SET reverted = 1 WHERE id = ?').run(rec.id);
         return { ok: true, id: rec.id, action: 'restored' };

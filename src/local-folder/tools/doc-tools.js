@@ -80,10 +80,31 @@ export function createDocTools() {
 
         const buf = await readFile(absPath);
         const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-        const [{ totalPages, text: pages }, metaRes] = await Promise.all([
-          extractText(data, { mergePages: false }),
-          getMeta(data).catch(() => ({ info: {}, metadata: null })),
-        ]);
+        const PDF_TIMEOUT_MS = 15_000;
+        /** @type {NodeJS.Timeout | undefined} */
+        let pdfTimer;
+        /** @type {(() => void) | undefined} */
+        let onPdfAbort;
+        const [{ totalPages, text: pages }, metaRes] = await Promise.race([
+          Promise.all([
+            extractText(data, { mergePages: false }),
+            getMeta(data).catch(() => ({ info: {}, metadata: null })),
+          ]),
+          new Promise((_, reject) => {
+            pdfTimer = setTimeout(() => reject(new Error('PDF extraction timed out after 15s.')), PDF_TIMEOUT_MS);
+            pdfTimer.unref?.();
+            if (ctx?.signal) {
+              if (ctx.signal.aborted) reject(new Error('Request cancelled.'));
+              else {
+                onPdfAbort = () => reject(new Error('Request cancelled.'));
+                ctx.signal.addEventListener('abort', onPdfAbort, { once: true });
+              }
+            }
+          }),
+        ]).finally(() => {
+          if (pdfTimer) clearTimeout(pdfTimer);
+          if (onPdfAbort) ctx?.signal?.removeEventListener('abort', onPdfAbort);
+        });
 
         const pageList = Array.isArray(pages) ? pages : [String(pages || '')];
         const pStart = Math.max(1, Number(args.pageStart ?? 1));
