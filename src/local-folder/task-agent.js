@@ -1,4 +1,5 @@
 // @ts-check
+import { z } from 'zod';
 import { raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
 import {
@@ -48,6 +49,12 @@ export function createFolderTaskAgentTools(deps) {
       description:
         'Runs an autonomous local/cloud LLM sub-agent over mounted workspace files and Git tools to investigate codebases or apply edits (when allowWrite=true and not Read-Only), returning a concise summary.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: z.object({
+        task: z.string().min(1),
+        mount: z.string().optional(),
+        allowWrite: z.boolean().optional(),
+        maxSteps: z.number().int().min(1).max(30).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {

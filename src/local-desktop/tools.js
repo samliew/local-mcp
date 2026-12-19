@@ -218,12 +218,20 @@ export async function focusDesktopWindow(target) {
     return { focused: true, title: titleStr };
   }
   if (target.id) {
-    await execFileAsync('wmctrl', ['-ia', target.id], {
+    const winId = String(target.id);
+    if (winId.startsWith('-') || /[\x00-\x1f\x7f]/.test(winId)) {
+      throw new Error('Invalid wmctrl window ID.');
+    }
+    await execFileAsync('wmctrl', ['-ia', winId], {
       timeout: 3_000,
       ...(target.signal ? { signal: target.signal } : {}),
     });
   } else if (target.title) {
-    await execFileAsync('wmctrl', ['-a', target.title], {
+    const winTitle = String(target.title);
+    if (winTitle.startsWith('-') || /[\x00-\x1f\x7f]/.test(winTitle)) {
+      throw new Error('Invalid wmctrl window title.');
+    }
+    await execFileAsync('wmctrl', ['-a', winTitle], {
       timeout: 3_000,
       ...(target.signal ? { signal: target.signal } : {}),
     });
@@ -283,9 +291,17 @@ export async function resizeDesktopWindow(target) {
   if (process.platform === 'linux') {
     const spec = `0,${Math.trunc(target.x)},${Math.trunc(target.y)},${Math.trunc(target.width)},${Math.trunc(target.height)}`;
     if (target.id) {
-      await execFileAsync('wmctrl', ['-ir', target.id, '-e', spec], { timeout: 3_000 });
+      const winId = String(target.id);
+      if (winId.startsWith('-') || /[\x00-\x1f\x7f]/.test(winId)) {
+        throw new Error('Invalid wmctrl window ID.');
+      }
+      await execFileAsync('wmctrl', ['-ir', winId, '-e', spec], { timeout: 3_000 });
     } else if (target.title) {
-      await execFileAsync('wmctrl', ['-r', target.title, '-e', spec], { timeout: 3_000 });
+      const winTitle = String(target.title);
+      if (winTitle.startsWith('-') || /[\x00-\x1f\x7f]/.test(winTitle)) {
+        throw new Error('Invalid wmctrl window title.');
+      }
+      await execFileAsync('wmctrl', ['-r', winTitle, '-e', spec], { timeout: 3_000 });
     }
     return { resized: true };
   }

@@ -534,6 +534,9 @@ export async function installMdmPortable(options) {
     throw new Error(`Failed to fetch MDM checksum list (${sumsRes.status} ${sumsRes.statusText}) from ${sumsUrl}`);
   }
   const sumsText = await sumsRes.text();
+  if (Buffer.byteLength(sumsText, 'utf8') > 512 * 1024) {
+    throw new Error(`SHA256SUMS.txt exceeds maximum allowed size (512 KiB) from ${sumsUrl}.`);
+  }
   const expectedSha256 = parseSha256Sums(sumsText, asset);
   if (!expectedSha256) {
     throw new Error(`Missing SHA-256 checksum for "${asset}" in ${sumsUrl}.`);

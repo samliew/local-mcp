@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
+import { z } from 'zod';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
 import { LruCache } from '../perf.js';
 
@@ -115,6 +116,11 @@ export function createWebTools(options = {}) {
       requiredScope: 'folder:read',
       description: 'Fetch a public http/https URL with SSRF protection and extract readable Markdown or text.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z.object({
+        url: z.string().min(1),
+        format: z.enum(['markdown', 'text', 'raw']).optional(),
+        maxChars: z.number().int().min(500).max(64_000).optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {

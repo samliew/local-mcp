@@ -249,9 +249,10 @@ export class ScreenshotGallery extends EventEmitter {
   /**
    * @param {number} [maxItems] Maximum screenshots retained per service.
    */
-  constructor(maxItems = 10) {
+  constructor(maxItems = 10, maxTotalBytes = 16 * 1024 * 1024) {
     super();
     this.maxItems = maxItems;
+    this.maxTotalBytes = maxTotalBytes;
     /** @type {StoredScreenshot[]} */
     this._items = [];
   }
@@ -288,6 +289,12 @@ export class ScreenshotGallery extends EventEmitter {
       if (oldestIdx === -1) break;
       this._items.splice(oldestIdx, 1);
       serviceCount -= 1;
+    }
+    // Enforce total byte cap across all retained screenshots.
+    let totalBytes = this._items.reduce((sum, e) => sum + (e.buffer?.length ?? 0), 0);
+    while (totalBytes > this.maxTotalBytes && this._items.length > 1) {
+      const evicted = this._items.shift();
+      totalBytes -= evicted?.buffer?.length ?? 0;
     }
     const meta = this._toMeta(stored);
     this.emit('screenshot', meta);
@@ -575,6 +582,8 @@ async function transformRpcObject(obj, ctx) {
       const mimeType = rawMime.toLowerCase();
       if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) continue;
 
+      const MAX_BASE64_CHARS = 12 * 1024 * 1024;
+      if (item.data.length > MAX_BASE64_CHARS) continue;
       const inputBuf = Buffer.from(item.data, 'base64');
       if (inputBuf.length === 0) continue;
 

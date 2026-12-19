@@ -945,7 +945,7 @@ export class MdmCliClient {
       args.push(`--dir=${opts.dir}`);
     }
     if (opts.name) {
-      if (typeof opts.name !== 'string' || /[\r\n\0]/.test(opts.name)) {
+      if (typeof opts.name !== 'string' || /[\x00-\x1f\x7f]/.test(opts.name)) {
         throw new Error('Invalid name: control characters are not allowed.');
       }
       args.push(`--name=${opts.name}`);

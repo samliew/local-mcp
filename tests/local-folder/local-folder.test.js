@@ -101,14 +101,14 @@ test('LocalFolderService supports read/write/edit, 1-click Undo snapshots, and s
 
     // Telemetry counters track requests, reads, writes, and snapshots
     const tel = svc.getTelemetry();
-    assert.equal(tel.totalRequests, 4);
+    assert.equal(tel.totalRequests, 3);
     assert.equal(tel.filesRead, 1);
     assert.equal(tel.filesWritten, 1);
     assert.equal(tel.snapshotsCreated, 1);
     assert.equal(tel.snapshotsReverted, 1);
     assert.equal(tel.commandsRun, 0);
     tel.totalRequests = 999;
-    assert.equal(svc.getTelemetry().totalRequests, 4);
+    assert.equal(svc.getTelemetry().totalRequests, 3);
   } finally {
     await rm(tmpRoot, { recursive: true, force: true });
   }

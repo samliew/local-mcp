@@ -112,6 +112,9 @@ export function redactMdmLog(rawText, extraSecrets = []) {
     /([?&](?:sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-amz-expires|x-amz-date|x-amz-signedheaders|x-goog-signature|awsaccesskeyid|expires|sv|se|sp|sr|st|sas|token|access_token|refresh_token|code|key|pass|password|secret|auth)=)[^&\s"'<>]+/gi,
     '$1[REDACTED]'
   );
+  // Redact full URL query strings and fragments in logs
+  out = out.replace(/(https?:\/\/[^\s"'<>?#]+)\?[^\s"'<>#]*/gi, '$1?[REDACTED]');
+  out = out.replace(/(https?:\/\/[^\s"'<>#]+)#[^\s"'<>]+/gi, '$1#[REDACTED]');
   // Redact long hex secrets (>= 32 hex chars)
   out = out.replace(/\b[0-9a-f]{32,}\b/gi, '[REDACTED_HEX]');
   return out;

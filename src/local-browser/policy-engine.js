@@ -169,7 +169,7 @@ export function checkUrlPolicy(rawUrl, policy) {
         return `Blocked navigation to restricted scheme "${scheme}".`;
       }
     }
-    if (policy.blockInternalUrls || policy.allowedDomains.length > 0) {
+    if (policy.blockInternalUrls || policy.allowedDomains.length > 0 || policy.blockedDomains.length > 0) {
       return `Blocked invalid or malformed URL "${trimmed.slice(0, 120)}".`;
     }
     return null;
@@ -264,7 +264,9 @@ export async function checkUrlPolicyAsync(rawUrl, policy, lookupFn = cachedDnsLo
     if (code === 'ETIMEOUT' || /timed?\s*out/i.test(msg)) {
       return `Blocked DNS lookup timeout for "${host}" while SSRF protection is enabled.`;
     }
-    // Unresolvable host (ENOTFOUND) will fail cleanly in Playwright itself; don't false-block offline errors.
+    if (code !== 'ENOTFOUND' && code !== 'ENODATA') {
+      return `Blocked DNS lookup error (${code || 'error'}) for "${host}" while SSRF protection is enabled.`;
+    }
   }
   return null;
 }
@@ -324,6 +326,36 @@ export function extractToolCallItems(rawBody) {
             }
             urls.push(val);
           }
+        }
+        if (toolName === 'browser_batch_steps' && Array.isArray(args.steps)) {
+          const collectStepUrls = (/** @type {unknown} */ node, /** @type {number} */ depth) => {
+            if (depth > 4 || !node || typeof node !== 'object') return;
+            if (Array.isArray(node)) {
+              for (const el of node) collectStepUrls(el, depth + 1);
+              return;
+            }
+            const rec = /** @type {Record<string, unknown>} */ (node);
+            for (const [k, v] of Object.entries(rec)) {
+              if (
+                typeof v === 'string' &&
+                ['url', 'href', 'uri', 'targetUrl', 'startUrl'].includes(k) &&
+                v.trim().length > 0
+              ) {
+                let val = v.trim();
+                if (secretsMap) {
+                  val = val.replace(/\{\{([^{}]+)\}\}/g, (match, sk) =>
+                    Object.prototype.hasOwnProperty.call(secretsMap, sk) && typeof secretsMap[sk] === 'string'
+                      ? secretsMap[sk]
+                      : match
+                  );
+                }
+                urls.push(val);
+              } else if (v && typeof v === 'object') {
+                collectStepUrls(v, depth + 1);
+              }
+            }
+          };
+          collectStepUrls(args.steps, 0);
         }
       }
       if (toolName === 'browser_tabs') {

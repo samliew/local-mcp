@@ -39,6 +39,7 @@ import { fileIntelCache } from '../perf.js';
  * @property {string} description
  * @property {{ readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean }} [annotations]
  * @property {boolean} [readOnlyAllowed]
+ * @property {import('zod').ZodTypeAny} [zodSchema]
  * @property {Record<string, unknown>} inputSchema
  * @property {(args: Record<string, unknown>, ctx: FolderToolContext) => Promise<unknown>} handler
  */
@@ -625,6 +626,9 @@ export function createFsTools() {
         const matches = [];
 
         if (rawPattern && isDynamicPattern(rawPattern)) {
+          if (path.isAbsolute(rawPattern) || rawPattern.split(/[\\/]/).includes('..')) {
+            throw new Error('Glob pattern must be relative and cannot contain ".." segments.');
+          }
           const globIgnore = Array.from(IGNORED_DIRS).map((d) => `**/${d}/**`);
           const globAc = new AbortController();
           const globTimer = setTimeout(() => globAc.abort(), WALK_TIMEOUT_MS);

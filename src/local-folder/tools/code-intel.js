@@ -92,6 +92,9 @@ export async function searchWithRipgrep(opts) {
   if (opts.secretGuardEnabled !== false) {
     for (const pat of [
       '!**/.ssh/**',
+      '!**/.gnupg/**',
+      '!**/.kube/config',
+      '!**/.docker/config.json',
       '!**/.aws/credentials',
       '!**/.aws/config',
       '!**/*.pem',
@@ -100,6 +103,10 @@ export async function searchWithRipgrep(opts) {
       '!**/*.p12',
       '!**/*.kdbx',
       '!**/*.jks',
+      '!**/*.ppk',
+      '!**/*.p8',
+      '!**/*.ovpn',
+      '!**/*.der',
       '!**/id_rsa',
       '!**/id_ed25519',
       '!**/id_ecdsa',
@@ -107,6 +114,9 @@ export async function searchWithRipgrep(opts) {
       '!**/.npmrc',
       '!**/.netrc',
       '!**/.pypirc',
+      '!**/.git-credentials',
+      '!**/.envrc',
+      '!**/.htpasswd',
       '!**/.env',
       '!**/.env.*',
     ]) {

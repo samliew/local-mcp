@@ -1,7 +1,7 @@
 // @ts-check
 import path from 'node:path';
 
-const SENSITIVE_EXTENSIONS = new Set(['.pem', '.key', '.pfx', '.p12', '.kdbx', '.jks']);
+const SENSITIVE_EXTENSIONS = new Set(['.pem', '.key', '.pfx', '.p12', '.kdbx', '.jks', '.ppk', '.p8', '.ovpn', '.der']);
 const SENSITIVE_BASENAMES = new Set([
   'id_rsa',
   'id_ed25519',
@@ -10,6 +10,9 @@ const SENSITIVE_BASENAMES = new Set([
   '.npmrc',
   '.netrc',
   '.pypirc',
+  '.git-credentials',
+  '.envrc',
+  '.htpasswd',
   'mcp-loginkey.txt',
   'ipc.json',
   'aria2-secret',
@@ -40,9 +43,15 @@ export function checkSecretGuard(relPath, options = {}) {
     return { blocked: true, reason: 'Secret Guard: writing inside .git/ is blocked while shell access is disabled.' };
   }
 
-  // Block .ssh/*, .aws/credentials, and MeshCentral runtime data/files directories
-  if (lowerSegments.includes('.ssh')) {
-    return { blocked: true, reason: `Secret Guard: access to .ssh path "${norm}" is blocked.` };
+  // Block .ssh/*, .gnupg/*, .kube/config, .docker/config.json, .aws/credentials, and MeshCentral runtime data/files directories
+  if (lowerSegments.includes('.ssh') || lowerSegments.includes('.gnupg')) {
+    return { blocked: true, reason: `Secret Guard: access to key/keyring path "${norm}" is blocked.` };
+  }
+  if (lowerSegments.includes('.kube') && base === 'config') {
+    return { blocked: true, reason: `Secret Guard: access to kubeconfig "${norm}" is blocked.` };
+  }
+  if (lowerSegments.includes('.docker') && base === 'config.json') {
+    return { blocked: true, reason: `Secret Guard: access to Docker config "${norm}" is blocked.` };
   }
   if (lowerSegments.includes('.aws') && (base === 'credentials' || base === 'config')) {
     return { blocked: true, reason: `Secret Guard: access to AWS credentials "${norm}" is blocked.` };
