@@ -27,7 +27,7 @@ export const MCP_APP_BUNDLES = [
     templatePath: TEMPLATE_PATH,
     entryPath: ENTRY_PATH,
     outPath: OUTPUT_PATH,
-    injectBaseCss: false,
+    injectBaseCss: true,
   },
   {
     id: 'control-center.html',
@@ -158,11 +158,12 @@ export async function buildMcpAppHtml(opts) {
  * @returns {Promise<string>}
  */
 export async function buildInspectorHtml() {
+  const baseCss = existsSync(MCP_APP_BASE_CSS_PATH) ? await fs.readFile(MCP_APP_BASE_CSS_PATH, 'utf8') : null;
   return buildMcpAppHtml({
     templatePath: TEMPLATE_PATH,
     entryPath: ENTRY_PATH,
     outPath: OUTPUT_PATH,
-    baseCss: null,
+    baseCss,
   });
 }
 

@@ -309,16 +309,19 @@ export function renderDeveloperHubView(state) {
     const codeEl = block ? block.querySelector('pre code') : null;
     const text = codeEl ? codeEl.textContent || '' : '';
     if (!text) return;
-    const copied = typeof window.lmcpCopyText === 'function' ? await window.lmcpCopyText(text) : false;
+    const copied =
+      typeof window.lmcpCopyWithToast === 'function'
+        ? await window.lmcpCopyWithToast(text, {
+            successMessage: 'Code copied to clipboard',
+            errorMessage: 'Failed to copy code',
+          })
+        : false;
     if (copied) {
-      if (typeof window.showToast === 'function') window.showToast('Code copied to clipboard', { type: 'success' });
       const origLabel = copyBtn.textContent || 'Copy';
       copyBtn.textContent = 'Copied';
       setTimeout(() => {
         if (copyBtn.textContent === 'Copied') copyBtn.textContent = origLabel;
       }, 1500);
-    } else {
-      if (typeof window.showToast === 'function') window.showToast('Failed to copy code', { type: 'error' });
     }
   });
 })();

@@ -262,7 +262,7 @@ function summarizeParsedJson(toolName, parsed) {
  * Inspects an audit entry's payload/args/note and returns structured display metadata.
  *
  * @param {{ toolName?: unknown, argsPayload?: unknown, argsSummary?: unknown, note?: unknown }} entry
- * @returns {{ isJson: boolean, summary: string, rawPayload: string | null, noteText: string | null }}
+ * @returns {{ isJson: boolean, summary: string, rawPayload: string | null, parsed?: unknown, noteText: string | null }}
  */
 export function summarizeAuditPayload(entry) {
   const rawPayloadCandidate =
@@ -282,6 +282,7 @@ export function summarizeAuditPayload(entry) {
             isJson: true,
             summary: summarizeParsedJson(entry.toolName ? String(entry.toolName) : null, parsed),
             rawPayload: rawPayloadCandidate,
+            parsed,
             noteText: noteStr,
           };
         }
@@ -291,6 +292,7 @@ export function summarizeAuditPayload(entry) {
           isJson: true,
           summary: clip(rawPayloadCandidate, 88),
           rawPayload: rawPayloadCandidate,
+          parsed: null,
           noteText: noteStr,
         };
       }
@@ -299,6 +301,7 @@ export function summarizeAuditPayload(entry) {
       isJson: false,
       summary: rawPayloadCandidate,
       rawPayload: null,
+      parsed: null,
       noteText: noteStr && noteStr !== rawPayloadCandidate ? noteStr : null,
     };
   }
@@ -307,6 +310,7 @@ export function summarizeAuditPayload(entry) {
     isJson: false,
     summary: noteStr || '—',
     rawPayload: null,
+    parsed: null,
     noteText: null,
   };
 }
@@ -418,208 +422,14 @@ export function getAuditClientScript() {
         }
       }
 
-      function auditClip(str, maxLen) {
-        const clean = String(str ?? '').replace(/\\s+/g, ' ').trim();
-        return clean.length > maxLen ? clean.slice(0, maxLen - 1) + '…' : clean;
-      }
+      ${clip.toString()}
+      ${shortPath.toString()}
+      ${countNoun.toString()}
+      ${summarizeParsedJson.toString()}
+      ${summarizeAuditPayload.toString()}
 
-      function auditShortPath(p) {
-        const s = String(p ?? '').trim();
-        if (!s) return '';
-        const parts = s.replace(/\\\\/g, '/').split('/').filter(Boolean);
-        return parts.length <= 2 ? parts.join('/') : parts.slice(-2).join('/');
-      }
-
-      function auditCountNoun(n, singular, plural) {
-        return n + ' ' + (n === 1 ? singular : (plural || singular + 's'));
-      }
-
-      function summarizeParsedAuditJson(toolName, parsed) {
-        if (Array.isArray(parsed)) return auditCountNoun(parsed.length, 'item');
-        if (!parsed || typeof parsed !== 'object') return auditClip(String(parsed ?? ''), 90);
-        const obj = parsed;
-        const rawTool = String(toolName || '').replace(/\\s*\\(\\+\\d+\\)$/, '').trim().toLowerCase();
-        const baseTool = rawTool.replace(/^(?:folder|browser|terminal|desktop|download)_/, '');
-
-        if (rawTool === 'read_file' || baseTool === 'read_file') {
-          const target = auditShortPath(obj.path || obj.file || obj.filePath);
-          const range = (obj.startLine !== undefined || obj.endLine !== undefined)
-            ? ' (L' + (obj.startLine ?? 1) + '–' + (obj.endLine ?? 'end') + ')'
-            : '';
-          return target ? 'read ' + auditClip(target, 56) + range : 'read file';
-        }
-        if (rawTool === 'read_files' || baseTool === 'read_files') {
-          const list = Array.isArray(obj.paths) ? obj.paths : (Array.isArray(obj.files) ? obj.files : null);
-          if (list) return auditCountNoun(list.length, 'file') + ' read';
-        }
-        if (rawTool === 'write_file' || baseTool === 'write_file') {
-          const target = auditShortPath(obj.path || obj.file);
-          return target ? 'wrote ' + auditClip(target, 64) : 'wrote file';
-        }
-        if (rawTool === 'write_files' || baseTool === 'write_files') {
-          const list = Array.isArray(obj.files) ? obj.files : null;
-          if (list) return auditCountNoun(list.length, 'file') + ' written';
-        }
-        if (rawTool === 'edit_file' || baseTool === 'edit_file') {
-          const target = auditShortPath(obj.path || obj.file);
-          const edits = Array.isArray(obj.edits) ? ' (' + auditCountNoun(obj.edits.length, 'edit') + ')' : '';
-          return target ? 'edited ' + auditClip(target, 54) + edits : 'edited file';
-        }
-        if (rawTool === 'batch_edit' || baseTool === 'batch_edit') {
-          const list = Array.isArray(obj.edits) ? obj.edits : (Array.isArray(obj.files) ? obj.files : null);
-          if (list) return auditCountNoun(list.length, 'file') + ' edited';
-        }
-        if (rawTool === 'apply_patch' || baseTool === 'apply_patch') {
-          const target = auditShortPath(obj.path || obj.file);
-          return target ? 'patched ' + auditClip(target, 60) : 'applied patch';
-        }
-        if (rawTool === 'delete_file' || baseTool === 'delete_file') {
-          const target = auditShortPath(obj.path || obj.file);
-          return target ? 'deleted ' + auditClip(target, 60) : 'deleted file';
-        }
-        if (rawTool === 'move_file' || baseTool === 'move_file') {
-          const from = auditShortPath(obj.from || obj.source || obj.src);
-          const to = auditShortPath(obj.to || obj.destination || obj.dest);
-          if (from && to) return 'moved ' + auditClip(from, 32) + ' → ' + auditClip(to, 32);
-        }
-        if (rawTool === 'create_directory' || baseTool === 'create_directory') {
-          const target = auditShortPath(obj.path || obj.dir);
-          return target ? 'created dir ' + auditClip(target, 56) : 'created directory';
-        }
-        if (rawTool === 'list_directory' || rawTool === 'project_summary') {
-          const target = auditShortPath(obj.path || obj.mount || '.');
-          return 'listed ' + auditClip(target || '.', 60);
-        }
-        if (rawTool === 'find_files' || rawTool === 'search_files' || rawTool === 'ast_search') {
-          const pat = obj.pattern || obj.query || obj.glob;
-          const where = auditShortPath(obj.path || obj.mount);
-          if (pat) return 'searched "' + auditClip(String(pat), 44) + '"' + (where ? ' in ' + auditClip(where, 24) : '');
-        }
-        if (rawTool === 'ast_replace' && obj.pattern) {
-          return 'replaced "' + auditClip(String(obj.pattern), 52) + '"';
-        }
-        if (rawTool.startsWith('git_')) {
-          const sub = rawTool.slice(4);
-          const extra = obj.ref || obj.path || obj.mount;
-          return 'git ' + sub + (extra ? ' ' + auditClip(String(extra), 50) : '');
-        }
-        if ((rawTool === 'folder_run_preset' || rawTool === 'terminal_run_preset' || rawTool === 'run_preset') && (obj.preset || obj.presetId)) {
-          return 'ran preset ' + auditClip(String(obj.preset || obj.presetId), 60);
-        }
-        if (rawTool === 'fetch_url' && obj.url) {
-          return 'fetched ' + auditClip(String(obj.url), 66);
-        }
-        if (rawTool === 'terminal_exec') {
-          const cmd = obj.command || obj.cmd;
-          const args = Array.isArray(obj.args) ? ' ' + obj.args.join(' ') : '';
-          if (cmd) return 'ran ' + auditClip(String(cmd) + args, 72);
-        }
-        if (rawTool === 'terminal_create') {
-          const shell = obj.shell || obj.cwd;
-          return shell ? 'created terminal (' + auditClip(String(shell), 52) + ')' : 'created terminal';
-        }
-        if (rawTool === 'terminal_write') {
-          const data = typeof obj.data === 'string' ? auditClip(obj.data, 48) : '';
-          return data ? 'wrote "' + data + '"' : 'wrote terminal input';
-        }
-        if (rawTool === 'terminal_read' || rawTool === 'terminal_kill' || rawTool === 'terminal_resize') {
-          const verb = rawTool.slice(9);
-          const sid = obj.sessionId || obj.id;
-          return sid ? 'terminal ' + verb + ' (' + auditClip(String(sid), 32) + ')' : 'terminal ' + verb;
-        }
-        if (rawTool === 'browser_navigate' && obj.url) {
-          return 'navigated to ' + auditClip(String(obj.url), 64);
-        }
-        if (rawTool === 'browser_click' || rawTool === 'browser_hover') {
-          const verb = rawTool === 'browser_click' ? 'clicked' : 'hovered';
-          const target = obj.element || obj.selector || obj.ref;
-          return target ? verb + ' ' + auditClip(String(target), 60) : verb;
-        }
-        if (rawTool === 'browser_type') {
-          const target = obj.element || obj.ref;
-          return target ? 'typed into ' + auditClip(String(target), 56) : 'typed text';
-        }
-        if (rawTool === 'browser_fill_form' && Array.isArray(obj.fields)) {
-          return 'filled ' + auditCountNoun(obj.fields.length, 'field');
-        }
-        if (rawTool === 'browser_batch_steps' && Array.isArray(obj.steps)) {
-          return 'ran ' + auditCountNoun(obj.steps.length, 'step');
-        }
-        if (rawTool === 'browser_evaluate' || rawTool === 'browser_run_code_unsafe') {
-          const code = obj.function || obj.code || obj.expression;
-          return typeof code === 'string' ? 'evaluated script (' + code.length + ' chars)' : 'evaluated script';
-        }
-        if (rawTool.endsWith('_run_task') || rawTool === 'folder_review_diff' || rawTool === 'desktop_analyze_screen') {
-          const prompt = obj.task || obj.prompt || obj.instruction || obj.question;
-          if (prompt) return 'task: ' + auditClip(String(prompt), 68);
-        }
-        if (rawTool === 'clipboard_write') {
-          const text = obj.text || obj.content;
-          return typeof text === 'string' ? 'clipboard write (' + text.length + ' chars)' : 'clipboard write';
-        }
-        if (rawTool === 'window_focus' || rawTool === 'window_resize') {
-          const target = obj.title || obj.windowId || obj.id;
-          return target ? rawTool.replace('_', ' ') + ' ' + auditClip(String(target), 50) : rawTool.replace('_', ' ');
-        }
-        if (rawTool === 'download_add' || rawTool === 'download_and_wait' || rawTool === 'download_probe_url') {
-          const target = obj.name || obj.url;
-          return target ? rawTool.replace('download_', '') + ' ' + auditClip(String(target), 64) : rawTool.replace('download_', '');
-        }
-        if (rawTool === 'download_add_batch' && Array.isArray(obj.urls)) {
-          return 'added ' + auditCountNoun(obj.urls.length, 'URL');
-        }
-        if (rawTool === 'download_pause' || rawTool === 'download_resume' || rawTool === 'download_remove') {
-          const verb = rawTool.replace('download_', '');
-          if (obj.all === true) return verb + ' all';
-          if (Array.isArray(obj.ids)) return verb + ' ' + auditCountNoun(obj.ids.length, 'download');
-        }
-        if (rawTool === 'download_video' || rawTool === 'download_inspect_video') {
-          const target = obj.url;
-          const qual = obj.quality ? ' (' + String(obj.quality) + ')' : '';
-          return target ? rawTool.replace('download_', '') + ' ' + auditClip(String(target), 52) + qual : rawTool;
-        }
-        if (rawTool === 'download_extract_archive' || rawTool === 'download_inspect_archive') {
-          const id = obj.id !== undefined ? '#' + String(obj.id) : '';
-          return (rawTool.replace('download_', '').replace('_', ' ') + ' ' + id).trim();
-        }
-
-        const entries = Object.entries(obj).filter(([k]) => !k.startsWith('_'));
-        if (!entries.length) return '{}';
-        const parts = entries.slice(0, 3).map(([k, v]) => {
-          if (Array.isArray(v)) return k + ': ' + auditCountNoun(v.length, 'item');
-          if (v && typeof v === 'object') return k + ': {' + Object.keys(v).length + ' keys}';
-          return k + ': ' + auditClip(String(v), 28);
-        });
-        const suffix = entries.length > 3 ? ' (+' + (entries.length - 3) + ')' : '';
-        return auditClip(parts.join(', ') + suffix, 92);
-      }
-
-      function summarizeAuditEntryClient(e) {
-        const raw = (typeof e.argsPayload === 'string' && e.argsPayload.trim())
-          ? e.argsPayload.trim()
-          : (typeof e.argsSummary === 'string' && e.argsSummary.trim() ? e.argsSummary.trim() : '');
-        const noteStr = (typeof e.note === 'string' && e.note.trim()) ? e.note.trim() : null;
-        if (raw) {
-          if (raw.startsWith('{') || raw.startsWith('[')) {
-            try {
-              const parsed = JSON.parse(raw);
-              if (parsed && typeof parsed === 'object') {
-                return {
-                  isJson: true,
-                  summary: summarizeParsedAuditJson(e.toolName, parsed),
-                  rawPayload: raw,
-                  parsed,
-                  noteText: noteStr,
-                };
-              }
-            } catch {
-              return { isJson: true, summary: auditClip(raw, 88), rawPayload: raw, parsed: null, noteText: noteStr };
-            }
-          }
-          return { isJson: false, summary: raw, rawPayload: null, parsed: null, noteText: noteStr && noteStr !== raw ? noteStr : null };
-        }
-        return { isJson: false, summary: noteStr || '—', rawPayload: null, parsed: null, noteText: null };
-      }
+      const auditClip = clip;
+      const summarizeAuditEntryClient = summarizeAuditPayload;
 
       window.lmcpRegisterAuditEntries = function lmcpRegisterAuditEntries(tbody, entries) {
         if (!tbody) return;

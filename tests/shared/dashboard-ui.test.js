@@ -654,7 +654,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     const uiFiles = [
       'src/shared/css/common.scss',
       'src/shared/css/dist/common.css',
-      'src/local-browser/mcp-app/template.html',
+      'src/shared/mcp-app-base.css',
       'src/local-browser/mcp-app/inspector.html',
       'src/shared/oauth-server.js',
     ];

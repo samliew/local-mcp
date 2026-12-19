@@ -1,5 +1,6 @@
 // @ts-check
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
+import { $, appendKv, setBadge } from '../../shared/mcp-app-shell.js';
 
 /**
  * @typedef {Object} StepTraceItem
@@ -48,14 +49,6 @@ let currentServerState = null;
 const screenshotDataUrlCache = new Map();
 
 /**
- * @param {string} id
- * @returns {HTMLElement | null}
- */
-function $(id) {
-  return document.getElementById(id);
-}
-
-/**
  * @param {'trace' | 'shots' | 'status'} tab
  */
 function selectTab(tab) {
@@ -99,28 +92,7 @@ document.querySelector('nav.tabs[role="tablist"]')?.addEventListener('keydown', 
  * @param {'ok' | 'warn' | 'err' | ''} [tone]
  */
 function setStatusBadge(label, tone = '') {
-  const el = $('badge-status');
-  if (!el) return;
-  el.textContent = label;
-  el.className = tone ? `badge ${tone}` : 'badge';
-}
-
-/**
- * @param {HTMLElement} parent
- * @param {string} label
- * @param {string} value
- */
-function appendKv(parent, label, value) {
-  const box = document.createElement('div');
-  box.className = 'kv';
-  const k = document.createElement('div');
-  k.className = 'kv-label';
-  k.textContent = label;
-  const v = document.createElement('div');
-  v.className = 'kv-val';
-  v.textContent = value;
-  box.append(k, v);
-  parent.appendChild(box);
+  setBadge($('badge-status'), label, tone);
 }
 
 /**
