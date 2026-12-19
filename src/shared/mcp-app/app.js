@@ -239,13 +239,13 @@ function render(st) {
           },
         },
         [
-          el('option', { value: 'cautious' }, ['Cautious']),
+          el('option', { value: 'careful' }, ['Careful']),
           el('option', { value: 'default' }, ['Default']),
           el('option', { value: 'off' }, ['Off']),
         ]
       )
     );
-    humanizeSelect.value = st.humanizeMode === 'off' || st.humanizeMode === 'default' ? st.humanizeMode : 'cautious';
+    humanizeSelect.value = st.humanizeMode === 'off' || st.humanizeMode === 'default' ? st.humanizeMode : 'careful';
     setList.appendChild(
       el('div', { className: 'setting-row' }, [
         el('div', {}, [

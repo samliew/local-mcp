@@ -892,11 +892,13 @@ export function renderSharedDashboardView(state) {
                       : rawState.replace(/_/g, ' ');
               pill.className =
                 'pill ' +
-                (!paused && s.enabled !== false && rawState === 'RUNNING' && !isReadOnly
-                  ? 'ok'
+                (paused || s.enabled === false
+                  ? 'warn'
                   : s.state === 'error'
                     ? 'err'
-                    : 'warn');
+                    : rawState === 'RUNNING' && !isReadOnly
+                      ? 'ok'
+                      : 'warn');
               pill.textContent = statusText;
             }
             const telEl = card.querySelector('[data-service-telemetry]');
@@ -1026,7 +1028,7 @@ export function renderSharedDashboardView(state) {
               sharedQrRevealUntil = 0;
               renderSharedConnector();
             }, 30000);
-          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'toggle-global-setting') {
+          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
             try {
               if (action === 'toggle-service') {
@@ -1378,15 +1380,19 @@ export function renderSharedDashboardView(state) {
       document.getElementById('search-shared-audit')?.addEventListener('input', renderSharedAudit);
 
       let cfSaveTimer = null;
-      async function saveCfNamed() {
+      async function saveCfNamed(clearTokenInput = false) {
         try {
           const cloudflareHostname = (document.getElementById('cf-hostname') || {}).value || '';
-          const cloudflareToken = (document.getElementById('cf-token') || {}).value || '';
+          const tokenEl = document.getElementById('cf-token');
+          const cloudflareToken = tokenEl && 'value' in tokenEl ? String(tokenEl.value || '') : '';
           await window.lmcpPostJson('/api/tunnel/provider', {
             provider: 'cloudflare-named',
             cloudflareHostname,
             cloudflareToken: cloudflareToken || undefined,
           });
+          if (clearTokenInput && tokenEl && 'value' in tokenEl) {
+            tokenEl.value = '';
+          }
           window.showToast('Saved Cloudflare Named Tunnel');
           await refreshSharedView();
         } catch (err) {
@@ -1395,16 +1401,19 @@ export function renderSharedDashboardView(state) {
       }
       document.addEventListener('change', (ev) => {
         const t = ev.target;
-        if (t instanceof HTMLElement && (t.id === 'cf-hostname' || t.id === 'cf-token')) {
+        if (t instanceof HTMLElement && t.id === 'cf-hostname') {
           clearTimeout(cfSaveTimer);
-          void saveCfNamed();
+          void saveCfNamed(false);
+        } else if (t instanceof HTMLElement && t.id === 'cf-token') {
+          clearTimeout(cfSaveTimer);
+          void saveCfNamed(true);
         }
       });
       document.addEventListener('input', (ev) => {
         const t = ev.target;
-        if (t instanceof HTMLElement && (t.id === 'cf-hostname' || t.id === 'cf-token')) {
+        if (t instanceof HTMLElement && t.id === 'cf-hostname') {
           clearTimeout(cfSaveTimer);
-          cfSaveTimer = setTimeout(() => { void saveCfNamed(); }, 500);
+          cfSaveTimer = setTimeout(() => { void saveCfNamed(false); }, 500);
         }
       });
 

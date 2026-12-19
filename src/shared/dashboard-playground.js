@@ -88,7 +88,7 @@ export function renderPlaygroundParts(tools) {
     for (const tool of filtered) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      const isSelected = Boolean(selected && selected.name === tool.name);
+      const isSelected = Boolean(selected && selected.service === tool.service && selected.name === tool.name);
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
       btn.className = 'playground-tool-item' + (isSelected ? ' active' : '');
@@ -212,7 +212,7 @@ export function renderPlaygroundParts(tools) {
       const k = el.dataset.key;
       const t = el.dataset.ptype;
       if (el.type === 'checkbox') {
-        if (el.checked) out[k] = true;
+        out[k] = Boolean(el.checked);
       } else if (el.value !== '') {
         if (t === 'integer' || t === 'number') {
           out[k] = Number(el.value);
@@ -251,7 +251,14 @@ export function renderPlaygroundParts(tools) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ service: selected.service, tool: selected.name, arguments: args }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      /** @type {any} */
+      let data;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { raw: rawText };
+      }
       const dt = Math.round(performance.now() - t0);
       statusEl.textContent = res.ok ? 'Done (' + dt + ' ms)' : 'HTTP ' + res.status;
       resultEl.textContent = JSON.stringify(data, null, 2);
@@ -259,8 +266,10 @@ export function renderPlaygroundParts(tools) {
       if (Array.isArray(blocks)) {
         for (const b of blocks) {
           if (b && b.type === 'image' && b.data) {
+            const mime = String(b.mimeType || 'image/png').toLowerCase();
+            if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime)) continue;
             const img = document.createElement('img');
-            img.src = 'data:' + (b.mimeType || 'image/png') + ';base64,' + b.data;
+            img.src = 'data:' + mime + ';base64,' + b.data;
             img.alt = 'Tool output image';
             imgPreviewEl.appendChild(img);
             imgPreviewEl.classList.remove('hidden');

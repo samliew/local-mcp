@@ -4,7 +4,7 @@
  *
  * Follows `AGENTS.md` Section 7 and `Local Terminal` UI/naming conventions:
  * - Zero inline `<style>` tags (all styles live in `src/shared/css/common.scss`).
- * - Security Posture card placed first in Overview grid; Security Settings placed right after Telemetry.
+ * - Primary widgets placed before Security Settings across views (per Option 2).
  * - Uses shared `renderServiceClientScript({ ..., extraActionsJs })` and `renderLogLinesHtml()`.
  * - Double-escaped regexes inside template-literal `<script>` blocks.
  * - Client-hydrated download table & log viewer re-hydrate cleanly on `lmcp:view-refreshed`.

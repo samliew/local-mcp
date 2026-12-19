@@ -706,11 +706,11 @@ export function getAuditClientScript() {
 
         const header = document.createElement('div');
         header.className = 'lmcp-payload-header';
-        const h1 = document.createElement('h1');
-        h1.id = 'lmcp-payload-title';
-        h1.className = 'lmcp-payload-title mono';
-        h1.textContent = titleText;
-        header.appendChild(h1);
+        const h2 = document.createElement('h2');
+        h2.id = 'lmcp-payload-title';
+        h2.className = 'lmcp-payload-title mono';
+        h2.textContent = titleText;
+        header.appendChild(h2);
 
         const closeForm = document.createElement('form');
         closeForm.method = 'dialog';

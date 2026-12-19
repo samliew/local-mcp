@@ -1045,11 +1045,13 @@ ${getAuditClientScript()}
                       ? 'READ-ONLY'
                       : rawState.replace(/_/g, ' ');
               const pillClass =
-                !paused && enabled && rawState === 'RUNNING' && !isReadOnly
-                  ? 'ok'
+                paused || !enabled
+                  ? 'warn'
                   : rawState === 'ERROR'
                     ? 'err'
-                    : 'warn';
+                    : rawState === 'RUNNING' && !isReadOnly
+                      ? 'ok'
+                      : 'warn';
               badgeEl.textContent = statusText;
               badgeEl.className = 'pill ' + pillClass;
             });
