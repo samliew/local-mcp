@@ -80,15 +80,18 @@ export function createDownloadTaskAgentTools(deps) {
         if (!approval?.approved) {
           throw new Error(`Approval denied for download_run_task${approval?.reason ? `: ${approval.reason}` : '.'}`);
         }
+        if (deps.getReadOnly()) {
+          throw new Error('Tool "download_run_task" is blocked: Local Download is now in Read-Only mode.');
+        }
 
         const ta = deps.getTaskAgentSettings();
-        const disabled = deps.getDisabledTools?.() ?? new Set();
+        const initialDisabled = deps.getDisabledTools?.() ?? new Set();
         const toolsMap = deps.getToolsMap();
 
         /** @type {import('../shared/llm-providers.js').LlmToolSpec[]} */
         const availableInnerSpecs = [];
         for (const toolName of INNER_DOWNLOAD_TOOLS) {
-          if (disabled.has(toolName)) continue;
+          if (initialDisabled.has(toolName)) continue;
           const entry = toolsMap.get(toolName);
           if (!entry) continue;
           availableInnerSpecs.push({
@@ -128,7 +131,8 @@ export function createDownloadTaskAgentTools(deps) {
             if (!INNER_DOWNLOAD_TOOLS.includes(name)) {
               throw new Error(`Tool "${name}" is not permitted inside download_run_task.`);
             }
-            if (disabled.has(name)) {
+            const liveDisabled = deps.getDisabledTools?.() ?? new Set();
+            if (liveDisabled.has(name)) {
               throw new Error(`Tool "${name}" is disabled in Local Download settings.`);
             }
             const entry = toolsMap.get(name);
@@ -156,11 +160,15 @@ export function createDownloadTaskAgentTools(deps) {
               if (signal?.aborted) {
                 return { approved: false, reason: 'Task cancelled or timed out.' };
               }
+              const approveFn = baseCtx.requestApproval ?? ctx.requestApproval;
+              if (!approveFn) {
+                return { approved: false, reason: 'Approval queue unavailable.' };
+              }
               /** @type {(() => void) | undefined} */
               let onApprovalAbort;
               try {
                 return await Promise.race([
-                  ctx.requestApproval(toolName, approvalArgs),
+                  approveFn(toolName, approvalArgs),
                   new Promise((resolve) => {
                     onApprovalAbort = () => resolve({ approved: false, reason: 'Task cancelled or timed out.' });
                     signal?.addEventListener('abort', onApprovalAbort, { once: true });

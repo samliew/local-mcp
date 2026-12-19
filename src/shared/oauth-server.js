@@ -21,6 +21,10 @@ import { extractClientIp, RateLimiter } from './rate-limiter.js';
  * @property {string} clientId
  * @property {string[]} scopes
  * @property {string | null} resource
+ * @property {string[] | null} [allowedServices]
+ * @property {string} [toolProfile]
+ * @property {string[] | null} [allowedTools]
+ * @property {boolean} [dynamicTools]
  * @property {number} expiresAt
  * @property {string} createdAt
  */
@@ -31,6 +35,10 @@ import { extractClientIp, RateLimiter } from './rate-limiter.js';
  * @property {string} clientId
  * @property {string[]} scopes
  * @property {string | null} resource
+ * @property {string[] | null} [allowedServices]
+ * @property {string} [toolProfile]
+ * @property {string[] | null} [allowedTools]
+ * @property {boolean} [dynamicTools]
  * @property {number} expiresAt
  * @property {string} createdAt
  */
@@ -63,6 +71,10 @@ import { extractClientIp, RateLimiter } from './rate-limiter.js';
  * @property {string} codeChallenge
  * @property {string[]} scopes
  * @property {string | null} resource
+ * @property {string[] | null} [allowedServices]
+ * @property {string} [toolProfile]
+ * @property {string[] | null} [allowedTools]
+ * @property {boolean} [dynamicTools]
  * @property {number} expiresAt
  */
 
@@ -72,12 +84,15 @@ const REFRESH_ROTATION_GRACE_MS = 30 * 1000; // 30 seconds for concurrent multi-
 const AUTH_CODE_TTL_MS = 60 * 1000; // 60 seconds
 const PENDING_AUTH_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const UNVERIFIED_CLIENT_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const PENDING_NOTIFY_COOLDOWN_MS = 10 * 1000; // Rate-limit duplicate desktop toasts per client
 const MAX_CLIENTS = 100;
+const MAX_PENDING_CLIENTS = 100;
 const MAX_PENDING_AUTHS = 50;
 const MAX_AUTH_CODES = 100;
 const MAX_ACCESS_TOKENS = 500;
 const MAX_REFRESH_TOKENS = 500;
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+const PKCE_S256_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
 const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 /**
@@ -170,6 +185,7 @@ async function readBody(req, maxBytes = 64 * 1024) {
   try {
     return await readBoundedBody(req, maxBytes, {
       tooLargeMessage: 'Request body too large',
+      timeoutMs: 30_000,
     });
   } catch (err) {
     if (err instanceof PayloadTooLargeError) {
@@ -225,6 +241,8 @@ export class OAuthServer {
     /** @type {Promise<void>} */
     this._persistQueue = Promise.resolve();
     this._lastUsedPersistAt = 0;
+    /** @type {Map<string, number>} */
+    this._lastPendingNotifyByClient = new Map();
   }
 
   /**
@@ -378,13 +396,14 @@ export class OAuthServer {
   }
 
   /**
-   * Approves a pending OAuth authorization request (from loopback dashboard).
+   * Approves a pending OAuth authorization request (from loopback dashboard or Master Token).
    *
    * @param {string} requestId
    * @param {string[]} [grantedScopes]
+   * @param {{ allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean }} [restrictions]
    * @returns {PendingAuthorization}
    */
-  approvePendingAuthorization(requestId, grantedScopes) {
+  approvePendingAuthorization(requestId, grantedScopes, restrictions = {}) {
     const pending = this.pendingAuths.get(requestId);
     if (!pending || pending.expiresAt <= Date.now()) {
       throw new Error('Authorization request not found or expired.');
@@ -415,6 +434,10 @@ export class OAuthServer {
       codeChallenge: pending.codeChallenge,
       scopes,
       resource: pending.resource,
+      ...(restrictions.allowedServices !== undefined ? { allowedServices: restrictions.allowedServices } : {}),
+      ...(restrictions.toolProfile !== undefined ? { toolProfile: restrictions.toolProfile } : {}),
+      ...(restrictions.allowedTools !== undefined ? { allowedTools: restrictions.allowedTools } : {}),
+      ...(restrictions.dynamicTools !== undefined ? { dynamicTools: Boolean(restrictions.dynamicTools) } : {}),
       expiresAt: Date.now() + AUTH_CODE_TTL_MS,
     });
     pending.status = 'approved';
@@ -568,38 +591,48 @@ export class OAuthServer {
 
     // 1. RFC 8414 Authorization Server Metadata (+ OIDC alias)
     if (
-      method === 'GET' &&
+      (method === 'GET' || method === 'HEAD') &&
       /^\/\.well-known\/(?:oauth-authorization-server|openid-configuration)(?:\/(?:mcp|sse))?\/?$/.test(rawPathname)
     ) {
       const allScopes = this._getAvailableScopes();
-      this._sendJson(res, 200, {
-        issuer: origin,
-        authorization_endpoint: `${origin}/oauth/authorize`,
-        token_endpoint: `${origin}/oauth/token`,
-        registration_endpoint: `${origin}/oauth/register`,
-        response_types_supported: ['code'],
-        grant_types_supported: ['authorization_code', 'refresh_token'],
-        code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: allScopes,
-      });
+      this._sendJson(
+        res,
+        200,
+        {
+          issuer: origin,
+          authorization_endpoint: `${origin}/oauth/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          registration_endpoint: `${origin}/oauth/register`,
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code', 'refresh_token'],
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none'],
+          scopes_supported: allScopes,
+        },
+        method === 'HEAD'
+      );
       return true;
     }
 
     // 2. RFC 9728 Protected Resource Metadata (root or /.well-known/oauth-protected-resource/(mcp|sse|messages))
     if (
-      method === 'GET' &&
+      (method === 'GET' || method === 'HEAD') &&
       /^\/\.well-known\/oauth-protected-resource(?:\/(?:mcp|sse|messages))?\/?$/.test(rawPathname)
     ) {
       const suffix = rawPathname.slice('/.well-known/oauth-protected-resource'.length);
       const resourcePath = suffix && suffix !== '/' ? suffix : '';
       const allScopes = this._getAvailableScopes();
-      this._sendJson(res, 200, {
-        resource: `${origin}${resourcePath}`,
-        authorization_servers: [origin],
-        bearer_methods_supported: ['header'],
-        scopes_supported: allScopes,
-      });
+      this._sendJson(
+        res,
+        200,
+        {
+          resource: `${origin}${resourcePath}`,
+          authorization_servers: [origin],
+          bearer_methods_supported: ['header'],
+          scopes_supported: allScopes,
+        },
+        method === 'HEAD'
+      );
       return true;
     }
 
@@ -631,13 +664,14 @@ export class OAuthServer {
           return true;
         }
         this._pruneExpired();
-        if (this.clients.size + this.pendingClients.size >= MAX_CLIENTS) {
+        if (this.clients.size >= MAX_CLIENTS) {
           this._sendJson(res, 503, {
             error: 'temporarily_unavailable',
             error_description: 'Maximum registered OAuth clients reached.',
           });
           return true;
         }
+        capMap(this.pendingClients, MAX_PENDING_CLIENTS);
         this._registerCreateLimiter.recordFailure(clientIp);
         const clientId = `lmcp_client_${crypto.randomBytes(12).toString('hex')}`;
         const clientName =
@@ -700,9 +734,12 @@ export class OAuthServer {
         this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Unknown client_id or redirect_uri' });
         return true;
       }
-      if (!codeChallenge || codeChallengeMethod !== 'S256') {
+      if (codeChallengeMethod !== 'S256' || !PKCE_S256_CHALLENGE_RE.test(codeChallenge)) {
         this._authorizeLimiter.recordFailure(clientIp);
-        this._sendJson(res, 400, { error: 'invalid_request', error_description: 'PKCE S256 code_challenge required' });
+        this._sendJson(res, 400, {
+          error: 'invalid_request',
+          error_description: 'Valid 43-character base64url PKCE S256 code_challenge required',
+        });
         return true;
       }
       this._pruneExpired();
@@ -747,7 +784,13 @@ export class OAuthServer {
       };
       this.pendingAuths.set(requestId, pending);
       if (this._onPendingAuthCreated) {
-        this._onPendingAuthCreated(pending);
+        const nowTs = Date.now();
+        const lastNotifyAt = this._lastPendingNotifyByClient.get(pending.clientId) ?? 0;
+        if (nowTs - lastNotifyAt >= PENDING_NOTIFY_COOLDOWN_MS) {
+          capMap(this._lastPendingNotifyByClient, 500);
+          this._lastPendingNotifyByClient.set(pending.clientId, nowTs);
+          this._onPendingAuthCreated(pending);
+        }
       }
 
       const html = this._renderConsentHtml(pending, oauthBasePath);
@@ -786,6 +829,7 @@ export class OAuthServer {
         secretBuf.length !== expectedBuf.length ||
         !crypto.timingSafeEqual(secretBuf, expectedBuf)
       ) {
+        this.rateLimiter?.recordFailure(clientIp);
         this._sendJson(res, 403, { status: 'forbidden' });
         return true;
       }
@@ -884,7 +928,12 @@ export class OAuthServer {
       this.rateLimiter?.recordSuccess(clientIp);
       let approved;
       try {
-        approved = this.approvePendingAuthorization(requestId, effectiveScopes);
+        approved = this.approvePendingAuthorization(requestId, effectiveScopes, {
+          allowedServices: verified.key.allowedServices ?? null,
+          toolProfile: verified.key.toolProfile ?? 'all',
+          allowedTools: verified.key.allowedTools ?? null,
+          dynamicTools: Boolean(verified.key.dynamicTools),
+        });
       } catch (err) {
         this._sendJson(res, 400, {
           error: 'invalid_request',
@@ -1000,7 +1049,12 @@ export class OAuthServer {
         }
 
         this.rateLimiter?.recordSuccess(clientIp);
-        const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource);
+        const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource, {
+          allowedServices: rec.allowedServices,
+          toolProfile: rec.toolProfile,
+          allowedTools: rec.allowedTools,
+          dynamicTools: rec.dynamicTools,
+        });
         this._sendJson(res, 200, issued);
         return true;
       }
@@ -1050,7 +1104,12 @@ export class OAuthServer {
         }
         this.refreshTokens.delete(refreshToken);
         this.rateLimiter?.recordSuccess(clientIp);
-        const issued = await this._issueTokenPair(rec.clientId, grantedScopes, rec.resource);
+        const issued = await this._issueTokenPair(rec.clientId, grantedScopes, rec.resource, {
+          allowedServices: rec.allowedServices,
+          toolProfile: rec.toolProfile,
+          allowedTools: rec.allowedTools,
+          dynamicTools: rec.dynamicTools,
+        });
         capMap(this._recentRefreshRotations, MAX_REFRESH_TOKENS);
         this._recentRefreshRotations.set(refreshToken, {
           clientId: rec.clientId,
@@ -1073,18 +1132,26 @@ export class OAuthServer {
    * @param {string} clientId
    * @param {string[]} scopes
    * @param {string | null} resource
+   * @param {{ allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean }} [restrictions]
    */
-  async _issueTokenPair(clientId, scopes, resource) {
+  async _issueTokenPair(clientId, scopes, resource, restrictions = {}) {
     const now = Date.now();
     capMap(this.accessTokens, MAX_ACCESS_TOKENS);
     capMap(this.refreshTokens, MAX_REFRESH_TOKENS);
     const accessToken = `lmcp_at_${crypto.randomBytes(32).toString('base64url')}`;
     const refreshToken = `lmcp_rt_${crypto.randomBytes(32).toString('base64url')}`;
+    const restrictionFields = {
+      ...(restrictions.allowedServices !== undefined ? { allowedServices: restrictions.allowedServices } : {}),
+      ...(restrictions.toolProfile !== undefined ? { toolProfile: restrictions.toolProfile } : {}),
+      ...(restrictions.allowedTools !== undefined ? { allowedTools: restrictions.allowedTools } : {}),
+      ...(restrictions.dynamicTools !== undefined ? { dynamicTools: Boolean(restrictions.dynamicTools) } : {}),
+    };
     this.accessTokens.set(accessToken, {
       token: accessToken,
       clientId,
       scopes,
       resource,
+      ...restrictionFields,
       expiresAt: now + ACCESS_TOKEN_TTL_MS,
       createdAt: new Date(now).toISOString(),
     });
@@ -1093,6 +1160,7 @@ export class OAuthServer {
       clientId,
       scopes,
       resource,
+      ...restrictionFields,
       expiresAt: now + REFRESH_TOKEN_TTL_MS,
       createdAt: new Date(now).toISOString(),
     });
@@ -1149,6 +1217,7 @@ export class OAuthServer {
     <h1>Authorize ${escapeHtml(pending.clientName)}</h1>
     <p>Confirm this 6-character code in your Local MCP Dashboard to approve access:</p>
     <div class="code">${escapeHtml(pending.userCode)}</div>
+    <p style="font-size:13px;color:#93a3ba;word-break:break-all;margin:0 0 12px;"><strong>Redirect URI:</strong> ${escapeHtml(pending.redirectUri)}</p>
     <div><strong>Requested scopes:</strong><br/>${scopesHtml}</div>
     <p id="status" role="status" aria-live="polite" style="color:#93a3ba;margin-top:14px;">Waiting for approval in Local MCP Dashboard...</p>
     <details>
@@ -1205,12 +1274,15 @@ export class OAuthServer {
    * @param {import('node:http').ServerResponse} res
    * @param {number} status
    * @param {Record<string, unknown>} data
+   * @param {boolean} [headOnly]
    */
-  _sendJson(res, status, data) {
+  _sendJson(res, status, data, headOnly = false) {
+    const body = JSON.stringify(data);
     res.writeHead(status, {
       ...DEFAULT_SECURITY_HEADERS,
       'content-type': 'application/json; charset=utf-8',
+      'content-length': String(Buffer.byteLength(body)),
     });
-    res.end(JSON.stringify(data));
+    res.end(headOnly ? undefined : body);
   }
 }

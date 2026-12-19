@@ -1,5 +1,6 @@
 // @ts-check
 import { redactInlineCredentials } from './audit-log.js';
+import { redactToken } from './keyring-store.js';
 
 /**
  * @typedef {import('./llm-providers.js').LlmProviderRouter} LlmProviderRouter
@@ -15,11 +16,12 @@ const MAX_TOOL_OUTPUT_CHARS = 12_000;
  *
  * @param {unknown} value
  * @param {number} [maxChars=12000]
+ * @param {string | string[]} [activeSecrets]
  * @returns {string}
  */
-export function sanitizeToolOutputForLlm(value, maxChars = MAX_TOOL_OUTPUT_CHARS) {
+export function sanitizeToolOutputForLlm(value, maxChars = MAX_TOOL_OUTPUT_CHARS, activeSecrets) {
   const raw = typeof value === 'string' ? value : JSON.stringify(value ?? null, null, 2);
-  const redacted = redactInlineCredentials(raw);
+  const redacted = redactInlineCredentials(redactToken(raw, activeSecrets));
   if (redacted.length <= maxChars) return redacted;
   return `${redacted.slice(0, maxChars)}\n...[truncated ${redacted.length - maxChars} chars]`;
 }

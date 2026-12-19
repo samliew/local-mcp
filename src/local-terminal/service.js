@@ -261,7 +261,10 @@ export class LocalTerminalService extends McpServiceBase {
             throw new Error(`Shell "${effectiveShell}" is not in the allowedShells list.`);
           }
         }
-        if (!this.approvalRequired || !this._approvalQueue) return;
+        if (!this.approvalRequired) return;
+        if (!this._approvalQueue) {
+          throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
+        }
         const decision = await this._approvalQueue.requestApproval({
           toolName,
           argsSummary: JSON.stringify(args).slice(0, 200),

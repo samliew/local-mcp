@@ -31,6 +31,7 @@ export class GatewayServer {
    *   onRateLimitLockout?: (clientIp: string, retryAfterSec: number) => void,
    *   isOpenApiEnabled?: (serviceId: string) => boolean,
    *   unifiedMcp?: UnifiedMcpGateway,
+   *   dashboardUrl?: string,
    *   operatorController?: import('./unified-mcp.js').OperatorController,
    * }} options
    */
@@ -51,6 +52,7 @@ export class GatewayServer {
       new UnifiedMcpGateway({
         registry: this.registry,
         auditLog: this._auditLog,
+        dashboardUrl: options.dashboardUrl,
         operatorController: options.operatorController,
       });
     this._restRouter = new RestRouter({
@@ -382,6 +384,22 @@ export class GatewayServer {
       const matchedScopes = oauthRes.record.scopes.filter((s) => allTargetScopes.includes(s));
       const hasAnyPluginScope = plugins.some((p) => p.scopes.some((s) => matchedScopes.includes(s)));
       if (!hasAnyPluginScope) {
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod: req.method || 'GET',
+            transport: 'gateway',
+            path: this.keyring.redact(pathname),
+            rpcMethod: null,
+            toolName: null,
+            argsSummary: null,
+            statusCode: 403,
+            durationMs: 0,
+            outcome: 'denied',
+            note: 'OAuth token lacks required scope',
+          },
+          this.keyring.keys.map((k) => k.secret).filter(Boolean)
+        );
         sendJson(
           res,
           403,
@@ -400,7 +418,10 @@ export class GatewayServer {
         method: 'oauth',
         scopes: matchedScopes,
         clientId: oauthRes.record.clientId,
-        allowedServices: null,
+        allowedServices: oauthRes.record.allowedServices ?? null,
+        ...(oauthRes.record.toolProfile !== undefined ? { toolProfile: oauthRes.record.toolProfile } : {}),
+        ...(oauthRes.record.allowedTools !== undefined ? { allowedTools: oauthRes.record.allowedTools } : {}),
+        ...(oauthRes.record.dynamicTools !== undefined ? { dynamicTools: Boolean(oauthRes.record.dynamicTools) } : {}),
       };
     }
 
@@ -412,6 +433,22 @@ export class GatewayServer {
           (p) => !keyRes.key.allowedServices || keyRes.key.allowedServices.includes(p.id)
         );
         if (permittedPlugins.length === 0) {
+          this._auditLog?.record(
+            {
+              clientIp,
+              httpMethod: req.method || 'GET',
+              transport: 'gateway',
+              path: this.keyring.redact(pathname),
+              rpcMethod: null,
+              toolName: null,
+              argsSummary: null,
+              statusCode: 403,
+              durationMs: 0,
+              outcome: 'denied',
+              note: `Key "${keyRes.key.name}" not authorized for target service`,
+            },
+            this.keyring.keys.map((k) => k.secret).filter(Boolean)
+          );
           sendJson(
             res,
             403,
@@ -429,6 +466,22 @@ export class GatewayServer {
           ? permittedScopes.filter((s) => keyRes.key.allowedScopes?.includes(s))
           : permittedScopes;
         if (effectiveScopes.length === 0) {
+          this._auditLog?.record(
+            {
+              clientIp,
+              httpMethod: req.method || 'GET',
+              transport: 'gateway',
+              path: this.keyring.redact(pathname),
+              rpcMethod: null,
+              toolName: null,
+              argsSummary: null,
+              statusCode: 403,
+              durationMs: 0,
+              outcome: 'denied',
+              note: `Key "${keyRes.key.name}" lacks required scopes`,
+            },
+            this.keyring.keys.map((k) => k.secret).filter(Boolean)
+          );
           sendJson(
             res,
             403,

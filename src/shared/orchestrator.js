@@ -568,12 +568,14 @@ export class LocalBrowserMcpOrchestrator {
       operatorController: {
         getOperatorStatus: async () => {
           const s = this.settingsStore.getPublic();
+          const dashPort = this.dashboard?.getPort() || this.config.dashboardPort;
           return {
             paused: this.proxy.isPaused(),
             readOnlyMode: Boolean(s.readOnlyMode),
             humanizeMode: s.humanizeMode,
             blockInternalUrls: Boolean(s.blockInternalUrls),
             approvalTimeoutMs: s.approvalTimeoutMs,
+            dashboardUrl: `http://127.0.0.1:${dashPort}`,
             services: this.registry.list().map((svc) => svc.getStatus()),
             pendingApprovals: this.approvalQueue.getPending(),
           };

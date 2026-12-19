@@ -44,7 +44,7 @@ export function verifyToken(candidate, expected) {
 
 /**
  * Redacts the active token(s), OAuth `lmcp_*` tokens, and any path-token segments
- * (`/mcp/<seg>`, `/sse/<seg>`, `/messages/<seg>`) from logs, URLs, or error messages.
+ * (`/mcp/<seg>`, `/sse/<seg>`, `/messages/<seg>`, `/openapi.json/<seg>`) from logs, URLs, or error messages.
  *
  * @param {string} text
  * @param {string | string[]} [activeTokens]
@@ -63,7 +63,7 @@ export function redactToken(text, activeTokens) {
     }
   }
   out = out.replace(/\blmcp_(?:at|rt|code)_[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]');
-  out = out.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9._~%-]{12,})/g, '$1[REDACTED]');
+  out = out.replace(/(\/(?:mcp|sse|messages|openapi\.json)\/)([A-Za-z0-9._~%-]{12,})/g, '$1[REDACTED]');
   return out;
 }
 
@@ -154,24 +154,41 @@ export class KeyringStore {
    */
   async ensure(initialSecret) {
     if (existsSync(this.keysFile)) {
+      /** @type {string} */
+      let raw;
       try {
-        const raw = await readFile(this.keysFile, 'utf8');
-        const parsed = /** @type {Partial<KeyringFilePayload>} */ (JSON.parse(raw));
-        if (Array.isArray(parsed.keys) && parsed.keys.length > 0) {
-          this.keys = parsed.keys.filter(
-            (k) => k && typeof k.id === 'string' && typeof k.secret === 'string' && k.secret.length >= 16
-          );
-          if (this.keys.length > 0) {
-            this.activeKeyId =
-              typeof parsed.activeKeyId === 'string' && this.keys.some((k) => k.id === parsed.activeKeyId)
-                ? parsed.activeKeyId
-                : this.keys[0].id;
-            this._loaded = true;
-            return { activeKey: this.getActiveKey(), created: false };
-          }
+        raw = await readFile(this.keysFile, 'utf8');
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') {
+          throw err;
         }
-      } catch {
-        // Fall through and recreate cleanly if corrupted.
+        raw = '';
+      }
+      if (raw) {
+        let parsedValid = false;
+        try {
+          const parsed = /** @type {Partial<KeyringFilePayload>} */ (JSON.parse(raw));
+          if (Array.isArray(parsed.keys) && parsed.keys.length > 0) {
+            this.keys = parsed.keys.filter(
+              (k) => k && typeof k.id === 'string' && typeof k.secret === 'string' && k.secret.length >= 16
+            );
+            if (this.keys.length > 0) {
+              this.activeKeyId =
+                typeof parsed.activeKeyId === 'string' && this.keys.some((k) => k.id === parsed.activeKeyId)
+                  ? parsed.activeKeyId
+                  : this.keys[0].id;
+              this._loaded = true;
+              parsedValid = true;
+              return { activeKey: this.getActiveKey(), created: false };
+            }
+          }
+        } catch {
+          parsedValid = false;
+        }
+        if (!parsedValid) {
+          const backupPath = `${this.keysFile}.corrupt.${Date.now()}`;
+          await rename(this.keysFile, backupPath).catch(() => {});
+        }
       }
     }
 

@@ -116,9 +116,24 @@ export function isSameMachineRequest(req) {
     headers['true-client-ip'] ||
     headers['tailscale-user-login'] ||
     headers['forwarded'] ||
-    headers['x-forwarded-host']
+    headers['x-forwarded-host'] ||
+    headers['x-forwarded-proto']
   ) {
     return false;
+  }
+  const xff = headers['x-forwarded-for'];
+  const rawXff = Array.isArray(xff) ? xff[xff.length - 1] : xff;
+  if (rawXff !== undefined) {
+    if (typeof rawXff !== 'string') return false;
+    const trimmed = rawXff.trim();
+    if (!trimmed) return false;
+    const parts = trimmed.split(',').map((p) => p.trim());
+    const rightmost = parts[parts.length - 1];
+    if (!rightmost || rightmost.length > 64) return false;
+    const normRightmost = normalizeClientIp(rightmost);
+    if (net.isIP(normRightmost) === 0 || !isLoopbackNormalizedIp(normRightmost)) {
+      return false;
+    }
   }
   const clientIp = extractClientIp(
     /** @type {{ headers: import('node:http').IncomingHttpHeaders, socket?: { remoteAddress?: string } }} */ (req)

@@ -9,6 +9,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { validateMountPathSafety } from '../shared/path-safety.js';
 import { isPrivateIp, pinnedProbe, validateOutboundUrl } from '../shared/ssrf-guard.js';
 
@@ -265,7 +266,7 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
       if (blockInternal) {
         const finalCheck = await validateOutboundUrl(probe.finalUrl, { lookupFn: options.lookupFn });
         if (!finalCheck.ok) {
-          return { ok: false, reason: finalCheck.reason };
+          return { ok: false, reason: redactInlineCredentials(finalCheck.reason) };
         }
       }
       return {
@@ -276,7 +277,7 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
         probeResult: probe,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
       return { ok: false, reason: msg || 'Redirect probe failed for download URL.' };
     }
   }

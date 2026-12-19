@@ -306,9 +306,25 @@ const ALLOWED_GLOBAL_SETTING_KEYS = new Set([
   'sharedBrowserContext',
 ]);
 
+const ALLOWED_SERVICE_SETTING_KEYS = new Set([
+  'enabled',
+  'trayEnabled',
+  'readOnly',
+  'enableOpenApi',
+  'disabledTools',
+  'secretGuardEnabled',
+  'allowScreenCapture',
+  'allowClipboardWrite',
+  'maxImageWidth',
+  'imageQuality',
+  'maxSessions',
+  'idleTimeoutMs',
+]);
+
 /**
  * Sanitizes an operator settings patch so localhost MCP callers can toggle Read-Only Mode,
- * per-service settings, and operational flags without touching secrets or LAN/tunnel bindings.
+ * per-service settings, and operational flags without touching secrets, binary paths, mounts,
+ * shell/LAN permissions, or tunnel bindings.
  *
  * @param {Record<string, unknown>} raw
  * @returns {Record<string, unknown>}
@@ -334,7 +350,19 @@ function sanitizeOperatorSettingsPatch(raw) {
     for (const svcId of VALID_SERVICE_IDS) {
       const svcVal = /** @type {Record<string, unknown>} */ (merged.services)[svcId];
       if (svcVal && typeof svcVal === 'object' && !Array.isArray(svcVal)) {
-        servicesOut[svcId] = { .../** @type {Record<string, unknown>} */ (svcVal) };
+        /** @type {Record<string, unknown>} */
+        const cleanSvc = {};
+        for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (svcVal))) {
+          if (!ALLOWED_SERVICE_SETTING_KEYS.has(k) || v === undefined) continue;
+          if (k === 'disabledTools') {
+            if (Array.isArray(v)) cleanSvc.disabledTools = v.map(String);
+          } else {
+            cleanSvc[k] = v;
+          }
+        }
+        if (Object.keys(cleanSvc).length > 0) {
+          servicesOut[svcId] = cleanSvc;
+        }
       }
     }
   }
@@ -423,12 +451,14 @@ async function parseBridgedMcpResponse(rawBuf, headers, expectedId) {
         if (expectedId !== null && parsed && typeof parsed === 'object' && parsed.id === expectedId) {
           return parsed;
         }
-        fallback = parsed;
+        if (expectedId === null && parsed && typeof parsed === 'object') {
+          fallback = parsed;
+        }
       } catch {
         // Ignore non-JSON SSE keepalive/comment frames
       }
     }
-    return fallback;
+    return expectedId !== null ? null : fallback;
   }
 
   try {
@@ -564,6 +594,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    *   auditLog?: import('./audit-log.js').AuditLog | null,
    *   telemetryTracker?: import('./telemetry.js').TelemetryTracker | null,
    *   serverVersion?: string,
+   *   dashboardUrl?: string,
    *   operatorController?: OperatorController,
    * }} options
    */
@@ -581,6 +612,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
     });
     this._registry = options.registry;
     this._operatorController = options.operatorController ?? null;
+    this._dashboardUrl = options.dashboardUrl ?? null;
     if (this._operatorController) {
       this.registerUiResource({
         uri: MCP_APP_CONTROL_CENTER_URI,
@@ -1012,10 +1044,11 @@ export class UnifiedMcpGateway extends McpServiceBase {
       this._isToolAllowedByProfile(t.name, t.name, 'gateway', authContext, t)
     );
     if (!authContext.isLocalhost) return panelTools;
-    if (authContext.toolProfile === 'readonly') {
-      return [...panelTools, ...LOCALHOST_OPERATOR_TOOLS.filter((t) => t.name === 'lmcp_operator_status')];
-    }
-    return [...panelTools, ...LOCALHOST_OPERATOR_TOOLS];
+    const allowedOpTools = LOCALHOST_OPERATOR_TOOLS.filter((t) => {
+      if (authContext.toolProfile === 'readonly' && t.name !== 'lmcp_operator_status') return false;
+      return this._isToolAllowedByProfile(t.name, t.name, 'gateway', authContext, t);
+    });
+    return [...panelTools, ...allowedOpTools];
   }
 
   /**
@@ -1033,14 +1066,40 @@ export class UnifiedMcpGateway extends McpServiceBase {
         content: [{ type: 'text', text: 'Control Center is not enabled on this gateway.' }],
       };
     }
+    const toolDef = CONTROL_CENTER_PANEL_TOOLS.find((t) => t.name === toolName);
+    if (!this._isToolAllowedByProfile(toolName, toolName, 'gateway', authContext, toolDef)) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Tool "${toolName}" is not permitted by caller profile or allowlist.` }],
+      };
+    }
     try {
       const status = await this._operatorController.getOperatorStatus();
-      const safeStatus = authContext.isLocalhost ? status : { ...status, pendingApprovals: [] };
+      const allowedSet = Array.isArray(authContext.allowedServices) ? new Set(authContext.allowedServices) : null;
+      const filteredServices = Array.isArray(status.services)
+        ? status.services.filter((s) => {
+            if (!allowedSet) return true;
+            const id = s && typeof s === 'object' ? String(/** @type {Record<string, unknown>} */ (s).id || '') : '';
+            return allowedSet.has(id);
+          })
+        : status.services;
+      const safeStatus = authContext.isLocalhost
+        ? { ...status, services: filteredServices }
+        : {
+            paused: status.paused,
+            readOnlyMode: status.readOnlyMode,
+            services: filteredServices,
+            pendingApprovals: [],
+          };
+      const resolvedDashboardUrl =
+        (typeof status.dashboardUrl === 'string' && status.dashboardUrl) ||
+        this._dashboardUrl ||
+        'http://127.0.0.1:8933';
       const payload = {
         ...safeStatus,
         isLocalhost: Boolean(authContext.isLocalhost),
         ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
-        dashboardUrl: 'http://127.0.0.1:8933',
+        dashboardUrl: resolvedDashboardUrl,
         ...(toolName === 'lmcp_open_control_center' && typeof toolArgs.tab === 'string'
           ? { activeTab: toolArgs.tab }
           : {}),
@@ -1082,6 +1141,13 @@ export class UnifiedMcpGateway extends McpServiceBase {
             text: 'Operator controls are restricted to same-machine localhost or the loopback dashboard.',
           },
         ],
+      };
+    }
+    const opToolDef = LOCALHOST_OPERATOR_TOOLS.find((t) => t.name === toolName);
+    if (!this._isToolAllowedByProfile(toolName, toolName, 'gateway', authContext, opToolDef)) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Tool "${toolName}" is not permitted by caller profile or allowlist.` }],
       };
     }
     if (authContext.toolProfile === 'readonly' && toolName !== 'lmcp_operator_status') {
@@ -1223,12 +1289,46 @@ export class UnifiedMcpGateway extends McpServiceBase {
     if (method === 'tools/call') {
       const toolName = String(params.name || '');
       const toolArgs = /** @type {Record<string, unknown>} */ (params.arguments ?? {});
+      const callStartedAt = Date.now();
+      const redactTokens = authContext.pathToken ? [authContext.pathToken] : undefined;
       if (CONTROL_CENTER_PANEL_TOOL_NAMES.has(toolName)) {
         const panelResult = await this._executeControlCenterPanelTool(toolName, toolArgs, authContext);
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: 'gateway',
+            path: rawPath,
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: null,
+            statusCode: panelResult.isError ? 403 : 200,
+            durationMs: Date.now() - callStartedAt,
+            outcome: panelResult.isError ? 'denied' : 'allowed',
+            note: panelResult.isError ? (panelResult.content[0]?.text ?? 'Panel call denied') : null,
+          },
+          redactTokens
+        );
         return { jsonrpc: '2.0', id, result: panelResult };
       }
       if (LOCALHOST_OPERATOR_TOOL_NAMES.has(toolName)) {
         const opResult = await this._executeOperatorTool(toolName, toolArgs, authContext);
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: 'gateway',
+            path: rawPath,
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: null,
+            statusCode: opResult.isError ? 403 : 200,
+            durationMs: Date.now() - callStartedAt,
+            outcome: opResult.isError ? 'denied' : 'allowed',
+            note: opResult.isError ? (opResult.content[0]?.text ?? 'Operator call denied') : null,
+          },
+          redactTokens
+        );
         return { jsonrpc: '2.0', id, result: opResult };
       }
       if (authContext.dynamicTools && (toolName === 'tools_search' || toolName === 'tools_enable')) {
@@ -1305,6 +1405,22 @@ export class UnifiedMcpGateway extends McpServiceBase {
         target = collected.routeMap.get(toolName);
       }
       if (!target) {
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: 'gateway',
+            path: rawPath,
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: null,
+            statusCode: 403,
+            durationMs: Date.now() - callStartedAt,
+            outcome: 'denied',
+            note: `Unknown or unauthorized tool: ${toolName}`,
+          },
+          redactTokens
+        );
         return {
           jsonrpc: '2.0',
           id,

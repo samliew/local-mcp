@@ -268,7 +268,10 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return { ok: false, reason: `Invalid URL: "${rawUrl}"` };
+    const safeUrl = String(rawUrl || '')
+      .replace(/\/\/[^:@/\s]+:[^@/\s]+@/g, '//[REDACTED]@')
+      .replace(/([?#]).*$/, '$1[REDACTED]');
+    return { ok: false, reason: `Invalid URL: "${safeUrl}"` };
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -793,39 +796,29 @@ export async function pinnedProbe(rawUrl, options = {}) {
     return head.result;
   }
 
-  try {
-    const rangeHeaders = { ...head.finalHeaders, range: 'bytes=0-0' };
-    const rangeProbe = await walkPinnedProbe(head.result.finalUrl, 'GET', {
-      deadline,
-      timeoutMs,
-      maxRedirects,
-      headers: rangeHeaders,
-      lookupFn: options.lookupFn,
-      signal: options.signal,
-      requestFn: options.requestFn,
-    });
+  // Fail closed on SSRF, redirect, DNS, network, cancellation, or timeout errors during GET Range fallback.
+  const rangeHeaders = { ...head.finalHeaders, range: 'bytes=0-0' };
+  const rangeProbe = await walkPinnedProbe(head.result.finalUrl, 'GET', {
+    deadline,
+    timeoutMs,
+    maxRedirects,
+    headers: rangeHeaders,
+    lookupFn: options.lookupFn,
+    signal: options.signal,
+    requestFn: options.requestFn,
+  });
 
-    if (rangeProbe.result.status >= 200 && rangeProbe.result.status < 300) {
-      return {
-        finalUrl: rangeProbe.result.finalUrl,
-        status: rangeProbe.result.status,
-        contentType: rangeProbe.result.contentType || head.result.contentType,
-        contentDisposition: rangeProbe.result.contentDisposition ?? head.result.contentDisposition,
-        contentLength: rangeProbe.result.contentLength ?? head.result.contentLength,
-        acceptRanges: rangeProbe.result.acceptRanges ?? head.result.acceptRanges,
-        etag: rangeProbe.result.etag ?? head.result.etag,
-        lastModified: rangeProbe.result.lastModified ?? head.result.lastModified,
-      };
-    }
-  } catch (err) {
-    // Re-throw SSRF/cancellation/timeout errors; ignore benign fallback failures when HEAD already succeeded.
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/Blocked|SSRF|Too many redirects|cancelled|timed out/i.test(msg)) {
-      throw err;
-    }
-    if (head.result.status === 405 || head.result.status === 501) {
-      throw err;
-    }
+  if (rangeProbe.result.status >= 200 && rangeProbe.result.status < 300) {
+    return {
+      finalUrl: rangeProbe.result.finalUrl,
+      status: rangeProbe.result.status,
+      contentType: rangeProbe.result.contentType || head.result.contentType,
+      contentDisposition: rangeProbe.result.contentDisposition ?? head.result.contentDisposition,
+      contentLength: rangeProbe.result.contentLength ?? head.result.contentLength,
+      acceptRanges: rangeProbe.result.acceptRanges ?? head.result.acceptRanges,
+      etag: rangeProbe.result.etag ?? head.result.etag,
+      lastModified: rangeProbe.result.lastModified ?? head.result.lastModified,
+    };
   }
 
   return head.result;

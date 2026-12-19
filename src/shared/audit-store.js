@@ -1,5 +1,5 @@
 // @ts-check
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -33,7 +33,7 @@ import { DatabaseSync } from 'node:sqlite';
  * @param {string | null | undefined} reqPath
  * @returns {string}
  */
-function inferService(toolName, reqPath) {
+export function inferService(toolName, reqPath) {
   const t = String(toolName || '');
   if (t.startsWith('folder_')) return 'folder';
   if (t.startsWith('terminal_')) return 'terminal';
@@ -70,6 +70,13 @@ export class AuditStore {
       mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     }
     this._db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:') {
+      try {
+        chmodSync(dbPath, 0o600);
+      } catch {
+        // Ignore on filesystems without POSIX mode bits.
+      }
+    }
     this._initSchema();
   }
 

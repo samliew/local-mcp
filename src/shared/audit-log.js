@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs';
 import { appendFile, mkdir, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { AuditStore } from './audit-store.js';
+import { AuditStore, inferService } from './audit-store.js';
 import { redactToken } from './keyring-store.js';
 
 /**
@@ -66,8 +66,12 @@ const INLINE_CREDENTIAL_PATTERNS = [
     replace: '[REDACTED]',
   },
   {
-    re: /([?&](?:share|c|login|loginkey|token|key|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=)([^&\s"'<>]+)/gi,
+    re: /([?&](?:share|c|login|loginkey|token|access_token|refresh_token|apikey|api_key|auth|secret|password|passwd|code|key|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=)([^&#\s"'<>]+)/gi,
     replace: '$1[REDACTED]',
+  },
+  {
+    re: /(https?:\/\/[^\s"'<>#]+)#[^\s"'<>]+/gi,
+    replace: '$1#[REDACTED]',
   },
   {
     re: /(--loginkeyfile(?:=|\s+))(?:"[^"]+"|'[^']+'|\S+)/gi,
@@ -293,6 +297,8 @@ export class AuditLog extends EventEmitter {
     /** @type {Promise<void>} */
     this._writeQueue = Promise.resolve();
     this._dirEnsured = false;
+    /** @type {ReturnType<typeof setInterval> | null} */
+    this._pruneTimer = null;
   }
 
   /**
@@ -306,29 +312,24 @@ export class AuditLog extends EventEmitter {
       this._store = new AuditStore(this.dbPath);
       this._store.prune(this.retentionDays);
     }
+    if (!this._pruneTimer && (this.dbPath || this.logDir)) {
+      this._pruneTimer = setInterval(() => {
+        try {
+          this._store?.prune(this.retentionDays);
+        } catch {
+          // Ignore periodic prune failures.
+        }
+        if (this.logDir) {
+          void this._pruneOldDailyFiles().catch(() => {});
+        }
+      }, 86_400_000);
+      this._pruneTimer.unref?.();
+    }
     if (!this.logDir) return;
     await mkdir(this.logDir, { recursive: true, mode: 0o700 });
     this._dirEnsured = true;
 
-    const files = (await readdir(this.logDir)).filter((f) => DAILY_LOG_PATTERN.test(f)).sort();
-    const cutoffMs = Date.now() - this.retentionDays * 86_400_000;
-
-    /** @type {string[]} */
-    const kept = [];
-    for (const file of files) {
-      const m = DAILY_LOG_PATTERN.exec(file);
-      if (!m) continue;
-      const fileDateMs = Date.parse(`${m[1]}T00:00:00Z`);
-      if (Number.isFinite(fileDateMs) && fileDateMs < cutoffMs) {
-        try {
-          await unlink(path.join(this.logDir, file));
-        } catch {
-          // Ignore races on cleanup.
-        }
-      } else {
-        kept.push(file);
-      }
-    }
+    const kept = await this._pruneOldDailyFiles();
 
     // Hydrate from the last 2 daily files using a bounded tail buffer
     const recentFiles = kept.slice(-2);
@@ -531,6 +532,10 @@ export class AuditLog extends EventEmitter {
       return this._store.query(filter);
     }
     let rows = [...this._entries].reverse();
+    if (filter.service && filter.service !== 'all') {
+      const svc = filter.service.toLowerCase();
+      rows = rows.filter((e) => inferService(e.toolName, e.path) === svc);
+    }
     if (filter.tool) {
       const needle = filter.tool.toLowerCase();
       rows = rows.filter((e) => (e.toolName || '').toLowerCase().includes(needle));
@@ -548,15 +553,51 @@ export class AuditLog extends EventEmitter {
         rows = rows.filter((e) => e.statusCode < 400 && e.outcome === 'allowed');
       }
     }
+    if (filter.from) {
+      rows = rows.filter((e) => e.timestamp >= /** @type {string} */ (filter.from));
+    }
+    if (filter.to) {
+      rows = rows.filter((e) => e.timestamp <= /** @type {string} */ (filter.to));
+    }
     if (filter.q) {
       const needle = filter.q.toLowerCase();
       rows = rows.filter((e) =>
-        `${e.toolName || ''} ${e.argsSummary || ''} ${e.note || ''} ${e.path || ''}`.toLowerCase().includes(needle)
+        `${e.toolName || ''} ${e.argsSummary || ''} ${e.argsPayload || ''} ${e.note || ''} ${e.path || ''}`
+          .toLowerCase()
+          .includes(needle)
       );
     }
     const offset = Math.max(0, Number(filter.offset ?? 0));
     const limit = Math.min(500, Math.max(1, Number(filter.limit ?? 100)));
     return { entries: rows.slice(offset, offset + limit), total: rows.length };
+  }
+
+  /**
+   * Prunes expired daily JSONL files and returns kept filenames sorted ascending.
+   *
+   * @returns {Promise<string[]>}
+   */
+  async _pruneOldDailyFiles() {
+    if (!this.logDir) return [];
+    const files = (await readdir(this.logDir)).filter((f) => DAILY_LOG_PATTERN.test(f)).sort();
+    const cutoffMs = Date.now() - this.retentionDays * 86_400_000;
+    /** @type {string[]} */
+    const kept = [];
+    for (const file of files) {
+      const m = DAILY_LOG_PATTERN.exec(file);
+      if (!m) continue;
+      const fileDateMs = Date.parse(`${m[1]}T00:00:00Z`);
+      if (Number.isFinite(fileDateMs) && fileDateMs < cutoffMs) {
+        try {
+          await unlink(path.join(this.logDir, file));
+        } catch {
+          // Ignore races on cleanup.
+        }
+      } else {
+        kept.push(file);
+      }
+    }
+    return kept;
   }
 
   /**
@@ -575,6 +616,7 @@ export class AuditLog extends EventEmitter {
    */
   clear() {
     this._entries = [];
+    this._pendingLines?.clear();
     this._store?.clear();
     this.emit('cleared');
   }
@@ -583,6 +625,10 @@ export class AuditLog extends EventEmitter {
    * Closes the SQLite store cleanly on shutdown.
    */
   close() {
+    if (this._pruneTimer) {
+      clearInterval(this._pruneTimer);
+      this._pruneTimer = null;
+    }
     this._store?.close();
     this._store = null;
   }

@@ -14,6 +14,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { killProcessTree } from '../shared/force-stop.js';
 import { processRegistry } from '../shared/process-registry.js';
 
@@ -1111,11 +1112,11 @@ export class MdmCliClient {
           stdoutBuf = '';
         }
         if (errorEventMsg) {
-          cleanup(() => reject(new Error(errorEventMsg ?? 'MDM video-get failed.')));
+          cleanup(() => reject(new Error(redactInlineCredentials(errorEventMsg ?? 'MDM video-get failed.'))));
           return;
         }
         if (code !== 0) {
-          const detail = stderrTail.trim() ? `: ${stderrTail.trim().slice(0, 300)}` : '';
+          const detail = stderrTail.trim() ? `: ${redactInlineCredentials(stderrTail.trim()).slice(0, 300)}` : '';
           cleanup(() =>
             reject(new Error(`MDM video-get exited with code=${code ?? 'null'} signal=${signal ?? 'none'}${detail}`))
           );

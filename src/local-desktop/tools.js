@@ -587,6 +587,9 @@ export function createDesktopTools(providers = {}) {
         })
         .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
       handler: async (args, ctx) => {
+        if (ctx.approvalRequired && !ctx.requestApproval) {
+          throw new Error('Tool "window_focus" requires operator approval, but approval queue is unavailable.');
+        }
         if (ctx.requestApproval) {
           const decision = await ctx.requestApproval('window_focus', { id: args.id, title: args.title });
           if (decision && decision.approved === false) {
@@ -632,6 +635,9 @@ export function createDesktopTools(providers = {}) {
         })
         .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
       handler: async (args, ctx) => {
+        if (ctx.approvalRequired && !ctx.requestApproval) {
+          throw new Error('Tool "window_resize" requires operator approval, but approval queue is unavailable.');
+        }
         if (ctx.requestApproval) {
           const decision = await ctx.requestApproval('window_resize', {
             id: args.id,

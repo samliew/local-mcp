@@ -7,6 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
 import { killProcessTree } from '../shared/force-stop.js';
+import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import { processRegistry } from '../shared/process-registry.js';
 
 const DEFAULT_BUFFER_LIMIT = 512 * 1024;
@@ -328,7 +329,7 @@ export class PtyManager {
           cols,
           rows,
           cwd,
-          env: { ...process.env, ...(opts.env ?? {}) },
+          env: { ...buildScrubbedEnv(), ...(opts.env ?? {}) },
         });
         startedPty = true;
         session.backend = 'pty';
@@ -372,7 +373,7 @@ export class PtyManager {
       }
       const child = spawn(shell, args, {
         cwd,
-        env: { ...process.env, ...(opts.env ?? {}) },
+        env: { ...buildScrubbedEnv(), ...(opts.env ?? {}) },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -547,6 +548,7 @@ export class PtyManager {
       const child = spawn(command, {
         shell: execShell,
         cwd,
+        env: buildScrubbedEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });

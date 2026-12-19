@@ -93,23 +93,31 @@ export async function sendCompressedJson(req, res, statusCode, payload, opts = {
 /**
  * Reads an incoming HTTP request body up to `maxBytes`, throwing {@link PayloadTooLargeError}
  * if exceeded and pausing (or destroying when `destroyOnOverflow` is true) the request stream.
+ * Rejects with a 408 error and destroys the stream if reading stalls past `timeoutMs`.
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {number} [maxBytes]
- * @param {{ tooLargeMessage?: string, disconnectMessage?: string, destroyOnOverflow?: boolean }} [opts]
+ * @param {{ tooLargeMessage?: string, disconnectMessage?: string, destroyOnOverflow?: boolean, timeoutMs?: number }} [opts]
  * @returns {Promise<string>}
  */
 export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}) {
   const tooLargeMessage = opts.tooLargeMessage ?? 'Request body exceeds maximum allowed size.';
   const disconnectMessage = opts.disconnectMessage ?? 'Client disconnected before completing request body';
   const destroyOnOverflow = opts.destroyOnOverflow ?? false;
+  const timeoutMs = opts.timeoutMs ?? 30_000;
 
   return new Promise((resolve, reject) => {
     /** @type {Buffer[]} */
     const chunks = [];
     let total = 0;
     let settled = false;
+    /** @type {NodeJS.Timeout | null} */
+    let timer = null;
     const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
       req.removeListener?.('data', onData);
       req.removeListener?.('end', onEnd);
       req.removeListener?.('error', onError);
@@ -122,6 +130,20 @@ export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}
       if (err) reject(err);
       else resolve(value);
     };
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        const timeoutErr = new Error('Request body read timed out.');
+        /** @type {Error & { statusCode?: number }} */ (timeoutErr).statusCode = 408;
+        finish(timeoutErr);
+        try {
+          req.destroy();
+        } catch {
+          // Ignore stream destroy errors.
+        }
+      }, timeoutMs);
+      timer.unref?.();
+    }
 
     const onData = (/** @type {Buffer | string} */ chunk) => {
       if (settled) return;

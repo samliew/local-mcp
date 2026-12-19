@@ -1117,7 +1117,7 @@ export class BrowserTaskAgent {
       params: { name: toolName, arguments: substitutedArgs },
     });
 
-    const redactedSummary = redactSecretsInText(JSON.stringify(rawArgs).slice(0, 220), secrets, activeToken);
+    const redactedSummary = redactSecretsInText(JSON.stringify(rawArgs), secrets, activeToken).slice(0, 220);
 
     const policy = this._getEffectivePolicy();
     const decision = await evaluateToolCallPolicyAsync(evalPayload, policy, this._dnsLookupFn);
@@ -1222,6 +1222,39 @@ export class BrowserTaskAgent {
           },
         };
       }
+      const postApprovalPolicy = this._getEffectivePolicy();
+      const postApprovalDecision = await evaluateToolCallPolicyAsync(
+        evalPayload,
+        postApprovalPolicy,
+        this._dnsLookupFn
+      );
+      if (postApprovalDecision.action === 'block') {
+        this._auditLog.record(
+          {
+            clientIp,
+            httpMethod: 'POST',
+            transport: transportLabel,
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: redactedSummary,
+            statusCode: 403,
+            durationMs: Date.now() - startedAt,
+            outcome: 'policy_blocked',
+            note: postApprovalDecision.reason ?? 'Blocked by updated policy after approval',
+          },
+          activeToken
+        );
+        return {
+          authorized: false,
+          result: {
+            ok: false,
+            outcome: 'policy_blocked',
+            text: postApprovalDecision.reason ?? `Tool "${toolName}" blocked by updated proxy policy.`,
+            images: [],
+          },
+        };
+      }
     }
 
     return { authorized: true, substitutedArgs, redactedSummary };
@@ -1310,7 +1343,39 @@ export class BrowserTaskAgent {
 
     if (internalOpts.preAuthorized) {
       substitutedArgs = substituteSecrets(rawArgs, secrets);
-      redactedSummary = redactSecretsInText(JSON.stringify(rawArgs).slice(0, 220), secrets, activeToken);
+      redactedSummary = redactSecretsInText(JSON.stringify(rawArgs), secrets, activeToken).slice(0, 220);
+      const livePolicy = this._getEffectivePolicy();
+      const liveEvalPayload = JSON.stringify({
+        jsonrpc: '2.0',
+        id: this._nextId(),
+        method: 'tools/call',
+        params: { name: toolName, arguments: substitutedArgs },
+      });
+      const liveDecision = await evaluateToolCallPolicyAsync(liveEvalPayload, livePolicy, this._dnsLookupFn);
+      if (liveDecision.action === 'block') {
+        this._auditLog.record(
+          {
+            clientIp,
+            httpMethod: 'POST',
+            transport: transportLabel,
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: redactedSummary,
+            statusCode: 403,
+            durationMs: Date.now() - t0,
+            outcome: 'policy_blocked',
+            note: liveDecision.reason ?? 'Blocked by live proxy policy',
+          },
+          activeToken
+        );
+        return {
+          ok: false,
+          outcome: 'policy_blocked',
+          text: liveDecision.reason ?? `Tool "${toolName}" blocked by proxy policy.`,
+          images: [],
+        };
+      }
     } else {
       const auth = await this._authorizeToolCall({
         toolName,
@@ -1796,7 +1861,7 @@ export class BrowserTaskAgent {
     const taskDescription = typeof args.taskDescription === 'string' ? args.taskDescription.trim() : '';
 
     /** @type {Record<string, string>} */
-    const secrets = {};
+    const secrets = Object.create(null);
     if (args.secrets && typeof args.secrets === 'object' && !Array.isArray(args.secrets)) {
       for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (args.secrets))) {
         if (typeof v === 'string') secrets[k] = v;
@@ -2081,7 +2146,12 @@ export class BrowserTaskAgent {
       if (!navRes.ok) {
         return {
           isError: true,
-          content: [{ type: 'text', text: navRes.text || `Navigation to ${url} failed.` }],
+          content: [
+            {
+              type: 'text',
+              text: navRes.text || `Navigation to ${redactSecretsInText(url, {}, ctx.activeToken)} failed.`,
+            },
+          ],
         };
       }
       if (waitMs > 0) {
@@ -2194,7 +2264,12 @@ export class BrowserTaskAgent {
       if (!navRes.ok) {
         return {
           isError: true,
-          content: [{ type: 'text', text: navRes.text || `Navigation to ${url} failed.` }],
+          content: [
+            {
+              type: 'text',
+              text: navRes.text || `Navigation to ${redactSecretsInText(url, {}, ctx.activeToken)} failed.`,
+            },
+          ],
         };
       }
     }
@@ -2457,7 +2532,12 @@ export class BrowserTaskAgent {
       if (!navRes.ok) {
         return {
           isError: true,
-          content: [{ type: 'text', text: navRes.text || `Navigation to ${url} failed.` }],
+          content: [
+            {
+              type: 'text',
+              text: navRes.text || `Navigation to ${redactSecretsInText(url, {}, ctx.activeToken)} failed.`,
+            },
+          ],
         };
       }
     }
@@ -2697,7 +2777,7 @@ export class BrowserTaskAgent {
     }
 
     /** @type {Record<string, string>} */
-    const secrets = {};
+    const secrets = Object.create(null);
     if (args.secrets && typeof args.secrets === 'object' && !Array.isArray(args.secrets)) {
       for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (args.secrets))) {
         if (typeof v === 'string') {

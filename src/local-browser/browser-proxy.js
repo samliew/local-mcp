@@ -1270,6 +1270,41 @@ export class AuthProxyServer {
           );
           return;
         }
+
+        if (shouldReadBody && bodyText) {
+          const postApprovalBase = this._getPolicy();
+          const postApprovalPolicy = forceReadOnly ? { ...postApprovalBase, readOnlyMode: true } : postApprovalBase;
+          const postDecision = await evaluateToolCallPolicyAsync(bodyText, postApprovalPolicy, this._dnsLookupFn);
+          if (postDecision.action === 'block') {
+            this._telemetry?.recordOutcome('blocked');
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id: rpcInfo.rpcId,
+              error: {
+                code: postDecision.rpcErrorCode ?? -32001,
+                message: postDecision.reason ?? 'Tool call blocked by updated proxy security policy.',
+              },
+            });
+            this._auditLog.record(
+              {
+                clientIp,
+                httpMethod,
+                transport: parsed.endpoint,
+                path: rawUrl,
+                rpcMethod: rpcInfo.rpcMethod,
+                toolName: rpcInfo.toolName,
+                argsSummary: rpcInfo.argsSummary,
+                argsPayload: rpcInfo.argsPayload,
+                statusCode: 403,
+                durationMs: Date.now() - startedAt,
+                outcome: 'policy_blocked',
+                note: postDecision.reason ?? 'Blocked by updated policy while awaiting approval',
+              },
+              activeToken
+            );
+            return;
+          }
+        }
       }
     }
 
@@ -2490,7 +2525,7 @@ export class AuthProxyServer {
           path: rawUrl,
           rpcMethod,
           toolName: null,
-          argsSummary: typeof params.uri === 'string' ? params.uri : '',
+          argsSummary: typeof params.uri === 'string' ? redactToken(params.uri, activeToken) : '',
           statusCode: 202,
           durationMs,
           outcome: 'error' in rpcResponse ? 'error' : 'allowed',
@@ -2537,7 +2572,7 @@ export class AuthProxyServer {
         path: rawUrl,
         rpcMethod,
         toolName: null,
-        argsSummary: typeof params.uri === 'string' ? params.uri : '',
+        argsSummary: typeof params.uri === 'string' ? redactToken(params.uri, activeToken) : '',
         statusCode: 200,
         durationMs,
         outcome: 'error' in rpcResponse ? 'error' : 'allowed',

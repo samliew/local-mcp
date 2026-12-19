@@ -674,7 +674,7 @@ export class McpServiceBase {
    * Evaluates a single JSON-RPC message and returns `{ jsonrpc, id, result|error }`, or `null` for notifications.
    *
    * @param {Record<string, unknown>} rpc
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string }} authContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, pathToken?: string }} authContext
    * @param {string} clientIp
    * @param {string} httpMethod
    * @param {string} rawPath
@@ -723,6 +723,10 @@ export class McpServiceBase {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid log level "${level}".` } };
       }
       if (rpcCtx.sessionKey) {
+        if (!this._sessionLogLevels.has(rpcCtx.sessionKey) && this._sessionLogLevels.size >= 500) {
+          const oldest = this._sessionLogLevels.keys().next().value;
+          if (oldest !== undefined) this._sessionLogLevels.delete(oldest);
+        }
         this._sessionLogLevels.set(rpcCtx.sessionKey, level);
       } else {
         this._logLevel = level;
@@ -764,8 +768,10 @@ export class McpServiceBase {
       const abort = new AbortController();
       const inflightKey = id === null ? null : `${rpcCtx.sessionKey ?? ''}:${String(id)}`;
       if (inflightKey) this._inflight.set(inflightKey, abort);
-      rpcCtx.signal?.addEventListener('abort', () => abort.abort(), { once: true });
+      const onRpcAbort = () => abort.abort();
+      rpcCtx.signal?.addEventListener('abort', onRpcAbort, { once: true });
       if (rpcCtx.signal?.aborted) abort.abort();
+      const activeSecrets = authContext.pathToken ? [authContext.pathToken] : undefined;
       const progressToken = /** @type {{ progressToken?: string | number } | undefined} */ (params._meta)
         ?.progressToken;
       /** @type {((progress: number, total?: number, message?: string) => void) | undefined} */
@@ -788,21 +794,24 @@ export class McpServiceBase {
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
         const sanitizedArgs = this._sanitizeAuditArgs(toolName, toolArgs);
-        const formattedArgs = formatAuditArgs(sanitizedArgs);
-        this._auditLog?.record({
-          clientIp,
-          httpMethod,
-          transport: /** @type {any} */ (this.id),
-          path: rawPath,
-          rpcMethod: 'tools/call',
-          toolName,
-          argsSummary: formattedArgs.argsSummary,
-          argsPayload: formattedArgs.argsPayload,
-          statusCode: 200,
-          durationMs,
-          outcome: 'allowed',
-          note: null,
-        });
+        const formattedArgs = formatAuditArgs(sanitizedArgs, activeSecrets);
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: /** @type {any} */ (this.id),
+            path: rawPath,
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: formattedArgs.argsSummary,
+            argsPayload: formattedArgs.argsPayload,
+            statusCode: 200,
+            durationMs,
+            outcome: 'allowed',
+            note: null,
+          },
+          activeSecrets
+        );
         this._log('debug', `tools/call ${toolName} ok in ${durationMs}ms`, rpcCtx.sessionKey);
         return {
           jsonrpc: '2.0',
@@ -820,21 +829,24 @@ export class McpServiceBase {
           msg.includes('denied') ||
           msg.includes('Approval');
         const sanitizedArgs = this._sanitizeAuditArgs(toolName, toolArgs);
-        const formattedArgs = formatAuditArgs(sanitizedArgs);
-        this._auditLog?.record({
-          clientIp,
-          httpMethod,
-          transport: /** @type {any} */ (this.id),
-          path: rawPath,
-          rpcMethod: 'tools/call',
-          toolName,
-          argsSummary: formattedArgs.argsSummary,
-          argsPayload: formattedArgs.argsPayload,
-          statusCode: 200,
-          durationMs,
-          outcome: blocked ? 'policy_blocked' : 'error',
-          note: msg,
-        });
+        const formattedArgs = formatAuditArgs(sanitizedArgs, activeSecrets);
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: /** @type {any} */ (this.id),
+            path: rawPath,
+            rpcMethod: 'tools/call',
+            toolName,
+            argsSummary: formattedArgs.argsSummary,
+            argsPayload: formattedArgs.argsPayload,
+            statusCode: 200,
+            durationMs,
+            outcome: blocked ? 'policy_blocked' : 'error',
+            note: msg,
+          },
+          activeSecrets
+        );
         this._log(blocked ? 'warning' : 'error', `tools/call ${toolName} failed: ${msg}`, rpcCtx.sessionKey);
         return {
           jsonrpc: '2.0',
@@ -845,6 +857,7 @@ export class McpServiceBase {
           },
         };
       } finally {
+        rpcCtx.signal?.removeEventListener('abort', onRpcAbort);
         if (inflightKey) this._inflight.delete(inflightKey);
       }
     }
@@ -872,7 +885,7 @@ export class McpServiceBase {
     const isStreamableGet =
       subPath === '/mcp' && httpMethod === 'GET' && String(req.headers.accept ?? '').includes('text/event-stream');
     if ((subPath === '/sse' && httpMethod === 'GET') || isStreamableGet) {
-      const sessionId = crypto.randomBytes(12).toString('hex');
+      const sessionId = crypto.randomUUID();
       const tokenSeg = authContext.pathToken ? `/${encodeURIComponent(authContext.pathToken)}` : '';
       res.setTimeout(0);
       res.writeHead(200, {
@@ -910,10 +923,16 @@ export class McpServiceBase {
       const raw = await readBoundedBody(req, 2 * 1024 * 1024, {
         tooLargeMessage: 'JSON-RPC payload too large',
         disconnectMessage: 'Client disconnected before completing JSON-RPC body',
+        timeoutMs: 30_000,
       });
       parsed = JSON.parse(raw);
     } catch (err) {
-      const statusCode = err instanceof PayloadTooLargeError ? 413 : 400;
+      const statusCode =
+        err instanceof PayloadTooLargeError
+          ? 413
+          : /** @type {Error & { statusCode?: number }} */ (err)?.statusCode === 408
+            ? 408
+            : 400;
       sendJson(res, statusCode, formatJsonRpcError(null, -32700, err instanceof Error ? err.message : 'Parse error'));
       return;
     }
@@ -925,7 +944,15 @@ export class McpServiceBase {
       sendJson(res, 400, { error: 'Malformed request URL' });
       return;
     }
+    const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
     const sseSessionId = subPath === '/messages' ? reqUrl.searchParams.get('sessionId') : null;
+    if (subPath === '/messages' && sseSessionId) {
+      const owner = this._sseManager.getOwner(sseSessionId);
+      if (owner && owner !== callerIdentity) {
+        sendJson(res, 403, { error: 'Forbidden: SSE session belongs to another caller' });
+        return;
+      }
+    }
     const sseRes = sseSessionId ? (this._sseManager.get(sseSessionId) ?? null) : null;
     if (subPath === '/messages' && (!sseRes || sseRes.writableEnded || sseRes.destroyed)) {
       sendJson(res, 404, { error: 'Unknown or expired SSE session' });
@@ -934,7 +961,6 @@ export class McpServiceBase {
 
     const rawMcpSession = req.headers['mcp-session-id'];
     const mcpSessionId = Array.isArray(rawMcpSession) ? rawMcpSession[0] : (rawMcpSession ?? null);
-    const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
     const sessionKey = sseSessionId ?? (mcpSessionId ? `${callerIdentity}:${mcpSessionId}` : callerIdentity);
     const connectionAbort = new AbortController();
     res.on('close', () => {
@@ -1040,15 +1066,19 @@ export class McpServiceBase {
       res.end();
       return;
     }
-    if (streaming && !res.writableEnded) {
-      res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
-      res.end();
+    if (streaming && !res.writableEnded && !res.destroyed) {
+      try {
+        res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+        res.end();
+      } catch {
+        // Client disconnected before final SSE frame completed.
+      }
       return;
     }
     if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
       try {
         sseRes.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
-        res.writeHead(202);
+        res.writeHead(202, DEFAULT_SECURITY_HEADERS);
         res.end();
         return;
       } catch {

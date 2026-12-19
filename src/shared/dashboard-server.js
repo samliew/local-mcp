@@ -12,11 +12,14 @@ import { renderDownloadDashboardView } from '../local-download/dashboard-view.js
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
+import { redactInlineCredentials } from './audit-log.js';
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
 import { buildServiceNavItems } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { sendJson as sendHttpJson } from './http-utils.js';
+import { redactToken } from './keyring-store.js';
 import { loadReadmeHtml } from './markdown-renderer.js';
+import { isSameMachineRequest } from './rate-limiter.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
 
@@ -28,7 +31,7 @@ const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
 const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
 const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
 const DASHBOARD_HTML_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
 
 /** @type {string | null} */
 let cachedPackageVersion = null;
@@ -152,7 +155,10 @@ const MAX_SSE_CLIENTS = 50;
  * @returns {string}
  */
 function normalizeIp(rawIp) {
-  let ip = rawIp.trim().toLowerCase();
+  let ip = rawIp
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   const zoneIdx = ip.indexOf('%');
   if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
   if (ip.startsWith('::ffff:')) {
@@ -160,6 +166,65 @@ function normalizeIp(rawIp) {
     if (net.isIPv4(v4)) return v4;
   }
   return ip;
+}
+
+/**
+ * Expands a valid IPv6 address (including `::` compression and embedded IPv4 tails)
+ * into a 128-bit unsigned BigInt.
+ *
+ * @param {string} ip
+ * @returns {bigint | null}
+ */
+function ipv6ToBigInt(ip) {
+  if (!net.isIPv6(ip)) return null;
+  let work = ip.toLowerCase();
+  const lastColon = work.lastIndexOf(':');
+  if (lastColon !== -1 && work.includes('.')) {
+    const v4Int = ipv4ToInt(work.slice(lastColon + 1));
+    if (v4Int === null) return null;
+    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
+    const lo = (v4Int & 0xffff).toString(16);
+    work = `${work.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = work.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 ? missing < 0 : missing !== 0) return null;
+  const groups = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left;
+  if (groups.length !== 8) return null;
+  let out = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    out = (out << 16n) | BigInt(`0x${g}`);
+  }
+  return out;
+}
+
+/**
+ * Checks whether an IPv6 address falls within an IPv6 CIDR block.
+ *
+ * @param {string} ip
+ * @param {string} cidr
+ * @returns {boolean}
+ */
+function matchesIpv6Cidr(ip, cidr) {
+  const slashIdx = cidr.indexOf('/');
+  if (slashIdx === -1) {
+    const a = ipv6ToBigInt(ip);
+    const b = ipv6ToBigInt(cidr);
+    return a !== null && b !== null && a === b;
+  }
+  const netIp = normalizeIp(cidr.slice(0, slashIdx));
+  const prefix = Number(cidr.slice(slashIdx + 1));
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) return false;
+  const ipVal = ipv6ToBigInt(ip);
+  const netVal = ipv6ToBigInt(netIp);
+  if (ipVal === null || netVal === null) return false;
+  if (prefix === 0) return true;
+  const shift = BigInt(128 - prefix);
+  return ipVal >> shift === netVal >> shift;
 }
 
 /**
@@ -247,12 +312,25 @@ export function isAllowedDashboardClientIp(remoteAddress, lanEnabled = false, al
 
   const entries = allowlist
     .split(/[\s,]+/)
-    .map((s) => normalizeIp(s))
-    .filter(Boolean);
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const slash = s.indexOf('/');
+      if (slash === -1) return normalizeIp(s);
+      return `${normalizeIp(s.slice(0, slash))}/${s.slice(slash + 1)}`;
+    });
   if (entries.length === 0) {
     return isPrivateLanIp(ip);
   }
-  return entries.some((entry) => (entry.includes('/') ? matchesIpv4Cidr(ip, entry) : ip === entry));
+  return entries.some((entry) => {
+    if (entry.includes('/')) {
+      return net.isIPv4(ip) ? matchesIpv4Cidr(ip, entry) : net.isIPv6(ip) ? matchesIpv6Cidr(ip, entry) : false;
+    }
+    if (net.isIPv6(ip) && net.isIPv6(entry)) {
+      return matchesIpv6Cidr(ip, entry);
+    }
+    return ip === entry;
+  });
 }
 
 /**
@@ -778,6 +856,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -792,6 +871,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -814,6 +894,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -836,6 +917,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -858,6 +940,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -880,6 +963,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -920,6 +1004,7 @@ export class DashboardServer {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
@@ -968,6 +1053,12 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/playground/invoke') {
+        const snap = await this._controller.getStatusSnapshot();
+        const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
+        if (proxyInfo?.paused) {
+          sendJson(res, 503, { error: 'Server is paused by operator.' });
+          return;
+        }
         const body = await readJsonBody(req);
         const serviceId = typeof body.service === 'string' ? body.service.trim() : '';
         const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
@@ -982,6 +1073,11 @@ export class DashboardServer {
         const svc = this._registry?.get(serviceId) ?? null;
         if (!svc) {
           sendJson(res, 404, { error: `Service "${serviceId}" not found.` });
+          return;
+        }
+        const svcStatus = svc.getStatus();
+        if (!svcStatus.enabled || svcStatus.state === 'stopped' || svcStatus.state === 'paused') {
+          sendJson(res, 503, { error: `Service "${serviceId}" is currently ${svcStatus.state || 'disabled'}.` });
           return;
         }
         const maybeBase = /** @type {{ _dispatchRpc?: Function, scopes?: string[] }} */ (/** @type {unknown} */ (svc));
@@ -1072,6 +1168,10 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/terminal/input') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: terminal input is restricted to same-machine loopback access.' });
+          return;
+        }
         const body = await readJsonBody(req);
         const sid = typeof body.id === 'string' ? body.id : '';
         const data = typeof body.data === 'string' ? body.data : '';
@@ -1195,6 +1295,12 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/settings/export') {
         const includeSecrets = parsedUrl.searchParams.get('includeSecrets') === '1';
+        if (includeSecrets && !isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: exporting settings with secrets is restricted to same-machine loopback access.',
+          });
+          return;
+        }
         const data = this._controller.exportSettings
           ? await this._controller.exportSettings(includeSecrets)
           : /** @type {Record<string, unknown>} */ ((await this._controller.getStatusSnapshot()).settings ?? {});
@@ -1412,6 +1518,10 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/token/rotate') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: token rotation is restricted to same-machine loopback access.' });
+          return;
+        }
         const rotated = await this._controller.rotateToken();
         const status = await this._controller.getStatusSnapshot();
         this.broadcastState(status);
@@ -1980,8 +2090,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const isLoopback = isLoopbackIp(clientIp);
+        const isLoopback = isSameMachineRequest(req);
         const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -1999,8 +2108,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const isLoopback = isLoopbackIp(clientIp);
+        const isLoopback = isSameMachineRequest(req);
         const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -2102,8 +2210,7 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const isLoopback = isLoopbackIp(clientIp);
+        const isLoopback = isSameMachineRequest(req);
         const version = typeof body.version === 'string' ? body.version : undefined;
         const result = await this._controller.installMdmSidecar({ isLoopback, version });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
@@ -2136,8 +2243,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const isLoopback = isLoopbackIp(clientIp);
+        const isLoopback = isSameMachineRequest(req);
         const result = await this._controller.updateMdmHelpers({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -2176,8 +2282,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const isLoopback = isLoopbackIp(clientIp);
+        const isLoopback = isSameMachineRequest(req);
         const result = await this._controller.pickDownloadFolder({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -2282,6 +2387,10 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/shutdown') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: shutdown is restricted to same-machine loopback access.' });
+          return;
+        }
         sendJson(res, 200, { ok: true, message: 'Shutting down gracefully.' });
         setTimeout(() => {
           void Promise.resolve()
@@ -2293,7 +2402,8 @@ export class DashboardServer {
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const message = redactInlineCredentials(redactToken(rawMessage));
       const status = /** @type {Error & { statusCode?: number }} */ (err).statusCode ?? 500;
       if (!res.writableEnded && !res.destroyed) {
         sendJson(res, status, { error: message });
