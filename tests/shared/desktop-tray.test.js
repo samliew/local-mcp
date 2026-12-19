@@ -1,7 +1,7 @@
 // @ts-check
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildIcoBase64, DesktopTray } from '../../src/shared/desktop-tray.js';
+import { buildIcoBase64, DesktopTray, detectWindowsDarkTheme } from '../../src/shared/desktop-tray.js';
 
 describe('DesktopTray', () => {
   it('builds a valid 16x16 32-bit BGRA ICO with light pixels for dark theme and dark pixels for light theme', () => {
@@ -50,6 +50,33 @@ describe('DesktopTray', () => {
       },
     });
     await tray.start({ paused: false, readOnlyMode: false, funnelActive: true });
+    tray.updateState({ paused: true, readOnlyMode: true, funnelActive: false });
+    await tray.stop();
+  });
+
+  it('detectWindowsDarkTheme resolves to a boolean and buildIcoBase64 supports all icon kinds', async () => {
+    const result = await detectWindowsDarkTheme();
+    assert.equal(typeof result, 'boolean');
+    for (const kind of ['browser', 'folder', 'terminal', 'desktop', 'download']) {
+      const b64 = buildIcoBase64(true, /** @type {any} */ (kind));
+      const buf = Buffer.from(b64, 'base64');
+      assert.equal(buf.readUInt16LE(0), 0);
+      assert.equal(buf.readUInt16LE(2), 1);
+      assert.equal(buf.readUInt16LE(4), 1);
+    }
+  });
+
+  it('updateState and stop are safe before start when enabled', async () => {
+    const tray = new DesktopTray({
+      enabled: true,
+      callbacks: {
+        onOpenDashboard: () => {},
+        onTogglePause: () => {},
+        onToggleReadOnly: () => {},
+        onToggleFunnel: () => {},
+        onQuit: () => {},
+      },
+    });
     tray.updateState({ paused: true, readOnlyMode: true, funnelActive: false });
     await tray.stop();
   });

@@ -4,6 +4,7 @@ import {
   renderAuditSection,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
+  renderPresetEditorClientJs,
   renderReopenSetupButton,
   renderServiceClientScript,
   renderSetupSection,
@@ -327,171 +328,14 @@ export function renderTerminalDashboardView(state) {
       'sec-terminal-audit',
     ],
     extraActionsJs: `
-      function readCurrentPresets() {
-        const el = document.getElementById('terminal-presets-data');
-        if (!el || !el.textContent) return [];
-        try {
-          const parsed = JSON.parse(el.textContent);
-          return Array.isArray(parsed) ? parsed : [];
-        } catch {
-          return [];
-        }
-      }
-      if (action === 'add-preset') {
-        const name = ((document.getElementById('preset-name') || {}).value || '').trim();
-        const rawCommand = ((document.getElementById('preset-cmd') || {}).value || '').trim();
-        const currentPresets = readCurrentPresets();
-        try {
-          if (!name || !rawCommand) throw new Error('Preset name and command are required');
-          if (currentPresets.some((p) => String(p.name || '').trim().toLowerCase() === name.toLowerCase())) {
-            throw new Error('Preset "' + name + '" already exists');
-          }
-          const parts = rawCommand.split(/\\s+/).filter(Boolean);
-          const nextItem = {
-            id: 'preset_' + Date.now().toString(36),
-            name,
-            command: parts[0],
-            args: parts.slice(1),
-          };
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          await window.lmcpPostJson('/api/terminal/presets', { presets: [...currentPresets, nextItem] });
-          if (typeof window.showToast === 'function') window.showToast('Preset added', { type: 'success' });
-          await refreshView();
-        } catch (err) {
-          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
-        }
-        return;
-      }
-      if (action === 'edit-preset') {
-        const cell = btn.parentElement;
-        if (!cell || cell.querySelector('input')) return;
-        const currentPresets = readCurrentPresets();
-        const idx = Number(btn.getAttribute('data-index'));
-        const field = btn.getAttribute('data-field') || '';
-        const preset = currentPresets[idx];
-        if (!preset || (field !== 'name' && field !== 'command')) return;
-        const originalText = field === 'name'
-          ? String(preset.name || '')
-          : [preset.command, ...(preset.args || [])].join(' ');
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.value = originalText;
-        input.className = 'mono';
-        input.setAttribute('aria-label', 'Edit preset ' + field);
-        input.setAttribute('data-no-autosave', 'true');
-        btn.style.display = 'none';
-        cell.appendChild(input);
-        input.focus();
-        input.select();
-        let finished = false;
-        const restore = () => {
-          if (input.parentNode) input.remove();
-          btn.style.display = '';
-          btn.textContent = originalText;
-          btn.focus();
-        };
-        const commit = async () => {
-          if (finished) return;
-          finished = true;
-          const nextVal = input.value.trim();
-          if (!nextVal || nextVal === originalText.trim()) {
-            restore();
-            return;
-          }
-          if (
-            field === 'name' &&
-            currentPresets.some((p, i) => i !== idx && String(p.name || '').trim().toLowerCase() === nextVal.toLowerCase())
-          ) {
-            if (typeof window.showToast === 'function') window.showToast('Error: Preset "' + nextVal + '" already exists', { type: 'error' });
-            restore();
-            return;
-          }
-          const updated = currentPresets.map((p, i) => {
-            if (i !== idx) return p;
-            if (field === 'name') return Object.assign({}, p, { name: nextVal });
-            const parts = nextVal.split(/\\s+/).filter(Boolean);
-            return Object.assign({}, p, { command: parts[0], args: parts.slice(1) });
-          });
-          try {
-            await window.lmcpPostJson('/api/terminal/presets', { presets: updated });
-            if (typeof window.showToast === 'function') window.showToast('Preset updated', { type: 'success' });
-            await refreshView();
-          } catch (saveErr) {
-            if (typeof window.showToast === 'function') window.showToast('Error: ' + (saveErr && saveErr.message ? saveErr.message : String(saveErr)), { type: 'error' });
-            restore();
-          }
-        };
-        input.addEventListener('blur', commit);
-        input.addEventListener('keydown', (kev) => {
-          if (kev.key === 'Enter') {
-            kev.preventDefault();
-            input.blur();
-          } else if (kev.key === 'Escape') {
-            finished = true;
-            restore();
-          }
-        });
-        return;
-      }
-      if (action === 'run-preset') {
-        const currentPresets = readCurrentPresets();
-        const idx = Number(btn.getAttribute('data-index'));
-        const preset = currentPresets[idx];
-        if (!preset) return;
-        const presetName = preset.name || ('#' + (idx + 1));
-        const cmdLine = [preset.command, ...(preset.args || [])].join(' ');
-        const confirmed = await window.lmcpConfirm({
-          title: 'Run Command Preset',
-          message: 'Run command preset "' + presetName + '"?',
-          details: cmdLine,
-          confirmLabel: 'Run',
-          cancelLabel: 'Cancel',
-        });
-        if (!confirmed) return;
-        if (btn instanceof HTMLButtonElement) btn.disabled = true;
-        try {
-          const res = await window.lmcpPostJson('/api/terminal/presets/run', {
-            presetId: preset.id || preset.name,
-          });
-          const out = String(res.result?.stdout || res.result?.stderr || '').trim().split(/\\r?\\n/).slice(-1)[0] || '';
-          if (typeof window.showToast === 'function') {
-            window.showToast('Ran preset "' + presetName + '"' + (out ? ': ' + out.slice(0, 120) : ''), { type: 'success' });
-          }
-          await refreshView();
-        } catch (err) {
-          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
-        }
-        return;
-      }
-      if (action === 'delete-preset') {
-        const currentPresets = readCurrentPresets();
-        const idx = Number(btn.getAttribute('data-index'));
-        const presetName = currentPresets[idx]?.name || ('#' + (idx + 1));
-        const confirmed = await window.lmcpConfirm({
-          title: 'Remove Command Preset',
-          message: 'Remove command preset "' + presetName + '"?',
-          confirmLabel: 'Remove',
-          cancelLabel: 'Cancel',
-          danger: true,
-        });
-        if (!confirmed) return;
-        if (btn instanceof HTMLButtonElement) btn.disabled = true;
-        try {
-          const next = currentPresets.filter((_, i) => i !== idx);
-          await window.lmcpPostJson('/api/terminal/presets', { presets: next });
-          if (typeof window.showToast === 'function') window.showToast('Preset removed', { type: 'success' });
-          await refreshView();
-        } catch (err) {
-          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
-        }
-        return;
-      }
+      ${renderPresetEditorClientJs({
+        presetsDataElId: 'terminal-presets-data',
+        presetsEndpoint: '/api/terminal/presets',
+        runEndpoint: '/api/terminal/presets/run',
+        refreshFnName: 'refreshView',
+        includeMount: false,
+      })}
+      if (await handlePresetAction(action, btn)) return;
       if (action === 'kill-session') {
         const sid = btn.getAttribute('data-sid');
         if (!sid) return;
@@ -506,15 +350,7 @@ export function renderTerminalDashboardView(state) {
         if (!confirmed) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/terminal/sessions/kill', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId: sid }),
-          });
-          if (!r.ok) {
-            if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
-            return;
-          }
+          await window.lmcpPostJson('/api/terminal/sessions/kill', { sessionId: sid });
           if (typeof window.showToast === 'function') window.showToast('Session terminated');
           await refreshView();
         } catch (err) {

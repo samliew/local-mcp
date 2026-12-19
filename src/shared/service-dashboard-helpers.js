@@ -1832,3 +1832,199 @@ export function renderServiceClientScript(opts) {
     })();
   </script>`;
 }
+
+/**
+ * Generates shared client-side JavaScript implementing `handlePresetAction(action, btn)` for
+ * `add-preset`, `edit-preset`, `run-preset`, and `delete-preset` actions on `/folder` and `/terminal`.
+ *
+ * @param {{
+ *   presetsDataElId: string,
+ *   presetsEndpoint: string,
+ *   runEndpoint: string,
+ *   refreshFnName: string,
+ *   includeMount?: boolean,
+ * }} opts
+ * @returns {string}
+ */
+export function renderPresetEditorClientJs(opts) {
+  const dataElId = JSON.stringify(opts.presetsDataElId);
+  const presetsEndpoint = JSON.stringify(opts.presetsEndpoint);
+  const runEndpoint = JSON.stringify(opts.runEndpoint);
+  const refreshFn = opts.refreshFnName;
+  const includeMount = Boolean(opts.includeMount);
+
+  return `
+      function readCurrentPresets() {
+        const dataEl = document.getElementById(${dataElId});
+        if (!dataEl || !dataEl.textContent) return [];
+        try {
+          const parsed = JSON.parse(dataEl.textContent);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+
+      async function handlePresetAction(action, btn) {
+        if (action === 'add-preset') {
+          const name = ((document.getElementById('preset-name') || {}).value || '').trim();
+          const rawCommand = ((document.getElementById('preset-cmd') || {}).value || '').trim();
+          ${includeMount ? "const cwd = ((document.getElementById('preset-cwd') || {}).value || '').trim();" : ''}
+          const currentPresets = readCurrentPresets();
+          try {
+            if (!name || !rawCommand) throw new Error('Preset name and command are required');
+            if (currentPresets.some((p) => String(p.name || '').trim().toLowerCase() === name.toLowerCase())) {
+              throw new Error('Preset "' + name + '" already exists');
+            }
+            const parts = rawCommand.split(/\\s+/).filter(Boolean);
+            const nextItem = {
+              id: 'preset_' + Date.now().toString(36),
+              name,
+              command: parts[0],
+              args: parts.slice(1),
+              ${includeMount ? 'mount: cwd || null,' : ''}
+            };
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
+            await window.lmcpPostJson(${presetsEndpoint}, { presets: [...currentPresets, nextItem] });
+            if (typeof window.showToast === 'function') window.showToast('Preset added', { type: 'success' });
+            await ${refreshFn}();
+          } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return true;
+        }
+        if (action === 'edit-preset') {
+          const cell = btn.parentElement;
+          if (!cell || cell.querySelector('input')) return true;
+          const currentPresets = readCurrentPresets();
+          const idx = Number(btn.getAttribute('data-index'));
+          const field = btn.getAttribute('data-field') || '';
+          const preset = currentPresets[idx];
+          if (!preset || (field !== 'name' && field !== 'command')) return true;
+          const originalText = field === 'name'
+            ? String(preset.name || '')
+            : [preset.command, ...(preset.args || [])].join(' ');
+          const input = document.createElement('input');
+          input.type = 'text';
+          input.value = originalText;
+          input.className = 'mono';
+          input.setAttribute('aria-label', 'Edit preset ' + field);
+          input.setAttribute('data-no-autosave', 'true');
+          btn.style.display = 'none';
+          cell.appendChild(input);
+          input.focus();
+          input.select();
+          let finished = false;
+          const restore = () => {
+            if (input.parentNode) input.remove();
+            btn.style.display = '';
+            btn.textContent = originalText;
+            btn.focus();
+          };
+          const commit = async () => {
+            if (finished) return;
+            finished = true;
+            const nextVal = input.value.trim();
+            if (!nextVal || nextVal === originalText.trim()) {
+              restore();
+              return;
+            }
+            if (
+              field === 'name' &&
+              currentPresets.some((p, i) => i !== idx && String(p.name || '').trim().toLowerCase() === nextVal.toLowerCase())
+            ) {
+              if (typeof window.showToast === 'function') window.showToast('Error: Preset "' + nextVal + '" already exists', { type: 'error' });
+              restore();
+              return;
+            }
+            const updated = currentPresets.map((p, i) => {
+              if (i !== idx) return p;
+              if (field === 'name') return Object.assign({}, p, { name: nextVal });
+              const parts = nextVal.split(/\\s+/).filter(Boolean);
+              return Object.assign({}, p, { command: parts[0], args: parts.slice(1) });
+            });
+            try {
+              await window.lmcpPostJson(${presetsEndpoint}, { presets: updated });
+              if (typeof window.showToast === 'function') window.showToast('Preset updated', { type: 'success' });
+              await ${refreshFn}();
+            } catch (saveErr) {
+              if (typeof window.showToast === 'function') window.showToast('Error: ' + (saveErr && saveErr.message ? saveErr.message : String(saveErr)), { type: 'error' });
+              restore();
+            }
+          };
+          input.addEventListener('blur', commit);
+          input.addEventListener('keydown', (kev) => {
+            if (kev.key === 'Enter') {
+              kev.preventDefault();
+              input.blur();
+            } else if (kev.key === 'Escape') {
+              finished = true;
+              restore();
+            }
+          });
+          return true;
+        }
+        if (action === 'run-preset') {
+          const currentPresets = readCurrentPresets();
+          const idx = Number(btn.getAttribute('data-index'));
+          const preset = currentPresets[idx];
+          if (!preset) return true;
+          const presetName = preset.name || ('#' + (idx + 1));
+          const cmdLine = [preset.command, ...(preset.args || [])].join(' ');
+          const confirmed = await window.lmcpConfirm({
+            title: 'Run Command Preset',
+            message: 'Run command preset "' + presetName + '"?',
+            details: ${includeMount ? "cmdLine + (preset.mount ? ' (mount: ' + preset.mount + ')' : '')" : 'cmdLine'},
+            confirmLabel: 'Run',
+            cancelLabel: 'Cancel',
+          });
+          if (!confirmed) return true;
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const res = await window.lmcpPostJson(${runEndpoint}, {
+              presetId: preset.id || preset.name,
+              ${includeMount ? 'mount: preset.mount || undefined,' : ''}
+            });
+            const out = String(res.result?.stdout || res.result?.stderr || '').trim().split(/\\r?\\n/).slice(-1)[0] || '';
+            if (typeof window.showToast === 'function') {
+              window.showToast('Ran preset "' + presetName + '"' + (out ? ': ' + out.slice(0, 120) : ''), { type: 'success' });
+            }
+            await ${refreshFn}();
+          } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return true;
+        }
+        if (action === 'delete-preset') {
+          const currentPresets = readCurrentPresets();
+          const idx = Number(btn.getAttribute('data-index'));
+          const presetName = currentPresets[idx]?.name || ('#' + (idx + 1));
+          const confirmed = await window.lmcpConfirm({
+            title: 'Remove Command Preset',
+            message: 'Remove command preset "' + presetName + '"?',
+            confirmLabel: 'Remove',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return true;
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const next = currentPresets.filter((_, i) => i !== idx);
+            await window.lmcpPostJson(${presetsEndpoint}, { presets: next });
+            if (typeof window.showToast === 'function') window.showToast('Preset removed', { type: 'success' });
+            await ${refreshFn}();
+          } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
+          return true;
+        }
+        return false;
+      }
+  `;
+}

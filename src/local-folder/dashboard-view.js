@@ -5,6 +5,7 @@ import {
   renderAuditSection,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
+  renderPresetEditorClientJs,
   renderReopenSetupButton,
   renderSetupSection,
   renderTaskAgentClientScript,
@@ -585,6 +586,14 @@ export function renderFolderDashboardView(state) {
         return true;
       }
 
+      ${renderPresetEditorClientJs({
+        presetsDataElId: 'folder-presets-data',
+        presetsEndpoint: '/api/folder/presets',
+        runEndpoint: '/api/folder/presets/run',
+        refreshFnName: 'refreshFolderView',
+        includeMount: true,
+      })}
+
       document.addEventListener('click', async (ev) => {
         const el = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
         if (!el) return;
@@ -672,129 +681,8 @@ export function renderFolderDashboardView(state) {
             await window.lmcpPostJson('/api/folder/security', { [key]: value });
             window.showToast('Security settings updated');
             await refreshFolderView();
-          } else if (action === 'add-preset') {
-            const name = ((document.getElementById('preset-name') || {}).value || '').trim();
-            const rawCommand = ((document.getElementById('preset-cmd') || {}).value || '').trim();
-            const cwd = ((document.getElementById('preset-cwd') || {}).value || '').trim();
-            if (!name || !rawCommand) throw new Error('Preset name and command are required');
-            if (currentPresets.some((p) => String(p.name || '').trim().toLowerCase() === name.toLowerCase())) {
-              throw new Error('Preset "' + name + '" already exists');
-            }
-            const parts = rawCommand.split(/\\s+/).filter(Boolean);
-            const nextItem = {
-              id: 'preset_' + Date.now().toString(36),
-              name,
-              command: parts[0],
-              args: parts.slice(1),
-              mount: cwd || null,
-            };
-            const next = [...currentPresets, nextItem];
-            await window.lmcpPostJson('/api/folder/presets', { presets: next });
-            window.showToast('Preset added');
-            await refreshFolderView();
-          } else if (action === 'edit-preset') {
-            const cell = el.parentElement;
-            if (!cell || cell.querySelector('input')) return;
-            const idx = Number(el.getAttribute('data-index'));
-            const field = el.getAttribute('data-field') || '';
-            const preset = currentPresets[idx];
-            if (!preset || (field !== 'name' && field !== 'command')) return;
-            const originalText = field === 'name'
-              ? String(preset.name || '')
-              : [preset.command, ...(preset.args || [])].join(' ');
-            const input = document.createElement('input');
-            input.type = 'text';
-            input.value = originalText;
-            input.className = 'mono';
-            input.setAttribute('aria-label', 'Edit preset ' + field);
-            el.style.display = 'none';
-            cell.appendChild(input);
-            input.focus();
-            input.select();
-            let finished = false;
-            const restore = () => {
-              if (input.parentNode) input.remove();
-              el.style.display = '';
-              el.textContent = originalText;
-              el.focus();
-            };
-            const commit = async () => {
-              if (finished) return;
-              finished = true;
-              const nextVal = input.value.trim();
-              if (!nextVal || nextVal === originalText.trim()) {
-                restore();
-                return;
-              }
-              if (
-                field === 'name' &&
-                currentPresets.some((p, i) => i !== idx && String(p.name || '').trim().toLowerCase() === nextVal.toLowerCase())
-              ) {
-                window.showToast('Error: Preset "' + nextVal + '" already exists', { type: 'error' });
-                restore();
-                return;
-              }
-              const updated = currentPresets.map((p, i) => {
-                if (i !== idx) return p;
-                if (field === 'name') return Object.assign({}, p, { name: nextVal });
-                const parts = nextVal.split(/\\s+/).filter(Boolean);
-                return Object.assign({}, p, { command: parts[0], args: parts.slice(1) });
-              });
-              try {
-                await window.lmcpPostJson('/api/folder/presets', { presets: updated });
-                window.showToast('Preset updated');
-                await refreshFolderView();
-              } catch (saveErr) {
-                window.showToast('Error: ' + saveErr.message, { type: 'error' });
-                restore();
-              }
-            };
-            input.addEventListener('blur', commit);
-            input.addEventListener('keydown', (kev) => {
-              if (kev.key === 'Enter') {
-                kev.preventDefault();
-                input.blur();
-              } else if (kev.key === 'Escape') {
-                finished = true;
-                restore();
-              }
-            });
-          } else if (action === 'run-preset') {
-            const idx = Number(el.getAttribute('data-index'));
-            const preset = currentPresets[idx];
-            if (!preset) return;
-            const presetName = preset.name || ('#' + (idx + 1));
-            const cmdLine = [preset.command, ...(preset.args || [])].join(' ');
-            const confirmed = await window.lmcpConfirm({
-              title: 'Run Command Preset',
-              message: 'Run command preset "' + presetName + '"?',
-              details: cmdLine + (preset.mount ? ' (mount: ' + preset.mount + ')' : ''),
-              confirmLabel: 'Run',
-              cancelLabel: 'Cancel',
-            });
-            if (!confirmed) return;
-            const res = await window.lmcpPostJson('/api/folder/presets/run', {
-              presetId: preset.id || preset.name,
-              mount: preset.mount || undefined,
-            });
-            const out = String(res.result?.stdout || res.result?.stderr || '').trim().split(/\\r?\\n/).slice(-1)[0] || '';
-            window.showToast('Ran preset "' + presetName + '"' + (out ? ': ' + out.slice(0, 120) : ''), { type: 'success' });
-            await refreshFolderView();
-          } else if (action === 'delete-preset') {
-            const idx = Number(el.getAttribute('data-index'));
-            const presetName = currentPresets[idx]?.name || ('#' + (idx + 1));
-            const confirmed = await window.lmcpConfirm({
-              title: 'Remove Command Preset',
-              message: 'Remove command preset "' + presetName + '"?',
-              confirmLabel: 'Remove',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!confirmed) return;
-            const next = currentPresets.filter((_, i) => i !== idx);
-            await window.lmcpPostJson('/api/folder/presets', { presets: next });
-            window.showToast('Preset removed');
-            await refreshFolderView();
+          } else if (await handlePresetAction(action, el)) {
+            return;
           } else if (action === 'suggest-presets') {
             const mount = el.getAttribute('data-mount') || '';
             if (!mount) throw new Error('Mount a folder first');
