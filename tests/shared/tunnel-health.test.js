@@ -243,6 +243,7 @@ test('runTunnelSetup: saves cloudflare-named config with 0600 permissions and re
       const cfgStat = await stat(cfg.configFile);
       assert.equal(cfgStat.mode & 0o777, 0o600);
     }
+    await keyring.flush();
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

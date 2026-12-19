@@ -106,11 +106,14 @@ describe('ProcessRegistry', () => {
   });
 
   it('runPresetProcess registers its child in the singleton processRegistry and unregisters on exit', async () => {
+    const beforePids = new Set(processRegistry.listActive().map((e) => e.pid));
     /** @type {number[]} */
     const observedPids = [];
     const unsub = processRegistry.onChange(() => {
       for (const entry of processRegistry.listActive()) {
-        if (entry.label === 'preset') observedPids.push(entry.pid);
+        if (entry.label === 'preset' && !beforePids.has(entry.pid)) {
+          observedPids.push(entry.pid);
+        }
       }
     });
     try {

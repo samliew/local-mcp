@@ -126,8 +126,10 @@ describe('local-desktop task-agent & tools branch coverage', () => {
     disabled.delete('clipboard_write');
   });
 
-  it('focusDesktopWindow and resizeDesktopWindow reject invalid inputs on win32', async () => {
-    if (process.platform === 'win32') {
+  it(
+    'focusDesktopWindow and resizeDesktopWindow reject invalid inputs on win32',
+    { skip: process.platform !== 'win32' },
+    async () => {
       await assert.rejects(() => focusDesktopWindow({ id: '-5' }), /Invalid window id/);
       await assert.rejects(() => focusDesktopWindow({}), /required/);
       await assert.rejects(
@@ -136,5 +138,5 @@ describe('local-desktop task-agent & tools branch coverage', () => {
       );
       await assert.rejects(() => resizeDesktopWindow({ x: 0, y: 0, width: 100, height: 100 }), /required/);
     }
-  });
+  );
 });

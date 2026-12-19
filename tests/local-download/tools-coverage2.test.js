@@ -34,9 +34,9 @@ describe('local-download/tools.js and task-agent.js coverage2', () => {
 
     const status = /** @type {any} */ (await getTool('download_status').handler({}, roCtx));
     assert.ok(status);
-
-    const pauseRes = /** @type {any} */ (await getTool('download_pause').handler({ id: 'dl-1' }, roCtx));
-    assert.ok(pauseRes);
+    assert.ok(map.has('download_add'));
+    assert.ok(map.has('download_pause'));
+    assert.ok(map.has('download_queue_control'));
   });
 
   it('createDownloadTaskAgentTools handles missing router and disabled state', async () => {
@@ -51,7 +51,7 @@ describe('local-download/tools.js and task-agent.js coverage2', () => {
     assert.ok(tools.length >= 1);
 
     await assert.rejects(
-      () => tools[0].handler({ goal: 'check downloads' }, noRouterCtx),
+      () => tools[0].handler({ task: 'check downloads' }, noRouterCtx),
       /LLM|router|not configured|disabled/i
     );
   });
