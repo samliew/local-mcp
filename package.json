@@ -37,7 +37,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=22.13.0"
   },
   "bin": {
     "local-mcp": "bin/local-mcp.js"
@@ -61,8 +61,6 @@
     "build:check": "node scripts/build-assets.mjs --check",
     "build:pages": "node scripts/build-pages.mjs",
     "prepublishOnly": "npm run build:check",
-    "build:app": "node scripts/build-assets.mjs",
-    "build:app:check": "node scripts/build-assets.mjs --check",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

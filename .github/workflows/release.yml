@@ -16,10 +16,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 24
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -56,11 +56,21 @@ jobs:
           echo "::error::Timed out waiting for ${PKG_NAME}@${PKG_VERSION} to appear on npm."
           exit 1
 
-      - name: Install mcp-publisher CLI
+      - name: Install mcp-publisher CLI (pinned release)
+        env:
+          MCP_PUBLISHER_VERSION: v1.3.8
+          MCP_PUBLISHER_SHA256: ""
         run: |
-          curl -sSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar -xz mcp-publisher
-          chmod +x mcp-publisher
-          sudo mv mcp-publisher /usr/local/bin/mcp-publisher
+          ARCHIVE="mcp-publisher_${MCP_PUBLISHER_VERSION#v}_linux_amd64.tar.gz"
+          URL="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${ARCHIVE}"
+          curl -fsSL "$URL" -o /tmp/mcp-publisher.tar.gz
+          if [ -n "$MCP_PUBLISHER_SHA256" ]; then
+            echo "${MCP_PUBLISHER_SHA256}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
+          fi
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          rm -f /tmp/mcp-publisher.tar.gz
+          chmod +x /tmp/mcp-publisher
+          sudo mv /tmp/mcp-publisher /usr/local/bin/mcp-publisher
 
       - name: Validate server.json manifest
         run: mcp-publisher validate server.json

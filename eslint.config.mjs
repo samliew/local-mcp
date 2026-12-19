@@ -27,6 +27,20 @@ export default [
         ...globals.browser,
       },
     },
+    rules: {
+      'no-var': 'error',
+      'prefer-const': 'error',
+      eqeqeq: ['error', 'always'],
+      'no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+      'no-empty': ['error', { allowEmptyCatch: true }],
+    },
   },
   {
     files: ['bin/**/*.js', 'src/**/*.js', 'scripts/**/*.mjs', 'tests/**/*.js', 'eslint.config.mjs'],
