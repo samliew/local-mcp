@@ -80,6 +80,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<import('./approval-queue.js').ApprovalGrantSnapshot[]>} [listApprovalGrants]
  * @property {(grantId: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [revokeApprovalGrant]
  * @property {(reason?: string) => Promise<{ revoked: number, status: Record<string, unknown> }>} [revokeAllApprovalGrants]
+ * @property {(opts?: { targetId?: string, target?: import('./webhook-notifier.js').WebhookTargetConfig }) => Promise<{ ok: boolean, results: Array<{ id: string, type: string, ok: boolean, status?: number, error?: string }> }>} [testWebhooks]
  * @property {(serviceId?: string) => Promise<Record<string, unknown>>} [clearScreenshots]
  * @property {() => Promise<Record<string, unknown>>} [getSharedDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
@@ -1677,6 +1678,22 @@ export class DashboardServer {
         const result = await this._controller.updateSharedSettings(body);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/webhooks/test') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: webhook testing is restricted to same-machine loopback access.' });
+          return;
+        }
+        if (!this._controller.testWebhooks) {
+          sendJson(res, 501, { error: 'Webhook alerts are not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const targetId = typeof body.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
+        const result = await this._controller.testWebhooks({ ...(targetId ? { targetId } : {}) });
+        sendJson(res, 200, result);
         return;
       }
 

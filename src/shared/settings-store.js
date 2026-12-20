@@ -4,6 +4,51 @@ import { readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { validateMountPathSafety } from './path-safety.js';
+import { VALID_WEBHOOK_EVENTS, VALID_WEBHOOK_TYPES } from './webhook-notifier.js';
+
+const VALID_WEBHOOK_TYPE_SET = new Set(/** @type {readonly string[]} */ (VALID_WEBHOOK_TYPES));
+const VALID_WEBHOOK_EVENT_SET = new Set(/** @type {readonly string[]} */ (VALID_WEBHOOK_EVENTS));
+
+/**
+ * @typedef {Object} WebhookTargetSetting
+ * @property {string} id
+ * @property {'ntfy' | 'discord' | 'telegram' | 'generic'} type
+ * @property {string} url
+ * @property {string} [chatId]
+ * @property {string} [secret]
+ * @property {boolean} enabled
+ */
+
+/**
+ * @typedef {Object} PublicWebhookTargetSetting
+ * @property {string} id
+ * @property {'ntfy' | 'discord' | 'telegram' | 'generic'} type
+ * @property {string} url
+ * @property {string} [chatId]
+ * @property {boolean} enabled
+ * @property {boolean} secretConfigured
+ */
+
+/**
+ * @typedef {Object} PublicWebhookSettings
+ * @property {boolean} enabled
+ * @property {Array<'approval_requested' | 'tunnel_failed' | 'job_completed'>} events
+ * @property {PublicWebhookTargetSetting[]} targets
+ */
+
+/**
+ * @typedef {Object} WebhookSettings
+ * @property {boolean} enabled
+ * @property {Array<'approval_requested' | 'tunnel_failed' | 'job_completed'>} events
+ * @property {WebhookTargetSetting[]} targets
+ */
+
+/** @type {WebhookSettings} */
+export const DEFAULT_WEBHOOK_SETTINGS = {
+  enabled: false,
+  events: ['approval_requested', 'tunnel_failed', 'job_completed'],
+  targets: [],
+};
 
 /**
  * @typedef {'lmstudio' | 'ollama' | 'llamacpp' | 'vllm' | 'jan' | 'localai' | 'koboldcpp' | 'tabbyapi' | 'oobabooga' | 'mlx' | 'docker' | 'foundry' | 'gpt4all' | 'custom_local'} LocalRunnerId
@@ -208,6 +253,7 @@ import { validateMountPathSafety } from './path-safety.js';
  * @property {boolean} sessionRecovery
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
+ * @property {WebhookSettings} [webhooks]
  * @property {boolean} autoOpenDashboard
  * @property {boolean} dashboardLanEnabled
  * @property {string} dashboardLanAllowlist
@@ -472,6 +518,11 @@ export const DEFAULT_USER_SETTINGS = {
   sessionRecovery: true,
   trayEnabled: true,
   notifyEnabled: true,
+  webhooks: {
+    enabled: false,
+    events: [...DEFAULT_WEBHOOK_SETTINGS.events],
+    targets: [],
+  },
   autoOpenDashboard: false,
   dashboardLanEnabled: false,
   dashboardLanAllowlist: '',
@@ -1541,6 +1592,75 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.dashboardSetupSteps = mergedSteps;
   }
 
+  if (patch.webhooks && typeof patch.webhooks === 'object' && !Array.isArray(patch.webhooks)) {
+    const wp = /** @type {Record<string, unknown>} */ (patch.webhooks);
+    const curWebhooks = next.webhooks ?? {
+      enabled: false,
+      events: [...DEFAULT_WEBHOOK_SETTINGS.events],
+      targets: [],
+    };
+    const nextWebhooks = {
+      enabled: typeof wp.enabled === 'boolean' ? wp.enabled : Boolean(curWebhooks.enabled),
+      events: Array.isArray(wp.events)
+        ? /** @type {Array<'approval_requested' | 'tunnel_failed' | 'job_completed'>} */ ([
+            ...new Set(wp.events.filter((e) => typeof e === 'string' && VALID_WEBHOOK_EVENT_SET.has(e))),
+          ])
+        : [...(curWebhooks.events ?? DEFAULT_WEBHOOK_SETTINGS.events)],
+      targets: Array.isArray(curWebhooks.targets) ? curWebhooks.targets.map((t) => ({ ...t })) : [],
+    };
+    if (Array.isArray(wp.targets)) {
+      const existingById = new Map((curWebhooks.targets ?? []).map((t) => [t.id, t]));
+      /** @type {WebhookTargetSetting[]} */
+      const normalizedTargets = [];
+      const seenIds = new Set();
+      for (const rawItem of wp.targets) {
+        if (normalizedTargets.length >= 10) break;
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+        const item = /** @type {Record<string, unknown>} */ (rawItem);
+        const type = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
+        if (!VALID_WEBHOOK_TYPE_SET.has(type)) continue;
+        let id = typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(item.id.trim()) ? item.id.trim() : '';
+        if (!id || seenIds.has(id)) {
+          id = `wh_${crypto.randomBytes(4).toString('hex')}`;
+        }
+        seenIds.add(id);
+        const rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
+        if (type !== 'telegram' && (!rawUrl || /[\r\n\0]/.test(rawUrl))) continue;
+        const url =
+          rawUrl && !/[\r\n\0]/.test(rawUrl)
+            ? rawUrl.slice(0, 512)
+            : type === 'telegram'
+              ? 'https://api.telegram.org'
+              : '';
+        const chatId =
+          typeof item.chatId === 'string' && !/[\r\n\0]/.test(item.chatId) ? item.chatId.trim().slice(0, 64) : '';
+        const prev = existingById.get(id);
+        /** @type {string | undefined} */
+        let secret;
+        if (item.secret === null || item.secret === '') {
+          secret = undefined;
+        } else if (typeof item.secret === 'string' && !/[\r\n\0]/.test(item.secret)) {
+          const trimmedSecret = item.secret.trim();
+          secret = trimmedSecret || undefined;
+        } else if (prev?.secret) {
+          secret = prev.secret;
+        }
+        /** @type {WebhookTargetSetting} */
+        const target = {
+          id,
+          type: /** @type {'ntfy' | 'discord' | 'telegram' | 'generic'} */ (type),
+          url,
+          enabled: item.enabled !== false,
+          ...(chatId ? { chatId } : {}),
+          ...(secret ? { secret } : {}),
+        };
+        normalizedTargets.push(target);
+      }
+      nextWebhooks.targets = normalizedTargets;
+    }
+    next.webhooks = nextWebhooks;
+  }
+
   if (patch.agentSecrets && typeof patch.agentSecrets === 'object' && !Array.isArray(patch.agentSecrets)) {
     /** @type {Partial<Record<SecretProviderId, string>>} */
     const mergedSecrets = { ...(next.agentSecrets ?? {}) };
@@ -1679,10 +1799,10 @@ export class SettingsStore {
   }
 
   /**
-   * Returns a cloned snapshot of current settings with `agentSecrets`, `tunnelSecrets`, and
-   * `playwrightExtensionToken` omitted, safe for `/api/status` and SSE broadcasts.
+   * Returns a cloned snapshot of current settings with `agentSecrets`, `tunnelSecrets`,
+   * `playwrightExtensionToken`, and webhook `secret` fields omitted, safe for `/api/status` and SSE broadcasts.
    *
-   * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken'> & { playwrightExtensionTokenConfigured: boolean }}
+   * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken' | 'webhooks'> & { webhooks: PublicWebhookSettings, playwrightExtensionTokenConfigured: boolean }}
    */
   getPublic() {
     const full = this.get();
@@ -1690,12 +1810,27 @@ export class SettingsStore {
       agentSecrets: _omittedAgent,
       tunnelSecrets: _omittedTunnel,
       playwrightExtensionToken: _omittedPwExtToken,
+      webhooks,
       ...rest
     } = full;
     void _omittedAgent;
     void _omittedTunnel;
+    const publicWebhooks = {
+      enabled: Boolean(webhooks?.enabled),
+      events: Array.isArray(webhooks?.events) ? [...webhooks.events] : [...DEFAULT_WEBHOOK_SETTINGS.events],
+      targets: Array.isArray(webhooks?.targets)
+        ? webhooks.targets.map((t) => {
+            const { secret, ...publicTarget } = t;
+            return {
+              ...publicTarget,
+              secretConfigured: Boolean(secret),
+            };
+          })
+        : [],
+    };
     return {
       ...rest,
+      webhooks: publicWebhooks,
       playwrightExtensionTokenConfigured: Boolean(_omittedPwExtToken),
     };
   }
@@ -1704,7 +1839,7 @@ export class SettingsStore {
    * Returns a portable settings snapshot for export, optionally including plaintext secrets.
    *
    * @param {boolean} [includeSecrets]
-   * @returns {UserSettings | (Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken'> & { playwrightExtensionTokenConfigured: boolean })}
+   * @returns {UserSettings | (Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken' | 'webhooks'> & { webhooks: PublicWebhookSettings, playwrightExtensionTokenConfigured: boolean })}
    */
   exportSettings(includeSecrets = true) {
     return includeSecrets ? this.get() : this.getPublic();

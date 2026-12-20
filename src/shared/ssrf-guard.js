@@ -346,9 +346,11 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
  * @param {number} timeoutMs
  * @param {number} maxBytes
  * @param {AbortSignal} [signal]
+ * @param {'GET' | 'POST'} [method]
+ * @param {string | Buffer} [body]
  * @returns {Promise<{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, etag?: string, body: Buffer }>}
  */
-async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal) {
+async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal, method = 'GET', body) {
   if (signal?.aborted) {
     throw new Error('Request cancelled.');
   }
@@ -364,8 +366,9 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
   try {
     const res = await pool.request({
       path: `${targetUrl.pathname}${targetUrl.search}`,
-      method: 'GET',
+      method,
       headers,
+      ...(body !== undefined ? { body } : {}),
       headersTimeout: timeoutMs,
       bodyTimeout: timeoutMs,
       signal: ac.signal,
@@ -426,6 +429,8 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
  *
  * @param {string} rawUrl
  * @param {{
+ *   method?: 'GET' | 'POST',
+ *   body?: string | Buffer,
  *   maxBytes?: number,
  *   timeoutMs?: number,
  *   maxRedirects?: number,
@@ -436,10 +441,12 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
  * @returns {Promise<{ finalUrl: string, status: number, contentType: string, etag?: string, body: Buffer }>}
  */
 export async function pinnedFetch(rawUrl, options = {}) {
+  const method = options.method === 'POST' ? 'POST' : 'GET';
+  const body = options.body;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
-  const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const maxRedirects = options.maxRedirects ?? (method === 'POST' ? 0 : DEFAULT_MAX_REDIRECTS);
   let currentHeaders = { ...(options.headers ?? {}) };
 
   let currentUrl = rawUrl;
@@ -463,7 +470,7 @@ export async function pinnedFetch(rawUrl, options = {}) {
         throw new Error(`Request timed out after ${timeoutMs}ms`);
       }
       try {
-        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, remaining, maxBytes, options.signal);
+        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, remaining, maxBytes, options.signal, method, body);
         lastIpErr = null;
         break;
       } catch (err) {

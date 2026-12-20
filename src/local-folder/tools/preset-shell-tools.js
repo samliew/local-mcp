@@ -77,7 +77,11 @@ export async function suggestPresetsForMount(absPath) {
  * Builds allowlisted preset runner (`folder_run_preset`, `folder_run_checks`), preset creator (`folder_create_preset`),
  * and gated shell/background job tools (`execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs`).
  *
- * @param {{ getPresets: () => CommandPreset[], addPreset?: (preset: CommandPreset) => Promise<void> | void }} options
+ * @param {{
+ *   getPresets: () => CommandPreset[],
+ *   addPreset?: (preset: CommandPreset) => Promise<void> | void,
+ *   onJobComplete?: (job: Omit<BackgroundJobRecord, '_child'>) => void,
+ * }} options
  * @returns {{ tools: import('./fs-tools.js').FolderToolDefinition[], stopAllJobs: () => Promise<void>, listJobsPublic: () => Array<Omit<BackgroundJobRecord, '_child'>> }}
  */
 export function createPresetAndShellTools(options) {
@@ -404,13 +408,30 @@ export function createPresetAndShellTools(options) {
         child.stderr?.on('data', (c) => append(Buffer.isBuffer(c) ? errDecoder.write(c) : String(c)));
         child.stdout?.on('close', () => append(outDecoder.end()));
         child.stderr?.on('close', () => append(errDecoder.end()));
+        let notifiedComplete = false;
+        const notifyComplete = () => {
+          if (notifiedComplete) return;
+          notifiedComplete = true;
+          const { _child: _unused, ...pub } = rec;
+          try {
+            options.onJobComplete?.(pub);
+          } catch {
+            // Never crash on job completion listener errors.
+          }
+        };
         child.once('error', (err) => {
           append(`\n[spawn error] ${err.message}\n`);
-          if (rec.status === 'running') rec.status = 'exited';
+          if (rec.status === 'running') {
+            rec.status = 'exited';
+            notifyComplete();
+          }
         });
         child.once('close', (code) => {
           rec.exitCode = code;
-          if (rec.status === 'running') rec.status = 'exited';
+          if (rec.status === 'running') {
+            rec.status = 'exited';
+            notifyComplete();
+          }
         });
         jobs.set(id, rec);
         if (jobs.size > 100) {

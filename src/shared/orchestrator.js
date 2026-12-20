@@ -40,6 +40,7 @@ import { LocalFolderService } from '../local-folder/service.js';
 import { suggestPresetsForMount } from '../local-folder/tools/preset-shell-tools.js';
 import { LocalTerminalService } from '../local-terminal/service.js';
 import { DesktopNotifier } from './notifier.js';
+import { WebhookNotifier } from './webhook-notifier.js';
 import { OAuthServer } from './oauth-server.js';
 import { PlaywrightManager } from '../local-browser/playwright-manager.js';
 import { AuthProxyServer } from '../local-browser/browser-proxy.js';
@@ -207,6 +208,10 @@ export class LocalBrowserMcpOrchestrator {
     this.screenshotGallery = new ScreenshotGallery(10);
     this.telemetry = new TelemetryTracker(400);
     this.notifier = new DesktopNotifier({ enabled: this.config.notifyEnabled });
+    this.webhookNotifier = new WebhookNotifier({
+      settings: this.settingsStore.get().webhooks,
+      log: (msg) => this._log(msg),
+    });
 
     const getPolicy = () => {
       const s = this.settingsStore.get();
@@ -345,6 +350,12 @@ export class LocalBrowserMcpOrchestrator {
     this.tunnelManager.on('recovery-failed', ({ error, attempt }) => {
       this._log(`[tunnel] Quick Tunnel recovery attempt ${attempt + 1} failed: ${error}`);
       this.notifier.notify('tunnel_recovery_failed', 'Quick Tunnel Recovery Failed', error);
+      this.webhookNotifier.notify(
+        'tunnel_failed',
+        'tunnel_recovery_failed',
+        'Quick Tunnel Recovery Failed',
+        `Attempt #${attempt + 1} failed: ${error}`
+      );
       this.auditLog.record(
         {
           clientIp: '127.0.0.1',
@@ -446,6 +457,16 @@ export class LocalBrowserMcpOrchestrator {
       addPreset: async (preset) => {
         this.folderService.presets.push(preset);
         await this._persistFolderSettings();
+        this._scheduleStateBroadcast();
+      },
+      onJobComplete: (job) => {
+        const exitLabel = job.exitCode === 0 ? 'succeeded' : `exited with code ${job.exitCode ?? 'unknown'}`;
+        this.webhookNotifier.notify(
+          'job_completed',
+          `job_${job.id}`,
+          `Background Job Finished (${job.mountName})`,
+          `Job ${job.id} (${job.command.slice(0, 120)}) ${exitLabel}.`
+        );
         this._scheduleStateBroadcast();
       },
     });
@@ -718,6 +739,7 @@ export class LocalBrowserMcpOrchestrator {
           const status = await this.getStatusSnapshot(false);
           return { revoked, status };
         },
+        testWebhooks: async (opts) => this.webhookNotifier.sendTest(opts),
         clearScreenshots: async (serviceId) => {
           this.screenshotGallery.clear(serviceId);
           return this.getStatusSnapshot(false);
@@ -1803,6 +1825,7 @@ export class LocalBrowserMcpOrchestrator {
             this.gateway.getUnifiedMcp().notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
+          this.webhookNotifier.updateSettings(updated.webhooks);
           this.auditLog.retentionDays = updated.auditRetentionDays;
           this._syncDashboardLan(updated);
           this._syncTray();
@@ -2315,6 +2338,12 @@ export class LocalBrowserMcpOrchestrator {
         'Tool Approval Required',
         `${item.toolName} requested from ${item.clientIp}. Open Dashboard to approve/deny.`
       );
+      this.webhookNotifier.notify(
+        'approval_requested',
+        `approval_${item.id}`,
+        'Tool Approval Required',
+        `${item.toolName} (${item.scopeKey}) requested from ${item.clientIp}.`
+      );
       this._scheduleStateBroadcast();
     });
     this.approvalQueue.on('resolved', () => {
@@ -2595,6 +2624,7 @@ export class LocalBrowserMcpOrchestrator {
     }
 
     this.notifier.setEnabled(updated.notifyEnabled);
+    this.webhookNotifier.updateSettings(updated.webhooks);
     this.auditLog.retentionDays = updated.auditRetentionDays;
     this.config.trayEnabled = updated.trayEnabled;
 

@@ -57,6 +57,7 @@ export class LocalFolderService extends McpServiceBase {
    *   initialMounts?: import('./mount-manager.js').FolderMount[],
    *   presets?: import('./tools/preset-shell-tools.js').CommandPreset[],
    *   addPreset?: (preset: import('./tools/preset-shell-tools.js').CommandPreset) => Promise<void> | void,
+   *   onJobComplete?: (job: Omit<import('./tools/preset-shell-tools.js').BackgroundJobRecord, '_child'>) => void,
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
@@ -146,6 +147,7 @@ export class LocalFolderService extends McpServiceBase {
         }
         this.notifyToolsListChanged();
       },
+      onJobComplete: options.onJobComplete,
     });
     this._stopAllJobs = stopAllJobs;
     this.listJobs = listJobsPublic;

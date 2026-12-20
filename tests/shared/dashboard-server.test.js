@@ -1107,6 +1107,10 @@ describe('DashboardServer', () => {
           revoked: aq.revokeAllGrants(reason),
           status: makeSnap(),
         }),
+        testWebhooks: async (opts) => ({
+          ok: true,
+          results: [{ id: opts?.targetId || 'wh_all', type: 'ntfy', ok: true, status: 200 }],
+        }),
       },
     });
     const localPort = await localDash.start();
@@ -1184,6 +1188,18 @@ describe('DashboardServer', () => {
       assert.equal(revAll.statusCode, 200);
       assert.equal(JSON.parse(revAll.body).revoked, 1);
       assert.equal(aq.listGrants().length, 0);
+
+      // Loopback POST /api/webhooks/test returns delivery results
+      const whTest = await rawReq(
+        localPort,
+        'POST',
+        '/api/webhooks/test',
+        jsonHeaders,
+        JSON.stringify({ targetId: 'wh_1' })
+      );
+      assert.equal(whTest.statusCode, 200);
+      assert.equal(JSON.parse(whTest.body).ok, true);
+      assert.equal(JSON.parse(whTest.body).results[0].id, 'wh_1');
     } finally {
       await localDash.stop();
     }

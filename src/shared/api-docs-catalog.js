@@ -533,6 +533,22 @@ export const API_ENDPOINTS = [
       { code: 501, description: 'Approval grants are not enabled.' },
     ],
   },
+  {
+    id: 'webhooks-test-post',
+    method: 'POST',
+    path: '/api/webhooks/test',
+    category: 'settings-security',
+    summary: 'Send a test alert to configured webhook target(s) (loopback only)',
+    description:
+      'Sends a test notification via SSRF-hardened pinnedFetch to a specific `targetId` or all enabled alert webhook targets and returns delivery status with redacted errors.',
+    requestExample: { targetId: 'wh_01' },
+    responseExample: { ok: true, results: [{ id: 'wh_01', type: 'ntfy', ok: true, status: 200 }] },
+    statusCodes: [
+      { code: 200, description: 'Test alert delivery results returned.' },
+      { code: 403, description: 'Restricted to same-machine loopback access.' },
+      { code: 501, description: 'Webhook alerts are not enabled.' },
+    ],
+  },
 
   // 3. Tokens, Keyring & OAuth Clients
   {

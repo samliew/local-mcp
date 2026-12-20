@@ -48,6 +48,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *     agentVertexLocation?: string,
  *     agentVertexModel?: string,
  *     agentAnthropicModel?: string,
+ *     webhooks?: Record<string, unknown>,
  *   },
  *   services: import('./service-plugin.js').ServiceHealthStatus[],
  *   tunnel: import('./tunnel-manager.js').TunnelStatusSnapshot,
@@ -78,6 +79,38 @@ export function renderSharedDashboardView(state) {
   const dashboardLanAllowlist = state.settings?.dashboardLanAllowlist ?? '';
   const dashboardLanUrls = Array.isArray(state.dashboardLanUrls) ? state.dashboardLanUrls : [];
   const auditRetentionDays = state.settings?.auditRetentionDays ?? 14;
+  const webhooksSettings =
+    /** @type {{ enabled?: boolean, events?: string[], targets?: Array<{ id: string, type: string, url: string, chatId?: string, enabled?: boolean, secretConfigured?: boolean }> }} */ (
+      state.settings?.webhooks ?? {}
+    );
+  const webhooksEnabled = Boolean(webhooksSettings.enabled);
+  const webhookEvents = new Set(
+    Array.isArray(webhooksSettings.events)
+      ? webhooksSettings.events
+      : ['approval_requested', 'tunnel_failed', 'job_completed']
+  );
+  const webhookTargets = Array.isArray(webhooksSettings.targets) ? webhooksSettings.targets : [];
+  const webhookTargetsHtml =
+    webhookTargets.length === 0
+      ? '<p class="muted" style="margin:6px 0 0;">No webhook targets configured yet.</p>'
+      : `<div class="table-wrap" style="margin-top:8px;"><table>
+          <thead><tr><th>Type</th><th>Endpoint / Chat</th><th>Secret</th><th class="text-right nowrap">Actions</th></tr></thead>
+          <tbody>
+            ${webhookTargets
+              .map(
+                (t) => `<tr>
+                  <td class="mono">${escapeHtml(t.type)}</td>
+                  <td class="mono">${escapeHtml(t.type === 'telegram' && t.chatId ? `chat:${t.chatId}` : t.url)}</td>
+                  <td>${t.secretConfigured ? '<span class="pill ok">SET</span>' : '<span class="muted">None</span>'}</td>
+                  <td class="text-right nowrap">
+                    <button type="button" class="btn" data-action="test-webhook" data-webhook-id="${escapeHtml(t.id)}">Test</button>
+                    <button type="button" class="btn danger" data-action="remove-webhook" data-webhook-id="${escapeHtml(t.id)}">Remove</button>
+                  </td>
+                </tr>`
+              )
+              .join('\n')}
+          </tbody>
+        </table></div>`;
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
   const cfHostname = state.settings?.cloudflareHostname ?? '';
@@ -424,6 +457,39 @@ export function renderSharedDashboardView(state) {
               <input id="set-shared-lan-allowlist" type="text" placeholder="192.168.4.0/24, 192.168.4.50" data-shared-setting="dashboardLanAllowlist" value="${escapeHtml(dashboardLanAllowlist)}" />
               <div class="field-desc" style="margin-top:6px;">Comma-separated IP addresses or ranges allowed when local network access is ON. Leave blank to allow all private network devices. This computer is always allowed.</div>
             </div>
+          </div>
+
+          <div class="subpanel" id="sec-shared-webhooks" style="margin-top:14px;">
+            <div class="subpanel-title">Alert Webhooks (ntfy / Discord / Telegram / Generic)</div>
+            <div class="toggle-list" style="margin-top:6px;">
+              <div class="toggle-field">
+                <label class="toggle-row" for="set-webhooks-enabled">
+                  <span class="toggle-title">Enable Outbound Webhook Alerts</span>
+                  <span class="switch"><input id="set-webhooks-enabled" type="checkbox" data-action="toggle-webhooks-enabled"${webhooksEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                </label>
+                <div class="field-desc">Sends SSRF-checked alerts when approvals are pending, tunnels fail, or background jobs finish.</div>
+              </div>
+            </div>
+            <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;">
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
+              <button type="button" class="btn" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Send Test Alert</button>
+            </div>
+            ${webhookTargetsHtml}
+            <div class="row mt-10" style="gap:8px;flex-wrap:wrap;">
+              <select id="new-webhook-type" aria-label="Webhook type" style="width:auto;">
+                <option value="ntfy">ntfy</option>
+                <option value="discord">Discord</option>
+                <option value="telegram">Telegram</option>
+                <option value="generic">Generic JSON</option>
+              </select>
+              <input id="new-webhook-url" type="url" aria-label="Webhook URL" placeholder="https://ntfy.sh/my-topic (optional for Telegram)" style="flex:1;min-width:200px;" />
+              <input id="new-webhook-chat-id" type="text" aria-label="Telegram Chat ID" placeholder="Chat ID (Telegram only)" style="width:150px;" />
+              <input id="new-webhook-secret" type="password" aria-label="Webhook token or signing secret" placeholder="Token / Secret (optional)" style="width:180px;" />
+              <button type="button" class="btn primary" data-action="add-webhook">Add Target</button>
+            </div>
+            <script type="application/json" id="shared-webhooks-data">${JSON.stringify({ enabled: webhooksEnabled, events: [...webhookEvents], targets: webhookTargets }).replace(/</g, '\\u003c')}</script>
           </div>
         </div>
       </details>
@@ -1245,6 +1311,45 @@ export function renderSharedDashboardView(state) {
           } else if (action === 'close-test-result') {
             const box = document.getElementById('agent-test-result');
             if (box) box.classList.remove('show');
+          } else if (action === 'add-webhook' || action === 'remove-webhook' || action === 'test-webhook') {
+            if (el instanceof HTMLButtonElement) el.disabled = true;
+            try {
+              const dataEl = document.getElementById('shared-webhooks-data');
+              const cur = dataEl && dataEl.textContent ? JSON.parse(dataEl.textContent) : { enabled: false, events: [], targets: [] };
+              if (action === 'add-webhook') {
+                const typeEl = document.getElementById('new-webhook-type');
+                const urlEl = document.getElementById('new-webhook-url');
+                const chatEl = document.getElementById('new-webhook-chat-id');
+                const secretEl = document.getElementById('new-webhook-secret');
+                const type = typeEl && 'value' in typeEl ? String(typeEl.value) : 'ntfy';
+                const url = urlEl && 'value' in urlEl ? String(urlEl.value).trim() : '';
+                const chatId = chatEl && 'value' in chatEl ? String(chatEl.value).trim() : '';
+                const secret = secretEl && 'value' in secretEl ? String(secretEl.value).trim() : '';
+                if (type !== 'telegram' && !url) throw new Error('Enter a webhook URL');
+                if (type === 'telegram' && (!chatId || !secret)) throw new Error('Telegram requires Chat ID and Bot Token');
+                const nextTargets = [...(cur.targets || []), { type, url, ...(chatId ? { chatId } : {}), ...(secret ? { secret } : {}), enabled: true }];
+                await window.lmcpPostJson('/api/shared/settings', { webhooks: { targets: nextTargets } });
+                window.showToast('Webhook target added', { type: 'success' });
+                await refreshSharedView();
+              } else if (action === 'remove-webhook') {
+                const targetId = el.getAttribute('data-webhook-id') || '';
+                const nextTargets = (cur.targets || []).filter((t) => t.id !== targetId);
+                await window.lmcpPostJson('/api/shared/settings', { webhooks: { targets: nextTargets } });
+                window.showToast('Webhook target removed');
+                await refreshSharedView();
+              } else if (action === 'test-webhook') {
+                const targetId = el.getAttribute('data-webhook-id') || '';
+                const res = await window.lmcpPostJson('/api/webhooks/test', targetId ? { targetId } : {});
+                if (res && res.ok) {
+                  window.showToast('Test webhook alert delivered', { type: 'success' });
+                } else {
+                  const firstErr = Array.isArray(res?.results) ? res.results.find((r) => !r.ok)?.error : null;
+                  window.showToast('Webhook test failed: ' + (firstErr || 'Unknown error'), { type: 'error' });
+                }
+              }
+            } finally {
+              if (el instanceof HTMLButtonElement) el.disabled = false;
+            }
           } else if (action === 'clear-audit') {
             const confirmed = await window.lmcpConfirm({
               title: 'Clear Audit Log',
@@ -1272,6 +1377,15 @@ export function renderSharedDashboardView(state) {
           if (action === 'set-link-mode' && el instanceof HTMLSelectElement) {
             await window.lmcpPostJson('/api/shared/settings', { linkMode: el.value });
             window.showToast('Link mode updated to ' + el.value);
+            await refreshSharedView();
+          } else if (action === 'toggle-webhooks-enabled' && el instanceof HTMLInputElement) {
+            await window.lmcpPostJson('/api/shared/settings', { webhooks: { enabled: el.checked } });
+            window.showToast('Alert webhooks ' + (el.checked ? 'enabled' : 'disabled'));
+            await refreshSharedView();
+          } else if (action === 'toggle-webhook-event' && el instanceof HTMLInputElement) {
+            const events = Array.from(document.querySelectorAll('.webhook-event-cb:checked')).map((c) => c.value);
+            await window.lmcpPostJson('/api/shared/settings', { webhooks: { events } });
+            window.showToast('Webhook alert events updated');
             await refreshSharedView();
           } else if (action === 'set-tunnel-provider' && el instanceof HTMLSelectElement) {
             const cfBox = document.getElementById('cf-named-box');
