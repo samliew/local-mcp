@@ -71,3 +71,12 @@ You may only declare a task complete when:
 - **No `timeout /t` in Windows `.bat` Scripts**: Never use `timeout /t N` in `.bat` scripts that may run detached or with redirected stdin (`stdio: ['ignore', ...]`), as `timeout.exe` fails immediately with `Input redirection is not supported`. Use `powershell -NoProfile -Command "Start-Sleep -Seconds N"` instead.
 - **Child-Server Shutdown & Port-Cleanup Parity**: Whenever adding or changing a managed child server/port (e.g., MeshCentral `:4430`), update all three cleanup paths in lockstep: (1) persist its port in `state.json` (`_writeStateFile()` in `src/shared/orchestrator.js`), (2) add the port to `stop.bat`'s PowerShell listener safety net, and (3) include it in `bin/local-mcp.js`'s `forceKillPort()` fallback and ensure graceful stop/shutdown timeouts accommodate its teardown.
 - **Separate Running State from Mutable Settings in Process Managers**: Track active runtime binding state (e.g., `_runningPort`, `_runningLoginUser`) separately from mutable desired `_settings` so `stop()` and `restart()` always revoke sessions, tear down, and wait for port release on the *currently running* instance before launching with updated settings.
+
+## 9. Remote-CI Pre-Push Verification & Batch Tool Conventions
+
+- **Remote-CI Pre-Push Checklist**: When working in an environment without Node 22+ or local `eslint`/`tsc`, always perform these checks before pushing:
+  1. Run `prettier --check .` and `node --check` on every modified `.js` and `.mjs` file.
+  2. Read the exact `@typedef` and security-config property contracts before writing handlers or test mocks (avoid guessing provider or option names).
+  3. Grep `tests/` for hardcoded tool counts (`tools.length`, `listRegisteredTools`) whenever tools are added or removed.
+  4. Poll GitHub Actions after pushing until all OS and Node matrix jobs (`ubuntu-latest` + `windows-latest`, Node 22 & 24) complete green.
+- **Batch Tool Design Standard**: Structure batch MCP tools (`*_batch`, `*_snapshot`) with bounded concurrency, shared character/byte budgets (`maxTotalChars` / `aggregateCap`), optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, and a single batched operator approval where mutations are involved.

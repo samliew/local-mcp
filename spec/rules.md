@@ -12,6 +12,9 @@
 - Run `npm run format` before verification; all code must pass `npm run ci` (`build:check`, `lint`, `format:check`, `typecheck`, `test`).
 - Run `npm run test:integration` when modifying Playwright process launch, proxy transport, or orchestrator startup/teardown.
 - **MCP App Bundle Sync**: Keep `src/local-browser/mcp-app/inspector.html` in `.prettierignore` and `eslint.config.mjs` `ignores`, keep `@modelcontextprotocol/ext-apps` and `esbuild` in `devDependencies`, and use a function replacer (`() => safeJs`) in `String.prototype.replace` when bundling JS into HTML.
+- **Timer `.unref()` Guardrail (Node 22 Compatibility)**: Never call `.unref()` on bounded, `finally`-cleared timers that back an awaited `Promise` (e.g., task deadlines, port-polling retries, or `_runWithTimeout`), as Node 22's `node:test` runner exits early with `Promise resolution is still pending but the event loop has already resolved`. Reserve `.unref()` strictly for long-lived background intervals and idle-eviction timers (e.g., OCR worker eviction or daily audit pruning).
+- **Windows Temp-Path Canonicalisation**: In tests comparing `os.tmpdir()` paths against `realpathSync()` or symlink-escape guards, wrap `mkdtemp(...)` in `await realpath(...)` so Windows 8.3 short paths (`RUNNER~1`) match canonical paths.
+- **New MCP Tool Checklist**: Every new MCP tool must define all four explicit boolean `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), a strict `zodSchema`, `inputSchema`, unit tests, and lockstep updates to hardcoded tool-count assertions (`tests/local-terminal/tools.test.js`, `tests/local-download/download-tools.test.js`), `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`).
 
 ## 3. Security Guardrails (Non-Negotiable)
 - **Strict Loopback Binding**: Playwright MCP (`8931`) and Gateway (`8932`) MUST bind strictly to `127.0.0.1`. Never bind them to `0.0.0.0` or pass `--allowed-hosts '*'` to Playwright MCP. Dashboard (`8933`) defaults to strict `127.0.0.1` binding and may only bind `0.0.0.0` when `dashboardLanEnabled` is explicitly enabled, gated by private-subnet/custom IP/CIDR allowlist and strict `Host`/`Origin` checks.
@@ -21,6 +24,8 @@
 - **Tailscale Coexistence Safety**: Never invoke `tailscale funnel reset`. Inspect `tailscale funnel status --json` before enabling, refuse to clobber unrelated mounts, and tear down only our `(port, path)` with `off`.
 - **Dashboard Hardening**: Never expose the dashboard port (`8933`) via tunnel. Validate `Host` on every request and `Origin` / `Sec-Fetch-Site` on every `POST` mutation.
 - **No Shell Injection**: Invoke `tailscale` and external binaries via `execFile` / `spawn` with explicit argument arrays (`shell: false`).
+- **Minimal Subprocess Environment**: Never pass raw `process.env` into sidecars, CLIs, or shell runners; build a minimal allowlisted environment plus explicit service variables.
+- **Scoped Verification Caching**: Never cache security-sensitive discovery calls globally (`resolvePath`, `listDevices`); restrict short-TTL caches strictly to redundant within-operation verification (e.g., `_resolveVerifiedNodeId`).
 - **Local LLM Probing & Secret-Free Recipes**: Probe local runners strictly via `127.0.0.1`, filter non-chat models via `NON_CHAT_MODEL_RE`, and never persist resolved `{{secretKey}}` values in `recipes.json`.
 - **MCP App Read-Only Boundary**: Keep `browser_app_get_state` / `browser_app_get_screenshot` read-only and payloads compact/redacted; mutating MCP App / unified operator controls (`browser_app_decide_approval`, `browser_app_set_read_only`, `lmcp_*`) are restricted to same-machine localhost (`isSameMachineRequest(req)`) or the loopback dashboard.
 
