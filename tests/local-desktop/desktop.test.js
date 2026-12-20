@@ -602,7 +602,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       capture: async () => pngBytes,
       listDisplays: async () => [{ id: '0', name: 'Primary', width: 1920, height: 1080, primary: true }],
     },
-    activeWindow: async () => ({ title: 'Editor', processName: 'code', pid: 42 }),
+    activeWindow: async () => ({ supported: true, title: 'Editor', processName: 'code' }),
     window: {
       list: async () => ({
         supported: true,
@@ -610,9 +610,9 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       }),
       focus: async (opts) => {
         if (opts.id === '999') throw new Error('Window not found');
-        return { focused: true, id: opts.id };
+        return { focused: true, title: 'Editor' };
       },
-      resize: async (opts) => ({ resized: true, id: opts.id, width: opts.width, height: opts.height }),
+      resize: async () => ({ resized: true }),
     },
   });
   const map = new Map(tools.map((t) => [t.name, t]));

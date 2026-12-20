@@ -802,8 +802,8 @@ export function createDesktopTools(providers = {}) {
 
         if (includeDisplays) {
           tasks.push(
-            screenshot
-              .listDisplays()
+            getScreen()
+              .then((scr) => scr.listDisplays())
               .then((displays) => {
                 out.displays = displays;
               })
@@ -814,7 +814,7 @@ export function createDesktopTools(providers = {}) {
         }
         if (includeActiveWindow) {
           tasks.push(
-            activeWindow(ctx?.signal)
+            getActiveWin(ctx?.signal)
               .then((aw) => {
                 out.activeWindow = aw;
               })
@@ -837,7 +837,7 @@ export function createDesktopTools(providers = {}) {
         }
         if (includeClipboard) {
           tasks.push(
-            clipboard
+            clip
               .read()
               .then((text) => {
                 out.clipboard = { text, length: text.length };
@@ -854,8 +854,10 @@ export function createDesktopTools(providers = {}) {
             const fmt = args.format === 'jpeg' ? 'jpeg' : 'png';
             const mimeType = fmt === 'jpeg' ? 'image/jpeg' : 'image/png';
             tasks.push(
-              screenshot
-                .capture({ format: fmt, ...(args.display !== undefined ? { screen: Number(args.display) } : {}) })
+              getScreen()
+                .then((scr) =>
+                  scr.capture({ format: fmt, ...(args.display !== undefined ? { screen: String(args.display) } : {}) })
+                )
                 .then((buf) => {
                   out.screenshot = {
                     mimeType,
