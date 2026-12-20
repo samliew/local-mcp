@@ -18,7 +18,7 @@ import {
 import { DEFAULT_PAGE_SIZE, paginate } from './cursor.js';
 import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
-import { validateWithZod, zodToToolInputSchema } from './schemas.js';
+import { jsonSchemaToZod, validateWithZod, zodToToolInputSchema } from './schemas.js';
 import { TelemetryTracker } from './telemetry.js';
 
 export {
@@ -182,6 +182,8 @@ export class McpServiceBase {
   registerTool(tool) {
     if (tool.zodSchema && !tool.inputSchema) {
       tool.inputSchema = zodToToolInputSchema(tool.zodSchema);
+    } else if (!tool.zodSchema && tool.inputSchema) {
+      tool.zodSchema = jsonSchemaToZod(tool.inputSchema);
     }
     this._tools.set(tool.name, tool);
   }

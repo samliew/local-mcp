@@ -357,6 +357,8 @@ describe('Code Review Hardening Regressions', () => {
         null
       );
       assert.equal(poisonedOrigin, 'http://127.0.0.1:8932');
+      await oauth.flush();
+      await keyring.flush();
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
@@ -602,6 +604,7 @@ describe('Code Review Hardening Regressions', () => {
       assert.equal(oauth.pendingAuths.size, 0);
       assert.equal(oauth.authCodes.size, 0);
       assert.throws(() => oauth.approvePendingAuthorization('req_1', ['browser:read']));
+      await oauth.flush();
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

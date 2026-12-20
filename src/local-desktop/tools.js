@@ -99,9 +99,10 @@ async function loadScreenshotDesktop() {
 /**
  * Default OS window list across Windows, macOS, and Linux.
  *
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ supported: boolean, windows: DesktopWindowInfo[] }>}
  */
-export async function listDesktopWindows() {
+export async function listDesktopWindows(signal) {
   try {
     if (process.platform === 'win32') {
       const ps = [
@@ -112,6 +113,7 @@ export async function listDesktopWindows() {
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
         timeout: 4_000,
         windowsHide: true,
+        signal,
       });
       const raw = stdout.trim();
       if (!raw) return { supported: true, windows: [] };
@@ -129,7 +131,7 @@ export async function listDesktopWindows() {
     if (process.platform === 'darwin') {
       const script =
         'tell application "System Events" to get {name, title of every window} of (every application process whose visible is true)';
-      const { stdout } = await execFileAsync('osascript', ['-e', script], { timeout: 3_000 });
+      const { stdout } = await execFileAsync('osascript', ['-e', script], { timeout: 3_000, signal });
       const windows = stdout
         .split(/\r?\n/)
         .map((s) => s.trim())
@@ -137,7 +139,7 @@ export async function listDesktopWindows() {
         .map((line, i) => ({ id: String(i + 1), title: line, processName: '' }));
       return { supported: true, windows };
     }
-    const { stdout } = await execFileAsync('wmctrl', ['-lG'], { timeout: 3_000 });
+    const { stdout } = await execFileAsync('wmctrl', ['-lG'], { timeout: 3_000, signal });
     const windows = stdout
       .split(/\r?\n/)
       .filter(Boolean)
@@ -581,7 +583,7 @@ export function createDesktopTools(providers = {}) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({}),
-      handler: async () => winProvider.list(),
+      handler: async (_args, ctx) => winProvider.list(ctx?.signal),
     },
     {
       name: 'window_focus',

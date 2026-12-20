@@ -137,7 +137,8 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.match(html, /Telemetry/);
   assert.doesNotMatch(html, /id="sec-terminal-connector"/);
   assert.match(html, /Skip Approval Prompts/);
-  assert.match(html, /data-autosave-invert="true"/);
+  assert.match(html, /id="set-term-approval"[^>]*data-no-autosave="true"/);
+  assert.match(html, /Skip Terminal Approval Prompts\?/);
   assert.match(html, /sec-terminal-security/);
   assert.equal(/sec-terminal-settings/.test(html), false);
   const defaultSvc = new LocalTerminalService({});

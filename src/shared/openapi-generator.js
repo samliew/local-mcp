@@ -5,6 +5,7 @@
  * @property {string} name
  * @property {string} [description]
  * @property {Record<string, unknown>} [inputSchema]
+ * @property {string} [category]
  * @property {boolean} [readOnlyAllowed]
  * @property {{ readOnlyHint?: boolean, destructiveHint?: boolean, idempotentHint?: boolean, openWorldHint?: boolean }} [annotations]
  */
@@ -78,7 +79,14 @@ export function generateOpenApiSpec(opts) {
   for (const tool of tools) {
     if (!tool?.name) continue;
     if (disabledSet.has(tool.name)) continue;
-    if (readOnly && tool.annotations?.readOnlyHint === false && tool.readOnlyAllowed !== true) continue;
+    if (
+      readOnly &&
+      tool.readOnlyAllowed !== true &&
+      (tool.annotations?.readOnlyHint === false ||
+        (typeof tool.category === 'string' && tool.category !== 'read' && tool.category !== 'web'))
+    ) {
+      continue;
+    }
     if (isToolAllowed && !isToolAllowed(tool)) continue;
 
     const schema = normalizeInputSchema(tool.inputSchema);

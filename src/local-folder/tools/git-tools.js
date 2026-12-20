@@ -84,7 +84,13 @@ function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
           const statMatch = /^\s*(.+?)\s+\|\s+(?:\d+|Bin)\b/.exec(line);
           if (!statMatch) return true;
           const filePart = statMatch[1].trim();
-          const renameParts = filePart.split(' => ').map((p) => p.trim());
+          const braceMatch = /^(.*?)\{([^{}]*?) => ([^{}]*?)\}(.*)$/.exec(filePart);
+          const renameParts = braceMatch
+            ? [
+                `${braceMatch[1]}${braceMatch[2]}${braceMatch[4]}`.replace(/\/+/g, '/'),
+                `${braceMatch[1]}${braceMatch[3]}${braceMatch[4]}`.replace(/\/+/g, '/'),
+              ]
+            : filePart.split(' => ').map((p) => p.trim());
           return renameParts.every((p) => !checkSecretGuard(unquoteGitPath(p)).blocked);
         })
         .join('\n');

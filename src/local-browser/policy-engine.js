@@ -387,7 +387,11 @@ export function evaluateToolCallPolicy(bodyText, policy) {
   const needsApproval = [];
 
   for (const item of items) {
-    if (Array.isArray(policy.disabledTools) && policy.disabledTools.includes(item.toolName)) {
+    const toolLower = item.toolName.toLowerCase();
+    if (
+      Array.isArray(policy.disabledTools) &&
+      policy.disabledTools.some((t) => String(t).toLowerCase() === toolLower)
+    ) {
       return {
         action: 'block',
         rpcErrorCode: -32001,

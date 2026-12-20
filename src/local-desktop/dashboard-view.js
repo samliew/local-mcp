@@ -440,7 +440,7 @@ export function renderDesktopDashboardView(state) {
     mcState === 'running'
       ? 'ok'
       : mcState === 'crashed'
-        ? 'bad'
+        ? 'err'
         : mcState === 'starting' || mcState === 'restarting' || mcState === 'not_installed'
           ? 'warn'
           : '';

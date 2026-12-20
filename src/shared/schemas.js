@@ -65,3 +65,74 @@ export function validateWithZod(schema, input) {
     .join('; ');
   return { ok: false, error: issues || 'Validation failed' };
 }
+
+/**
+ * Converts a standard JSON Schema node into a runtime Zod schema for MCP tool validation.
+ *
+ * @param {Record<string, unknown> | undefined | null} schema
+ * @returns {z.ZodTypeAny}
+ */
+export function jsonSchemaToZod(schema) {
+  if (!schema || typeof schema !== 'object') {
+    return z.unknown();
+  }
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    const allStrings = schema.enum.every((v) => typeof v === 'string');
+    if (allStrings) {
+      return z.enum(/** @type {[string, ...string[]]} */ (schema.enum));
+    }
+    const literals = schema.enum.map((v) => z.literal(/** @type {string | number | boolean} */ (v)));
+    return literals.length === 1
+      ? literals[0]
+      : z.union(/** @type {[z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]} */ (/** @type {unknown} */ (literals)));
+  }
+  const type = schema.type;
+  if (type === 'string') {
+    let s = z.string();
+    if (typeof schema.minLength === 'number') s = s.min(schema.minLength);
+    if (typeof schema.maxLength === 'number') s = s.max(schema.maxLength);
+    if (typeof schema.pattern === 'string') {
+      try {
+        s = s.regex(new RegExp(schema.pattern));
+      } catch {
+        // Ignore invalid regex patterns.
+      }
+    }
+    return s;
+  }
+  if (type === 'number' || type === 'integer') {
+    let n = z.number();
+    if (type === 'integer') n = n.int();
+    if (typeof schema.minimum === 'number') n = n.min(schema.minimum);
+    if (typeof schema.maximum === 'number') n = n.max(schema.maximum);
+    return n;
+  }
+  if (type === 'boolean') {
+    return z.boolean();
+  }
+  if (type === 'array') {
+    const itemSchema =
+      schema.items && typeof schema.items === 'object'
+        ? jsonSchemaToZod(/** @type {Record<string, unknown>} */ (schema.items))
+        : z.unknown();
+    let arr = z.array(itemSchema);
+    if (typeof schema.minItems === 'number') arr = arr.min(schema.minItems);
+    if (typeof schema.maxItems === 'number') arr = arr.max(schema.maxItems);
+    return arr;
+  }
+  if (type === 'object' || schema.properties) {
+    const props = /** @type {Record<string, Record<string, unknown>>} */ (
+      schema.properties && typeof schema.properties === 'object' ? schema.properties : {}
+    );
+    const reqSet = new Set(Array.isArray(schema.required) ? schema.required.map(String) : []);
+    /** @type {Record<string, z.ZodTypeAny>} */
+    const shape = {};
+    for (const [key, propSchema] of Object.entries(props)) {
+      const base = jsonSchemaToZod(propSchema);
+      shape[key] = reqSet.has(key) ? base : base.optional();
+    }
+    const obj = z.object(shape);
+    return schema.additionalProperties === false ? obj.strict() : obj.passthrough();
+  }
+  return z.unknown();
+}

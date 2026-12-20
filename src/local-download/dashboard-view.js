@@ -82,7 +82,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
           : statusLower === 'downloading'
             ? 'info'
             : statusLower === 'error'
-              ? 'bad'
+              ? 'err'
               : statusLower === 'queued'
                 ? 'warn'
                 : '';
@@ -197,7 +197,7 @@ function renderDownloadWidgetsScript(opts) {
                 : stLower === 'downloading'
                   ? 'info'
                   : stLower === 'error'
-                    ? 'bad'
+                    ? 'err'
                     : stLower === 'queued'
                       ? 'warn'
                       : '';
@@ -373,12 +373,11 @@ function renderDownloadWidgetsScript(opts) {
         void loadDownloadStatus(true);
       });
 
-      const pollTimer = setInterval(() => {
+      setInterval(() => {
         if (hasActiveTransfers && !document.hidden) {
           void loadDownloadStatus(true);
         }
       }, 2500);
-      if (typeof pollTimer.unref === 'function') pollTimer.unref();
 
       void loadDownloadStatus(true);
     })();
@@ -424,7 +423,7 @@ export function renderDownloadDashboardView(state) {
     mdmState === 'running'
       ? 'ok'
       : mdmState === 'crashed'
-        ? 'bad'
+        ? 'err'
         : mdmState === 'starting' || mdmState === 'restarting' || mdmState === 'installing'
           ? 'warn'
           : '';
@@ -619,7 +618,7 @@ export function renderDownloadDashboardView(state) {
                     <span class="toggle-title">Read-Only Mode</span>
                     <span class="switch"><input id="set-dl-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks adding, pausing, deleting, or changing downloads.</div>
+                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks adding, resuming, deleting, or changing downloads (pause kill switches stay enabled).</div>
                 </div>
                 <div class="toggle-field${dlSettings.blockInternalUrls ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-dl-ssrf">

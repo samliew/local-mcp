@@ -169,6 +169,11 @@ export function createFolderTaskAgentTools(deps) {
       description:
         'Collects git_status and git_diff for a mounted repository and uses the Task Agent LLM to produce a structured code review (risks, bugs, missing tests).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        ref: z.string().optional(),
+        focus: z.string().optional(),
+      }),
       inputSchema: {
         type: 'object',
         properties: {

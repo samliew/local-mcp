@@ -1300,21 +1300,52 @@ export function renderSharedDashboardView(state) {
             const key = el.getAttribute('data-shared-setting') || '';
             if (!key) return;
             let value;
+            let prevChecked = false;
+            let prevVal = '';
             if (el instanceof HTMLInputElement && el.type === 'checkbox') {
               value = el.checked;
+              prevChecked = !el.checked;
+              if (key === 'dashboardLanEnabled' && value === true) {
+                const ok = await window.lmcpConfirm({
+                  title: 'Enable Local Network (LAN) Access?',
+                  message:
+                    'This binds the dashboard to 0.0.0.0 so devices on your allowed LAN/Tailscale subnets can view status and control services.',
+                  confirmText: 'Enable LAN Access',
+                  danger: true,
+                });
+                if (!ok) {
+                  el.checked = false;
+                  return;
+                }
+              }
             } else if (el instanceof HTMLInputElement && el.type === 'number') {
-              const raw = Math.round(Number(el.value || 14));
-              value = Math.max(1, Math.min(365, Number.isFinite(raw) ? raw : 14));
+              prevVal = el.defaultValue || '';
+              if (el.value.trim() === '') return;
+              const minVal = el.min !== '' ? Number(el.min) : 1;
+              const maxVal = el.max !== '' ? Number(el.max) : 365;
+              const raw = Math.round(Number(el.value));
+              if (!Number.isFinite(raw)) return;
+              value = Math.max(minVal, Math.min(maxVal, raw));
               el.value = String(value);
             } else if (el instanceof HTMLInputElement && el.type === 'text') {
+              prevVal = el.defaultValue || '';
               value = el.value.trim();
               el.value = value;
             } else {
               return;
             }
-            await window.lmcpPostJson('/api/shared/settings', { [key]: value });
-            window.showToast('Shared setting saved');
-            await refreshSharedView();
+            try {
+              await window.lmcpPostJson('/api/shared/settings', { [key]: value });
+              window.showToast('Shared setting saved');
+              await refreshSharedView();
+            } catch (settingErr) {
+              if (el instanceof HTMLInputElement && el.type === 'checkbox') {
+                el.checked = prevChecked;
+              } else if (el instanceof HTMLInputElement) {
+                el.value = prevVal;
+              }
+              throw settingErr;
+            }
           } else if (el.id === 'import-settings-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
             const file = el.files[0];
             const statusEl = document.getElementById('settings-io-status');

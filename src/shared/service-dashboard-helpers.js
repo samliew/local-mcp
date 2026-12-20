@@ -1112,8 +1112,9 @@ export function renderTaskAgentClientScript(opts) {
         const key = el.getAttribute('data-task-agent-field');
         if (!key) return null;
         if (el.type === 'checkbox') return { [key]: el.checked };
+        if (el.value.trim() === '') return null;
         const scale = Number(el.getAttribute('data-task-agent-scale') || '1') || 1;
-        const num = Number(el.value || 0);
+        const num = Number(el.value);
         if (!Number.isFinite(num)) return null;
         return { [key]: Math.round(num * scale) };
       }
@@ -1500,7 +1501,7 @@ export function renderServiceClientScript(opts) {
                   auditEntries = JSON.parse(auditDataEl.textContent);
                 } catch {}
               }
-              if (id === 'sec-' + SERVICE_ID + '-audit') {
+              if (id === 'sec-' + SERVICE_ID + '-audit' || id === 'sec-' + SERVICE_ID + '-agent') {
                 continue;
               }
               const active = document.activeElement;

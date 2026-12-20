@@ -70,4 +70,63 @@ describe('Wave 1: Zod Schemas & Tool Validation', () => {
     assert.equal(badResult.isError, true);
     assert.ok(badResult.content[0].text.includes('Invalid arguments'));
   });
+
+  it('auto-derives runtime zodSchema from inputSchema when zodSchema is omitted', async () => {
+    const svc = new McpServiceBase({
+      id: 'test2',
+      name: 'Test Service 2',
+      description: 'Test',
+      routePrefix: '/test2',
+      scopes: ['test:read'],
+    });
+    svc.registerTool({
+      name: 'test_json_schema',
+      category: 'read',
+      requiredScope: 'test:read',
+      description: 'Validates via inputSchema',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['fast', 'full'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        required: ['mode'],
+      },
+      handler: async (args) => ({ ok: true, mode: args.mode }),
+    });
+
+    const badCall = await svc._dispatchRpc(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'test_json_schema', arguments: { mode: 'invalid', limit: 999 } },
+      },
+      { method: 'token', scopes: ['test:read'] },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    const badResult = /** @type {{ result: { isError: boolean, content: Array<{ text: string }> } }} */ (badCall)
+      .result;
+    assert.equal(badResult.isError, true);
+    assert.ok(badResult.content[0].text.includes('Invalid arguments'));
+
+    const okCall = await svc._dispatchRpc(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'test_json_schema', arguments: { mode: 'fast', limit: 10 } },
+      },
+      { method: 'token', scopes: ['test:read'] },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    const okResult = /** @type {{ result: { isError?: boolean, structuredContent?: { ok: boolean } } }} */ (okCall)
+      .result;
+    assert.ok(!okResult.isError);
+    assert.equal(okResult.structuredContent?.ok, true);
+  });
 });

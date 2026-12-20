@@ -224,7 +224,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
                     <span class="toggle-title">Skip Approval Prompts${state.approvalRequired ? '' : ' (ON — Auto-Run)'}</span>
-                    <span class="switch"><input id="set-term-approval" type="checkbox" data-autosave-key="approvalRequired" data-autosave-invert="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-term-approval" type="checkbox" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">When off (default), asks for your approval in the dashboard before creating terminal sessions or running commands.</div>
                 </div>
@@ -611,6 +611,42 @@ export function renderTerminalDashboardView(state) {
       connectSession('');
     }
   }
+
+  document.addEventListener('change', async (ev) => {
+    const el = ev.target;
+    if (!(el instanceof HTMLInputElement) || el.id !== 'set-term-approval') return;
+    const skipApproval = el.checked;
+    if (skipApproval) {
+      const ok = await window.lmcpConfirm({
+        title: 'Skip Terminal Approval Prompts?',
+        message: 'AI clients will be able to create terminal sessions and run commands without asking for your approval first.',
+        confirmText: 'Skip Approvals',
+        danger: true,
+      });
+      if (!ok) {
+        el.checked = false;
+        return;
+      }
+    }
+    el.disabled = true;
+    try {
+      await window.lmcpPostJson('/api/terminal/settings', { approvalRequired: !skipApproval });
+      window.showToast(skipApproval ? 'Terminal approval prompts disabled' : 'Terminal approval prompts enabled');
+      window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+    } catch (err) {
+      el.checked = !skipApproval;
+      window.showToast(err instanceof Error ? err.message : String(err), { type: 'error' });
+    } finally {
+      el.disabled = false;
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (es) {
+      es.close();
+      es = null;
+    }
+  });
 
   initXtermPanel();
   window.addEventListener('lmcp:view-refreshed', initXtermPanel);

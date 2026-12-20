@@ -109,3 +109,16 @@ test('killProcessTree uses hidden taskkill on win32 and ignores invalid or self 
   await killProcessTree(54321, { exec: mockExec, platform: 'win32' });
   assert.deepEqual(calls, [['taskkill', '/PID', '54321', '/T', '/F']]);
 });
+
+test('forceKillPidIfNameMatches handles Linux >15-char comm= truncation', async () => {
+  const matched = await forceKillPidIfNameMatches(
+    9999999,
+    'misterdownloadmanager',
+    async (file, args) => {
+      if (file === 'ps' && args.includes('comm=')) return 'misterdownloadm\n';
+      return '';
+    },
+    'linux'
+  );
+  assert.equal(matched, true);
+});
