@@ -239,7 +239,7 @@ export function waitForLocalPort(port, timeoutMs, shouldAbort, probeFn = isLocal
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for MeshCentral on 127.0.0.1:${port}.`));
         return;
       }
-      const retryTimer = setTimeout(() => {
+      setTimeout(() => {
         void attempt();
       }, 200);
     };
