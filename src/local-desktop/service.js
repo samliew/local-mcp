@@ -380,6 +380,8 @@ export class LocalDesktopService extends McpServiceBase {
               clientIp: 'mcp',
               timeoutMs: this.approvalTimeoutMs,
               signal: runtime.signal,
+              scopeKey: `desktop:${toolName}`,
+              grantable: toolName !== 'remote_desktop_power',
             });
           }
         : undefined,

@@ -73,4 +73,127 @@ describe('ApprovalQueue', () => {
     assert.match(r3.reason, /disconnected/i);
     assert.equal(queue.getPending().length, 0);
   });
+
+  it('supports scoped, time-boxed approval grants with expiry, maxUses, grantable:false, and kill-switch revocation', async () => {
+    let now = 1_700_000_000_000;
+    const queue = new ApprovalQueue(() => now);
+    /** @type {string[]} */
+    const events = [];
+    queue.on('grant_created', () => events.push('created'));
+    queue.on('grant_used', () => events.push('used'));
+    queue.on('grant_revoked', () => events.push('revoked'));
+    queue.on('grants_cleared', () => events.push('cleared'));
+
+    // 1. Mint a 5-minute grant with maxUses: 2 scoped to (terminal_exec, cwd:/repo-a)
+    const p1 = queue.requestApproval({
+      toolName: 'terminal_exec',
+      argsSummary: 'npm test',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'cwd:/repo-a',
+    });
+    const pending1 = queue.getPending()[0];
+    assert.equal(pending1.scopeKey, 'cwd:/repo-a');
+    assert.equal(pending1.grantable, true);
+    assert.equal(queue.decide(pending1.id, true, 'Approved with grant', { durationMs: 300_000, maxUses: 2 }), true);
+    const r1 = await p1;
+    assert.equal(r1.approved, true);
+    assert.ok(r1.grantId && r1.grantId.startsWith('gr_'));
+    assert.equal(queue.listGrants().length, 1);
+
+    // 2. Matching (toolName, scopeKey) auto-approves immediately without queueing
+    const auto1 = await queue.requestApproval({
+      toolName: 'terminal_exec',
+      argsSummary: 'npm run lint',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'cwd:/repo-a',
+    });
+    assert.equal(auto1.approved, true);
+    assert.equal(auto1.grantId, r1.grantId);
+    assert.equal(queue.listGrants()[0].uses, 1);
+
+    // 3. Different scopeKey does NOT match and still queues for operator approval
+    const diffScope = queue.requestApproval({
+      toolName: 'terminal_exec',
+      argsSummary: 'npm test',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'cwd:/repo-b',
+    });
+    assert.equal(queue.getPending().length, 1);
+    queue.decide(queue.getPending()[0].id, false, 'Wrong repo');
+    assert.equal((await diffScope).approved, false);
+
+    // 4. Second auto-use hits maxUses (2) and auto-revokes the grant
+    const auto2 = await queue.requestApproval({
+      toolName: 'terminal_exec',
+      argsSummary: 'npm run typecheck',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'cwd:/repo-a',
+    });
+    assert.equal(auto2.approved, true);
+    assert.equal(queue.listGrants().length, 0);
+
+    // 5. grantable: false never mints a grant even if grantOptions are passed
+    const powerReq = queue.requestApproval({
+      toolName: 'remote_desktop_power',
+      argsSummary: '{"action":"sleep"}',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'desktop:remote_desktop_power',
+      grantable: false,
+    });
+    const powerPending = queue.getPending()[0];
+    assert.equal(powerPending.grantable, false);
+    queue.decide(powerPending.id, true, 'Allow once', { durationMs: 900_000 });
+    const powerRes = await powerReq;
+    assert.equal(powerRes.approved, true);
+    assert.equal(powerRes.grantId, undefined);
+    assert.equal(queue.listGrants().length, 0);
+
+    // 6. Expiry prunes grant after duration elapses
+    const pExp = queue.requestApproval({
+      toolName: 'browser_evaluate',
+      argsSummary: 'doc.title',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'domain:example.com',
+    });
+    queue.decide(queue.getPending()[0].id, true, undefined, { durationMs: 60_000 });
+    await pExp;
+    assert.equal(queue.listGrants().length, 1);
+    now += 61_000;
+    assert.equal(queue.listGrants().length, 0);
+
+    // 7. revokeGrant() and rejectAll() clear active grants immediately
+    const pRev = queue.requestApproval({
+      toolName: 'browser_click',
+      argsSummary: 'btn',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'domain:example.com',
+    });
+    queue.decide(queue.getPending()[0].id, true, undefined, { durationMs: 900_000 });
+    const resRev = await pRev;
+    assert.equal(queue.revokeGrant(String(resRev.grantId)), true);
+    assert.equal(queue.revokeGrant(String(resRev.grantId)), false);
+
+    const pKill = queue.requestApproval({
+      toolName: 'browser_click',
+      argsSummary: 'btn',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'domain:example.com',
+    });
+    queue.decide(queue.getPending()[0].id, true, undefined, { durationMs: 900_000 });
+    await pKill;
+    assert.equal(queue.listGrants().length, 1);
+    queue.rejectAll('Pause Kill-Switch');
+    assert.equal(queue.listGrants().length, 0);
+    assert.ok(
+      events.includes('created') && events.includes('used') && events.includes('revoked') && events.includes('cleared')
+    );
+  });
 });

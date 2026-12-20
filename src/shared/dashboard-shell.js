@@ -714,6 +714,7 @@ ${getAuditClientScript()}
       })();
 
       let pendingApprovals = [];
+      let activeGrants = [];
       let pendingOAuth = [];
       let startupDiagnostics = [];
 
@@ -826,35 +827,88 @@ ${getAuditClientScript()}
       function renderGlobalApprovalBanner() {
         const box = document.getElementById('global-approval-banner');
         if (!box) return;
-        if (!Array.isArray(pendingApprovals) || pendingApprovals.length === 0) {
+        const hasPending = Array.isArray(pendingApprovals) && pendingApprovals.length > 0;
+        const hasGrants = Array.isArray(activeGrants) && activeGrants.length > 0;
+        if (!hasPending && !hasGrants) {
           box.classList.remove('show');
           box.innerHTML = '';
           return;
         }
         box.classList.add('show');
-        box.innerHTML =
-          '<h2 class="text-amber">Pending Tool Approvals (' + pendingApprovals.length + ')</h2>' +
-          pendingApprovals
-            .map((a) => {
-              const id = window.escapeHtml(a.id);
-              return (
-                '<div class="row banner-row">' +
-                '<div><strong class="mono">' +
-                window.escapeHtml(a.toolName) +
-                '</strong> <span class="muted">' +
-                window.escapeHtml(a.reason || '') +
-                '</span></div>' +
-                '<div class="row">' +
-                '<button type="button" class="btn primary" data-global-approval="approve" data-approval-id="' +
-                id +
-                '">Approve</button>' +
-                '<button type="button" class="btn danger" data-global-approval="deny" data-approval-id="' +
-                id +
-                '">Deny</button>' +
-                '</div></div>'
-              );
-            })
-            .join('');
+        let html = '';
+        if (hasPending) {
+          html +=
+            '<h2 class="text-amber">Pending Tool Approvals (' + pendingApprovals.length + ')</h2>' +
+            pendingApprovals
+              .map((a) => {
+                const id = window.escapeHtml(a.id);
+                const scopeBadge = a.scopeKey
+                  ? ' <span class="pill mono">' + window.escapeHtml(a.scopeKey) + '</span>'
+                  : '';
+                const grantBtn =
+                  a.grantable !== false
+                    ? '<button type="button" class="btn" data-global-approval="approve-15m" data-approval-id="' +
+                      id +
+                      '" data-tooltip="Approve now and auto-approve matching calls in this scope for 15 minutes.">Approve 15m</button>'
+                    : '';
+                return (
+                  '<div class="row banner-row">' +
+                  '<div><strong class="mono">' +
+                  window.escapeHtml(a.toolName) +
+                  '</strong>' +
+                  scopeBadge +
+                  ' <span class="muted">' +
+                  window.escapeHtml(a.argsSummary || a.reason || '') +
+                  '</span></div>' +
+                  '<div class="row">' +
+                  '<button type="button" class="btn primary" data-global-approval="approve" data-approval-id="' +
+                  id +
+                  '">Approve</button>' +
+                  grantBtn +
+                  '<button type="button" class="btn danger" data-global-approval="deny" data-approval-id="' +
+                  id +
+                  '">Deny</button>' +
+                  '</div></div>'
+                );
+              })
+              .join('');
+        }
+        if (hasGrants) {
+          html +=
+            '<div class="row" style="justify-content:space-between;align-items:center;margin-top:' +
+            (hasPending ? '10px' : '0') +
+            ';">' +
+            '<h2 class="text-accent" style="margin:0;">Active Approval Grants (' +
+            activeGrants.length +
+            ')</h2>' +
+            '<button type="button" class="btn danger" data-global-grants-revoke-all="1">Revoke All</button>' +
+            '</div>' +
+            activeGrants
+              .map((g) => {
+                const gid = window.escapeHtml(g.id);
+                const mins = Math.max(1, Math.ceil(Number(g.remainingMs || 0) / 60000));
+                const usesLabel = g.maxUses ? g.uses + '/' + g.maxUses + ' uses' : g.uses + ' uses';
+                return (
+                  '<div class="row banner-row">' +
+                  '<div><strong class="mono">' +
+                  window.escapeHtml(g.toolName) +
+                  '</strong> <span class="pill mono">' +
+                  window.escapeHtml(g.scopeKey || '') +
+                  '</span> <span class="muted">' +
+                  mins +
+                  'm left • ' +
+                  usesLabel +
+                  '</span></div>' +
+                  '<div class="row">' +
+                  '<button type="button" class="btn danger" data-global-grant-revoke="' +
+                  gid +
+                  '">Revoke</button>' +
+                  '</div></div>'
+                );
+              })
+              .join('');
+        }
+        box.innerHTML = html;
       }
 
       document.addEventListener('click', async (ev) => {
@@ -919,13 +973,54 @@ ${getAuditClientScript()}
         const approvalAction = target.getAttribute('data-global-approval');
         if (approvalAction) {
           const approvalId = target.getAttribute('data-approval-id') || '';
-          const approve = approvalAction === 'approve';
+          const approve = approvalAction === 'approve' || approvalAction === 'approve-15m';
+          const payload =
+            approvalAction === 'approve-15m'
+              ? { approved: true, grantDurationMs: 900000 }
+              : { approved: approve };
           if (target instanceof HTMLButtonElement) target.disabled = true;
           try {
-            await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(approvalId) + '/decide', { approved: approve });
+            const res = await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(approvalId) + '/decide', payload);
             pendingApprovals = pendingApprovals.filter((a) => a.id !== approvalId);
+            if (res && res.status && Array.isArray(res.status.approvalGrants)) {
+              activeGrants = res.status.approvalGrants;
+            }
             renderGlobalApprovalBanner();
-            window.showToast(approve ? 'Tool approved' : 'Tool denied');
+            window.showToast(
+              approvalAction === 'approve-15m' ? 'Tool approved (15m grant)' : approve ? 'Tool approved' : 'Tool denied'
+            );
+          } catch (err) {
+            window.showToast('Error: ' + err.message, { type: 'error' });
+          } finally {
+            if (target instanceof HTMLButtonElement) target.disabled = false;
+          }
+          return;
+        }
+        const revokeGrantId = target.getAttribute('data-global-grant-revoke');
+        if (revokeGrantId) {
+          if (target instanceof HTMLButtonElement) target.disabled = true;
+          try {
+            const res = await window.lmcpPostJson('/api/approvals/grants/' + encodeURIComponent(revokeGrantId) + '/revoke', {});
+            activeGrants =
+              res && res.status && Array.isArray(res.status.approvalGrants)
+                ? res.status.approvalGrants
+                : activeGrants.filter((g) => g.id !== revokeGrantId);
+            renderGlobalApprovalBanner();
+            window.showToast('Approval grant revoked');
+          } catch (err) {
+            window.showToast('Error: ' + err.message, { type: 'error' });
+          } finally {
+            if (target instanceof HTMLButtonElement) target.disabled = false;
+          }
+          return;
+        }
+        if (target.getAttribute('data-global-grants-revoke-all')) {
+          if (target instanceof HTMLButtonElement) target.disabled = true;
+          try {
+            await window.lmcpPostJson('/api/approvals/grants/revoke-all', {});
+            activeGrants = [];
+            renderGlobalApprovalBanner();
+            window.showToast('All approval grants revoked');
           } catch (err) {
             window.showToast('Error: ' + err.message, { type: 'error' });
           } finally {
@@ -965,8 +1060,11 @@ ${getAuditClientScript()}
             if (!data || reqSeq !== bannerSeq) return;
             if (Array.isArray(data.pending)) {
               pendingApprovals = data.pending;
-              renderGlobalApprovalBanner();
             }
+            if (Array.isArray(data.grants)) {
+              activeGrants = data.grants;
+            }
+            renderGlobalApprovalBanner();
           })
           .catch(() => {});
       }
@@ -1020,6 +1118,11 @@ ${getAuditClientScript()}
           }
           if (Array.isArray(detail.approvals)) {
             pendingApprovals = detail.approvals;
+          }
+          if (Array.isArray(detail.approvalGrants)) {
+            activeGrants = detail.approvalGrants;
+          }
+          if (Array.isArray(detail.approvals) || Array.isArray(detail.approvalGrants)) {
             renderGlobalApprovalBanner();
           }
           if (Array.isArray(detail.diagnostics)) {

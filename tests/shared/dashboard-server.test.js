@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
+import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import {
   DashboardServer,
@@ -1069,6 +1070,120 @@ describe('DashboardServer', () => {
 
       const notFound = await rawReq(localPort, 'GET', '/no-such-route', hostHeader);
       assert.equal(notFound.statusCode, 404);
+    } finally {
+      await localDash.stop();
+    }
+  });
+
+  it('supports scoped approval grant minting, listing, validation, and revocation routes', async () => {
+    const aq = new ApprovalQueue();
+    const localAudit = new AuditLog(50);
+    const makeSnap = () => ({
+      approvals: aq.getPending(),
+      approvalGrants: aq.listGrants(),
+    });
+    const localDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: localAudit,
+      controller: {
+        getStatusSnapshot: async () => makeSnap(),
+        setPaused: async (paused) => ({ paused }),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({ secret: null }),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+        decideApproval: async (id, approved, reason, grantOptions) => ({
+          found: aq.decide(id, approved, reason, grantOptions),
+          status: makeSnap(),
+        }),
+        listApprovalGrants: async () => aq.listGrants(),
+        revokeApprovalGrant: async (grantId) => ({
+          found: aq.revokeGrant(grantId),
+          status: makeSnap(),
+        }),
+        revokeAllApprovalGrants: async (reason) => ({
+          revoked: aq.revokeAllGrants(reason),
+          status: makeSnap(),
+        }),
+      },
+    });
+    const localPort = await localDash.start();
+    try {
+      const hostHeader = { host: `127.0.0.1:${localPort}` };
+      const jsonHeaders = { ...hostHeader, 'content-type': 'application/json' };
+
+      const pendingPromise = aq.requestApproval({
+        toolName: 'terminal_exec',
+        argsSummary: 'npm test',
+        clientIp: '127.0.0.1',
+        timeoutMs: 5_000,
+        scopeKey: 'cwd:/repo',
+      });
+      const pendingId = aq.getPending()[0].id;
+
+      // Invalid grantDurationMs rejected with 400
+      const badDur = await rawReq(
+        localPort,
+        'POST',
+        `/api/approvals/${pendingId}/decide`,
+        jsonHeaders,
+        JSON.stringify({ approved: true, grantDurationMs: 1000 })
+      );
+      assert.equal(badDur.statusCode, 400);
+
+      // Invalid grantMaxUses rejected with 400
+      const badUses = await rawReq(
+        localPort,
+        'POST',
+        `/api/approvals/${pendingId}/decide`,
+        jsonHeaders,
+        JSON.stringify({ approved: true, grantDurationMs: 900_000, grantMaxUses: 0 })
+      );
+      assert.equal(badUses.statusCode, 400);
+
+      // Valid decide with 15m grant succeeds and appears in GET /api/approvals and GET /api/approvals/grants
+      const okDecide = await rawReq(
+        localPort,
+        'POST',
+        `/api/approvals/${pendingId}/decide`,
+        jsonHeaders,
+        JSON.stringify({ approved: true, grantDurationMs: 900_000, grantMaxUses: 5 })
+      );
+      assert.equal(okDecide.statusCode, 200);
+      const decision = await pendingPromise;
+      assert.equal(decision.approved, true);
+      assert.ok(decision.grantId);
+
+      const listAll = await rawReq(localPort, 'GET', '/api/approvals', hostHeader);
+      assert.equal(listAll.statusCode, 200);
+      assert.equal(JSON.parse(listAll.body).grants.length, 1);
+
+      const listGrants = await rawReq(localPort, 'GET', '/api/approvals/grants', hostHeader);
+      assert.equal(listGrants.statusCode, 200);
+      const grantId = JSON.parse(listGrants.body).grants[0].id;
+
+      // Single revoke + 404 on second revoke
+      const rev1 = await rawReq(localPort, 'POST', `/api/approvals/grants/${grantId}/revoke`, jsonHeaders, '{}');
+      assert.equal(rev1.statusCode, 200);
+      const rev2 = await rawReq(localPort, 'POST', `/api/approvals/grants/${grantId}/revoke`, jsonHeaders, '{}');
+      assert.equal(rev2.statusCode, 404);
+
+      // Revoke-all clears active grants
+      const p2 = aq.requestApproval({
+        toolName: 'browser_click',
+        argsSummary: 'btn',
+        clientIp: '127.0.0.1',
+        timeoutMs: 5_000,
+        scopeKey: 'domain:example.com',
+      });
+      aq.decide(aq.getPending()[0].id, true, undefined, { durationMs: 900_000 });
+      await p2;
+      const revAll = await rawReq(localPort, 'POST', '/api/approvals/grants/revoke-all', jsonHeaders, '{}');
+      assert.equal(revAll.statusCode, 200);
+      assert.equal(JSON.parse(revAll.body).revoked, 1);
+      assert.equal(aq.listGrants().length, 0);
     } finally {
       await localDash.stop();
     }

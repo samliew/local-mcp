@@ -444,12 +444,23 @@ export class LocalDownloadService extends McpServiceBase {
       requestApproval: aq
         ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
             const sanitized = this.sanitizeAuditArgs(toolName, args);
+            let scopeKey = `download:${toolName}`;
+            if (typeof args?.url === 'string' && args.url.trim()) {
+              try {
+                scopeKey = `origin:${new URL(args.url).origin}`;
+              } catch {
+                // Keep default scopeKey on non-standard/magnet URLs.
+              }
+            }
+            const grantable = !(toolName === 'download_remove' && Boolean(args?.delete_files));
             return aq.requestApproval({
               toolName,
               argsSummary: JSON.stringify(sanitized).slice(0, 200),
               clientIp: 'mcp',
               timeoutMs: this.approvalTimeoutMs,
               signal: runtime.signal,
+              scopeKey,
+              grantable,
             });
           }
         : undefined,

@@ -118,7 +118,9 @@ function setBoundedRouteCache(cache, key, value) {
 /**
  * @typedef {Object} OperatorController
  * @property {() => Promise<Record<string, unknown>>} getOperatorStatus
- * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status?: Record<string, unknown> }>} decideApproval
+ * @property {(id: string, approved: boolean, reason?: string, grantOptions?: import('./approval-queue.js').GrantOptions) => Promise<{ found: boolean, status?: Record<string, unknown> }>} decideApproval
+ * @property {(grantId: string) => Promise<{ found: boolean }>} [revokeApprovalGrant]
+ * @property {(reason?: string) => Promise<{ revoked: number }>} [revokeAllApprovalGrants]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} updateSettings
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} setServiceEnabled
  */
@@ -163,8 +165,42 @@ const LOCALHOST_OPERATOR_TOOLS = [
         },
         approved: { type: 'boolean', description: 'True to approve, false to deny.' },
         reason: { type: 'string', description: 'Optional operator decision reason.' },
+        grantDurationMs: {
+          type: 'integer',
+          minimum: 60000,
+          maximum: 3600000,
+          description:
+            'Optional scoped grant duration in milliseconds (60000–3600000) when approving a grantable tool.',
+        },
+        grantMaxUses: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Optional maximum auto-approvals for the minted grant (1–100).',
+        },
       },
       required: ['id', 'approved'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'lmcp_revoke_approval_grant',
+    title: 'Revoke Scoped Approval Grant',
+    description:
+      'Revoke one or all active scoped, time-boxed approval grants across local-mcp services (same-machine localhost only).',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Grant ID to revoke (omit when all=true).' },
+        all: { type: 'boolean', description: 'Set true to revoke all active approval grants.' },
+        reason: { type: 'string', description: 'Optional revocation reason.' },
+      },
       additionalProperties: false,
     },
   },
@@ -1090,6 +1126,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
             readOnlyMode: status.readOnlyMode,
             services: filteredServices,
             pendingApprovals: [],
+            approvalGrants: [],
           };
       const resolvedDashboardUrl =
         (typeof status.dashboardUrl === 'string' && status.dashboardUrl) ||
@@ -1175,7 +1212,31 @@ export class UnifiedMcpGateway extends McpServiceBase {
           };
         }
         const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
-        const result = await this._operatorController.decideApproval(id, toolArgs.approved, reason);
+        /** @type {import('./approval-queue.js').GrantOptions | undefined} */
+        let grantOptions;
+        if (toolArgs.grantDurationMs !== undefined) {
+          const dur = Number(toolArgs.grantDurationMs);
+          if (!Number.isInteger(dur) || dur < 60_000 || dur > 3_600_000) {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: 'grantDurationMs must be an integer between 60000 and 3600000.' }],
+            };
+          }
+          /** @type {number | undefined} */
+          let maxUses;
+          if (toolArgs.grantMaxUses !== undefined && toolArgs.grantMaxUses !== null) {
+            const mu = Number(toolArgs.grantMaxUses);
+            if (!Number.isInteger(mu) || mu < 1 || mu > 100) {
+              return {
+                isError: true,
+                content: [{ type: 'text', text: 'grantMaxUses must be an integer between 1 and 100.' }],
+              };
+            }
+            maxUses = mu;
+          }
+          grantOptions = { durationMs: dur, ...(maxUses !== undefined ? { maxUses } : {}) };
+        }
+        const result = await this._operatorController.decideApproval(id, toolArgs.approved, reason, grantOptions);
         if (!result.found) {
           return {
             isError: true,
@@ -1186,6 +1247,48 @@ export class UnifiedMcpGateway extends McpServiceBase {
           isError: false,
           content: [{ type: 'text', text: `Approval "${id}" ${toolArgs.approved ? 'approved' : 'denied'}.` }],
           structuredContent: { ok: true, id, approved: toolArgs.approved },
+        };
+      }
+      if (toolName === 'lmcp_revoke_approval_grant') {
+        if (toolArgs.all === true) {
+          if (!this._operatorController.revokeAllApprovalGrants) {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: 'Approval grant revocation is not enabled.' }],
+            };
+          }
+          const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
+          const res = await this._operatorController.revokeAllApprovalGrants(reason);
+          return {
+            isError: false,
+            content: [{ type: 'text', text: `Revoked ${res.revoked} active approval grant(s).` }],
+            structuredContent: { ok: true, revoked: res.revoked },
+          };
+        }
+        const grantId = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
+        if (!grantId) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'Provide either "id" (grant ID) or "all": true.' }],
+          };
+        }
+        if (!this._operatorController.revokeApprovalGrant) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'Approval grant revocation is not enabled.' }],
+          };
+        }
+        const res = await this._operatorController.revokeApprovalGrant(grantId);
+        if (!res.found) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Approval grant "${grantId}" not found or already expired.` }],
+          };
+        }
+        return {
+          isError: false,
+          content: [{ type: 'text', text: `Revoked approval grant "${grantId}".` }],
+          structuredContent: { ok: true, id: grantId },
         };
       }
       if (toolName === 'lmcp_update_settings') {

@@ -76,7 +76,10 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [probeAgent]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateLlmSecrets]
  * @property {(providerId?: import('./settings-store.js').ToggleableProviderId) => Promise<{ ok: boolean, providerId: string | null, model: string | null, latencyMs: number, reply: string | null, error: string | null }>} [testAgent]
- * @property {(id: string, approved: boolean, reason?: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
+ * @property {(id: string, approved: boolean, reason?: string, grantOptions?: import('./approval-queue.js').GrantOptions) => Promise<{ found: boolean, status: Record<string, unknown> }>} [decideApproval]
+ * @property {() => Promise<import('./approval-queue.js').ApprovalGrantSnapshot[]>} [listApprovalGrants]
+ * @property {(grantId: string) => Promise<{ found: boolean, status: Record<string, unknown> }>} [revokeApprovalGrant]
+ * @property {(reason?: string) => Promise<{ revoked: number, status: Record<string, unknown> }>} [revokeAllApprovalGrants]
  * @property {(serviceId?: string) => Promise<Record<string, unknown>>} [clearScreenshots]
  * @property {() => Promise<Record<string, unknown>>} [getSharedDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
@@ -1519,7 +1522,64 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/approvals') {
         const status = await this._controller.getStatusSnapshot();
         const pending = Array.isArray(status.approvals) ? status.approvals : [];
-        sendJson(res, 200, { ok: true, pending });
+        const grants = Array.isArray(status.approvalGrants)
+          ? status.approvalGrants
+          : this._controller.listApprovalGrants
+            ? await this._controller.listApprovalGrants()
+            : [];
+        sendJson(res, 200, { ok: true, pending, grants });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/approvals/grants') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: approval grants are restricted to same-machine loopback access.' });
+          return;
+        }
+        const grants = this._controller.listApprovalGrants ? await this._controller.listApprovalGrants() : [];
+        sendJson(res, 200, { ok: true, grants });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/approvals/grants/revoke-all') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        if (!this._controller.revokeAllApprovalGrants) {
+          sendJson(res, 501, { error: 'Approval grants are not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined;
+        const result = await this._controller.revokeAllApprovalGrants(reason);
+        this.broadcastState(result.status);
+        sendJson(res, 200, { ok: true, revoked: result.revoked, status: result.status });
+        return;
+      }
+
+      const revokeGrantMatch =
+        method === 'POST' ? /^\/api\/approvals\/grants\/([A-Za-z0-9_-]+)\/revoke$/.exec(pathname) : null;
+      if (revokeGrantMatch) {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        if (!this._controller.revokeApprovalGrant) {
+          sendJson(res, 501, { error: 'Approval grants are not enabled.' });
+          return;
+        }
+        const result = await this._controller.revokeApprovalGrant(revokeGrantMatch[1]);
+        if (!result.found) {
+          sendJson(res, 404, { error: 'Approval grant not found or already expired.' });
+          return;
+        }
+        this.broadcastState(result.status);
+        sendJson(res, 200, { ok: true, status: result.status });
         return;
       }
 
@@ -1535,7 +1595,35 @@ export class DashboardServer {
           return;
         }
         const reason = typeof body.reason === 'string' ? body.reason : undefined;
-        const result = await this._controller.decideApproval(approvalMatch[1], body.approved, reason);
+        /** @type {import('./approval-queue.js').GrantOptions | undefined} */
+        let grantOptions;
+        if (body.grantDurationMs !== undefined) {
+          if (
+            typeof body.grantDurationMs !== 'number' ||
+            !Number.isInteger(body.grantDurationMs) ||
+            body.grantDurationMs < 60_000 ||
+            body.grantDurationMs > 3_600_000
+          ) {
+            sendJson(res, 400, { error: 'grantDurationMs must be an integer between 60000 and 3600000.' });
+            return;
+          }
+          /** @type {number | null | undefined} */
+          let maxUses;
+          if (body.grantMaxUses !== undefined && body.grantMaxUses !== null) {
+            if (
+              typeof body.grantMaxUses !== 'number' ||
+              !Number.isInteger(body.grantMaxUses) ||
+              body.grantMaxUses < 1 ||
+              body.grantMaxUses > 100
+            ) {
+              sendJson(res, 400, { error: 'grantMaxUses must be an integer between 1 and 100.' });
+              return;
+            }
+            maxUses = body.grantMaxUses;
+          }
+          grantOptions = { durationMs: body.grantDurationMs, ...(maxUses !== undefined ? { maxUses } : {}) };
+        }
+        const result = await this._controller.decideApproval(approvalMatch[1], body.approved, reason, grantOptions);
         if (!result.found) {
           sendJson(res, 404, { error: 'Approval request not found or already resolved.' });
           return;

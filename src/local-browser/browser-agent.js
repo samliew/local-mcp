@@ -1177,12 +1177,22 @@ export class BrowserTaskAgent {
           },
         };
       }
+      let agentScopeKey = `browser:${toolName}`;
+      const agentUrlMatch = /https?:\/\/[^\s"'<>]+/i.exec(String(redactedSummary || ''));
+      if (agentUrlMatch) {
+        try {
+          agentScopeKey = `domain:${new URL(agentUrlMatch[0]).hostname.toLowerCase()}`;
+        } catch {
+          // Keep default scopeKey.
+        }
+      }
       const approval = await this._approvalQueue.requestApproval({
         toolName,
         argsSummary: redactedSummary,
         clientIp,
         timeoutMs: this._getApprovalTimeoutMs(),
         signal,
+        scopeKey: agentScopeKey,
       });
       if (!approval.approved) {
         this._auditLog.record(
@@ -2401,6 +2411,7 @@ export class BrowserTaskAgent {
         clientIp: ctx.clientIp,
         timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
+        scopeKey: 'browser:browser_evaluate',
       });
       if (!approvalRes.approved) {
         this._auditLog.record(
@@ -2616,6 +2627,7 @@ export class BrowserTaskAgent {
         clientIp: ctx.clientIp,
         timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
+        scopeKey: 'browser:browser_evaluate',
       });
       if (!approvalRes.approved) {
         this._auditLog.record(

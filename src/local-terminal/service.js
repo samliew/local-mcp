@@ -1,5 +1,6 @@
 // @ts-check
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -268,12 +269,23 @@ export class LocalTerminalService extends McpServiceBase {
         if (!this._approvalQueue) {
           throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
         }
+        let scopeKey = `terminal:${toolName}`;
+        if (toolName === 'terminal_write') {
+          const sid = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : 'unknown';
+          scopeKey = `session:${sid}`;
+        } else if (toolName === 'terminal_exec' || toolName === 'terminal_create') {
+          const resolvedCwd = path.resolve(
+            typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : os.homedir()
+          );
+          scopeKey = `cwd:${resolvedCwd}`;
+        }
         const decision = await this._approvalQueue.requestApproval({
           toolName,
           argsSummary: JSON.stringify(args).slice(0, 200),
           clientIp: 'mcp',
           timeoutMs: this.approvalTimeoutMs,
           signal: runtime.signal,
+          scopeKey,
         });
         if (!decision.approved) {
           throw new Error(`Approval denied for "${toolName}": ${decision.reason}`);

@@ -24,7 +24,8 @@ import {
  * @property {string} [dashboardUrl]
  * @property {string} [activeTab]
  * @property {Array<{ id: string, name?: string, enabled?: boolean, state?: string, details?: Record<string, unknown> }>} [services]
- * @property {Array<{ id: string, toolName?: string, argsSummary?: string, reason?: string, clientIp?: string }>} [pendingApprovals]
+ * @property {Array<{ id: string, toolName?: string, argsSummary?: string, reason?: string, clientIp?: string, scopeKey?: string, grantable?: boolean }>} [pendingApprovals]
+ * @property {Array<{ id: string, toolName?: string, scopeKey?: string, remainingMs?: number, uses?: number, maxUses?: number | null }>} [approvalGrants]
  */
 
 /** @type {ControlCenterState | null} */
@@ -56,6 +57,7 @@ function render(st) {
 
   const services = Array.isArray(st.services) ? st.services : [];
   const approvals = Array.isArray(st.pendingApprovals) ? st.pendingApprovals : [];
+  const grants = Array.isArray(st.approvalGrants) ? st.approvalGrants : [];
   const mutable = canMutate(st);
   const operatorAllowed = canOperate(st);
 
@@ -158,13 +160,49 @@ function render(st) {
             disabled: !mutable,
             onclick: async () => {
               if (!callServerTool) return;
-              await callServerTool('lmcp_decide_approval', { id: item.id, approved: true });
-              showToast(`Approved ${item.toolName || item.id}`);
-              await refreshState();
+              /** @type {HTMLButtonElement} */ (approveBtn).disabled = true;
+              try {
+                await callServerTool('lmcp_decide_approval', { id: item.id, approved: true });
+                showToast(`Approved ${item.toolName || item.id}`);
+                await refreshState();
+              } catch (err) {
+                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                /** @type {HTMLButtonElement} */ (approveBtn).disabled = !mutable;
+              }
             },
           },
           ['Approve']
         );
+        /** @type {HTMLElement[]} */
+        const rowActions = [approveBtn];
+        if (item.grantable !== false) {
+          const grantBtn = el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              disabled: !mutable,
+              onclick: async () => {
+                if (!callServerTool) return;
+                /** @type {HTMLButtonElement} */ (grantBtn).disabled = true;
+                try {
+                  await callServerTool('lmcp_decide_approval', {
+                    id: item.id,
+                    approved: true,
+                    grantDurationMs: 900000,
+                  });
+                  showToast(`Approved ${item.toolName || item.id} (15m grant)`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                  /** @type {HTMLButtonElement} */ (grantBtn).disabled = !mutable;
+                }
+              },
+            },
+            ['Approve 15m']
+          );
+          rowActions.push(grantBtn);
+        }
         const denyBtn = el(
           'button',
           {
@@ -173,20 +211,96 @@ function render(st) {
             disabled: !mutable,
             onclick: async () => {
               if (!callServerTool) return;
-              await callServerTool('lmcp_decide_approval', { id: item.id, approved: false });
-              showToast(`Denied ${item.toolName || item.id}`);
-              await refreshState();
+              /** @type {HTMLButtonElement} */ (denyBtn).disabled = true;
+              try {
+                await callServerTool('lmcp_decide_approval', { id: item.id, approved: false });
+                showToast(`Denied ${item.toolName || item.id}`);
+                await refreshState();
+              } catch (err) {
+                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                /** @type {HTMLButtonElement} */ (denyBtn).disabled = !mutable;
+              }
             },
           },
           ['Deny']
         );
+        rowActions.push(denyBtn);
+        const metaText = [
+          item.scopeKey ? `[${item.scopeKey}]` : '',
+          item.argsSummary || item.reason || 'Awaiting operator decision',
+        ]
+          .filter(Boolean)
+          .join(' ');
         appList.appendChild(
           el('div', { className: 'svc-row' }, [
             el('div', {}, [
               el('div', { className: 'mono' }, [item.toolName || item.id]),
-              el('div', { className: 'muted' }, [item.argsSummary || item.reason || 'Awaiting operator decision']),
+              el('div', { className: 'muted' }, [metaText]),
             ]),
-            el('div', { className: 'actions' }, [approveBtn, denyBtn]),
+            el('div', { className: 'actions' }, rowActions),
+          ])
+        );
+      }
+    }
+  }
+
+  // Active grants list
+  const grantsList = $('grants-list');
+  const revokeAllBtn = /** @type {HTMLButtonElement | null} */ ($('btn-revoke-all-grants'));
+  if (revokeAllBtn) {
+    revokeAllBtn.classList.toggle('hidden', grants.length === 0);
+    revokeAllBtn.disabled = !mutable;
+    revokeAllBtn.onclick = async () => {
+      if (!callServerTool) return;
+      revokeAllBtn.disabled = true;
+      try {
+        await callServerTool('lmcp_revoke_approval_grant', { all: true });
+        showToast('Revoked all approval grants');
+        await refreshState();
+      } catch (err) {
+        showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        revokeAllBtn.disabled = !mutable;
+      }
+    };
+  }
+  if (grantsList) {
+    clearEl(grantsList);
+    grantsList.className = '';
+    if (grants.length === 0) {
+      grantsList.className = 'empty';
+      grantsList.textContent = 'No active approval grants.';
+    } else {
+      for (const g of grants) {
+        const mins = Math.max(1, Math.ceil(Number(g.remainingMs || 0) / 60000));
+        const usesText = g.maxUses ? `${g.uses ?? 0}/${g.maxUses} uses` : `${g.uses ?? 0} uses`;
+        const revokeBtn = el(
+          'button',
+          {
+            type: 'button',
+            className: 'sm danger',
+            disabled: !mutable,
+            onclick: async () => {
+              if (!callServerTool) return;
+              /** @type {HTMLButtonElement} */ (revokeBtn).disabled = true;
+              try {
+                await callServerTool('lmcp_revoke_approval_grant', { id: g.id });
+                showToast(`Revoked grant ${g.id}`);
+                await refreshState();
+              } catch (err) {
+                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                /** @type {HTMLButtonElement} */ (revokeBtn).disabled = !mutable;
+              }
+            },
+          },
+          ['Revoke']
+        );
+        grantsList.appendChild(
+          el('div', { className: 'svc-row' }, [
+            el('div', {}, [
+              el('div', { className: 'mono' }, [`${g.toolName || g.id} (${g.scopeKey || ''})`]),
+              el('div', { className: 'muted' }, [`${mins}m remaining • ${usesText}`]),
+            ]),
+            el('div', { className: 'actions' }, [revokeBtn]),
           ])
         );
       }

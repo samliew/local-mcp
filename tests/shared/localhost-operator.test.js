@@ -74,9 +74,16 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
           readOnlyMode: false,
           services: [{ id: 'browser', enabled: true, state: 'running' }],
           pendingApprovals: approvalQueue.getPending(),
+          approvalGrants: approvalQueue.listGrants(),
         }),
-        decideApproval: async (id, approved, reason) => ({
-          found: approvalQueue.decide(id, approved, reason),
+        decideApproval: async (id, approved, reason, grantOptions) => ({
+          found: approvalQueue.decide(id, approved, reason, grantOptions),
+        }),
+        revokeApprovalGrant: async (grantId) => ({
+          found: approvalQueue.revokeGrant(grantId),
+        }),
+        revokeAllApprovalGrants: async (reason) => ({
+          revoked: approvalQueue.revokeAllGrants(reason),
         }),
         updateSettings: async (patch) => {
           lastSettingsPatch = patch;
@@ -135,6 +142,7 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
     const localNames = (localResult?.tools ?? []).map((t) => t.name);
     assert.ok(localNames.includes('lmcp_operator_status'));
     assert.ok(localNames.includes('lmcp_decide_approval'));
+    assert.ok(localNames.includes('lmcp_revoke_approval_grant'));
     assert.ok(localNames.includes('lmcp_update_settings'));
     assert.ok(localNames.includes('lmcp_set_service_enabled'));
 
@@ -164,7 +172,10 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
         jsonrpc: '2.0',
         id: 5,
         method: 'tools/call',
-        params: { name: 'lmcp_decide_approval', arguments: { id: pendingId, approved: true } },
+        params: {
+          name: 'lmcp_decide_approval',
+          arguments: { id: pendingId, approved: true, grantDurationMs: 900_000, grantMaxUses: 3 },
+        },
       },
       localAuth,
       '127.0.0.1',
@@ -174,6 +185,38 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
     assert.equal(/** @type {{ isError?: boolean } | undefined} */ (decideRes?.result)?.isError, false);
     const settled = await pendingPromise;
     assert.equal(settled.approved, true);
+    assert.ok(settled.grantId);
+    assert.equal(approvalQueue.listGrants().length, 1);
+
+    // Revoking single grant via localhost operator tool succeeds; remote caller is blocked
+    const remoteRevoke = await gateway._dispatchRpc(
+      {
+        jsonrpc: '2.0',
+        id: 51,
+        method: 'tools/call',
+        params: { name: 'lmcp_revoke_approval_grant', arguments: { all: true } },
+      },
+      remoteAuth,
+      '203.0.113.5',
+      'POST',
+      '/mcp'
+    );
+    assert.equal(/** @type {{ isError?: boolean } | undefined} */ (remoteRevoke?.result)?.isError, true);
+
+    const localRevoke = await gateway._dispatchRpc(
+      {
+        jsonrpc: '2.0',
+        id: 52,
+        method: 'tools/call',
+        params: { name: 'lmcp_revoke_approval_grant', arguments: { id: settled.grantId } },
+      },
+      localAuth,
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    assert.equal(/** @type {{ isError?: boolean } | undefined} */ (localRevoke?.result)?.isError, false);
+    assert.equal(approvalQueue.listGrants().length, 0);
 
     await gateway._dispatchRpc(
       {

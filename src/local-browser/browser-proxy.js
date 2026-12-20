@@ -1208,12 +1208,22 @@ export class AuthProxyServer {
 
         try {
           for (const toolName of toolsToApprove) {
+            let scopeKey = `browser:${toolName}`;
+            const urlMatch = /https?:\/\/[^\s"'<>]+/i.exec(String(rpcInfo.argsPayload || rpcInfo.argsSummary || ''));
+            if (urlMatch) {
+              try {
+                scopeKey = `domain:${new URL(urlMatch[0]).hostname.toLowerCase()}`;
+              } catch {
+                // Keep tool-scoped fallback.
+              }
+            }
             const approval = await this._approvalQueue.requestApproval({
               toolName,
               argsSummary: rpcInfo.argsSummary,
               clientIp,
               timeoutMs: this._getApprovalTimeoutMs(),
               signal: abortController.signal,
+              scopeKey,
             });
             if (!approval.approved) {
               this._telemetry?.recordOutcome('blocked');

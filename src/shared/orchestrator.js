@@ -578,14 +578,29 @@ export class LocalBrowserMcpOrchestrator {
             dashboardUrl: `http://127.0.0.1:${dashPort}`,
             services: this.registry.list().map((svc) => svc.getStatus()),
             pendingApprovals: this.approvalQueue.getPending(),
+            approvalGrants: this.approvalQueue.listGrants(),
           };
         },
-        decideApproval: async (id, approved, reason) => {
-          const found = this.approvalQueue.decide(id, approved, reason);
+        decideApproval: async (id, approved, reason, grantOptions) => {
+          const found = this.approvalQueue.decide(id, approved, reason, grantOptions);
           if (found) {
             this._scheduleStateBroadcast();
           }
           return { found };
+        },
+        revokeApprovalGrant: async (grantId) => {
+          const found = this.approvalQueue.revokeGrant(grantId);
+          if (found) {
+            this._scheduleStateBroadcast();
+          }
+          return { found };
+        },
+        revokeAllApprovalGrants: async (reason) => {
+          const revoked = this.approvalQueue.revokeAllGrants(reason);
+          if (revoked > 0) {
+            this._scheduleStateBroadcast();
+          }
+          return { revoked };
         },
         updateSettings: async (patch) => {
           await this.applySettings(patch);
@@ -687,10 +702,21 @@ export class LocalBrowserMcpOrchestrator {
         testAgent: async (providerId) => {
           return this.llmRouter.testProvider(providerId);
         },
-        decideApproval: async (id, approved, reason) => {
-          const found = this.approvalQueue.decide(id, approved, reason);
+        decideApproval: async (id, approved, reason, grantOptions) => {
+          const found = this.approvalQueue.decide(id, approved, reason, grantOptions);
           const status = await this.getStatusSnapshot(false);
           return { found, status };
+        },
+        listApprovalGrants: async () => this.approvalQueue.listGrants(),
+        revokeApprovalGrant: async (grantId) => {
+          const found = this.approvalQueue.revokeGrant(grantId);
+          const status = await this.getStatusSnapshot(false);
+          return { found, status };
+        },
+        revokeAllApprovalGrants: async (reason) => {
+          const revoked = this.approvalQueue.revokeAllGrants(reason);
+          const status = await this.getStatusSnapshot(false);
+          return { revoked, status };
         },
         clearScreenshots: async (serviceId) => {
           this.screenshotGallery.clear(serviceId);
@@ -2294,6 +2320,39 @@ export class LocalBrowserMcpOrchestrator {
     this.approvalQueue.on('resolved', () => {
       this._scheduleStateBroadcast();
     });
+    this.approvalQueue.on('grant_created', () => {
+      this._scheduleStateBroadcast();
+    });
+    this.approvalQueue.on('grant_revoked', () => {
+      this._scheduleStateBroadcast();
+    });
+    this.approvalQueue.on('grants_cleared', () => {
+      this._scheduleStateBroadcast();
+    });
+    this.approvalQueue.on(
+      'grant_used',
+      (
+        /** @type {import('./approval-queue.js').ApprovalGrantSnapshot & { clientIp?: string, argsSummary?: string | null }} */ info
+      ) => {
+        this.auditLog.record(
+          {
+            clientIp: info.clientIp || 'mcp',
+            httpMethod: 'POST',
+            transport: 'mcp',
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName: info.toolName,
+            argsSummary: info.argsSummary ?? null,
+            statusCode: 200,
+            durationMs: 0,
+            outcome: 'allowed',
+            note: `Auto-approved by grant ${info.id} (${info.scopeKey})`,
+          },
+          this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+        );
+        this._scheduleStateBroadcast();
+      }
+    );
 
     this.auditLog.on('entry', (/** @type {import('./audit-log.js').AuditEntry} */ entry) => {
       const label = entry.toolName
@@ -2359,6 +2418,10 @@ export class LocalBrowserMcpOrchestrator {
 
     const patchObj = patch && typeof patch === 'object' ? patch : {};
     const patchKeys = Object.keys(patchObj);
+
+    if (updated.readOnlyMode) {
+      this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
+    }
 
     if ('services' in patchObj && patchObj.services && typeof patchObj.services === 'object') {
       const svcPatch = /** @type {Record<string, unknown>} */ (patchObj.services);
@@ -2897,6 +2960,7 @@ export class LocalBrowserMcpOrchestrator {
       startup: getWindowsStartupStatus(),
       rateLimit: this.rateLimiter.getSummary(),
       approvals: this.approvalQueue.getPending(),
+      approvalGrants: this.approvalQueue.listGrants(),
       pendingOAuth: this.oauthServer.listPendingAuthorizations(),
       oauthClients: this.oauthServer.listClients(),
       keys: this.keyringStore.listPublicKeys(),
