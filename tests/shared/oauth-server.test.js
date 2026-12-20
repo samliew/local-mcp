@@ -84,6 +84,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     const verifier = 'test_pkce_verifier_string_0123456789abcdef_xyz';
     const challenge = computePkceS256(verifier);
     const authUrl = new URL(`${base}/oauth/authorize`);
+    authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', reg.client_id);
     authUrl.searchParams.set('redirect_uri', 'https://claude.ai/api/mcp/auth_callback');
     authUrl.searchParams.set('code_challenge', challenge);

@@ -17,6 +17,16 @@ const VALID_AUTH_TYPES = new Set(['none', 'apiKey', 'bearer', 'basic', 'oauth2']
 const VALID_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const VALID_WEBHOOK_TEMPLATES = new Set(['ntfy', 'discord', 'telegram', 'generic']);
 const FORBIDDEN_HEADER_NAMES = new Set(['authorization', 'cookie', 'host']);
+const FORBIDDEN_API_KEY_HEADERS = new Set(['cookie', 'host']);
+const RESERVED_OAUTH_AUTH_PARAMS = new Set([
+  'response_type',
+  'client_id',
+  'redirect_uri',
+  'state',
+  'code_challenge',
+  'code_challenge_method',
+  'scope',
+]);
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const PATH_TEMPLATE_PARAM_RE = /\{([A-Za-z0-9_.-]+)\}/g;
 
@@ -386,8 +396,14 @@ export class ConnectionStore {
       const ak = /** @type {Record<string, unknown>} */ (rawAuth.apiKey ?? preset?.apiKey ?? {});
       const inLoc = ak.in === 'query' ? 'query' : 'header';
       const akName = typeof ak.name === 'string' && ak.name.trim() ? ak.name.trim() : 'X-API-Key';
-      if (inLoc === 'header' && !HEADER_NAME_RE.test(akName)) {
-        throw new Error(`Invalid apiKey header name "${akName}".`);
+      if (inLoc === 'header') {
+        const lowerAk = akName.toLowerCase();
+        if (!HEADER_NAME_RE.test(akName)) {
+          throw new Error(`Invalid apiKey header name "${akName}".`);
+        }
+        if (FORBIDDEN_API_KEY_HEADERS.has(lowerAk) || lowerAk.startsWith('proxy-')) {
+          throw new Error(`Forbidden apiKey header name "${akName}".`);
+        }
       }
       const prefix = typeof ak.prefix === 'string' ? ak.prefix : undefined;
       auth.apiKey = { in: inLoc, name: akName, ...(prefix ? { prefix } : {}) };
@@ -414,10 +430,28 @@ export class ConnectionStore {
           : oa.tokenAuthMethod === 'client_secret_post'
             ? 'client_secret_post'
             : (poa?.tokenAuthMethod ?? 'client_secret_post');
-      const extraAuthParams =
+      const rawExtraAuthParams =
         oa.extraAuthParams && typeof oa.extraAuthParams === 'object' && !Array.isArray(oa.extraAuthParams)
-          ? /** @type {Record<string, string>} */ (oa.extraAuthParams)
+          ? /** @type {Record<string, unknown>} */ (oa.extraAuthParams)
           : poa?.extraAuthParams;
+      /** @type {Record<string, string> | undefined} */
+      let extraAuthParams;
+      if (rawExtraAuthParams) {
+        extraAuthParams = {};
+        for (const [k, v] of Object.entries(rawExtraAuthParams)) {
+          const key = k.trim();
+          if (!key || /[\r\n\0]/.test(key)) {
+            throw new Error(`Invalid OAuth extraAuthParams key "${k}".`);
+          }
+          if (RESERVED_OAUTH_AUTH_PARAMS.has(key.toLowerCase())) {
+            throw new Error(`OAuth extraAuthParams cannot override reserved parameter "${key}".`);
+          }
+          if (typeof v !== 'string' || /[\r\n\0]/.test(v)) {
+            throw new Error(`OAuth extraAuthParams value for "${key}" must be a string without control characters.`);
+          }
+          extraAuthParams[key] = v;
+        }
+      }
       auth.oauth2 = {
         grant,
         ...(authorizeUrl ? { authorizeUrl } : {}),

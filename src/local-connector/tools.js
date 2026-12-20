@@ -137,12 +137,13 @@ export function createConnectorTools(deps) {
    *   body?: unknown,
    *   contentType?: string,
    *   forceGraphql?: boolean,
+   *   action?: import('../shared/settings-store.js').ConnectorAction,
    *   ctx: any,
    *   summaryExtra?: Record<string, unknown>,
    * }} opts
    */
   async function enforcePolicyAndApproval(opts) {
-    const { conn, toolName, method, path, body, contentType, forceGraphql, ctx, summaryExtra } = opts;
+    const { conn, toolName, method, path, body, contentType, forceGraphql, action, ctx, summaryExtra } = opts;
     const settings = deps.getSettings();
     const decision = decide({
       conn,
@@ -151,6 +152,7 @@ export function createConnectorTools(deps) {
       body,
       contentType,
       forceGraphql,
+      action,
       globalReadOnly: deps.getReadOnly(),
       serviceReadOnly: Boolean(settings.readOnly),
     });
@@ -160,12 +162,7 @@ export function createConnectorTools(deps) {
       throw new Error(decision.reason || 'Request denied by Local Connector policy.');
     }
 
-    const rateCheck = deps.getRateLimiter().consume(conn.id, conn.rateLimitPerMin ?? settings.defaultRateLimitPerMin);
-    if (!rateCheck.allowed) {
-      const waitSec = Math.ceil((rateCheck.retryAfterMs ?? 1000) / 1000);
-      throw new Error(`Rate limit exceeded for connection "${conn.id}". Retry after ${waitSec}s.`);
-    }
-
+    let activeConn = conn;
     if (decision.needsApproval) {
       deps.onMetric?.('approvalRequested');
       if (!ctx?.requestApproval) {
@@ -189,14 +186,21 @@ export function createConnectorTools(deps) {
           `Approval denied for ${toolName} on "${conn.id}"${approval?.reason ? `: ${approval.reason}` : '.'}`
         );
       }
-      // Re-check live read-only state after approval wait.
+      // Re-fetch live connection and re-check policy after approval wait.
+      const liveConn = deps.getStore().get(conn.id);
+      if (!liveConn || !liveConn.enabled) {
+        throw new Error(`Connection "${conn.id}" was disabled or removed while awaiting approval.`);
+      }
+      activeConn = liveConn;
+      const liveAction = action ? (liveConn.actions ?? []).find((a) => a.id === action.id) ?? action : undefined;
       const postDecision = decide({
-        conn,
+        conn: liveConn,
         method,
         path,
         body,
         contentType,
         forceGraphql,
+        action: liveAction,
         globalReadOnly: deps.getReadOnly(),
         serviceReadOnly: Boolean(deps.getSettings().readOnly),
       });
@@ -204,6 +208,12 @@ export function createConnectorTools(deps) {
         if (postDecision.isWrite) deps.onMetric?.('writeBlocked');
         throw new Error(postDecision.reason || 'Request denied by Local Connector policy.');
       }
+    }
+
+    const rateCheck = deps.getRateLimiter().consume(activeConn.id, activeConn.rateLimitPerMin ?? deps.getSettings().defaultRateLimitPerMin);
+    if (!rateCheck.allowed) {
+      const waitSec = Math.ceil((rateCheck.retryAfterMs ?? 1000) / 1000);
+      throw new Error(`Rate limit exceeded for connection "${activeConn.id}". Retry after ${waitSec}s.`);
     }
 
     return decision;
@@ -1113,6 +1123,7 @@ export function createConnectorTools(deps) {
           path: renderedPath,
           body: args.body,
           contentType,
+          action,
           ctx,
           summaryExtra: { actionId: action.id },
         });

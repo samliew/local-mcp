@@ -176,6 +176,13 @@ export function createPresetAndShellTools(options) {
         /** @type {string[]} */
         let cmdArgs;
 
+        const scopes = /** @type {{ scopes?: string[] }} */ (ctx).scopes;
+        if (!sec.shellEnabled) {
+          throw new Error('Preset creation requires Shell execution enabled in Local Folder settings.');
+        }
+        if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
+          throw new Error('Insufficient scope: preset creation requires "folder:shell".');
+        }
         if (fromSuggested) {
           const suggestedList = await suggestPresetsForMount(absPath);
           const match = suggestedList.find((s) => s.name.toLowerCase() === fromSuggested.toLowerCase());
@@ -186,13 +193,6 @@ export function createPresetAndShellTools(options) {
           command = match.command;
           cmdArgs = [...match.args];
         } else {
-          const scopes = /** @type {{ scopes?: string[] }} */ (ctx).scopes;
-          if (!sec.shellEnabled) {
-            throw new Error('Arbitrary preset creation requires Shell execution enabled in Local Folder settings.');
-          }
-          if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
-            throw new Error('Insufficient scope: arbitrary preset creation requires "folder:shell".');
-          }
           name = String(args.name || '').trim();
           command = String(args.command || '').trim();
           cmdArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : [];

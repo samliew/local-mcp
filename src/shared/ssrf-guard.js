@@ -620,6 +620,7 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
  *   allowPrivate?: boolean,
  *   blockedLocalPorts?: Set<number> | (() => Set<number>),
  *   blockMetadataIps?: boolean,
+ *   stripAuthHeaders?: string[],
  * }} [options]
  * @returns {Promise<{ finalUrl: string, status: number, contentType: string, headers?: Record<string, string>, etag?: string, body: Buffer }>}
  */
@@ -689,7 +690,7 @@ export async function pinnedFetch(rawUrl, options = {}) {
       }
       const is307Or308 = res.status === 307 || res.status === 308;
       if (res.crossOrigin) {
-        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders);
+        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders, options.stripAuthHeaders);
         if (currentMethod !== 'GET' && currentMethod !== 'HEAD') {
           if (is307Or308) {
             throw new Error('Blocked cross-origin 307/308 redirect for non-GET/HEAD request.');
@@ -767,14 +768,16 @@ function parseContentRangeTotal(raw) {
  * Strips sensitive authentication headers when following a cross-origin redirect.
  *
  * @param {Record<string, string>} headers
+ * @param {string[]} [extraHeaderNames]
  * @returns {Record<string, string>}
  */
-function stripCrossOriginAuthHeaders(headers) {
+function stripCrossOriginAuthHeaders(headers, extraHeaderNames) {
+  const extra = new Set((extraHeaderNames ?? []).map((h) => String(h).trim().toLowerCase()).filter(Boolean));
   /** @type {Record<string, string>} */
   const stripped = {};
   for (const [k, v] of Object.entries(headers)) {
     const lower = k.toLowerCase();
-    if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') continue;
+    if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization' || extra.has(lower)) continue;
     stripped[k] = v;
   }
   return stripped;

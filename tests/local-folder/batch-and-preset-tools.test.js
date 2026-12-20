@@ -322,10 +322,18 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         /Read-Only/
       );
 
-      // Suggested preset allowed with shellEnabled: false
+      // Suggested preset blocked when shellEnabled: false (prevents folder:write -> package.json -> RCE)
+      await assert.rejects(
+        () =>
+          byName('folder_create_preset').handler(
+            { mount: 'repo', fromSuggested: 'npm:test' },
+            makeCtx({ shellEnabled: false })
+          ),
+        /Shell execution enabled/
+      );
       const created = await byName('folder_create_preset').handler(
         { mount: 'repo', fromSuggested: 'npm:test' },
-        makeCtx({ shellEnabled: false })
+        makeCtx({ shellEnabled: true })
       );
       assert.equal(created.ok, true);
       assert.equal(created.suggested, true);

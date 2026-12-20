@@ -719,6 +719,15 @@ export class OAuthServer {
         this._sendJson(res, 429, { error: 'too_many_requests', retry_after: retryAfter });
         return true;
       }
+      const responseType = url.searchParams.get('response_type') || '';
+      if (responseType !== 'code') {
+        this._authorizeLimiter.recordFailure(clientIp);
+        this._sendJson(res, 400, {
+          error: 'unsupported_response_type',
+          error_description: 'Only response_type=code is supported',
+        });
+        return true;
+      }
       const clientId = url.searchParams.get('client_id') || '';
       const redirectUri = url.searchParams.get('redirect_uri') || '';
       const state = url.searchParams.get('state') || '';
@@ -1041,7 +1050,13 @@ export class OAuthServer {
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'OAuth client has been revoked' });
           return true;
         }
-        if (!PKCE_VERIFIER_RE.test(verifier) || computePkceS256(verifier) !== rec.codeChallenge) {
+        const computedChallengeBuf = Buffer.from(PKCE_VERIFIER_RE.test(verifier) ? computePkceS256(verifier) : '', 'utf8');
+        const expectedChallengeBuf = Buffer.from(rec.codeChallenge || '', 'utf8');
+        const pkceMatch =
+          PKCE_VERIFIER_RE.test(verifier) &&
+          computedChallengeBuf.length === expectedChallengeBuf.length &&
+          crypto.timingSafeEqual(computedChallengeBuf, expectedChallengeBuf);
+        if (!pkceMatch) {
           this.rateLimiter?.recordFailure(clientIp);
           recordTokenFailure(400, 'OAuth authorization_code failed: PKCE verification failed');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
@@ -1169,6 +1184,7 @@ export class OAuthServer {
       this.pendingClients.delete(clientId);
       const { expiresAt: _expiresAt, ...promoted } = pendingClient;
       this.clients.set(clientId, promoted);
+      capMap(this.clients, MAX_CLIENTS);
     }
     this._touchClientLastUsed(clientId, true);
     this._lastUsedPersistAt = now;

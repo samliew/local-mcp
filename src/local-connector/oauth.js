@@ -120,6 +120,21 @@ export class ConnectorOAuthManager {
     });
 
     const authUrl = new URL(oa.authorizeUrl);
+    const reservedParams = new Set([
+      'response_type',
+      'client_id',
+      'redirect_uri',
+      'state',
+      'scope',
+      'code_challenge',
+      'code_challenge_method',
+    ]);
+    if (oa.extraAuthParams) {
+      for (const [k, v] of Object.entries(oa.extraAuthParams)) {
+        if (reservedParams.has(k.toLowerCase()) || typeof v !== 'string') continue;
+        authUrl.searchParams.set(k, v);
+      }
+    }
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', oa.clientId);
     authUrl.searchParams.set('redirect_uri', redirectUri);
@@ -130,11 +145,6 @@ export class ConnectorOAuthManager {
     if (challenge) {
       authUrl.searchParams.set('code_challenge', challenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
-    }
-    if (oa.extraAuthParams) {
-      for (const [k, v] of Object.entries(oa.extraAuthParams)) {
-        authUrl.searchParams.set(k, v);
-      }
     }
 
     return { url: authUrl.toString(), state };

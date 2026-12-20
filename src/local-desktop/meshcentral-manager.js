@@ -711,12 +711,16 @@ export class MeshCentralManager extends EventEmitter {
       let revoked = 0;
       for (const shareId of shareIds) {
         if (ac.signal.aborted) break;
-        await this._execFile(
-          this._nodeExecPath,
-          [this._meshctrlEntry, 'DeviceSharing', '--id', nodeId, '--remove', shareId, ...authArgs],
-          execOpts
-        );
-        revoked += 1;
+        try {
+          await this._execFile(
+            this._nodeExecPath,
+            [this._meshctrlEntry, 'DeviceSharing', '--id', nodeId, '--remove', shareId, ...authArgs],
+            execOpts
+          );
+          revoked += 1;
+        } catch {
+          // Continue revoking remaining active share links even if one fails.
+        }
       }
       return { revoked };
     } catch {

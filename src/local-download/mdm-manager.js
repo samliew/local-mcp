@@ -975,6 +975,7 @@ export class MdmManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   restart() {
+    this._stopGeneration += 1;
     const gen = this._stopGeneration;
     this._startAbortRequested = true;
     this._startAbortController?.abort(new Error('MDM restart requested.'));

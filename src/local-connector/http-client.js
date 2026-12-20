@@ -234,7 +234,7 @@ export class ConnectorHttpClient {
       };
 
       // Inject auth
-      await this._injectAuth(conn, targetUrl, mergedHeaders);
+      const injectedAuthHeaders = await this._injectAuth(conn, targetUrl, mergedHeaders);
 
       /** @type {string | Buffer | undefined} */
       let outboundBody;
@@ -267,6 +267,7 @@ export class ConnectorHttpClient {
           allowPrivate: true,
           blockedLocalPorts: this._getBlockedLocalPorts,
           blockMetadataIps: true,
+          ...(injectedAuthHeaders.length > 0 ? { stripAuthHeaders: injectedAuthHeaders } : {}),
         });
 
         if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < MAX_RETRIES) {
@@ -404,14 +405,22 @@ export class ConnectorHttpClient {
    * @param {Record<string, string>} headers
    */
   async _injectAuth(conn, targetUrl, headers) {
+    /** @param {string} name @param {string} val */
+    const setHeaderDedup = (name, val) => {
+      const lower = name.toLowerCase();
+      for (const existing of Object.keys(headers)) {
+        if (existing.toLowerCase() === lower) delete headers[existing];
+      }
+      headers[name] = val;
+    };
     const auth = conn.auth;
     const secrets = conn.secrets ?? {};
-    if (auth.type === 'none') return;
+    if (auth.type === 'none') return [];
     if (auth.type === 'bearer') {
       const token = secrets.apiKey || secrets.accessToken;
       if (!token) throw new Error(`Connection "${conn.id}" is missing a bearer token.`);
-      headers.authorization = `Bearer ${token}`;
-      return;
+      setHeaderDedup('authorization', `Bearer ${token}`);
+      return ['authorization'];
     }
     if (auth.type === 'apiKey') {
       const key = secrets.apiKey;
@@ -420,23 +429,25 @@ export class ConnectorHttpClient {
       const value = cfg.prefix ? `${cfg.prefix}${key}` : key;
       if (cfg.in === 'query') {
         targetUrl.searchParams.set(cfg.name, value);
-      } else {
-        headers[cfg.name] = value;
+        return [];
       }
-      return;
+      setHeaderDedup(cfg.name, value);
+      return [cfg.name];
     }
     if (auth.type === 'basic') {
       if (!secrets.username && !secrets.password) {
         throw new Error(`Connection "${conn.id}" is missing basic auth credentials.`);
       }
       const encoded = Buffer.from(`${secrets.username || ''}:${secrets.password || ''}`, 'utf8').toString('base64');
-      headers.authorization = `Basic ${encoded}`;
-      return;
+      setHeaderDedup('authorization', `Basic ${encoded}`);
+      return ['authorization'];
     }
     if (auth.type === 'oauth2') {
       const token = await this._oauth.getAccessToken(conn);
-      headers.authorization = `Bearer ${token}`;
+      setHeaderDedup('authorization', `Bearer ${token}`);
+      return ['authorization'];
     }
+    return [];
   }
 
   /**

@@ -298,7 +298,7 @@ export class MdmIpcClient {
   _sendRawOnce(endpoint, payload, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? this._timeoutMs;
     const allowEof = Boolean(opts.allowEof);
-    const wireLine = `${JSON.stringify({ token: endpoint.token, ...payload })}\n`;
+    const wireLine = `${JSON.stringify({ ...payload, token: endpoint.token })}\n`;
 
     return new Promise((resolve, reject) => {
       let settled = false;
