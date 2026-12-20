@@ -7,9 +7,12 @@ import {
   renderOpenApiToggleHtml,
   renderPresetEditorClientJs,
   renderReopenSetupButton,
+  renderServiceClientScript,
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
+  renderToolTogglesHtml,
+  sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
 import { resolvePageSetupDismissed } from '../shared/settings-store.js';
 
@@ -57,7 +60,6 @@ export function renderFolderDashboardView(state) {
   const navItems = buildServiceNavItems(state.services, Boolean(state.proxy?.paused));
 
   const secretGuardEnabled = state.secretGuardEnabled !== false;
-  const disabledSet = new Set(state.disabledTools ?? []);
   const availableToolNames = (state.availableTools ?? [])
     .map((t) => (typeof t === 'string' ? t : String(t?.name ?? '')))
     .filter(Boolean);
@@ -89,12 +91,14 @@ export function renderFolderDashboardView(state) {
     { key: 'shell', label: 'Shell' },
     { key: 'web', label: 'Web' },
   ];
-  const toolGroups = toolGroupsMeta
-    .map((g) => ({
-      ...g,
-      tools: toolCatalog.filter((t) => t.category === g.key).sort((a, b) => a.name.localeCompare(b.name)),
-    }))
-    .filter((g) => g.tools.length > 0);
+  const effectiveReadOnly = Boolean(state.readOnly || state.globalReadOnly);
+  const blockedFolderTools = toolCatalog
+    .filter(
+      (t) =>
+        Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
+        Boolean(!state.shellEnabled && t.category === 'shell')
+    )
+    .map((t) => t.name);
   const jobs = state.jobs ?? [];
   const folderService = state.services.find((s) => s.id === 'folder');
   const serviceState = folderService?.state ?? 'running';
@@ -105,7 +109,7 @@ export function renderFolderDashboardView(state) {
   const setupStepStates = state.settings?.dashboardSetupSteps ?? {};
   const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
   /** @param {string} secId */
-  const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
+  const secOpen = (secId) => sectionOpenAttr(collapsedSections, secId);
   const tel = {
     totalRequests: Number(state.telemetry?.totalRequests ?? 0),
     filesRead: Number(state.telemetry?.filesRead ?? 0),
@@ -211,34 +215,9 @@ export function renderFolderDashboardView(state) {
         </table></div>`;
 
   const toolTogglesHtml =
-    toolGroups.length === 0
+    toolCatalog.length === 0
       ? ''
-      : `<div style="margin-top:12px;">
-          <div class="subpanel-title">Per-Tool Access</div>
-          <div class="field-desc">Turn individual tools on or off without restarting the service.</div>
-          ${toolGroups
-            .map(
-              (g) => `<div class="subpanel" style="margin-top:10px;">
-                <div class="subpanel-title">${escapeHtml(g.label)} (${g.tools.length})</div>
-                <div class="row">
-                  ${g.tools
-                    .map((t) => {
-                      const enabled = !disabledSet.has(t.name);
-                      const effectiveReadOnly = Boolean(state.readOnly || state.globalReadOnly);
-                      const blocked =
-                        Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
-                        Boolean(!state.shellEnabled && t.category === 'shell');
-                      return `<label class="pill${blocked || !enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
-                        <span class="switch switch-sm"><input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled && !blocked ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
-                        <span class="mono">${escapeHtml(t.name)}</span>
-                      </label>`;
-                    })
-                    .join('\n')}
-                </div>
-              </div>`
-            )
-            .join('\n')}
-        </div>`;
+      : renderToolTogglesHtml(toolCatalog, state.disabledTools ?? [], false, blockedFolderTools, toolGroupsMeta);
 
   const initialAuditEntries = (state.audit ?? []).slice(0, 150);
 
@@ -499,69 +478,29 @@ export function renderFolderDashboardView(state) {
       collapsedMap: collapsedSections,
       auditEntries: initialAuditEntries,
       clearBtnId: 'btn-clear-folder-audit',
-      omitDataScript: true,
     })}
   `;
 
-  const presetsJson = JSON.stringify(state.presets).replace(/</g, '\\u003c');
-  const disabledJson = JSON.stringify(state.disabledTools ?? []).replace(/</g, '\\u003c');
-  const auditJson = JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c');
-
-  const scriptHtml = `<script>
-    (function () {
-      let currentPresets = ${presetsJson};
-      let currentDisabledTools = new Set(${disabledJson});
-      let auditEntries = ${auditJson};
-      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
-
-      async function refreshFolderView() {
-        try {
-          const res = await fetch(window.location.pathname, { cache: 'no-store' });
-          if (!res.ok) return;
-          const html = await res.text();
-          const doc = new DOMParser().parseFromString(html, 'text/html');
-          const ids = [
-            'sec-setup',
-            'sec-overview',
-            'sec-telemetry',
-            'sec-folder-mounts',
-            'sec-folder-security',
-            'sec-folder-presets',
-            'sec-folder-jobs',
-            'sec-folder-snapshots',
-            'sec-folder-agent',
-          ];
-          const presetsDataEl = doc.getElementById('folder-presets-data');
-          if (presetsDataEl && presetsDataEl.textContent) {
-            try {
-              currentPresets = JSON.parse(presetsDataEl.textContent);
-            } catch {}
-          }
-          const activeEl = document.activeElement;
-          for (const id of ids) {
-            const cur = document.getElementById(id);
-            const next = doc.getElementById(id);
-            if (!cur || !next) continue;
-            if (activeEl && cur.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
-              continue;
-            }
-            const curDetails = cur.querySelector('details.sec-details');
-            const wasOpen = curDetails ? curDetails.open : null;
-            cur.replaceWith(next);
-            if (wasOpen !== null) {
-              const nextDetails = next.querySelector('details.sec-details');
-              if (nextDetails) nextDetails.open = wasOpen;
-            }
-          }
-          if (typeof window.lmcpInitCollapsibleSections === 'function') {
-            window.lmcpInitCollapsibleSections();
-          }
-          window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
-        } catch {
-          // Ignore transient refresh errors.
-        }
-      }
-
+  const scriptHtml = `${renderServiceClientScript({
+    serviceId: 'folder',
+    serviceLabel: 'Local Folder',
+    snippetServerName: 'local-folder',
+    settingsEndpoint: '/api/folder/security',
+    disabledTools: state.disabledTools ?? [],
+    auditEntries: initialAuditEntries,
+    refreshSectionIds: [
+      'sec-setup',
+      'sec-overview',
+      'sec-telemetry',
+      'sec-folder-mounts',
+      'sec-folder-security',
+      'sec-folder-presets',
+      'sec-folder-jobs',
+      'sec-folder-snapshots',
+      'sec-folder-agent',
+      'sec-folder-audit',
+    ],
+    helperJs: `
       async function confirmFolderSecurityChange(key, value) {
         if (key === 'shellEnabled' && value) {
           return window.lmcpConfirm({
@@ -590,299 +529,146 @@ export function renderFolderDashboardView(state) {
         presetsDataElId: 'folder-presets-data',
         presetsEndpoint: '/api/folder/presets',
         runEndpoint: '/api/folder/presets/run',
-        refreshFnName: 'refreshFolderView',
+        refreshFnName: 'refreshView',
         includeMount: true,
       })}
 
-      document.addEventListener('click', async (ev) => {
-        const el = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
-        if (!el) return;
-        const action = el.getAttribute('data-action');
-        const disableDuringAction = el instanceof HTMLButtonElement && ['add-mount', 'remove-mount', 'add-preset', 'run-preset', 'suggest-presets', 'delete-preset', 'stop-job', 'undo-snapshot', 'toggle-service', 'restart-service', 'rotate-token', 'clear-audit'].includes(action || '');
-        if (disableDuringAction) el.disabled = true;
-        try {
-          if (action === 'setup-step') {
-            const stepId = el.getAttribute('data-step-id') || '';
-            const nextVal = el.getAttribute('data-step-val') === 'done' ? 'done' : 'pending';
-            await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: nextVal } });
-            const card = document.querySelector('[data-step-card="' + CSS.escape(stepId) + '"]');
-            if (card) {
-              card.classList.toggle('done', nextVal === 'done');
-              const titleEl = card.querySelector('.setup-step-title');
-              if (titleEl) {
-                let pill = titleEl.querySelector('.pill.ok');
-                if (nextVal === 'done' && !pill) {
-                  pill = document.createElement('span');
-                  pill.className = 'pill ok';
-                  pill.textContent = 'Done';
-                  titleEl.appendChild(pill);
-                } else if (nextVal !== 'done' && pill) {
-                  pill.remove();
-                }
-              }
-            }
-            el.setAttribute('data-step-val', nextVal === 'done' ? 'pending' : 'done');
-            el.textContent = nextVal === 'done' ? 'Undo' : 'Done';
-            el.className = 'btn ' + (nextVal === 'done' ? '' : 'success');
-            const prog = document.getElementById('setup-progress');
-            if (prog) {
-              const allCards = document.querySelectorAll('#sec-setup .setup-step');
-              const doneCards = document.querySelectorAll('#sec-setup .setup-step.done');
-              prog.textContent = doneCards.length + ' / ' + allCards.length;
-            }
-          } else if (action === 'dismiss-setup' || action === 'reopen-setup') {
-            const dismissed = action === 'dismiss-setup';
-            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissedPages: { folder: dismissed } });
-            const sec = document.getElementById('sec-setup');
-            const reopenBtn = document.getElementById('btn-reopen-setup');
-            if (sec) sec.classList.toggle('hidden', dismissed);
-            if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
-            window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
-          } else if (action === 'copy-text') {
-            const text = el.getAttribute('data-copy') || '';
-            if (!text) return;
-            await window.lmcpCopyWithToast(text);
-          } else if (action === 'pick-folder') {
-            const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
-            const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));
-            if (cancelled) {
-              window.showToast('Folder selection cancelled');
-            } else {
-              window.showToast('Mounted folder');
-              await refreshFolderView();
-            }
-          } else if (action === 'add-mount') {
-            const pathInput = document.getElementById('manual-mount-path');
-            const roInput = document.getElementById('manual-mount-ro');
-            const folderPath = pathInput && 'value' in pathInput ? pathInput.value.trim() : '';
-            const readOnly = roInput && 'checked' in roInput ? Boolean(roInput.checked) : false;
-            if (!folderPath) throw new Error('Enter a folder path');
-            await window.lmcpPostJson('/api/folder/mounts/add', { path: folderPath, readOnly });
-            window.showToast('Mounted folder');
-            await refreshFolderView();
-          } else if (action === 'remove-mount') {
-            const name = el.getAttribute('data-name') || '';
-            const confirmed = await window.lmcpConfirm({
-              title: 'Unmount Folder',
-              message: 'Unmount folder "' + name + '" from Local Folder?',
-              details: 'AI services will no longer be able to access files in this folder until it is added again.',
-              confirmLabel: 'Unmount',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!confirmed) return;
-            await window.lmcpPostJson('/api/folder/mounts/remove', { name });
-            window.showToast('Unmounted ' + name);
-            await refreshFolderView();
-          } else if (action === 'toggle-security') {
-            const key = el.getAttribute('data-key') || '';
-            const value = el.getAttribute('data-value') === 'true';
-            if (!(await confirmFolderSecurityChange(key, value))) return;
-            await window.lmcpPostJson('/api/folder/security', { [key]: value });
-            window.showToast('Security settings updated');
-            await refreshFolderView();
-          } else if (await handlePresetAction(action, el)) {
-            return;
-          } else if (action === 'suggest-presets') {
-            const mount = el.getAttribute('data-mount') || '';
-            if (!mount) throw new Error('Mount a folder first');
-            const res = await fetch('/api/folder/presets/suggest?mount=' + encodeURIComponent(mount));
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-            const suggested = Array.isArray(data.result?.suggestions)
-              ? data.result.suggestions
-              : Array.isArray(data.presets)
-                ? data.presets
-                : [];
-            if (suggested.length === 0) {
-              window.showToast('No presets detected in ' + mount);
-              return;
-            }
-            const existingNames = new Set(currentPresets.map((p) => p.name));
-            const merged = [...currentPresets, ...suggested.filter((p) => !existingNames.has(p.name))];
-            await window.lmcpPostJson('/api/folder/presets', { presets: merged });
-            window.showToast('Added ' + (merged.length - currentPresets.length) + ' suggested presets');
-            await refreshFolderView();
-          } else if (action === 'stop-job') {
-            const jobId = el.getAttribute('data-job-id') || '';
-            const confirmed = await window.lmcpConfirm({
-              title: 'Stop Background Job',
-              message: 'Terminate running background job "' + jobId + '"?',
-              confirmLabel: 'Stop Job',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!confirmed) return;
-            await window.lmcpPostJson('/api/folder/jobs/' + encodeURIComponent(jobId) + '/stop', {});
-            window.showToast('Stopped job ' + jobId);
-            await refreshFolderView();
-          } else if (action === 'undo-snapshot') {
-            const id = el.getAttribute('data-snapshot-id') || '';
-            try {
-              await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', {});
-            } catch (err) {
-              if (String(err.message).toLowerCase().includes('modified')) {
-                const confirmed = await window.lmcpConfirm({
-                  title: 'Force Revert Snapshot',
-                  message: String(err.message),
-                  details: 'Forcing this revert will overwrite any local edits made to the file since the snapshot was taken.',
-                  confirmLabel: 'Force Revert',
-                  cancelLabel: 'Cancel',
-                  danger: true,
-                });
-                if (confirmed) {
-                  await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', { force: true });
-                } else {
-                  throw err;
-                }
-              } else {
-                throw err;
-              }
-            }
-            window.showToast('Reverted file edit');
-            await refreshFolderView();
-          } else if (action === 'toggle-service') {
-            const id = el.getAttribute('data-service') || 'folder';
-            const enabled = el.getAttribute('data-enabled') === 'true';
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
-            window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
-            await refreshFolderView();
-          } else if (action === 'restart-service') {
-            const id = el.getAttribute('data-service') || 'folder';
-            const mode = el.getAttribute('data-mode') || 'quick';
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/restart', { mode });
-            window.showToast('Restarted ' + id + ' (' + mode + ')');
-            await refreshFolderView();
-          } else if (action === 'clear-audit') {
-            const confirmed = await window.lmcpConfirm({
-              title: 'Clear Audit Log',
-              message: 'Clear all entries from the audit log view?',
-              confirmLabel: 'Clear Log',
-              cancelLabel: 'Cancel',
-              danger: true,
-            });
-            if (!confirmed) return;
-            await window.lmcpPostJson('/api/audit/clear', {});
-            auditEntries = [];
-            renderFolderAudit();
-            window.showToast('Audit view cleared');
-          }
-        } catch (err) {
-          window.showToast('Error: ' + err.message, { type: 'error' });
-        } finally {
-          if (disableDuringAction) el.disabled = false;
-        }
-      });
-
-      function renderFolderAudit() {
-        const tbody = document.getElementById('folder-audit-tbody');
-        if (!tbody) return;
-        const filterEl = document.getElementById('filter-folder-outcome');
-        const searchEl = document.getElementById('search-folder-audit');
-        const filter = filterEl ? filterEl.value : 'all';
-        const q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
-        const rows = auditEntries.filter((e) => {
-          if (filter !== 'all' && e.outcome !== filter) return false;
-          if (!q) return true;
-          const hay = [e.toolName, e.rpcMethod, e.argsSummary, e.argsPayload, e.note, e.clientIp, e.path].join(' ').toLowerCase();
-          return hay.includes(q);
-        });
-        if (typeof window.lmcpRenderAuditRows === 'function') {
-          window.lmcpRenderAuditRows(tbody, rows, 'No matching audit entries.');
-        }
+      if (typeof window.lmcpInitCollapsibleSections === 'function') {
+        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});
       }
-      if (typeof window.lmcpRegisterAuditEntries === 'function') {
-        window.lmcpRegisterAuditEntries(document.getElementById('folder-audit-tbody'), auditEntries);
-      }
-
-      document.getElementById('filter-folder-outcome')?.addEventListener('change', renderFolderAudit);
-      document.getElementById('search-folder-audit')?.addEventListener('input', renderFolderAudit);
-
-      document.addEventListener('change', async (ev) => {
-        const el = ev.target instanceof Element ? ev.target : null;
-        if (!el) return;
-        const action = el.getAttribute('data-action');
-        if (action === 'toggle-security-switch' && el instanceof HTMLInputElement) {
-          const key = el.getAttribute('data-key') || '';
-          const value = el.checked;
+    `,
+    extraChangeJs: `
+      if (action === 'toggle-security-switch' && target instanceof HTMLInputElement) {
+        const key = target.getAttribute('data-key') || '';
+        const value = target.checked;
+        void (async () => {
           if (!(await confirmFolderSecurityChange(key, value))) {
-            el.checked = !value;
+            target.checked = !value;
             return;
           }
           try {
             await window.lmcpPostJson('/api/folder/security', { [key]: value });
             window.showToast('Security settings updated');
-            await refreshFolderView();
+            await refreshView();
           } catch (err) {
-            el.checked = !value;
-            window.showToast('Error: ' + err.message, { type: 'error' });
+            target.checked = !value;
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
-          return;
-        }
-        if (action !== 'toggle-tool') return;
-        const toolName = el.getAttribute('data-tool') || '';
-        const enabled = el instanceof HTMLInputElement ? el.checked : true;
-        if (enabled) currentDisabledTools.delete(toolName);
-        else currentDisabledTools.add(toolName);
-        try {
-          await window.lmcpPostJson('/api/folder/security', { disabledTools: Array.from(currentDisabledTools) });
-          const pill = el.closest('.pill');
-          if (pill) pill.classList.toggle('disabled', !enabled);
-          window.showToast((enabled ? 'Enabled ' : 'Disabled ') + toolName);
-          await refreshFolderView();
-        } catch (err) {
-          if (el instanceof HTMLInputElement) el.checked = !enabled;
-          if (enabled) currentDisabledTools.add(toolName);
-          else currentDisabledTools.delete(toolName);
-          window.showToast('Error: ' + err.message, { type: 'error' });
-        }
-      });
-
-      window.addEventListener('lmcp:state', (ev) => {
-        const st = ev.detail;
-        if (!st || typeof st !== 'object') return;
-        const paused = Boolean(st.proxy && st.proxy.paused);
-        const svc = Array.isArray(st.services) ? st.services.find((s) => s && s.id === 'folder') : null;
-        const enabled = svc ? svc.enabled !== false : true;
-        const rawState = svc && svc.state ? String(svc.state).toUpperCase() : 'RUNNING';
-        const statusEl = document.getElementById('folder-svc-status');
-        if (statusEl) {
-          statusEl.textContent = paused ? 'STOPPED' : !enabled ? 'DISABLED' : rawState;
-        }
-        const toggleBtn = document.getElementById('btn-folder-toggle');
-        if (toggleBtn) {
-          toggleBtn.textContent = enabled ? 'Disable' : 'Enable';
-          toggleBtn.classList.toggle('danger', enabled);
-          toggleBtn.setAttribute('data-enabled', enabled ? 'false' : 'true');
-        }
-        const postureEl = document.getElementById('folder-sec-posture');
-        if (postureEl && st.settings) {
-          const det = svc && svc.details && typeof svc.details === 'object' ? svc.details : {};
-          const ro = Boolean(st.settings.readOnlyMode || det.readOnly);
-          const sg = det.secretGuardEnabled !== false;
-          postureEl.textContent = ro ? 'READ-ONLY' : sg ? 'PROTECTED' : 'CUSTOM';
-        }
-        void refreshFolderView();
-      });
-
-      window.addEventListener('lmcp:entry', (ev) => {
-        const e = ev.detail;
-        if (!e || e.transport !== 'folder') return;
-        auditEntries.unshift(e);
-        if (auditEntries.length > 150) auditEntries.length = 150;
-        renderFolderAudit();
-      });
-
-      window.addEventListener('lmcp:cleared', () => {
-        auditEntries = [];
-        renderFolderAudit();
-      });
-
-      if (typeof window.lmcpInitCollapsibleSections === 'function') {
-        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});
+        })();
+        return;
       }
-    })();
-  </script>
+    `,
+    extraActionsJs: `
+      if (await handlePresetAction(action, btn)) return;
+      const disableDuring = btn instanceof HTMLButtonElement && ['pick-folder', 'add-mount', 'remove-mount', 'toggle-security', 'suggest-presets', 'stop-job', 'undo-snapshot'].includes(action || '');
+      if (disableDuring) btn.disabled = true;
+      try {
+        if (action === 'copy-text') {
+          const text = btn.getAttribute('data-copy') || '';
+          if (text) await window.lmcpCopyWithToast(text);
+        } else if (action === 'pick-folder') {
+          const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
+          const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));
+          if (cancelled) {
+            window.showToast('Folder selection cancelled');
+          } else {
+            window.showToast('Mounted folder');
+            await refreshView();
+          }
+        } else if (action === 'add-mount') {
+          const pathInput = document.getElementById('manual-mount-path');
+          const roInput = document.getElementById('manual-mount-ro');
+          const folderPath = pathInput && 'value' in pathInput ? pathInput.value.trim() : '';
+          const readOnly = roInput && 'checked' in roInput ? Boolean(roInput.checked) : false;
+          if (!folderPath) throw new Error('Enter a folder path');
+          await window.lmcpPostJson('/api/folder/mounts/add', { path: folderPath, readOnly });
+          window.showToast('Mounted folder');
+          await refreshView();
+        } else if (action === 'remove-mount') {
+          const name = btn.getAttribute('data-name') || '';
+          const confirmed = await window.lmcpConfirm({
+            title: 'Unmount Folder',
+            message: 'Unmount folder "' + name + '" from Local Folder?',
+            details: 'AI services will no longer be able to access files in this folder until it is added again.',
+            confirmLabel: 'Unmount',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
+          await window.lmcpPostJson('/api/folder/mounts/remove', { name });
+          window.showToast('Unmounted ' + name);
+          await refreshView();
+        } else if (action === 'toggle-security') {
+          const key = btn.getAttribute('data-key') || '';
+          const value = btn.getAttribute('data-value') === 'true';
+          if (!(await confirmFolderSecurityChange(key, value))) return;
+          await window.lmcpPostJson('/api/folder/security', { [key]: value });
+          window.showToast('Security settings updated');
+          await refreshView();
+        } else if (action === 'suggest-presets') {
+          const mount = btn.getAttribute('data-mount') || '';
+          if (!mount) throw new Error('Mount a folder first');
+          const res = await fetch('/api/folder/presets/suggest?mount=' + encodeURIComponent(mount));
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          const suggested = Array.isArray(data.result?.suggestions)
+            ? data.result.suggestions
+            : Array.isArray(data.presets)
+              ? data.presets
+              : [];
+          if (suggested.length === 0) {
+            window.showToast('No presets detected in ' + mount);
+            return;
+          }
+          const currentPresets = readCurrentPresets();
+          const existingNames = new Set(currentPresets.map((p) => p.name));
+          const merged = [...currentPresets, ...suggested.filter((p) => !existingNames.has(p.name))];
+          await window.lmcpPostJson('/api/folder/presets', { presets: merged });
+          window.showToast('Added ' + (merged.length - currentPresets.length) + ' suggested presets');
+          await refreshView();
+        } else if (action === 'stop-job') {
+          const jobId = btn.getAttribute('data-job-id') || '';
+          const confirmed = await window.lmcpConfirm({
+            title: 'Stop Background Job',
+            message: 'Terminate running background job "' + jobId + '"?',
+            confirmLabel: 'Stop Job',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) return;
+          await window.lmcpPostJson('/api/folder/jobs/' + encodeURIComponent(jobId) + '/stop', {});
+          window.showToast('Stopped job ' + jobId);
+          await refreshView();
+        } else if (action === 'undo-snapshot') {
+          const id = btn.getAttribute('data-snapshot-id') || '';
+          try {
+            await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', {});
+          } catch (err) {
+            if (String(err && err.message ? err.message : err).toLowerCase().includes('modified')) {
+              const confirmed = await window.lmcpConfirm({
+                title: 'Force Revert Snapshot',
+                message: String(err.message),
+                details: 'Forcing this revert will overwrite any local edits made to the file since the snapshot was taken.',
+                confirmLabel: 'Force Revert',
+                cancelLabel: 'Cancel',
+                danger: true,
+              });
+              if (!confirmed) return;
+              await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', { force: true });
+            } else {
+              throw err;
+            }
+          }
+          window.showToast('Reverted file edit');
+          await refreshView();
+        }
+      } catch (err) {
+        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      } finally {
+        if (disableDuring) btn.disabled = false;
+      }
+    `,
+  })}
   ${renderTaskAgentClientScript({
     serviceId: 'folder',
     sectionId: 'sec-folder-agent',

@@ -269,20 +269,23 @@ export function renderScreenshotGallerySectionHtml(opts) {
 
 /**
  * Renders the client-side script powering `renderScreenshotGallerySectionHtml()` with live SSE updates,
- * `lmcp:view-refreshed` hydration, per-service Clear Gallery, and a focus-trapped lightbox modal.
+ * `lmcp:view-refreshed` / `lmcp:screenshots-sync` hydration, per-service Clear Gallery, and a focus-trapped lightbox modal.
  *
  * @param {{
  *   serviceId: string,
  *   screenshots?: Array<{ id: string, toolName: string, timestamp?: string, optimizedBytes?: number, originalBytes?: number }>,
+ *   prefixIds?: boolean,
  * }} opts
  * @returns {string}
  */
 export function renderScreenshotGalleryClientScript(opts) {
   const idJson = JSON.stringify(opts.serviceId);
+  const idPrefixJson = JSON.stringify(opts.prefixIds === false ? '' : `${opts.serviceId}-`);
   const initialJson = JSON.stringify(Array.isArray(opts.screenshots) ? opts.screenshots : []).replace(/</g, '\\u003c');
   return `<script>
     (() => {
       const SERVICE_ID = ${idJson};
+      const ID_PREFIX = ${idPrefixJson};
       let screenshots = ${initialJson};
       let lastShotsKey = '';
       let lastLightboxTrigger = null;
@@ -301,9 +304,9 @@ export function renderScreenshotGalleryClientScript(opts) {
       }
 
       function openLightbox(shotId, triggerEl) {
-        const lb = document.getElementById(SERVICE_ID + '-lightbox');
-        const img = document.getElementById(SERVICE_ID + '-lightbox-img');
-        const closeBtn = document.getElementById(SERVICE_ID + '-lightbox-close');
+        const lb = document.getElementById(ID_PREFIX + 'lightbox');
+        const img = document.getElementById(ID_PREFIX + 'lightbox-img');
+        const closeBtn = document.getElementById(ID_PREFIX + 'lightbox-close');
         if (!lb || !img) return;
         lastLightboxTrigger = triggerEl || document.activeElement;
         img.src = '/api/screenshots/' + encodeURIComponent(shotId);
@@ -312,8 +315,8 @@ export function renderScreenshotGalleryClientScript(opts) {
       }
 
       function closeLightbox() {
-        const lb = document.getElementById(SERVICE_ID + '-lightbox');
-        const img = document.getElementById(SERVICE_ID + '-lightbox-img');
+        const lb = document.getElementById(ID_PREFIX + 'lightbox');
+        const img = document.getElementById(ID_PREFIX + 'lightbox-img');
         if (lb) lb.classList.remove('show');
         if (img) img.src = '';
         if (lastLightboxTrigger && typeof lastLightboxTrigger.focus === 'function') {
@@ -323,8 +326,8 @@ export function renderScreenshotGalleryClientScript(opts) {
       }
 
       function renderScreenshots() {
-        const strip = document.getElementById(SERVICE_ID + '-shots-strip');
-        const empty = document.getElementById(SERVICE_ID + '-shots-empty');
+        const strip = document.getElementById(ID_PREFIX + 'shots-strip');
+        const empty = document.getElementById(ID_PREFIX + 'shots-empty');
         if (!strip || !empty) return;
         if (!screenshots.length) {
           empty.style.display = 'block';
@@ -358,14 +361,15 @@ export function renderScreenshotGalleryClientScript(opts) {
       document.addEventListener('click', async (ev) => {
         const el = ev.target instanceof Element ? ev.target : null;
         if (!el) return;
-        const shotBtn = el.closest('#' + SERVICE_ID + '-shots-strip .shot-card[data-shot-id]');
+        const shotBtn = el.closest('#' + ID_PREFIX + 'shots-strip .shot-card[data-shot-id]');
         if (shotBtn) {
           const sid = shotBtn.getAttribute('data-shot-id');
           if (sid) openLightbox(sid, shotBtn);
           return;
         }
-        const clearBtn = el.closest('#' + SERVICE_ID + '-btn-clear-shots');
+        const clearBtn = el.closest('#' + ID_PREFIX + 'btn-clear-shots');
         if (clearBtn) {
+          if (clearBtn instanceof HTMLButtonElement) clearBtn.disabled = true;
           try {
             await window.lmcpPostJson('/api/screenshots/clear', { serviceId: SERVICE_ID });
             screenshots = [];
@@ -373,17 +377,19 @@ export function renderScreenshotGalleryClientScript(opts) {
             window.showToast('Screenshot gallery cleared');
           } catch (err) {
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (clearBtn instanceof HTMLButtonElement) clearBtn.disabled = false;
           }
           return;
         }
-        const lb = document.getElementById(SERVICE_ID + '-lightbox');
-        if (lb && (el === lb || el.id === SERVICE_ID + '-lightbox-close')) {
+        const lb = document.getElementById(ID_PREFIX + 'lightbox');
+        if (lb && (el === lb || el.id === ID_PREFIX + 'lightbox-close')) {
           closeLightbox();
         }
       });
 
       document.addEventListener('keydown', (ev) => {
-        const lb = document.getElementById(SERVICE_ID + '-lightbox');
+        const lb = document.getElementById(ID_PREFIX + 'lightbox');
         if (!lb || !lb.classList.contains('show')) return;
         if (ev.key === 'Escape') {
           closeLightbox();
@@ -413,6 +419,14 @@ export function renderScreenshotGalleryClientScript(opts) {
         renderScreenshots();
       });
 
+      window.addEventListener('lmcp:screenshots-sync', (ev) => {
+        const detail = ev.detail || {};
+        if (detail.serviceId && detail.serviceId !== SERVICE_ID) return;
+        if (!Array.isArray(detail.screenshots)) return;
+        screenshots = detail.screenshots;
+        renderScreenshots();
+      });
+
       window.addEventListener('lmcp:screenshots-cleared', (ev) => {
         const detail = ev.detail || {};
         if (detail.serviceId && detail.serviceId !== SERVICE_ID) return;
@@ -421,7 +435,7 @@ export function renderScreenshotGalleryClientScript(opts) {
       });
 
       window.addEventListener('lmcp:view-refreshed', () => {
-        const dataEl = document.getElementById(SERVICE_ID + '-shots-data');
+        const dataEl = document.getElementById(ID_PREFIX + 'shots-data');
         if (dataEl && dataEl.textContent) {
           try {
             const parsed = JSON.parse(dataEl.textContent);
@@ -761,21 +775,27 @@ export function renderOpenApiToggleHtml(opts) {
 }
 
 /**
- * Renders the Per-Tool Toggles grid grouped by category (`read` / `write`).
+ * Renders the Per-Tool Toggles grid grouped by category (defaults to `read` / `write`).
  *
  * @param {Array<{ name: string, category?: string, readOnlyAllowed?: boolean }>} registeredTools
  * @param {string[]} disabledTools
  * @param {boolean} readOnly
  * @param {string[]} [blockedTools]
+ * @param {Array<{ key: string, label: string }>} [groups]
  * @returns {string}
  */
-export function renderToolTogglesHtml(registeredTools, disabledTools, readOnly, blockedTools = []) {
-  const disabledSet = new Set(disabledTools);
-  const blockedSet = new Set(blockedTools);
-  const groups = [
+export function renderToolTogglesHtml(
+  registeredTools,
+  disabledTools,
+  readOnly,
+  blockedTools = [],
+  groups = [
     { key: 'read', label: 'Read' },
     { key: 'write', label: 'Write' },
-  ];
+  ]
+) {
+  const disabledSet = new Set(disabledTools);
+  const blockedSet = new Set(blockedTools);
   const groupsHtml = groups
     .map((g) => {
       const items = registeredTools
@@ -1290,6 +1310,8 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
  *   disabledTools: string[],
  *   auditEntries: Array<Record<string, unknown>>,
  *   refreshSectionIds: string[],
+ *   helperJs?: string,
+ *   extraChangeJs?: string,
  *   extraActionsJs?: string,
  * }} opts
  * @returns {string}
@@ -1331,6 +1353,7 @@ export function renderServiceClientScript(opts) {
       let saveTimer = null;
       let refreshInFlight = false;
       let refreshPending = false;
+      ${opts.helperJs ?? ''}
 
       function maskUrl(u) {
         if (!u) return '';
@@ -1407,16 +1430,7 @@ export function renderServiceClientScript(opts) {
 
       async function saveSettings(patch) {
         try {
-          const r = await fetch(SETTINGS_ENDPOINT, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(patch),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok) {
-            if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return false;
-          }
+          await window.lmcpPostJson(SETTINGS_ENDPOINT, patch);
           await refreshView();
           return true;
         } catch (err) {
@@ -1580,7 +1594,9 @@ export function renderServiceClientScript(opts) {
         if (target.hasAttribute('data-autosave-key')) {
           clearTimeout(saveTimer);
           void saveSettings(collectAutoSavePatch());
+          return;
         }
+        ${opts.extraChangeJs ?? ''}
       });
 
       document.addEventListener('input', (ev) => {
@@ -1686,18 +1702,7 @@ export function renderServiceClientScript(opts) {
           const enabled = btn.getAttribute('data-enabled') === 'true';
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
-            const res = await fetch('/api/services/' + encodeURIComponent(sid) + '/enable', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ enabled }),
-            });
-            if (!res.ok) {
-              const errData = await res.json().catch(() => ({}));
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (errData.error || 'HTTP ' + res.status), { type: 'error' });
-              }
-              return;
-            }
+            await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/enable', { enabled });
             if (typeof window.showToast === 'function') {
               window.showToast((enabled ? 'Enabled ' : 'Disabled ') + sid, { type: 'success' });
             }
@@ -1716,18 +1721,9 @@ export function renderServiceClientScript(opts) {
           const mode = btn.getAttribute('data-mode') || 'quick';
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
-            const r = await fetch('/api/services/' + encodeURIComponent(sid || '') + '/restart', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ mode }),
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok) {
-              if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            } else {
-              if (typeof window.showToast === 'function') window.showToast('Service restarted (' + mode + ')');
-              await refreshView();
-            }
+            await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid || '') + '/restart', { mode });
+            if (typeof window.showToast === 'function') window.showToast('Service restarted (' + mode + ')');
+            await refreshView();
           } catch (err) {
             if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           } finally {
@@ -1745,15 +1741,7 @@ export function renderServiceClientScript(opts) {
           });
           if (!confirmed) return;
           try {
-            const r = await fetch('/api/audit/clear', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({}),
-            });
-            if (!r.ok) {
-              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
-              return;
-            }
+            await window.lmcpPostJson('/api/audit/clear', {});
             auditEntries = [];
             renderAuditTable();
             if (typeof window.showToast === 'function') window.showToast('Audit view cleared');
@@ -1770,14 +1758,8 @@ export function renderServiceClientScript(opts) {
           if (secSetup) secSetup.classList.toggle('hidden', dismissed);
           if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
           try {
-            const r = await fetch('/api/settings', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ dashboardSetupDismissedPages: { [pageId]: dismissed } }),
-            });
-            if (!r.ok) {
-              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
-            } else if (typeof window.showToast === 'function') {
+            await window.lmcpPostJson('/api/settings', { dashboardSetupDismissedPages: { [pageId]: dismissed } });
+            if (typeof window.showToast === 'function') {
               window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
             }
           } catch (err) {
@@ -1792,15 +1774,7 @@ export function renderServiceClientScript(opts) {
           const stepVal = btn.getAttribute('data-step-val') || 'done';
           if (!stepId) return;
           try {
-            const r = await fetch('/api/settings', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ dashboardSetupSteps: { [stepId]: stepVal } }),
-            });
-            if (!r.ok) {
-              if (typeof window.showToast === 'function') window.showToast('Error: HTTP ' + r.status, { type: 'error' });
-              return;
-            }
+            await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: stepVal } });
             await refreshView();
           } catch (err) {
             if (typeof window.showToast === 'function') {

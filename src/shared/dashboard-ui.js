@@ -4,8 +4,10 @@ import {
   renderAuditSection,
   renderFallbackOrderListsHtml,
   renderReopenSetupButton,
+  renderScreenshotGalleryClientScript,
   renderScreenshotGallerySectionHtml,
   renderSetupSection,
+  renderToolTogglesHtml,
   TASK_AGENT_FALLBACK_CLIENT_JS,
 } from './service-dashboard-helpers.js';
 
@@ -405,22 +407,20 @@ export function renderDashboardHtml(navItems) {
     })}
   `;
 
-  const scriptHtml = `<script>
+  const scriptHtml = `${renderScreenshotGalleryClientScript({
+    serviceId: 'browser',
+    prefixIds: false,
+  })}
+  <script>
     (() => {
       let state = null;
       let auditEntries = [];
-      let pendingApprovals = [];
-      let screenshots = [];
-      let revealToken = false;
-      let lastShotsKey = '';
-      let lastApprovalsKey = '';
       let lastSetupKey = '';
       let lastSyntheticToolsKey = '';
       let lastBrowserToolsKey = '';
       const autoSaveTimers = {};
 
       const $ = (id) => document.getElementById(id);
-      const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
       const BRIDGE_EXT_URL = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
 
       function getSetupSteps() {
@@ -565,15 +565,8 @@ export function renderDashboardHtml(navItems) {
         }
       }
 
-      function fmtDuration(ms) {
-        if (ms === null || ms === undefined) return 'Disabled';
-        const sec = Math.max(0, Math.ceil(ms / 1000));
-        const m = Math.floor(sec / 60);
-        const s = sec % 60;
-        return m > 0 ? m + 'm ' + String(s).padStart(2, '0') + 's' : s + 's';
-      }
-
       function escapeHtml(str) {
+        if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
         return String(str ?? '')
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
@@ -582,59 +575,12 @@ export function renderDashboardHtml(navItems) {
           .replace(/'/g, '&#39;');
       }
 
+      ${renderToolTogglesHtml.toString()}
+
       function fmtBytes(b) {
         const n = Number(b || 0);
         if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
         return Math.round(n / 1024) + ' KB';
-      }
-
-      let lastLightboxTrigger = null;
-      function openLightbox(shotId, triggerEl) {
-        lastLightboxTrigger = triggerEl || document.activeElement;
-        $('lightbox-img').src = '/api/screenshots/' + encodeURIComponent(shotId);
-        $('lightbox').classList.add('show');
-        $('lightbox-close')?.focus();
-      }
-      function closeLightbox() {
-        const lb = $('lightbox');
-        if (!lb || !lb.classList.contains('show')) return;
-        lb.classList.remove('show');
-        if (lastLightboxTrigger instanceof HTMLElement) lastLightboxTrigger.focus();
-        lastLightboxTrigger = null;
-      }
-
-      function renderScreenshots() {
-        const strip = $('shots-strip');
-        const emptyEl = $('shots-empty');
-        if (!screenshots.length) {
-          if (emptyEl) emptyEl.style.display = '';
-          if (lastShotsKey === '__empty__' && strip.children.length === 0) return;
-          lastShotsKey = '__empty__';
-          strip.innerHTML = '';
-          return;
-        }
-        if (emptyEl) emptyEl.style.display = 'none';
-        const nextKey = screenshots.map((s) => s.id).join(',');
-        if (nextKey === lastShotsKey) return;
-        lastShotsKey = nextKey;
-        strip.innerHTML = screenshots.map((s) => {
-          const pct = s.originalBytes > 0 ? Math.round((s.savedBytes / s.originalBytes) * 100) : 0;
-          const badge = pct > 0 ? ' (-' + pct + '%)' : '';
-          const fmt =
-            typeof window.lmcpFormatLocalDateTime === 'function'
-              ? window.lmcpFormatLocalDateTime(s.timestamp, { mode: 'time', emptyText: '' })
-              : { text: String(s.timestamp || '').slice(11, 19), full: String(s.timestamp || '') };
-          const tipAttr = fmt.full ? ' data-tooltip="' + escapeHtml(fmt.full) + '" title="' + escapeHtml(fmt.full) + '"' : '';
-          return '<button type="button" class="shot-card" data-shot-id="' + escapeHtml(s.id) + '" aria-label="Preview screenshot from ' + escapeHtml(s.toolName) + '">'
-            + '<img src="/api/screenshots/' + encodeURIComponent(s.id) + '" alt="' + escapeHtml(s.toolName) + '" loading="lazy" />'
-            + '<div class="shot-meta"><div><strong' + tipAttr + '>' + escapeHtml(fmt.text) + '</strong> • ' + escapeHtml(fmtBytes(s.optimizedBytes)) + escapeHtml(badge) + '</div>'
-            + '<div class="mono">' + escapeHtml(s.toolName) + '</div></div></button>';
-        }).join('');
-        strip.querySelectorAll('.shot-card').forEach((card) => {
-          card.addEventListener('click', () => {
-            openLightbox(card.getAttribute('data-shot-id'), card);
-          });
-        });
       }
 
       function populateSettingsForm() {
@@ -941,9 +887,13 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           ? escapeHtml(tools.map((t) => t.tool).join(', '))
           : '<span class="meta">No tool calls yet</span>';
 
-        if (Array.isArray(state.screenshots)) {
-          screenshots = state.screenshots;
-          renderScreenshots();
+        if (Array.isArray(state.screenshots) && typeof window.dispatchEvent === 'function') {
+          const detail = { serviceId: 'browser', screenshots: state.screenshots };
+          window.dispatchEvent(
+            typeof CustomEvent === 'function'
+              ? new CustomEvent('lmcp:screenshots-sync', { detail })
+              : { type: 'lmcp:screenshots-sync', detail }
+          );
         }
 
         renderAgentSection();
@@ -966,43 +916,12 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           host.innerHTML = '';
           return;
         }
-        const disabledSet = new Set(disabledList);
-        const groups = [
-          { key: 'read', label: 'Read' },
-          { key: 'write', label: 'Write' },
-        ];
-        const groupsHtml = groups
-          .map((g) => {
-            const items = tools
-              .filter((t) => (t.category || 'read') === g.key)
-              .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
-            if (!items.length) return '';
-            const chips = items
-              .map((t) => {
-                const blocked = readOnly && g.key !== 'read';
-                const enabled = !disabledSet.has(t.name) && !blocked;
-                return '<label class="pill' + (!enabled ? ' disabled' : '') + (blocked ? '' : ' cursor-pointer') + '">'
-                  + '<input type="checkbox" class="w-auto" data-action="toggle-browser-tool" data-tool="' + escapeHtml(t.name) + '" '
-                  + (enabled ? 'checked ' : '') + (blocked ? 'disabled ' : '') + '/>'
-                  + '<span class="mono">' + escapeHtml(t.name) + '</span>'
-                  + '</label>';
-              })
-              .join('');
-            return '<div class="subpanel" style="margin-top:10px;">'
-              + '<div class="subpanel-title">' + escapeHtml(g.label) + ' (' + items.length + ')</div>'
-              + '<div class="row">' + chips + '</div>'
-              + '</div>';
-          })
-          .filter(Boolean)
-          .join('');
-        host.innerHTML = '<div class="subpanel-title">Per-Tool Access</div>'
-          + '<div class="field-desc">Turn individual tools on or off without restarting the service.</div>'
-          + groupsHtml;
+        host.innerHTML = renderToolTogglesHtml(tools, disabledList, readOnly);
       }
 
       $('browser-tool-toggles')?.addEventListener('change', (ev) => {
         const target = ev.target;
-        if (!(target instanceof HTMLInputElement) || target.getAttribute('data-action') !== 'toggle-browser-tool') return;
+        if (!(target instanceof HTMLInputElement) || target.getAttribute('data-action') !== 'toggle-tool') return;
         const tool = target.getAttribute('data-tool');
         if (!tool) return;
         const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
@@ -1078,14 +997,19 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       }
 
       async function apiPost(path, body) {
-        const res = await fetch(path, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body || {}),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-        if (data.status) {
+        let data;
+        if (typeof window.lmcpPostJson === 'function') {
+          data = await window.lmcpPostJson(path, body || {});
+        } else {
+          const res = await fetch(path, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body || {}),
+          });
+          data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        }
+        if (data && data.status) {
           state = data.status;
           renderState();
         }
@@ -1127,19 +1051,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           if (!nextState || typeof nextState !== 'object') return;
           state = nextState;
           renderState();
-        });
-        window.addEventListener('lmcp:screenshot', (ev) => {
-          const meta = ev.detail;
-          if (!meta || typeof meta !== 'object') return;
-          if ((meta.serviceId || 'browser') !== 'browser') return;
-          screenshots = [meta, ...screenshots.filter((s) => s.id !== meta.id)].slice(0, 10);
-          renderScreenshots();
-        });
-        window.addEventListener('lmcp:screenshots-cleared', (ev) => {
-          const detail = ev.detail || {};
-          if (detail.serviceId && detail.serviceId !== 'browser') return;
-          screenshots = [];
-          renderScreenshots();
         });
         window.addEventListener('lmcp:cleared', () => { auditEntries = []; renderAudit(); });
       }
@@ -1227,40 +1138,6 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const input = $('set-pw-ext-token');
         if (input instanceof HTMLInputElement) input.value = '';
         await saveSettingPatch({ playwrightExtensionToken: '' }, 'Playwright extension token cleared');
-      });
-
-      $('btn-clear-shots').addEventListener('click', async () => {
-        try { await apiPost('/api/screenshots/clear', { serviceId: 'browser' }); screenshots = []; renderScreenshots(); showToast('Screenshot gallery cleared'); }
-        catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
-      });
-
-      $('lightbox').addEventListener('click', (ev) => {
-        if (ev.target === $('lightbox') || ev.target === $('lightbox-close')) closeLightbox();
-      });
-      document.addEventListener?.('keydown', (ev) => {
-        const lb = $('lightbox');
-        if (!lb || !lb.classList.contains('show')) return;
-        if (ev.key === 'Escape') {
-          closeLightbox();
-          return;
-        }
-        if (ev.key === 'Tab') {
-          const focusable = Array.from(lb.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
-            .filter((el) => el instanceof HTMLElement && !el.hasAttribute('disabled'));
-          if (focusable.length === 0) {
-            ev.preventDefault();
-            return;
-          }
-          const first = focusable[0];
-          const last = focusable[focusable.length - 1];
-          if (ev.shiftKey && (document.activeElement === first || !lb.contains(document.activeElement))) {
-            ev.preventDefault();
-            last.focus();
-          } else if (!ev.shiftKey && (document.activeElement === last || !lb.contains(document.activeElement))) {
-            ev.preventDefault();
-            first.focus();
-          }
-        }
       });
 
       $('filter-outcome').addEventListener('change', renderAudit);
