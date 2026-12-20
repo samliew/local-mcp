@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import stripAnsi from 'strip-ansi';
 import { MountManager, validateMountPathSafety } from '../../src/local-folder/mount-manager.js';
 import { FolderNavigatorState } from '../../src/shared/tui/views/folder-navigator.js';
 
@@ -83,5 +84,61 @@ test('FolderNavigatorState & MountManager.replaceMounts: navigate, toggle, and r
     assert.throws(() => mm.replaceMounts([{ path: path.parse(tmpDir).root }]), /blocked/i);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('FolderNavigatorState: render, moveUp/moveDown clamping, openSelected, goParent, and warning', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fnav-cov-'));
+  const subA = path.join(tmpRoot, 'alpha');
+  const subB = path.join(tmpRoot, 'beta');
+  await mkdir(subA);
+  await mkdir(subB);
+
+  try {
+    const nav = new FolderNavigatorState({ startDir: tmpRoot });
+    assert.equal(nav.entries.length, 2);
+    assert.equal(nav.selectedIdx, 0);
+
+    nav.moveDown();
+    assert.equal(nav.selectedIdx, 1);
+    nav.moveDown();
+    assert.equal(nav.selectedIdx, 1);
+    nav.moveUp();
+    assert.equal(nav.selectedIdx, 0);
+    nav.moveUp();
+    assert.equal(nav.selectedIdx, 0);
+
+    nav.warning = 'Test warning';
+    const rendered = stripAnsi(nav.render({ width: 80, maxRows: 5 }).join('\n'));
+    assert.match(rendered, /Folder Navigator/);
+    assert.match(rendered, /Blocked: Test warning/);
+    assert.match(rendered, /> \[ \] alpha\//);
+    assert.match(rendered, / {2}\[ \] beta\//);
+
+    await nav.openSelected();
+    assert.equal(nav.currentDir, subA);
+    const emptyRendered = stripAnsi(nav.render().join('\n'));
+    assert.match(emptyRendered, /\(no subdirectories\)/);
+
+    await nav.goParent();
+    assert.equal(nav.currentDir, tmpRoot);
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('FolderNavigatorState: toggleSelectedMount adds and removes mounts', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fnav2-'));
+  const sub = path.join(tmpRoot, 'proj');
+  await mkdir(sub);
+  try {
+    const nav = new FolderNavigatorState({ startDir: tmpRoot });
+    assert.equal(nav.entries.length, 1);
+    nav.toggleSelectedMount();
+    assert.equal(nav.getMounts().length, 1);
+    nav.toggleSelectedMount();
+    assert.equal(nav.getMounts().length, 0);
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
   }
 });

@@ -1014,4 +1014,63 @@ describe('DashboardServer', () => {
       await lanDash.stop();
     }
   });
+
+  it('serves GET /, /hub, /api/status, /api/audit, /api/approvals, POST /api/pause, and 404 for unknown routes/assets', async () => {
+    const localAudit = new AuditLog(50);
+    const localDash = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: localAudit,
+      controller: {
+        getStatusSnapshot: async () => ({
+          proxy: { paused: false, running: true, port: 8932 },
+          settings: { readOnlyMode: false },
+          services: [],
+        }),
+        setPaused: async (paused) => ({ paused }),
+        setFunnelEnabled: async () => ({}),
+        rotateToken: async () => ({ secret: null }),
+        restartPlaywright: async () => ({}),
+        clearAuditLog: async () => ({}),
+        requestShutdown: async () => {},
+      },
+    });
+    const localPort = await localDash.start();
+    try {
+      const hostHeader = { host: `127.0.0.1:${localPort}` };
+      const home = await rawReq(localPort, 'GET', '/', hostHeader);
+      assert.equal(home.statusCode, 200);
+      assert.match(home.body, /<!DOCTYPE html>/i);
+
+      const hub = await rawReq(localPort, 'GET', '/hub', hostHeader);
+      assert.equal(hub.statusCode, 200);
+
+      const status = await rawReq(localPort, 'GET', '/api/status', hostHeader);
+      assert.equal(status.statusCode, 200);
+      assert.equal(JSON.parse(status.body).proxy.running, true);
+
+      const audit = await rawReq(localPort, 'GET', '/api/audit', hostHeader);
+      assert.equal(audit.statusCode, 200);
+
+      const approvals = await rawReq(localPort, 'GET', '/api/approvals', hostHeader);
+      assert.equal(approvals.statusCode, 200);
+
+      const pauseRes = await rawReq(
+        localPort,
+        'POST',
+        '/api/pause',
+        { ...hostHeader, 'content-type': 'application/json' },
+        JSON.stringify({ paused: true })
+      );
+      assert.equal(pauseRes.statusCode, 200);
+
+      const missingAsset = await rawReq(localPort, 'GET', '/assets/does-not-exist.css', hostHeader);
+      assert.equal(missingAsset.statusCode, 404);
+
+      const notFound = await rawReq(localPort, 'GET', '/no-such-route', hostHeader);
+      assert.equal(notFound.statusCode, 404);
+    } finally {
+      await localDash.stop();
+    }
+  });
 });

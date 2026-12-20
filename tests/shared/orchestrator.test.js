@@ -1,10 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { getFreePort } from '../helpers/test-utils.js';
 import { parseConfig } from '../../src/shared/config.js';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { buildRestartDaemonArgs, LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
@@ -469,8 +470,24 @@ server.listen(port, '127.0.0.1', () => {
 
   it('spawns a single hidden detached Node.js restart worker without cmd.exe or shell', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-restart-'));
-    const config = parseConfig(['start', '--no-tray', '--no-notify', '--data-dir', tmpDir], {});
-    const orchestrator = new LocalBrowserMcpOrchestrator({ config, log: () => {} });
+    const config = parseConfig(['start', '--no-tray', '--no-notify', '--no-funnel', '--data-dir', tmpDir], {});
+    const mockTs = new TailscaleManager({
+      httpsPort: 443,
+      funnelPath: '/',
+      proxyPort: config.proxyPort,
+      execFileFn: async () => ({ stdout: JSON.stringify({ Web: {}, AllowFunnel: {} }), stderr: '' }),
+    });
+    const mockMc = new MeshCentralManager({
+      baseDir: config.meshcentralDir,
+      settings: { enabled: false },
+      bootstrapFn: async () => ({ skipped: true }),
+    });
+    const orchestrator = new LocalBrowserMcpOrchestrator({
+      config,
+      tailscaleManager: mockTs,
+      meshcentralManager: mockMc,
+      log: () => {},
+    });
 
     /** @type {Array<{ cmd: string, args: string[], opts: Record<string, unknown> }>} */
     const calls = [];
@@ -501,6 +518,96 @@ server.listen(port, '127.0.0.1', () => {
     } finally {
       await orchestrator.stop();
       await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('_writeStateFile and stop handle unstarted state cleanly', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-cov-'));
+    try {
+      const config = parseConfig(['--data-dir', tempDir, '--no-tray', '--no-notify', '--no-funnel'], {});
+      const mockTs = new TailscaleManager({
+        httpsPort: 443,
+        funnelPath: '/',
+        proxyPort: config.proxyPort,
+        execFileFn: async () => ({ stdout: JSON.stringify({ Web: {}, AllowFunnel: {} }), stderr: '' }),
+      });
+      const mockMc = new MeshCentralManager({
+        baseDir: config.meshcentralDir,
+        settings: { enabled: false },
+        bootstrapFn: async () => ({ skipped: true }),
+      });
+      const orch = new LocalBrowserMcpOrchestrator({
+        config,
+        tailscaleManager: mockTs,
+        meshcentralManager: mockMc,
+        log: () => {},
+      });
+
+      await orch._writeStateFile();
+      assert.equal(existsSync(config.stateFile), true);
+      const state = JSON.parse(await readFile(config.stateFile, 'utf8'));
+      assert.equal(state.pid, process.pid);
+
+      await orch.stop();
+      assert.equal(orch.config.dataDir, tempDir);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('starts and stops cleanly with dynamic ephemeral ports and --no-funnel', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-life-'));
+    const pwPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const dashPort = await getFreePort();
+    try {
+      const config = parseConfig(
+        [
+          'start',
+          '--no-tray',
+          '--no-notify',
+          '--data-dir',
+          tempDir,
+          '--playwright-port',
+          String(pwPort),
+          '--proxy-port',
+          String(proxyPort),
+          '--dashboard-port',
+          String(dashPort),
+          '--no-funnel',
+        ],
+        {}
+      );
+      config.services.browser.enabled = false;
+      config.services.desktop.enabled = false;
+      config.services.download.enabled = false;
+
+      const mockTs = new TailscaleManager({
+        httpsPort: 443,
+        funnelPath: '/',
+        proxyPort,
+        execFileFn: async () => ({ stdout: JSON.stringify({ Web: {}, AllowFunnel: {} }), stderr: '' }),
+      });
+      const mockMc = new MeshCentralManager({
+        baseDir: config.meshcentralDir,
+        settings: { enabled: false },
+        bootstrapFn: async () => ({ skipped: true }),
+      });
+      const orch = new LocalBrowserMcpOrchestrator({
+        config,
+        tailscaleManager: mockTs,
+        meshcentralManager: mockMc,
+        llmFetchFn: async () => new Response('', { status: 404 }),
+        log: () => {},
+      });
+      await orch.start();
+      try {
+        assert.equal(existsSync(config.stateFile), true);
+      } finally {
+        await orch.stop();
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 });

@@ -144,3 +144,69 @@ test('CloudflareManager.ensureBinary downloads cloudflared into binDir when miss
     await rm(tmpBin, { recursive: true, force: true });
   }
 });
+
+test('TunnelManager handles none provider, regenerateTunnel rejection, and disable', async () => {
+  const tm = new TunnelManager({
+    tailscale: /** @type {any} */ ({
+      getStatus: async () => ({ active: false, publicUrl: null }),
+      disableFunnel: async () => {},
+    }),
+    cloudflare: /** @type {any} */ ({
+      getStatus: () => ({ active: false, mode: null, publicUrl: null, binaryPath: null, pid: null, lastError: null }),
+      stop: async () => {},
+      regenerate: async () => ({ active: true, mode: 'quick', publicUrl: 'https://x.trycloudflare.com' }),
+    }),
+    initialProvider: 'none',
+  });
+
+  const st = tm.getStatus();
+  assert.equal(st.provider, 'none');
+  assert.equal(st.active, false);
+  await assert.rejects(() => tm.regenerateTunnel(), /only supported/i);
+  await tm.disable();
+});
+
+test('TunnelManager covers updateHealthConfig, enable("none"), enable("cloudflare-named") success & error, and onRecover', async () => {
+  let failNamed = false;
+  let regen = 0;
+  const mgr = new TunnelManager({
+    tailscale: /** @type {any} */ ({ disable: async () => {} }),
+    cloudflare: /** @type {any} */ ({
+      stop: async () => {},
+      getStatus: () => ({ active: false, publicUrl: null }),
+      startQuickTunnel: async () => {
+        regen += 1;
+        return { active: true, publicUrl: `https://q${regen}.trycloudflare.com` };
+      },
+      startNamedTunnel: async () => {
+        if (failNamed) throw new Error('named failed');
+        return { active: true, publicUrl: 'https://named.example.com' };
+      },
+    }),
+    healthIntervalMs: 60_000,
+    maxConsecutiveFailures: 1,
+    fetchFn: async () => {
+      throw new Error('probe fail');
+    },
+  });
+
+  const sNone = await mgr.enable('none');
+  assert.equal(sNone.provider, 'none');
+
+  const sNamed = await mgr.enable('cloudflare-named', {
+    cloudflareToken: 't',
+    cloudflareHostname: 'named.example.com',
+  });
+  assert.equal(sNamed.provider, 'cloudflare-named');
+
+  failNamed = true;
+  await assert.rejects(() => mgr.enable('cloudflare-named', { cloudflareToken: 'bad' }), /named failed/);
+
+  await mgr.enable('cloudflare-quick');
+  mgr.updateHealthConfig({ healthIntervalMs: 15_000, maxConsecutiveFailures: 1 });
+  assert.equal(mgr.healthIntervalMs, 15_000);
+
+  await mgr._healthMonitor?.checkOnce();
+  assert.ok(regen >= 1);
+  await mgr.disable();
+});

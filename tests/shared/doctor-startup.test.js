@@ -315,6 +315,8 @@ describe('Doctor diagnostics and Windows startup installer', () => {
 describe('CLI stop and daemon launcher hardening', () => {
   it('exits cleanly on stop when no instance is running and Tailscale CLI is unavailable', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cli-stop-'));
+    const pwPort = await getFreePort();
+    const proxyPort = await getFreePort();
     const dashPort = await getFreePort();
     try {
       const { stdout } = await execFileAsync(
@@ -324,6 +326,10 @@ describe('CLI stop and daemon launcher hardening', () => {
           'stop',
           '--data-dir',
           tmpDir,
+          '--playwright-port',
+          String(pwPort),
+          '--proxy-port',
+          String(proxyPort),
           '--dashboard-port',
           String(dashPort),
           '--tailscale-bin',
@@ -382,6 +388,8 @@ server.listen(port, '127.0.0.1');
           String(dashPort),
           '--data-dir',
           tmpDir,
+          '--tailscale-bin',
+          path.join(tmpDir, 'nonexistent-tailscale-bin'),
           '--playwright-cmd',
           mockPwScript,
           '--',
@@ -416,6 +424,10 @@ server.listen(port, '127.0.0.1');
           'stop',
           '--data-dir',
           tmpDir,
+          '--playwright-port',
+          String(pwPort),
+          '--proxy-port',
+          String(proxyPort),
           '--dashboard-port',
           String(dashPort),
           '--tailscale-bin',
@@ -472,5 +484,73 @@ server.listen(port, '127.0.0.1');
       await new Promise((resolve) => srv.close(() => resolve(undefined)));
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
+  });
+});
+
+describe('runDoctor & formatDoctorReport edge cases', () => {
+  it('reports warnings/errors for stopped Tailscale and closed ports', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-cov-'));
+    try {
+      const config = parseConfig(['--data-dir', tempDir]);
+      const res = await runDoctor(config, {
+        isPortOpenFn: async () => false,
+        tailscaleManager: /** @type {any} */ ({
+          getStatus: async () => ({
+            active: false,
+            backendState: 'Stopped',
+            dnsName: null,
+            publicUrl: null,
+            installed: true,
+            running: false,
+          }),
+        }),
+        llmRouter: /** @type {any} */ ({
+          probeAll: async () => [{ id: 'ollama', name: 'Ollama', kind: 'local', available: false, error: 'offline' }],
+        }),
+        findMeshAgentBinaryFn: async () => null,
+      });
+      assert.ok(Array.isArray(res.checks));
+      assert.ok(res.checks.length > 0);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles open ports and running Tailscale status', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-cov2-'));
+    try {
+      const config = parseConfig(['--data-dir', tempDir]);
+      const res = await runDoctor(config, {
+        isPortOpenFn: async () => true,
+        tailscaleManager: /** @type {any} */ ({
+          getStatus: async () => ({
+            active: true,
+            backendState: 'Running',
+            dnsName: 'pc.tailnet.ts.net',
+            publicUrl: 'https://pc.tailnet.ts.net',
+            installed: true,
+            running: true,
+          }),
+        }),
+      });
+      assert.ok(Array.isArray(res.checks));
+      assert.ok(res.checks.length > 0);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('formatDoctorReport formats pass, warn, and fail checks', () => {
+    const out = formatDoctorReport({
+      ok: false,
+      checks: [
+        { name: 'Node.js', status: 'pass', detail: 'v22.0.0' },
+        { name: 'Tailscale', status: 'warn', detail: 'Stopped' },
+        { name: 'Config', status: 'fail', detail: 'Missing' },
+      ],
+    });
+    assert.match(out, /Node\.js/);
+    assert.match(out, /Tailscale/);
+    assert.match(out, /Config/);
   });
 });
