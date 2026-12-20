@@ -59,6 +59,7 @@ import { extractClientIp, RateLimiter } from './rate-limiter.js';
  * @property {string[]} grantedScopes
  * @property {string | null} authCode
  * @property {string} [statusSecret]
+ * @property {string} [csrfToken]
  * @property {number} expiresAt
  * @property {string} createdAt
  */
@@ -772,6 +773,7 @@ export class OAuthServer {
 
       const requestId = `req_${crypto.randomBytes(12).toString('hex')}`;
       const statusSecret = crypto.randomBytes(16).toString('hex');
+      const csrfToken = crypto.randomBytes(16).toString('hex');
       /** @type {PendingAuthorization} */
       const pending = {
         requestId,
@@ -788,6 +790,7 @@ export class OAuthServer {
         grantedScopes: [],
         authCode: null,
         statusSecret,
+        csrfToken,
         expiresAt: Date.now() + PENDING_AUTH_TTL_MS,
         createdAt: new Date().toISOString(),
       };
@@ -903,6 +906,7 @@ export class OAuthServer {
       }
       const params = new URLSearchParams(raw);
       const requestId = params.get('request_id') || '';
+      const csrfToken = params.get('csrf_token') || '';
       const masterToken = params.get('master_token') || '';
       const pending = this.pendingAuths.get(requestId);
       if (!pending || pending.expiresAt <= Date.now() || pending.status !== 'pending') {
@@ -910,6 +914,18 @@ export class OAuthServer {
           error: 'invalid_request',
           error_description: 'Authorization request expired or already used',
         });
+        return true;
+      }
+      const expectedCsrf = pending.csrfToken || '';
+      const csrfBuf = Buffer.from(csrfToken, 'utf8');
+      const expectedCsrfBuf = Buffer.from(expectedCsrf, 'utf8');
+      if (
+        !expectedCsrf ||
+        csrfBuf.length !== expectedCsrfBuf.length ||
+        !crypto.timingSafeEqual(csrfBuf, expectedCsrfBuf)
+      ) {
+        this.rateLimiter?.recordFailure(clientIp);
+        this._sendJson(res, 403, { error: 'access_denied', error_description: 'Invalid or missing CSRF token' });
         return true;
       }
       const verified = this.keyring.verify(masterToken);
@@ -1243,6 +1259,7 @@ export class OAuthServer {
       <summary style="cursor:pointer;color:#93a3ba;">Or authorize with Master Token</summary>
       <form method="POST" action="${escapeHtml(oauthBasePath)}/authorize/complete">
         <input type="hidden" name="request_id" value="${escapeHtml(pending.requestId)}" />
+        <input type="hidden" name="csrf_token" value="${escapeHtml(pending.csrfToken || '')}" />
         <input type="password" name="master_token" aria-label="Master Token" placeholder="Paste Master Token" required />
         <button type="submit">Approve with Master Token</button>
       </form>

@@ -450,6 +450,9 @@ test('OAuthServer POST /oauth/consent security checks, master token verification
     const reqIdMatch = /name="request_id"\s+value="([^"]+)"/.exec(html);
     assert.ok(reqIdMatch?.[1]);
     const requestId = reqIdMatch[1];
+    const csrfMatch = /name="csrf_token"\s+value="([^"]+)"/.exec(html);
+    assert.ok(csrfMatch?.[1]);
+    const csrfToken = csrfMatch[1];
 
     const crossSiteRes = await fetch(`${baseUrl}/oauth/authorize/complete`, {
       method: 'POST',
@@ -472,10 +475,17 @@ test('OAuthServer POST /oauth/consent security checks, master token verification
     });
     assert.equal(badOriginRes.status, 403);
 
+    const missingCsrfRes = await fetch(`${baseUrl}/oauth/authorize/complete`, {
+      method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/x-www-form-urlencoded' },
+      body: `request_id=${requestId}&master_token=${encodeURIComponent(masterToken)}`,
+    });
+    assert.equal(missingCsrfRes.status, 403);
+
     const badTokRes = await fetch(`${baseUrl}/oauth/authorize/complete`, {
       method: 'POST',
       headers: { origin: baseUrl, 'content-type': 'application/x-www-form-urlencoded' },
-      body: `request_id=${requestId}&master_token=wrong-token`,
+      body: `request_id=${requestId}&csrf_token=${csrfToken}&master_token=wrong-token`,
     });
     assert.equal(badTokRes.status, 403);
 
@@ -483,7 +493,7 @@ test('OAuthServer POST /oauth/consent security checks, master token verification
       method: 'POST',
       redirect: 'manual',
       headers: { origin: baseUrl, 'content-type': 'application/x-www-form-urlencoded' },
-      body: `request_id=${requestId}&master_token=${encodeURIComponent(masterToken)}`,
+      body: `request_id=${requestId}&csrf_token=${csrfToken}&master_token=${encodeURIComponent(masterToken)}`,
     });
     if (okRes.status !== 302) {
       assert.fail(`Expected 302, got ${okRes.status}: ${await okRes.text()}`);

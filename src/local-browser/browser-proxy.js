@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -89,6 +90,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {number} listenPort - Loopback port for the proxy (0 allowed in tests).
  * @property {number} upstreamPort - Loopback port of Playwright MCP.
  * @property {() => string} getActiveToken - Returns current secret token (supports live rotation).
+ * @property {string} [internalHeaderSecret] - Per-boot shared secret required before trusting x-lmcp-* headers.
  * @property {import('../shared/rate-limiter.js').RateLimiter} rateLimiter
  * @property {import('../shared/audit-log.js').AuditLog} auditLog
  * @property {() => import('./policy-engine.js').ToolPolicyConfig} [getPolicy]
@@ -497,6 +499,7 @@ export class AuthProxyServer {
     this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
     this._onDecideApproval = options.onDecideApproval ?? null;
     this._onSetReadOnly = options.onSetReadOnly ?? null;
+    this._internalHeaderSecret = options.internalHeaderSecret || crypto.randomBytes(24).toString('hex');
 
     /** @type {http.Server | null} */
     this._server = null;
@@ -657,6 +660,29 @@ export class AuthProxyServer {
       return addr.port;
     }
     return this.listenPort;
+  }
+
+  /**
+   * Returns the per-boot internal shared secret required to trust forwarded `x-lmcp-*` headers.
+   *
+   * @returns {string}
+   */
+  getInternalHeaderSecret() {
+    return this._internalHeaderSecret;
+  }
+
+  /**
+   * Verifies the per-boot internal shared secret header before trusting `x-lmcp-*` headers.
+   *
+   * @param {http.IncomingMessage} req
+   * @returns {boolean}
+   */
+  _hasTrustedInternalHeaders(req) {
+    const provided = req.headers['x-lmcp-internal-secret'];
+    if (typeof provided !== 'string' || !provided) return false;
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(this._internalHeaderSecret, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   /**
@@ -1126,8 +1152,9 @@ export class AuthProxyServer {
     }
 
     // 5. Proxy-Level Tool Policy Guardrails (Read-Only, SSRF/DNS/Domain blocklist, Batch-safe Interactive Approval)
+    const trustedInternal = this._hasTrustedInternalHeaders(req);
     const basePolicy = this._getPolicy();
-    const forceReadOnly = req.headers['x-lmcp-read-only'] === '1';
+    const forceReadOnly = trustedInternal && req.headers['x-lmcp-read-only'] === '1';
     const policy = forceReadOnly ? { ...basePolicy, readOnlyMode: true } : basePolicy;
     if (shouldReadBody && bodyText) {
       const decision = await evaluateToolCallPolicyAsync(bodyText, policy, this._dnsLookupFn);
@@ -1409,12 +1436,16 @@ export class AuthProxyServer {
 
     const upstreamPath = `/${parsed.endpoint}${parsed.search}`;
     const headerPublicPrefix =
-      typeof req.headers['x-lmcp-public-prefix'] === 'string' ? req.headers['x-lmcp-public-prefix'] : null;
+      trustedInternal && typeof req.headers['x-lmcp-public-prefix'] === 'string'
+        ? req.headers['x-lmcp-public-prefix']
+        : null;
     const publicPrefix = headerPublicPrefix ?? '';
     const authMethodHeader =
-      typeof req.headers['x-lmcp-auth-method'] === 'string' ? req.headers['x-lmcp-auth-method'] : null;
+      trustedInternal && typeof req.headers['x-lmcp-auth-method'] === 'string'
+        ? req.headers['x-lmcp-auth-method']
+        : null;
     const pathTokenHeader =
-      typeof req.headers['x-lmcp-path-token'] === 'string' ? req.headers['x-lmcp-path-token'] : null;
+      trustedInternal && typeof req.headers['x-lmcp-path-token'] === 'string' ? req.headers['x-lmcp-path-token'] : null;
     const sseRewriteToken = authMethodHeader !== null ? (pathTokenHeader ?? '') : activeToken;
     const clientEncoding = selectResponseEncoding(req.headers['accept-encoding']);
 
@@ -1865,7 +1896,7 @@ export class AuthProxyServer {
               const isToolsList = isObj && Array.isArray(parsedObj.result?.tools);
               const isInitialize = isObj && Boolean(parsedObj.result?.serverInfo || parsedObj.result?.capabilities);
               const basePolicy = this._getPolicy();
-              const forceReadOnly = req.headers['x-lmcp-read-only'] === '1';
+              const forceReadOnly = trustedInternal && req.headers['x-lmcp-read-only'] === '1';
               const extraTools = isToolsList
                 ? await this._buildInjectedTools(this._isLocalhostRequest(req))
                 : undefined;
@@ -2709,9 +2740,11 @@ export class AuthProxyServer {
    * @returns {boolean}
    */
   _isLocalhostRequest(req) {
-    const hdr = req.headers['x-lmcp-localhost'];
-    if (hdr === '1') return true;
-    if (hdr === '0') return false;
+    if (this._hasTrustedInternalHeaders(req)) {
+      const hdr = req.headers['x-lmcp-localhost'];
+      if (hdr === '1') return true;
+      if (hdr === '0') return false;
+    }
     return isSameMachineRequest(req);
   }
 

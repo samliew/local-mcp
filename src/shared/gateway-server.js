@@ -171,8 +171,22 @@ export class GatewayServer {
     }
     const pathname = url.pathname;
 
-    if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
-      const isSensitiveOAuth = /(?:^|\/)oauth\/(?:authorize|token)(?:\/|$)/.test(pathname);
+    const methodUpper = (req.method || 'GET').toUpperCase();
+    const acceptHeader = String(req.headers.accept || '').toLowerCase();
+    const isSseStream =
+      methodUpper === 'GET' &&
+      (pathname === '/sse' || pathname.startsWith('/sse/') || acceptHeader.includes('text/event-stream'));
+    if (!isSseStream) {
+      req.setTimeout(120_000, () => {
+        if (!res.headersSent) {
+          sendJson(res, 408, { error: 'Request timeout' }, DEFAULT_SECURITY_HEADERS);
+        }
+        req.destroy();
+      });
+    }
+
+    if (methodUpper === 'OPTIONS') {
+      const isSensitiveOAuth = /(?:^|\/)oauth\/(?:authorize|token|register|revoke)(?:\/|$)/.test(pathname);
       /** @type {Record<string, string>} */
       const headers = {
         'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
@@ -182,7 +196,13 @@ export class GatewayServer {
         'access-control-max-age': '86400',
       };
       if (!isSensitiveOAuth) {
-        headers['access-control-allow-origin'] = '*';
+        const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+        if (origin && /^https?:\/\/[^\s]+$/i.test(origin)) {
+          headers['access-control-allow-origin'] = origin;
+          headers.vary = 'Origin';
+        } else {
+          headers['access-control-allow-origin'] = '*';
+        }
       }
       res.writeHead(204, headers);
       res.end();

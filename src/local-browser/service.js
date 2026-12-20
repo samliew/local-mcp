@@ -166,6 +166,10 @@ export class LocalBrowserService {
     forwardHeaders['x-lmcp-auth-method'] = authContext.method;
     forwardHeaders['x-lmcp-public-prefix'] = this.routePrefix;
     forwardHeaders['x-lmcp-localhost'] = authContext.isLocalhost ? '1' : '0';
+    const internalSecret = this._proxy.getInternalHeaderSecret?.();
+    if (internalSecret) {
+      forwardHeaders['x-lmcp-internal-secret'] = internalSecret;
+    }
     if (authContext.pathToken) {
       forwardHeaders['x-lmcp-path-token'] = authContext.pathToken;
     }

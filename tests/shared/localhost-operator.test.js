@@ -277,21 +277,26 @@ describe('AuthProxyServer localhost app controls', () => {
 
     await proxy.start();
     try {
-      /** @param {Record<string, unknown>} rpc @param {string} localhostHdr */
-      const callProxy = (rpc, localhostHdr) =>
+      /** @param {Record<string, unknown>} rpc @param {string} localhostHdr @param {boolean} [includeSecret=true] */
+      const callProxy = (rpc, localhostHdr, includeSecret = true) =>
         new Promise((resolve, reject) => {
           const body = JSON.stringify(rpc);
+          /** @type {Record<string, string | number>} */
+          const headers = {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(body),
+            'x-lmcp-localhost': localhostHdr,
+          };
+          if (includeSecret) {
+            headers['x-lmcp-internal-secret'] = proxy.getInternalHeaderSecret();
+          }
           const req = http.request(
             {
               hostname: '127.0.0.1',
               port: proxy.getPort(),
               path: '/mcp/test-token',
               method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'content-length': Buffer.byteLength(body),
-                'x-lmcp-localhost': localhostHdr,
-              },
+              headers,
             },
             (res) => {
               const chunks = /** @type {Buffer[]} */ ([]);
@@ -310,6 +315,16 @@ describe('AuthProxyServer localhost app controls', () => {
         )
       );
       assert.equal(remoteState.result.structuredContent.isLocalhost, false);
+
+      // Without the internal shared secret, spoofed x-lmcp-localhost='0' is ignored (falls back to socket loopback)
+      const spoofedState = /** @type {any} */ (
+        await callProxy(
+          { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'browser_app_get_state', arguments: {} } },
+          '0',
+          false
+        )
+      );
+      assert.equal(spoofedState.result.structuredContent.isLocalhost, true);
 
       const remoteToggle = /** @type {any} */ (
         await callProxy(

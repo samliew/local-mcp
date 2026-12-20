@@ -235,6 +235,10 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
     assert.equal(rootTokenOpt.status, 204);
     assert.equal(rootTokenOpt.headers.get('access-control-allow-origin'), null);
 
+    const rootRegisterOpt = await fetch(`${base}/oauth/register`, { method: 'OPTIONS' });
+    assert.equal(rootRegisterOpt.status, 204);
+    assert.equal(rootRegisterOpt.headers.get('access-control-allow-origin'), null);
+
     const rootRegRes = await fetch(`${base}/oauth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
