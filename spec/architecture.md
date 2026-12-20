@@ -131,14 +131,15 @@
 |       |-- task-agent.js           # Autonomous `download_run_task` LLM sub-agent over safe download tools
 |       `-- tools.js                # 18 v1 core & synthetic MCP tools (`download_*`, `readOnlyAllowed` kill switches, `ApprovalQueue`)
 `-- tests/
-    |-- shared/                     # 20 shared gateway, auth, UI, tunnel & orchestrator suites
+    |-- helpers/                    # Shared test utilities (`test-utils.js`)
+    |-- shared/                     # 61 shared gateway, auth, UI, TUI, tunnel, preset & orchestrator suites
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
-    |-- local-folder/               # `local-folder.test.js`, `sdk-conformance.test.js`, `batch-and-preset-tools.test.js`
-    |-- local-terminal/             # `terminal.test.js`
+    |-- local-folder/               # 5 suites (`local-folder`, `sdk-conformance`, `batch-and-preset-tools`, `wave2-tools`, `folder-picker`)
+    |-- local-terminal/             # 3 suites (`terminal.test.js`, `pty-manager.test.js`, `tools.test.js`)
     |-- local-desktop/              # 7 desktop, MeshCentral setup/manager/dashboard, synthetic tools & E2E suites
-    |-- local-download/             # `mdm-installer.test.js`, `mdm-client.test.js`, `mdm-manager.test.js`, `download-tools.test.js`, `download-dashboard.test.js`
-    |-- security/                   # `adversarial.test.js`, `code-review-regressions.test.js`
-    `-- integration/                # `playwright-mcp.test.js`, `local-download.test.js` (`npm run test:integration`)
+    |-- local-download/             # 5 suites (`mdm-installer`, `mdm-client`, `mdm-manager`, `download-tools`, `download-dashboard`)
+    |-- security/                   # 3 suites (`adversarial.test.js`, `code-review-fixes.test.js`, `code-review-regressions.test.js`)
+    `-- integration/                # 2 suites (`playwright-mcp.test.js`, `local-download.test.js` via `npm run test:integration`)
 ```
 
 ## 3. Port & Network Isolation Boundary

@@ -226,7 +226,6 @@ export async function killProcessTree(pid, options = {}) {
       if (!isAlive()) finish();
       else escalate();
     }, 1_500);
-    fallbackTimer.unref?.();
     try {
       tk(pid, 'SIGTERM', (err) => {
         if (err) {
@@ -240,7 +239,6 @@ export async function killProcessTree(pid, options = {}) {
         pollTimer = setInterval(() => {
           if (!isAlive()) finish();
         }, 100);
-        pollTimer.unref?.();
       });
     } catch {
       escalate();
