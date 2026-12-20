@@ -807,7 +807,7 @@ export function createConnectorTools(deps) {
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (/Response body exceeded/i.test(msg)) {
+            if (/Response (?:body )?exceeded/i.test(msg)) {
               truncatedByCap = true;
               break;
             }

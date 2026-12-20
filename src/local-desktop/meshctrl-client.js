@@ -607,9 +607,6 @@ export class MeshCtrlClient {
    * @returns {Promise<MeshCtrlDevice[]>}
    */
   async listDevices(opts = {}) {
-    if (!opts.forceRefresh && this._devicesCache && Date.now() - this._devicesCache.at < 2_000) {
-      return this._devicesCache.devices.map((d) => ({ ...d }));
-    }
     const { stdout } = await this.run('ListDevices', ['--json'], opts);
     const trimmed = stdout.trim();
     if (!trimmed || /^none$/i.test(trimmed)) {
@@ -706,6 +703,34 @@ export class MeshCtrlClient {
   }
 
   /**
+   * Resolves and verifies a local-host `nodeId`. When a caller supplies a `nodeId`
+   * that was just confirmed as a local host device by `listDevices()` within the
+   * last 2 seconds, reuses that verification to avoid redundant `ListDevices` spawns.
+   *
+   * @param {string | undefined} requestedNodeId
+   * @param {{ requireOnline?: boolean, signal?: AbortSignal }} [opts]
+   * @returns {Promise<string>}
+   */
+  async _resolveVerifiedNodeId(requestedNodeId, opts = {}) {
+    const requireOnline = opts.requireOnline !== false;
+    if (requestedNodeId && this._devicesCache && Date.now() - this._devicesCache.at < 2_000) {
+      const cached = this._devicesCache.devices.find(
+        (d) => d.isLocalHost && d.nodeId === requestedNodeId && (!requireOnline || d.online)
+      );
+      if (cached) {
+        assertSafeCliArg('nodeId', cached.nodeId);
+        return cached.nodeId;
+      }
+    }
+    const localNode = await this.resolveLocalHostNode(opts);
+    if (requestedNodeId && requestedNodeId !== localNode.nodeId) {
+      throw new Error('nodeId does not match this local host.');
+    }
+    assertSafeCliArg('nodeId', localNode.nodeId);
+    return localNode.nodeId;
+  }
+
+  /**
    * Creates an auto-login MeshCentral browser sharing link pinned strictly to this host.
    * Rejects `terminal`, `http`, `https`, and `consent='none'`.
    *
@@ -759,12 +784,7 @@ export class MeshCtrlClient {
         .slice(0, 64) || 'Local MCP User';
 
     assertSafeCliArg('guestName', guestName);
-    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
-    if (options.nodeId && options.nodeId !== localNode.nodeId) {
-      throw new Error('nodeId does not match this local host.');
-    }
-    const nodeId = localNode.nodeId;
-    assertSafeCliArg('nodeId', nodeId);
+    const nodeId = await this._resolveVerifiedNodeId(options.nodeId, { requireOnline: true, signal: options.signal });
 
     const cliArgs = [
       '--id',
@@ -812,12 +832,7 @@ export class MeshCtrlClient {
    * @returns {Promise<{ nodeId: string, shares: MeshCtrlShareMetadata[] }>}
    */
   async listShares(opts = {}) {
-    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
-    if (opts.nodeId && opts.nodeId !== localNode.nodeId) {
-      throw new Error('nodeId does not match this local host.');
-    }
-    const nodeId = localNode.nodeId;
-    assertSafeCliArg('nodeId', nodeId);
+    const nodeId = await this._resolveVerifiedNodeId(opts.nodeId, { requireOnline: false, signal: opts.signal });
     const { stdout } = await this.run('DeviceSharing', ['--id', nodeId], { signal: opts.signal });
     return {
       nodeId,
@@ -879,12 +894,7 @@ export class MeshCtrlClient {
 
     assertSafeCliArg('message', message);
     assertSafeCliArg('title', title);
-    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
-    if (options.nodeId && options.nodeId !== localNode.nodeId) {
-      throw new Error('nodeId does not match this local host.');
-    }
-    const nodeId = localNode.nodeId;
-    assertSafeCliArg('nodeId', nodeId);
+    const nodeId = await this._resolveVerifiedNodeId(options.nodeId, { requireOnline: true, signal: options.signal });
     await this.run('DeviceToast', ['--id', nodeId, '--msg', message, '--title', title], {
       signal: options.signal,
     });
@@ -898,12 +908,7 @@ export class MeshCtrlClient {
    * @returns {Promise<{ nodeId: string, info: Record<string, unknown> }>}
    */
   async getDeviceInfo(opts = {}) {
-    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
-    if (opts.nodeId && opts.nodeId !== localNode.nodeId) {
-      throw new Error('nodeId does not match this local host.');
-    }
-    const nodeId = localNode.nodeId;
-    assertSafeCliArg('nodeId', nodeId);
+    const nodeId = await this._resolveVerifiedNodeId(opts.nodeId, { requireOnline: false, signal: opts.signal });
     const { stdout } = await this.run('DeviceInfo', ['--id', nodeId, '--json'], {
       signal: opts.signal,
     });
@@ -935,12 +940,7 @@ export class MeshCtrlClient {
   async listEvents(opts = {}) {
     const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.round(opts.limit) : 25;
     const limit = Math.min(100, Math.max(1, rawLimit));
-    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
-    if (opts.nodeId && opts.nodeId !== localNode.nodeId) {
-      throw new Error('nodeId does not match this local host.');
-    }
-    const nodeId = localNode.nodeId;
-    assertSafeCliArg('nodeId', nodeId);
+    const nodeId = await this._resolveVerifiedNodeId(opts.nodeId, { requireOnline: false, signal: opts.signal });
     const { stdout } = await this.run('ListEvents', ['--id', nodeId, '--limit', String(limit), '--json'], {
       signal: opts.signal,
     });
