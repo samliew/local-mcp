@@ -638,12 +638,23 @@ describe('Code Review Hardening Regressions', () => {
   });
 
   it('LocalDesktopService enforces screen_ocr language allowlist and window id validation', async () => {
-    const { focusDesktopWindow, resizeDesktopWindow } = await import('../../src/local-desktop/tools.js');
+    const { createDesktopTools, focusDesktopWindow, resizeDesktopWindow } = await import(
+      '../../src/local-desktop/tools.js'
+    );
+    const ocrTool = createDesktopTools().find((tool) => tool.name === 'screen_ocr');
+    assert.ok(ocrTool, 'screen_ocr tool should be registered');
+    assert.equal(ocrTool.zodSchema.safeParse({ language: 'eng' }).success, true);
+    assert.equal(ocrTool.zodSchema.safeParse({ language: 'eng;invalid' }).success, false);
     if (process.platform === 'win32') {
       await assert.rejects(() => focusDesktopWindow({ id: 'abc' }), /Invalid window id/i);
       await assert.rejects(
         () => resizeDesktopWindow({ id: '0', x: 0, y: 0, width: 200, height: 200 }),
         /Invalid window id/i
+      );
+    } else if (process.platform === 'linux') {
+      await assert.rejects(
+        () => resizeDesktopWindow({ id: '-bad', x: 0, y: 0, width: 200, height: 200 }),
+        /Invalid wmctrl window ID/i
       );
     }
   });

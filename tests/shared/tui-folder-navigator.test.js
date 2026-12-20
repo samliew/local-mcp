@@ -37,19 +37,20 @@ test('validateMountPathSafety: blocks POSIX roots, system dirs, .local-mcp, and 
   assert.equal(validateMountPathSafety('/home/alice/projects/app', posixOpts).safe, true);
 });
 
-test('validateMountPathSafety: blocks symlink pointing to ~/.local-mcp', async () => {
+test('validateMountPathSafety: blocks symlink pointing to ~/.local-mcp', async (t) => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-nav-sym-'));
   try {
-    const lmcpDir = path.join(os.homedir(), '.local-mcp');
+    const fakeHome = path.join(tmpDir, 'fake-home');
+    const lmcpDir = path.join(fakeHome, '.local-mcp');
     await mkdir(lmcpDir, { recursive: true });
     const linkPath = path.join(tmpDir, 'sneaky-link');
     try {
       await symlink(lmcpDir, linkPath, 'junction');
     } catch {
-      // Symlink creation may require privileges on some Windows setups; skip if unavailable.
+      t.skip('Symlink creation unavailable on this OS/privilege level');
       return;
     }
-    const res = validateMountPathSafety(linkPath);
+    const res = validateMountPathSafety(linkPath, { homeDir: fakeHome });
     assert.equal(res.safe, false);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });

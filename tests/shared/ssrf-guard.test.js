@@ -150,18 +150,61 @@ describe('ssrf-guard IPv4/IPv6/NAT64/6to4/Teredo/DNS & pinnedFetch', () => {
     );
   });
 
-  it('checks isPrivateIpv4, isPrivateIpv6, isPrivateIp, validateOutboundUrl, and closePinnedFetchAgent', async () => {
-    assert.equal(isPrivateIpv4('10.0.0.1'), true);
-    assert.equal(isPrivateIpv4('8.8.8.8'), false);
-    assert.equal(isPrivateIpv6('::1'), true);
-    assert.equal(isPrivateIpv6('2001:4860:4860::8888'), false);
-    assert.equal(isPrivateIp('127.0.0.1'), true);
-    assert.equal(isPrivateIpAddress('192.168.1.1'), true);
+  it('pinnedFetch strips custom stripAuthHeaders on cross-origin redirect and enforces maxBytes without retrying', async () => {
+    const http = await import('node:http');
+    /** @type {Record<string, string | string[] | undefined>} */
+    let seenTargetHeaders = {};
+    let targetHits = 0;
+    const targetServer = http.createServer((req, res) => {
+      targetHits += 1;
+      seenTargetHeaders = req.headers;
+      if (req.url === '/big') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('x'.repeat(2048));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const targetPort = /** @type {import('node:net').AddressInfo} */ (targetServer.address()).port;
 
-    const r1 = await validateOutboundUrl('http://127.0.0.1:8932/test');
-    assert.equal(r1.ok, false);
-    const r2 = await validateOutboundUrl('ftp://example.com');
-    assert.equal(r2.ok, false);
-    await closePinnedFetchAgent();
+    const originServer = http.createServer((_req, res) => {
+      res.writeHead(302, { location: `http://127.0.0.1:${targetPort}/dest` });
+      res.end();
+    });
+    await new Promise((resolve) => originServer.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const originPort = /** @type {import('node:net').AddressInfo} */ (originServer.address()).port;
+
+    try {
+      const res = await pinnedFetch(`http://127.0.0.1:${originPort}/start`, {
+        allowPrivate: true,
+        headers: { 'X-API-Key': 'secret-key-123', 'X-Custom-Safe': 'keep-me' },
+        stripAuthHeaders: ['X-API-Key'],
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.toString('utf8'), 'ok');
+      assert.equal(seenTargetHeaders['x-api-key'], undefined);
+      assert.equal(seenTargetHeaders['x-custom-safe'], 'keep-me');
+
+      targetHits = 0;
+      await assert.rejects(
+        () =>
+          pinnedFetch(`http://127.0.0.1:${targetPort}/big`, {
+            allowPrivate: true,
+            maxBytes: 64,
+            lookupFn: /** @type {any} */ (async () => [
+              { address: '127.0.0.1', family: 4 },
+              { address: '127.0.0.1', family: 4 },
+            ]),
+          }),
+        /exceeded/i
+      );
+      assert.equal(targetHits, 1, 'maxBytes overflow should not retry subsequent resolved IPs');
+    } finally {
+      originServer.close();
+      targetServer.close();
+      await closePinnedFetchAgent();
+    }
   });
 });

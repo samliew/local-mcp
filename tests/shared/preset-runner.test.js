@@ -47,6 +47,19 @@ test('killChildProcessTree resolves cleanly for missing PID', async () => {
   await killChildProcessTree(/** @type {any} */ ({}));
 });
 
+test('spawnWithTreeTimeout kills a hung child process on timeout', async () => {
+  await assert.rejects(
+    () =>
+      spawnWithTreeTimeout(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+        cwd: process.cwd(),
+        env: buildScrubbedEnv(),
+        timeoutMs: 250,
+        maxBuffer: 64 * 1024,
+      }),
+    /timed out/i
+  );
+});
+
 test('spawnWithTreeTimeout runs a quick node one-liner and reports non-zero exit', async () => {
   const res = await spawnWithTreeTimeout(process.execPath, ['-e', 'console.log("ok")'], {
     cwd: process.cwd(),

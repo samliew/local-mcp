@@ -2,6 +2,9 @@
 import http from 'node:http';
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 /**
  * Allocates an ephemeral loopback TCP port on `127.0.0.1`.
@@ -91,4 +94,21 @@ export function createFakeChild(pid, spawnfile = 'node') {
     return true;
   };
   return child;
+}
+
+/**
+ * Creates a temporary directory, runs `fn(dir)`, and cleans up in `finally`.
+ *
+ * @template T
+ * @param {string} prefix
+ * @param {(dir: string) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withTempDir(prefix, fn) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
