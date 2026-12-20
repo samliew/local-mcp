@@ -57,6 +57,7 @@ import {
  * @property {boolean} sessionRecovery
  * @property {boolean} trayEnabled
  * @property {boolean} notifyEnabled
+ * @property {import('./settings-store.js').WebhookSettings} [webhooks]
  * @property {boolean} autoOpenDashboard
  * @property {boolean} dashboardLanEnabled
  * @property {string} dashboardLanAllowlist
@@ -770,6 +771,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     sessionRecovery,
     trayEnabled,
     notifyEnabled,
+    webhooks: persisted.webhooks,
     autoOpenDashboard,
     dashboardLanEnabled,
     dashboardLanAllowlist,

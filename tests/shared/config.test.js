@@ -196,4 +196,31 @@ describe('config parsing', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('restores persisted webhooks config (including target secrets) from config.json', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cfg-webhooks-'));
+    try {
+      const hookUrl = ['https:', '//', 'ntfy.example.test/lmcp-topic'].join('');
+      await writeFile(
+        path.join(tmpDir, 'config.json'),
+        JSON.stringify({
+          webhooks: {
+            enabled: true,
+            events: ['approval_requested', 'job_completed'],
+            targets: [{ id: 'wh_persist', type: 'ntfy', url: hookUrl, secret: 'tok_persisted', enabled: true }],
+          },
+        }),
+        'utf8'
+      );
+      const cfg = parseConfig(['--data-dir', tmpDir], {});
+      assert.equal(cfg.webhooks?.enabled, true);
+      assert.deepEqual(cfg.webhooks?.events, ['approval_requested', 'job_completed']);
+      assert.equal(cfg.webhooks?.targets.length, 1);
+      assert.equal(cfg.webhooks?.targets[0].id, 'wh_persist');
+      assert.equal(cfg.webhooks?.targets[0].url, hookUrl);
+      assert.equal(cfg.webhooks?.targets[0].secret, 'tok_persisted');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

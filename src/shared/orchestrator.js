@@ -116,6 +116,7 @@ export class LocalBrowserMcpOrchestrator {
       sessionRecovery: this.config.sessionRecovery,
       trayEnabled: this.config.trayEnabled,
       notifyEnabled: this.config.notifyEnabled,
+      webhooks: this.config.webhooks,
       autoOpenDashboard: this.config.autoOpenDashboard,
       dashboardLanEnabled: this.config.dashboardLanEnabled,
       dashboardLanAllowlist: this.config.dashboardLanAllowlist,
@@ -1803,6 +1804,9 @@ export class LocalBrowserMcpOrchestrator {
           }
           if (typeof patch.readOnlyMode === 'boolean') sPatch.readOnlyMode = patch.readOnlyMode;
           if (typeof patch.notifyEnabled === 'boolean') sPatch.notifyEnabled = patch.notifyEnabled;
+          if (patch.webhooks && typeof patch.webhooks === 'object' && !Array.isArray(patch.webhooks)) {
+            sPatch.webhooks = patch.webhooks;
+          }
           if (typeof patch.trayEnabled === 'boolean') sPatch.trayEnabled = patch.trayEnabled;
           if (typeof patch.autoOpenDashboard === 'boolean') sPatch.autoOpenDashboard = patch.autoOpenDashboard;
           if (typeof patch.dashboardLanEnabled === 'boolean') sPatch.dashboardLanEnabled = patch.dashboardLanEnabled;
@@ -1817,6 +1821,9 @@ export class LocalBrowserMcpOrchestrator {
             sPatch.auditRetentionDays = patch.auditRetentionDays;
           }
           const updated = await this.settingsStore.update(sPatch);
+          if (updated.readOnlyMode) {
+            this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
+          }
           if (typeof patch.readOnlyMode === 'boolean') {
             this.folderService.notifyToolsListChanged();
             this.terminalService.notifyToolsListChanged();
@@ -1869,6 +1876,7 @@ export class LocalBrowserMcpOrchestrator {
               }
               await svc.start();
             } else {
+              this.approvalQueue.revokeAllGrants(`Service "${serviceId}" disabled.`);
               await svc.stop();
             }
           } catch (err) {

@@ -610,4 +610,135 @@ server.listen(port, '127.0.0.1', () => {
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   });
+
+  it('persists webhooks via /api/shared/settings across restarts and revokes grants on Global Read-Only or service disable', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-wh-grants-'));
+    const pwPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const dashPort = await getFreePort();
+    const hookUrl = ['https:', '//', 'ntfy.example.test/orch-alerts'].join('');
+    try {
+      const makeOrch = () => {
+        const cfg = parseConfig(
+          [
+            'start',
+            '--no-tray',
+            '--no-notify',
+            '--data-dir',
+            tempDir,
+            '--playwright-port',
+            String(pwPort),
+            '--proxy-port',
+            String(proxyPort),
+            '--dashboard-port',
+            String(dashPort),
+            '--no-funnel',
+          ],
+          {}
+        );
+        cfg.services.browser.enabled = false;
+        cfg.services.desktop.enabled = false;
+        cfg.services.download.enabled = false;
+        const mockTs = new TailscaleManager({
+          httpsPort: 443,
+          funnelPath: '/',
+          proxyPort,
+          execFileFn: async () => ({ stdout: JSON.stringify({ Web: {}, AllowFunnel: {} }), stderr: '' }),
+        });
+        const mockMc = new MeshCentralManager({
+          baseDir: cfg.meshcentralDir,
+          settings: { enabled: false },
+          bootstrapFn: async () => ({ skipped: true }),
+        });
+        return new LocalBrowserMcpOrchestrator({
+          config: cfg,
+          tailscaleManager: mockTs,
+          meshcentralManager: mockMc,
+          llmFetchFn: async () => new Response('', { status: 404 }),
+          log: () => {},
+        });
+      };
+
+      const orch1 = makeOrch();
+      await orch1.start();
+      try {
+        const base = `http://127.0.0.1:${dashPort}`;
+        const headers = { 'content-type': 'application/json', origin: base };
+
+        // 1. Update webhooks through POST /api/shared/settings
+        const whRes = await fetch(`${base}/api/shared/settings`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            webhooks: {
+              enabled: true,
+              events: ['approval_requested', 'tunnel_failed'],
+              targets: [{ id: 'wh_orch', type: 'ntfy', url: hookUrl, secret: 'wh_secret_123', enabled: true }],
+            },
+          }),
+        });
+        assert.equal(whRes.status, 200);
+        assert.equal(orch1.settingsStore.get().webhooks?.enabled, true);
+        assert.equal(orch1.settingsStore.get().webhooks?.targets[0].secret, 'wh_secret_123');
+        assert.equal(orch1.settingsStore.getPublic().webhooks.targets[0].secretConfigured, true);
+
+        // 2. Mint an approval grant, then enable Global Read-Only via /api/shared/settings -> revokes grants
+        const p1 = orch1.approvalQueue.requestApproval({
+          toolName: 'terminal_exec',
+          argsSummary: 'echo 1',
+          clientIp: '127.0.0.1',
+          timeoutMs: 5_000,
+          scopeKey: 'cwd:/repo',
+        });
+        orch1.approvalQueue.decide(orch1.approvalQueue.getPending()[0].id, true, undefined, { durationMs: 900_000 });
+        await p1;
+        assert.equal(orch1.approvalQueue.listGrants().length, 1);
+
+        const roOnRes = await fetch(`${base}/api/shared/settings`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ readOnlyMode: true }),
+        });
+        assert.equal(roOnRes.status, 200);
+        assert.equal(orch1.approvalQueue.listGrants().length, 0);
+
+        // 3. Mint another grant, then disable terminal service -> revokes grants
+        const p2 = orch1.approvalQueue.requestApproval({
+          toolName: 'terminal_exec',
+          argsSummary: 'echo 2',
+          clientIp: '127.0.0.1',
+          timeoutMs: 5_000,
+          scopeKey: 'cwd:/repo',
+        });
+        orch1.approvalQueue.decide(orch1.approvalQueue.getPending()[0].id, true, undefined, { durationMs: 900_000 });
+        await p2;
+        assert.equal(orch1.approvalQueue.listGrants().length, 1);
+
+        const disRes = await fetch(`${base}/api/services/terminal/enable`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ enabled: false }),
+        });
+        assert.equal(disRes.status, 200);
+        assert.equal(orch1.approvalQueue.listGrants().length, 0);
+      } finally {
+        await orch1.stop();
+      }
+
+      // 4. Restarting Orchestrator preserves persisted webhooks + secret from config.json
+      const orch2 = makeOrch();
+      try {
+        const loaded = orch2.settingsStore.get();
+        assert.equal(loaded.webhooks?.enabled, true);
+        assert.deepEqual(loaded.webhooks?.events, ['approval_requested', 'tunnel_failed']);
+        assert.equal(loaded.webhooks?.targets.length, 1);
+        assert.equal(loaded.webhooks?.targets[0].id, 'wh_orch');
+        assert.equal(loaded.webhooks?.targets[0].secret, 'wh_secret_123');
+      } finally {
+        await orch2.stop();
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 });
