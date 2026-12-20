@@ -54,6 +54,39 @@ const terminalCreatePresetSchema = z.object({
   command: z.string().min(1),
   args: z.array(z.string()).optional(),
 });
+const terminalReadBatchSchema = z.object({
+  sessions: z
+    .array(
+      z.object({
+        sessionId: z.string().min(1),
+        offset: z.number().int().min(0).optional(),
+        maxChars: z.number().int().min(256).max(64_000).optional(),
+        stripAnsi: z.boolean().optional(),
+      })
+    )
+    .min(1)
+    .max(20),
+  stripAnsi: z.boolean().optional(),
+  maxTotalChars: z.number().int().min(1_024).max(128_000).optional(),
+});
+const terminalExecBatchSchema = z.object({
+  commands: z
+    .array(
+      z.object({
+        command: z.string().min(1),
+        cwd: z.string().optional(),
+        timeoutMs: z.number().int().min(500).max(120_000).optional(),
+        stripAnsi: z.boolean().optional(),
+      })
+    )
+    .min(1)
+    .max(12),
+  cwd: z.string().optional(),
+  timeoutMs: z.number().int().min(500).max(120_000).optional(),
+  concurrency: z.number().int().min(1).max(6).optional(),
+  stopOnError: z.boolean().optional(),
+  stripAnsi: z.boolean().optional(),
+});
 const terminalRunChecksSchema = z.object({
   cwd: z.string().optional(),
   checks: z
@@ -393,6 +426,159 @@ export function createTerminalTools(options = {}) {
         }
 
         return runChecksBatch(planned, { concurrency, timeoutMs, outputMode, signal: ctx.signal });
+      },
+    },
+    {
+      name: 'terminal_read_batch',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      description:
+        'Read buffered output from multiple interactive terminal sessions in a single round-trip with a shared character budget.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: terminalReadBatchSchema,
+      inputSchema: zodToToolInputSchema(terminalReadBatchSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          results: { type: 'array' },
+          totalChars: { type: 'integer' },
+          truncated: { type: 'boolean' },
+        },
+        required: ['results', 'totalChars', 'truncated'],
+      },
+      handler: async (args, ctx) => {
+        const items = Array.isArray(args.sessions) ? args.sessions : [];
+        const maxTotalChars = Math.min(128_000, Math.max(1_024, Number(args.maxTotalChars) || 64_000));
+        const defaultStrip = args.stripAnsi !== false;
+        /** @type {Array<Record<string, unknown>>} */
+        const results = [];
+        let totalChars = 0;
+        let truncated = false;
+
+        for (const raw of items) {
+          const item = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {});
+          const sessionId = String(item.sessionId || '');
+          const remaining = maxTotalChars - totalChars;
+          if (remaining <= 0) {
+            truncated = true;
+            results.push({ sessionId, ok: false, error: 'Shared maxTotalChars budget exceeded.' });
+            continue;
+          }
+          try {
+            const perMax = item.maxChars !== undefined ? Math.min(Number(item.maxChars), remaining) : remaining;
+            const res = ctx.pty.readSession(sessionId, {
+              offset: item.offset !== undefined ? Number(item.offset) : undefined,
+              maxChars: Math.max(1, perMax),
+              strip: item.stripAnsi !== undefined ? item.stripAnsi !== false : defaultStrip,
+            });
+            totalChars += res.output.length;
+            if (res.truncated) truncated = true;
+            results.push({ sessionId, ok: true, ...res });
+          } catch (err) {
+            results.push({ sessionId, ok: false, error: err instanceof Error ? err.message : String(err) });
+          }
+        }
+
+        return { results, totalChars, truncated };
+      },
+    },
+    {
+      name: 'terminal_exec_batch',
+      category: 'write',
+      requiredScope: 'terminal:write',
+      description:
+        'Execute multiple one-shot shell commands in a single MCP call with bounded concurrency or sequential stopOnError.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: terminalExecBatchSchema,
+      inputSchema: zodToToolInputSchema(terminalExecBatchSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          results: { type: 'array' },
+          succeeded: { type: 'integer' },
+          failed: { type: 'integer' },
+          stoppedEarly: { type: 'boolean' },
+        },
+        required: ['results', 'succeeded', 'failed', 'stoppedEarly'],
+      },
+      handler: async (args, ctx) => {
+        const commands = Array.isArray(args.commands) ? args.commands : [];
+        if (commands.length === 0) throw new Error('commands must be a non-empty array.');
+        await ctx.requireApproval('terminal_exec_batch', args);
+
+        const defaultCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined;
+        const defaultTimeout = args.timeoutMs !== undefined ? Number(args.timeoutMs) : undefined;
+        const defaultStrip = args.stripAnsi !== false;
+        const stopOnError = args.stopOnError === true;
+        const concurrency = stopOnError ? 1 : Math.min(6, Math.max(1, Number(args.concurrency) || 3));
+
+        /** @type {Array<Record<string, unknown>>} */
+        const results = new Array(commands.length);
+        let succeeded = 0;
+        let failed = 0;
+        let stoppedEarly = false;
+        let nextIndex = 0;
+
+        const runOne = async (/** @type {number} */ idx) => {
+          const item = /** @type {Record<string, unknown>} */ (commands[idx] || {});
+          const command = String(item.command || '');
+          try {
+            const res = await ctx.pty.execOneShot(command, {
+              cwd: typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : defaultCwd,
+              timeoutMs: item.timeoutMs !== undefined ? Number(item.timeoutMs) : defaultTimeout,
+              strip: item.stripAnsi !== undefined ? item.stripAnsi !== false : defaultStrip,
+              signal: ctx.signal,
+            });
+            const ok = res.exitCode === 0 && !res.timedOut;
+            if (ok) succeeded += 1;
+            else failed += 1;
+            results[idx] = { index: idx, command, ok, ...res };
+            return ok;
+          } catch (err) {
+            failed += 1;
+            results[idx] = {
+              index: idx,
+              command,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+            return false;
+          }
+        };
+
+        if (stopOnError) {
+          for (let i = 0; i < commands.length; i += 1) {
+            if (ctx.signal?.aborted) {
+              stoppedEarly = true;
+              break;
+            }
+            const ok = await runOne(i);
+            if (!ok && i < commands.length - 1) {
+              stoppedEarly = true;
+              break;
+            }
+          }
+        } else {
+          const workers = Array.from({ length: Math.min(concurrency, commands.length) }, async () => {
+            while (nextIndex < commands.length) {
+              if (ctx.signal?.aborted) {
+                stoppedEarly = true;
+                return;
+              }
+              const idx = nextIndex;
+              nextIndex += 1;
+              await runOne(idx);
+            }
+          });
+          await Promise.all(workers);
+        }
+
+        return {
+          results: results.filter(Boolean),
+          succeeded,
+          failed,
+          stoppedEarly,
+        };
       },
     },
   ];

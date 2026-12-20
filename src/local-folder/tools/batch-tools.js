@@ -301,16 +301,19 @@ export function createBatchTools() {
         /** @type {Array<Record<string, unknown>>} */
         const outlinesOut = [];
         const outlines = Array.isArray(args.outlines) ? args.outlines : [];
-        for (const rawPath of outlines) {
-          if (budgetExceeded) break;
+        const rawOutlines = await mapWithConcurrency(outlines, BATCH_SEARCH_CONCURRENCY, async (rawPath) => {
           const p = String(rawPath || '');
           try {
             const res = await outlineTool.handler({ ...(defaultMount ? { mount: defaultMount } : {}), path: p }, ctx);
-            if (!consumeBudget(res)) break;
-            outlinesOut.push({ path: p, ok: true, result: res });
+            return { path: p, ok: true, result: res };
           } catch (err) {
-            outlinesOut.push({ path: p, ok: false, error: err instanceof Error ? err.message : String(err) });
+            return { path: p, ok: false, error: err instanceof Error ? err.message : String(err) };
           }
+        });
+        for (const item of rawOutlines) {
+          if (budgetExceeded) break;
+          if (item.ok && !consumeBudget(item.result)) break;
+          outlinesOut.push(item);
         }
 
         /** @type {Array<{ mount?: string, path: string, ranges: Array<[number, number]> }>} */
@@ -347,61 +350,68 @@ export function createBatchTools() {
 
         /** @type {Array<Record<string, unknown>>} */
         const slicesOut = [];
-        for (const s of allSlices) {
-          if (budgetExceeded) break;
-          if (s.ranges.length === 0) {
-            slicesOut.push({ path: s.path, ok: false, error: `Invalid line range specification "${s.path}".` });
-            continue;
-          }
-          try {
-            const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
-              mount: s.mount,
-              path: s.path,
-              mustExist: true,
-            });
-            const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
-            if (guard.blocked) throw new Error(guard.reason);
-            const st = await stat(absPath);
-            if (!st.isFile()) throw new Error(`Path "${relPath}" is not a file.`);
-            if (st.size > MAX_SAFE_READ_BYTES) {
-              throw new Error(`File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).`);
+        if (!budgetExceeded && allSlices.length > 0) {
+          const rawSlices = await mapWithConcurrency(allSlices, BATCH_SEARCH_CONCURRENCY, async (s) => {
+            if (s.ranges.length === 0) {
+              return { path: s.path, ok: false, error: `Invalid line range specification "${s.path}".` };
             }
-            const buf = await readFile(absPath);
-            if (buf.includes(0)) throw new Error(`Binary file "${relPath}" cannot be read as text.`);
-            const lines = buf.toString('utf8').split(/\r?\n/);
-            const excerpts = s.ranges.map(([startRaw, endRaw]) => {
-              const startLine = Math.min(Math.max(1, startRaw), Math.max(1, lines.length));
-              const endLine = Math.min(Math.max(startLine, endRaw), lines.length);
-              return {
-                startLine,
-                endLine,
-                content: lines.slice(startLine - 1, endLine).join('\n'),
-              };
-            });
-            const entry = { mount: mount.name, path: relPath, totalLines: lines.length, ok: true, excerpts };
-            if (!consumeBudget(entry)) break;
+            try {
+              const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+                mount: s.mount,
+                path: s.path,
+                mustExist: true,
+              });
+              const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
+              if (guard.blocked) throw new Error(guard.reason);
+              const st = await stat(absPath);
+              if (!st.isFile()) throw new Error(`Path "${relPath}" is not a file.`);
+              if (st.size > MAX_SAFE_READ_BYTES) {
+                throw new Error(`File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).`);
+              }
+              const buf = await readFile(absPath);
+              if (buf.includes(0)) throw new Error(`Binary file "${relPath}" cannot be read as text.`);
+              const lines = buf.toString('utf8').split(/\r?\n/);
+              const excerpts = s.ranges.map(([startRaw, endRaw]) => {
+                const startLine = Math.min(Math.max(1, startRaw), Math.max(1, lines.length));
+                const endLine = Math.min(Math.max(startLine, endRaw), lines.length);
+                return {
+                  startLine,
+                  endLine,
+                  content: lines.slice(startLine - 1, endLine).join('\n'),
+                };
+              });
+              return { mount: mount.name, path: relPath, totalLines: lines.length, ok: true, excerpts };
+            } catch (err) {
+              return { path: s.path, ok: false, error: err instanceof Error ? err.message : String(err) };
+            }
+          });
+          for (const entry of rawSlices) {
+            if (budgetExceeded) break;
+            if (entry.ok && !consumeBudget(entry)) break;
             slicesOut.push(entry);
-          } catch (err) {
-            slicesOut.push({ path: s.path, ok: false, error: err instanceof Error ? err.message : String(err) });
           }
         }
 
         /** @type {Array<Record<string, unknown>>} */
         const symbolsOut = [];
-        const symbols = Array.isArray(args.symbols) ? args.symbols : [];
-        for (const rawSym of symbols) {
-          if (budgetExceeded) break;
-          if (!rawSym || typeof rawSym !== 'object') continue;
-          const item = /** @type {Record<string, unknown>} */ (rawSym);
-          const mount = typeof item.mount === 'string' && item.mount.trim() ? item.mount.trim() : defaultMount;
-          const p = String(item.path || '');
-          const symbol = String(item.symbol || '');
-          try {
-            const res = await readSymbolTool.handler({ ...(mount ? { mount } : {}), path: p, symbol }, ctx);
-            if (!consumeBudget(res)) break;
-            symbolsOut.push({ path: p, symbol, ok: true, result: res });
-          } catch (err) {
-            symbolsOut.push({ path: p, symbol, ok: false, error: err instanceof Error ? err.message : String(err) });
+        const symbols = Array.isArray(args.symbols) ? args.symbols.filter((s) => s && typeof s === 'object') : [];
+        if (!budgetExceeded && symbols.length > 0) {
+          const rawSymbols = await mapWithConcurrency(symbols, BATCH_SEARCH_CONCURRENCY, async (rawSym) => {
+            const item = /** @type {Record<string, unknown>} */ (rawSym);
+            const mount = typeof item.mount === 'string' && item.mount.trim() ? item.mount.trim() : defaultMount;
+            const p = String(item.path || '');
+            const symbol = String(item.symbol || '');
+            try {
+              const res = await readSymbolTool.handler({ ...(mount ? { mount } : {}), path: p, symbol }, ctx);
+              return { path: p, symbol, ok: true, result: res };
+            } catch (err) {
+              return { path: p, symbol, ok: false, error: err instanceof Error ? err.message : String(err) };
+            }
+          });
+          for (const item of rawSymbols) {
+            if (budgetExceeded) break;
+            if (item.ok && !consumeBudget(item.result)) break;
+            symbolsOut.push(item);
           }
         }
 

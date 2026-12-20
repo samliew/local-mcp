@@ -317,20 +317,94 @@ export async function resizeDesktopWindow(target) {
  * @param {string} [language]
  * @returns {Promise<{ text: string, confidence: number, language: string }>}
  */
+const OCR_WORKER_IDLE_MS = 60_000;
+/**
+ * @type {Map<string, {
+ *   workerPromise: Promise<any>,
+ *   queue: Promise<unknown>,
+ *   idleTimer: ReturnType<typeof setTimeout> | null,
+ * }>}
+ */
+const _ocrWorkerPool = new Map();
+
+/**
+ * Terminates all cached warm Tesseract OCR workers (used on shutdown or tests).
+ *
+ * @returns {Promise<void>}
+ */
+export async function terminateOcrWorkers() {
+  const entries = Array.from(_ocrWorkerPool.entries());
+  _ocrWorkerPool.clear();
+  await Promise.allSettled(
+    entries.map(async ([, entry]) => {
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+      try {
+        const w = await entry.workerPromise;
+        await w.terminate();
+      } catch {
+        // Ignore teardown errors.
+      }
+    })
+  );
+}
+
+/**
+ * Runs offline OCR on a PNG/JPEG buffer using a warm per-language `tesseract.js` worker
+ * with serialised execution and automatic idle eviction.
+ *
+ * @param {Buffer} imageBuf
+ * @param {string} [language]
+ * @returns {Promise<{ text: string, confidence: number, language: string }>}
+ */
 async function defaultRecognizeImage(imageBuf, language = 'eng') {
-  const { createWorker } = await import('tesseract.js');
-  const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
-  const worker = await createWorker(language, 1, { cachePath });
-  try {
-    const res = await worker.recognize(imageBuf);
-    return {
-      text: String(res.data?.text ?? '').trim(),
-      confidence: Number(res.data?.confidence ?? 0),
-      language,
-    };
-  } finally {
-    await worker.terminate();
+  let entry = _ocrWorkerPool.get(language);
+  if (!entry) {
+    const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
+    const workerPromise = import('tesseract.js').then(({ createWorker }) => createWorker(language, 1, { cachePath }));
+    entry = { workerPromise, queue: Promise.resolve(), idleTimer: null };
+    _ocrWorkerPool.set(language, entry);
   }
+  const activeEntry = entry;
+  if (activeEntry.idleTimer) {
+    clearTimeout(activeEntry.idleTimer);
+    activeEntry.idleTimer = null;
+  }
+
+  const runTask = async () => {
+    try {
+      const worker = await activeEntry.workerPromise;
+      const res = await worker.recognize(imageBuf);
+      return {
+        text: String(res.data?.text ?? '').trim(),
+        confidence: Number(res.data?.confidence ?? 0),
+        language,
+      };
+    } catch (err) {
+      if (_ocrWorkerPool.get(language) === activeEntry) {
+        _ocrWorkerPool.delete(language);
+      }
+      try {
+        const worker = await activeEntry.workerPromise;
+        await worker.terminate();
+      } catch {
+        // Ignore cleanup failure.
+      }
+      throw err;
+    } finally {
+      if (_ocrWorkerPool.get(language) === activeEntry) {
+        activeEntry.idleTimer = setTimeout(() => {
+          if (_ocrWorkerPool.get(language) !== activeEntry) return;
+          _ocrWorkerPool.delete(language);
+          void activeEntry.workerPromise.then((w) => w.terminate()).catch(() => {});
+        }, OCR_WORKER_IDLE_MS);
+        activeEntry.idleTimer.unref?.();
+      }
+    }
+  };
+
+  const resultPromise = activeEntry.queue.then(runTask, runTask);
+  activeEntry.queue = resultPromise.catch(() => {});
+  return resultPromise;
 }
 
 /**
@@ -681,6 +755,249 @@ export function createDesktopTools(providers = {}) {
           height: Number(args.height),
           ...(ctx?.signal ? { signal: ctx.signal } : {}),
         });
+      },
+    },
+    {
+      name: 'desktop_snapshot',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      description:
+        'Gather displays, active window, window list, and optional clipboard or screenshot in a single concurrent MCP round-trip.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          includeDisplays: { type: 'boolean', default: true },
+          includeActiveWindow: { type: 'boolean', default: true },
+          includeWindows: { type: 'boolean', default: true },
+          includeClipboard: { type: 'boolean', default: false },
+          includeScreenshot: { type: 'boolean', default: false },
+          display: { type: 'integer', minimum: 0 },
+          format: { type: 'string', enum: ['png', 'jpeg'] },
+        },
+      },
+      zodSchema: z.object({
+        includeDisplays: z.boolean().optional(),
+        includeActiveWindow: z.boolean().optional(),
+        includeWindows: z.boolean().optional(),
+        includeClipboard: z.boolean().optional(),
+        includeScreenshot: z.boolean().optional(),
+        display: z.number().int().min(0).optional(),
+        format: z.enum(['png', 'jpeg']).optional(),
+      }),
+      handler: async (args, ctx) => {
+        const includeDisplays = args.includeDisplays !== false;
+        const includeActiveWindow = args.includeActiveWindow !== false;
+        const includeWindows = args.includeWindows !== false;
+        const includeClipboard = args.includeClipboard === true;
+        const includeScreenshot = args.includeScreenshot === true;
+        const sec = ctx.getDesktopSecurity();
+
+        /** @type {Record<string, string>} */
+        const errors = {};
+        /** @type {Record<string, unknown>} */
+        const out = { errors };
+        /** @type {Array<Promise<void>>} */
+        const tasks = [];
+
+        if (includeDisplays) {
+          tasks.push(
+            screenshot
+              .listDisplays()
+              .then((displays) => {
+                out.displays = displays;
+              })
+              .catch((err) => {
+                errors.displays = err instanceof Error ? err.message : String(err);
+              })
+          );
+        }
+        if (includeActiveWindow) {
+          tasks.push(
+            activeWindow(ctx?.signal)
+              .then((aw) => {
+                out.activeWindow = aw;
+              })
+              .catch((err) => {
+                errors.activeWindow = err instanceof Error ? err.message : String(err);
+              })
+          );
+        }
+        if (includeWindows) {
+          tasks.push(
+            winProvider
+              .list(ctx?.signal)
+              .then((wl) => {
+                out.windows = wl;
+              })
+              .catch((err) => {
+                errors.windows = err instanceof Error ? err.message : String(err);
+              })
+          );
+        }
+        if (includeClipboard) {
+          tasks.push(
+            clipboard
+              .read()
+              .then((text) => {
+                out.clipboard = { text, length: text.length };
+              })
+              .catch((err) => {
+                errors.clipboard = err instanceof Error ? err.message : String(err);
+              })
+          );
+        }
+        if (includeScreenshot) {
+          if (!sec.allowScreenCapture) {
+            errors.screenshot = 'Screen capture is disabled in Local Desktop settings.';
+          } else {
+            const fmt = args.format === 'jpeg' ? 'jpeg' : 'png';
+            const mimeType = fmt === 'jpeg' ? 'image/jpeg' : 'image/png';
+            tasks.push(
+              screenshot
+                .capture({ format: fmt, ...(args.display !== undefined ? { screen: Number(args.display) } : {}) })
+                .then((buf) => {
+                  out.screenshot = {
+                    mimeType,
+                    bytes: buf.length,
+                    dataBase64: buf.toString('base64'),
+                  };
+                })
+                .catch((err) => {
+                  errors.screenshot = err instanceof Error ? err.message : String(err);
+                })
+            );
+          }
+        }
+
+        await Promise.all(tasks);
+        return out;
+      },
+    },
+    {
+      name: 'window_batch_manage',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description: 'Focus or resize multiple desktop windows in one MCP call with a single batched approval.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          operations: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 12,
+            items: {
+              type: 'object',
+              properties: {
+                action: { type: 'string', enum: ['focus', 'resize'] },
+                id: { type: 'string' },
+                title: { type: 'string' },
+                x: { type: 'integer' },
+                y: { type: 'integer' },
+                width: { type: 'integer', minimum: 100 },
+                height: { type: 'integer', minimum: 100 },
+              },
+              required: ['action'],
+            },
+          },
+          stopOnError: { type: 'boolean', default: false },
+        },
+        required: ['operations'],
+      },
+      zodSchema: z.object({
+        operations: z
+          .array(
+            z
+              .object({
+                action: z.enum(['focus', 'resize']),
+                id: z.string().min(1).optional(),
+                title: z.string().min(1).optional(),
+                x: z.number().int().optional(),
+                y: z.number().int().optional(),
+                width: z.number().int().min(100).optional(),
+                height: z.number().int().min(100).optional(),
+              })
+              .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' })
+              .refine(
+                (v) =>
+                  v.action !== 'resize' ||
+                  (v.x !== undefined && v.y !== undefined && v.width !== undefined && v.height !== undefined),
+                { message: 'resize operations require x, y, width, and height' }
+              )
+          )
+          .min(1)
+          .max(12),
+        stopOnError: z.boolean().optional(),
+      }),
+      handler: async (args, ctx) => {
+        const sec = ctx.getDesktopSecurity();
+        if (sec.readOnly) {
+          throw new Error('Tool "window_batch_manage" is blocked: Local Desktop is in Read-Only mode.');
+        }
+        if (!sec.allowWindowControl) {
+          throw new Error('Window control is disabled in Local Desktop settings.');
+        }
+        const operations = Array.isArray(args.operations) ? args.operations : [];
+        if (ctx.approvalRequired && !ctx.requestApproval) {
+          throw new Error('Tool "window_batch_manage" requires operator approval, but approval queue is unavailable.');
+        }
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('window_batch_manage', {
+            count: operations.length,
+            operations,
+          });
+          if (decision && decision.approved === false) {
+            throw new Error(decision.reason || 'window_batch_manage denied by operator.');
+          }
+          if (ctx.getDesktopSecurity().readOnly) {
+            throw new Error('Tool "window_batch_manage" is blocked: Local Desktop is now in Read-Only mode.');
+          }
+        }
+
+        const stopOnError = args.stopOnError === true;
+        /** @type {Array<Record<string, unknown>>} */
+        const results = [];
+        let succeeded = 0;
+        let failed = 0;
+
+        for (let i = 0; i < operations.length; i += 1) {
+          const op = /** @type {Record<string, unknown>} */ (operations[i]);
+          try {
+            if (op.action === 'focus') {
+              const res = await winProvider.focus({
+                ...(op.id ? { id: String(op.id) } : {}),
+                ...(op.title ? { title: String(op.title) } : {}),
+                ...(ctx?.signal ? { signal: ctx.signal } : {}),
+              });
+              succeeded += 1;
+              results.push({ index: i, action: 'focus', ok: true, result: res });
+            } else {
+              const res = await winProvider.resize({
+                ...(op.id ? { id: String(op.id) } : {}),
+                ...(op.title ? { title: String(op.title) } : {}),
+                x: Number(op.x),
+                y: Number(op.y),
+                width: Number(op.width),
+                height: Number(op.height),
+                ...(ctx?.signal ? { signal: ctx.signal } : {}),
+              });
+              succeeded += 1;
+              results.push({ index: i, action: 'resize', ok: true, result: res });
+            }
+          } catch (err) {
+            failed += 1;
+            results.push({
+              index: i,
+              action: String(op.action || ''),
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            if (stopOnError) break;
+          }
+        }
+
+        return { results, succeeded, failed };
       },
     },
   ];

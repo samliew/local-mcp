@@ -1009,4 +1009,109 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
     assert.equal(res.summary, 'Done');
     assert.equal(res.steps, 1);
   });
+
+  it('download_probe_batch and download_control_batch handle concurrency, disk fit, and delete_files approval', async () => {
+    /** @type {Array<{ action: string, ids: number[] }>} */
+    const actions = [];
+    const tools = createDownloadTools({
+      getManager: () => /** @type {any} */ ({ getSnapshot: () => ({ state: 'running', lastError: null }) }),
+      getIpcClient: () =>
+        /** @type {any} */ ({
+          list: async () => ({ downloads: [], speed: 0, queues: ['main'], categories: [], free: 10_000 }),
+          act: async (/** @type {string} */ action, /** @type {number[]} */ ids) => {
+            actions.push({ action, ids });
+            return { done: ids, skipped: [] };
+          },
+          queueControl: async () => ({ ok: true }),
+        }),
+      getCliClient: () => /** @type {any} */ ({}),
+      getSettings: () =>
+        /** @type {any} */ ({
+          enabled: true,
+          readOnly: false,
+          defaultDownloadDir: '',
+          allowedDownloadDirs: [],
+          minFreeDiskBytes: 1_000,
+          redactUrlsInAudit: true,
+          blockInternalUrls: true,
+          allowFtp: false,
+          allowTorrents: false,
+          allowMediaInspect: false,
+          allowMediaDownload: false,
+          allowArchiveExtract: false,
+          allowCustomHeaders: false,
+          requireApprovalForAdd: false,
+        }),
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchFn: async (/** @type {string} */ url) => {
+        const headers = new Headers({
+          'content-type': 'application/octet-stream',
+          'content-length': url.includes('big') ? '5000' : '2000',
+          'accept-ranges': 'bytes',
+        });
+        return /** @type {any} */ ({
+          status: 200,
+          ok: true,
+          url,
+          headers,
+          body: { cancel: async () => {} },
+        });
+      },
+    });
+    const byName = (/** @type {string} */ n) => /** @type {any} */ (tools.find((t) => t.name === n));
+
+    const probeRes = await byName('download_probe_batch').handler(
+      {
+        urls: ['https://example.com/a.bin', 'https://example.com/big.bin', 'http://127.0.0.1/private.bin'],
+        concurrency: 2,
+      },
+      {}
+    );
+    assert.equal(probeRes.okCount, 2);
+    assert.equal(probeRes.failedCount, 1);
+    assert.equal(probeRes.knownTotalBytes, 7000);
+    assert.equal(probeRes.freeDiskBytes, 10000);
+    assert.equal(probeRes.fitsOnDisk, true);
+    assert.equal(probeRes.results[0].resumable, true);
+    assert.equal(probeRes.results[2].ok, false);
+
+    const ctrlTool = byName('download_control_batch');
+    const safeRes = await ctrlTool.handler(
+      {
+        operations: [
+          { action: 'pause', ids: [1, 2] },
+          { action: 'resume', ids: [3] },
+          { action: 'remove', ids: [4], pause_first: true },
+        ],
+      },
+      {}
+    );
+    assert.equal(safeRes.succeeded, 3);
+    assert.equal(safeRes.failed, 0);
+    assert.deepEqual(
+      actions.map((a) => a.action),
+      ['pause', 'start', 'pause', 'remove']
+    );
+
+    await assert.rejects(
+      () => ctrlTool.handler({ operations: [{ action: 'remove', ids: [5], delete_files: true }] }, {}),
+      /approval queue is required/i
+    );
+
+    await assert.rejects(
+      () =>
+        ctrlTool.handler(
+          { operations: [{ action: 'remove', ids: [5], delete_files: true }] },
+          { requestApproval: async () => ({ approved: false, reason: 'no' }) }
+        ),
+      /Approval denied/i
+    );
+
+    const delRes = await ctrlTool.handler(
+      { operations: [{ action: 'remove', ids: [5], delete_files: true }] },
+      { requestApproval: async () => ({ approved: true }) }
+    );
+    assert.equal(delRes.succeeded, 1);
+    assert.equal(delRes.results[0].deletedFiles, true);
+  });
 });

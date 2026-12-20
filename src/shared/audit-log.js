@@ -187,16 +187,16 @@ export function formatAuditArgs(argsSource, activeToken) {
  * Extracts MCP JSON-RPC metadata (method, tool name, sanitized args summary, and rpc id)
  * from a request body without ever throwing on malformed payloads.
  *
- * @param {string} bodyText
+ * @param {string | Record<string, unknown> | Array<unknown>} bodyText
  * @param {string} [activeToken]
  * @returns {ParsedRpcInfo}
  */
 export function parseMcpRpcSummary(bodyText, activeToken) {
-  if (!bodyText || bodyText.trim().length === 0) {
+  if (!bodyText || (typeof bodyText === 'string' && bodyText.trim().length === 0)) {
     return { rpcMethod: null, toolName: null, argsSummary: null, rpcId: null };
   }
   try {
-    const parsed = JSON.parse(bodyText);
+    const parsed = typeof bodyText === 'string' ? JSON.parse(bodyText) : bodyText;
     const items = (Array.isArray(parsed) ? parsed : [parsed]).filter(
       (entry) => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
     );

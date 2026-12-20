@@ -331,9 +331,20 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
           ),
         /Shell execution enabled/
       );
+      // Suggested preset also requires folder:shell scope
+      await assert.rejects(
+        () =>
+          byName('folder_create_preset').handler(
+            { mount: 'repo', fromSuggested: 'npm:test' },
+            makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write'] })
+          ),
+        /folder:shell/
+      );
+
+      const shellCtx = () => makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write', 'folder:shell'] });
       const created = await byName('folder_create_preset').handler(
         { mount: 'repo', fromSuggested: 'npm:test' },
-        makeCtx({ shellEnabled: true })
+        shellCtx()
       );
       assert.equal(created.ok, true);
       assert.equal(created.suggested, true);
@@ -345,7 +356,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         () =>
           byName('folder_create_preset').handler(
             { mount: 'repo', fromSuggested: 'npm:test', name: 'NPM:TEST' },
-            makeCtx()
+            shellCtx()
           ),
         /already exists/
       );

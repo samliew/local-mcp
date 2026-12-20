@@ -793,16 +793,26 @@ export function createConnectorTools(deps) {
           });
 
           deps.onMetric?.('apiCall');
-          const res = await deps.getHttpClient().executeRequest({
-            conn,
-            method: 'GET',
-            path: currentPath,
-            query: currentQuery,
-            headers: /** @type {Record<string, string> | undefined} */ (args.headers),
-            maxBytes: remainingBytes,
-            ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
-            signal: ctx?.signal,
-          });
+          let res;
+          try {
+            res = await deps.getHttpClient().executeRequest({
+              conn,
+              method: 'GET',
+              path: currentPath,
+              query: currentQuery,
+              headers: /** @type {Record<string, string> | undefined} */ (args.headers),
+              maxBytes: remainingBytes,
+              ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+              signal: ctx?.signal,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/Response body exceeded/i.test(msg)) {
+              truncatedByCap = true;
+              break;
+            }
+            throw err;
+          }
 
           totalBytes += res.bytes;
           pages.push({ page, status: res.status, ok: res.ok, bytes: res.bytes, body: res.body });

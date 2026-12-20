@@ -1027,22 +1027,44 @@ export function createDownloadTools(deps) {
         /** @type {Array<{ url: string, reason: string }>} */
         const blocked = [];
 
-        for (const rawUrl of rawUrls) {
-          if (ctx?.signal?.aborted) {
-            throw new Error('Request cancelled.');
-          }
-          const check = await validateDownloadUrl(
-            rawUrl,
-            settings,
-            urlOpts(settings.blockInternalUrls !== false, ctx?.signal)
-          );
-          if (!check.ok) {
-            if (/cancelled/i.test(check.reason) && ctx?.signal?.aborted) {
-              throw new Error(check.reason);
+        const validationConcurrency = Math.min(6, Math.max(1, rawUrls.length));
+        /** @type {Array<{ rawUrl: string, check: Awaited<ReturnType<typeof validateDownloadUrl>> }>} */
+        const validationResults = new Array(rawUrls.length);
+        let nextValIdx = 0;
+        await Promise.all(
+          Array.from({ length: validationConcurrency }, async () => {
+            while (nextValIdx < rawUrls.length) {
+              if (ctx?.signal?.aborted) {
+                throw new Error('Request cancelled.');
+              }
+              const idx = nextValIdx;
+              nextValIdx += 1;
+              const rawUrl = rawUrls[idx];
+              const check = await validateDownloadUrl(
+                rawUrl,
+                settings,
+                urlOpts(settings.blockInternalUrls !== false, ctx?.signal)
+              );
+              if (!check.ok && /cancelled/i.test(check.reason) && ctx?.signal?.aborted) {
+                throw new Error(check.reason);
+              }
+              validationResults[idx] = { rawUrl, check };
             }
-            blocked.push({ url: redact ? sanitizeUrlForAudit(rawUrl) : rawUrl, reason: check.reason });
+          })
+        );
+        for (const entry of validationResults) {
+          if (!entry) continue;
+          if (!entry.check.ok) {
+            blocked.push({
+              url: redact ? sanitizeUrlForAudit(entry.rawUrl) : entry.rawUrl,
+              reason: entry.check.reason,
+            });
           } else {
-            validItems.push({ rawUrl, validatedUrl: check.url, isMagnet: check.isMagnet });
+            validItems.push({
+              rawUrl: entry.rawUrl,
+              validatedUrl: entry.check.url,
+              isMagnet: entry.check.isMagnet,
+            });
           }
         }
 
@@ -1598,6 +1620,224 @@ export function createDownloadTools(deps) {
           id: item.id,
           ...extracted,
         };
+      },
+    },
+
+    // 18. download_probe_batch
+    {
+      name: 'download_probe_batch',
+      category: 'read',
+      requiredScope: 'download:read',
+      description:
+        'Concurrently probe up to 20 HTTP(S) URLs with SSRF protection, returning metadata per URL plus cumulative byte size and disk fit check.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z
+        .object({
+          urls: z.array(z.string().min(1).max(2048)).min(1).max(20),
+          concurrency: z.number().int().min(1).max(6).optional(),
+        })
+        .strict(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 },
+          concurrency: { type: 'integer', minimum: 1, maximum: 6, default: 4 },
+        },
+        required: ['urls'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const settings = deps.getSettings();
+        const rawUrls = /** @type {string[]} */ (args.urls);
+        const concurrency = Math.min(6, Math.max(1, Number(args.concurrency) || 4));
+        const redact = settings.redactUrlsInAudit !== false;
+
+        /** @type {number | null} */
+        let freeDiskBytes = null;
+        const probeMgr = deps.getManager?.();
+        if (!probeMgr || probeMgr.getSnapshot().state === 'running') {
+          try {
+            const listRes = await deps.getIpcClient().list();
+            freeDiskBytes = listRes.free;
+          } catch {
+            // Optional when MDM is not running yet.
+          }
+        }
+
+        /** @type {Array<Record<string, unknown>>} */
+        const results = new Array(rawUrls.length);
+        let nextIdx = 0;
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, rawUrls.length) }, async () => {
+            while (nextIdx < rawUrls.length) {
+              if (ctx?.signal?.aborted) throw new Error('Request cancelled.');
+              const idx = nextIdx;
+              nextIdx += 1;
+              const rawUrl = rawUrls[idx];
+              const displayUrl = redact ? sanitizeUrlForAudit(rawUrl) : rawUrl;
+              const check = await validateDownloadUrl(
+                rawUrl,
+                { ...settings, allowFtp: false, allowTorrents: false },
+                urlOpts(true, ctx?.signal)
+              );
+              if (!check.ok) {
+                results[idx] = { url: displayUrl, ok: false, error: check.reason };
+                continue;
+              }
+              const probe = check.probeResult;
+              if (!probe) {
+                results[idx] = { url: displayUrl, ok: false, error: 'Unable to probe URL metadata.' };
+                continue;
+              }
+              results[idx] = {
+                url: displayUrl,
+                ok: true,
+                finalUrl: redact ? sanitizeUrlForAudit(probe.finalUrl) : probe.finalUrl,
+                status: probe.status,
+                suggestedFilename: extractSuggestedFilename(probe.contentDisposition, probe.finalUrl),
+                contentType: probe.contentType,
+                contentLength: probe.contentLength,
+                resumable: (probe.acceptRanges ?? '').toLowerCase() === 'bytes',
+              };
+            }
+          })
+        );
+
+        let okCount = 0;
+        let failedCount = 0;
+        let knownTotalBytes = 0;
+        let hasUnknownSize = false;
+        for (const r of results) {
+          if (r?.ok) {
+            okCount += 1;
+            if (typeof r.contentLength === 'number') knownTotalBytes += r.contentLength;
+            else hasUnknownSize = true;
+          } else {
+            failedCount += 1;
+          }
+        }
+        const minFloor = typeof settings.minFreeDiskBytes === 'number' ? settings.minFreeDiskBytes : 0;
+        const fitsOnDisk =
+          freeDiskBytes === null || okCount === 0 ? null : freeDiskBytes >= knownTotalBytes + Math.max(0, minFloor);
+
+        return {
+          results,
+          okCount,
+          failedCount,
+          knownTotalBytes,
+          hasUnknownSize,
+          freeDiskBytes,
+          fitsOnDisk,
+        };
+      },
+    },
+
+    // 19. download_control_batch
+    {
+      name: 'download_control_batch',
+      category: 'write',
+      requiredScope: 'download:write',
+      description:
+        'Execute multiple download control operations (pause, resume, remove) in one MCP call, with a single batched approval when delete_files=true.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: z
+        .object({
+          operations: z
+            .array(
+              z
+                .object({
+                  action: z.enum(['pause', 'resume', 'remove']),
+                  ids: z.array(z.number().int().min(0)).min(1).max(200),
+                  delete_files: z.boolean().optional(),
+                  pause_first: z.boolean().optional(),
+                })
+                .strict()
+            )
+            .min(1)
+            .max(12),
+        })
+        .strict(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          operations: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 12,
+            items: {
+              type: 'object',
+              properties: {
+                action: { type: 'string', enum: ['pause', 'resume', 'remove'] },
+                ids: { type: 'array', items: { type: 'integer', minimum: 0 }, minItems: 1 },
+                delete_files: { type: 'boolean', default: false },
+                pause_first: { type: 'boolean', default: false },
+              },
+              required: ['action', 'ids'],
+            },
+          },
+        },
+        required: ['operations'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const ipc = requireRunningIpc();
+        const operations =
+          /** @type {Array<{ action: 'pause' | 'resume' | 'remove', ids: number[], delete_files?: boolean, pause_first?: boolean }>} */ (
+            args.operations
+          );
+        const destructiveOps = operations.filter((op) => op.action === 'remove' && op.delete_files === true);
+        if (destructiveOps.length > 0) {
+          if (!ctx?.requestApproval) {
+            throw new Error('Operator approval queue is required for download_control_batch when delete_files=true.');
+          }
+          const approval = await ctx.requestApproval('download_control_batch', {
+            deleteIds: destructiveOps.flatMap((op) => op.ids),
+            operationCount: operations.length,
+          });
+          if (!approval?.approved) {
+            throw new Error(
+              `Approval denied for download_control_batch${approval?.reason ? `: ${approval.reason}` : '.'}`
+            );
+          }
+        }
+
+        /** @type {Array<Record<string, unknown>>} */
+        const results = [];
+        let succeeded = 0;
+        let failed = 0;
+        for (let i = 0; i < operations.length; i += 1) {
+          const op = operations[i];
+          try {
+            if (op.action === 'pause') {
+              const res = await ipc.act('pause', op.ids);
+              succeeded += 1;
+              results.push({ index: i, action: 'pause', ids: op.ids, ok: true, ...res });
+            } else if (op.action === 'resume') {
+              const res = await ipc.act('start', op.ids);
+              succeeded += 1;
+              results.push({ index: i, action: 'resume', ids: op.ids, ok: true, ...res });
+            } else {
+              const deleteFiles = op.delete_files === true;
+              if (op.pause_first === true) {
+                await ipc.act('pause', op.ids).catch(() => {});
+              }
+              const res = await ipc.act(deleteFiles ? 'delete' : 'remove', op.ids);
+              succeeded += 1;
+              results.push({ index: i, action: 'remove', ids: op.ids, deletedFiles: deleteFiles, ok: true, ...res });
+            }
+          } catch (err) {
+            failed += 1;
+            results.push({
+              index: i,
+              action: op.action,
+              ids: op.ids,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+
+        return { results, succeeded, failed };
       },
     },
   ];

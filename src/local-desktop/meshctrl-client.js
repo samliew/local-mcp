@@ -503,6 +503,8 @@ export class MeshCtrlClient {
     this._timeoutMs = options.timeoutMs ?? 15_000;
     this._getHostname = options.getHostname ?? (() => os.hostname());
     this._getFirstLanIpv4 = options.getFirstLanIpv4 ?? getFirstLanIpv4;
+    /** @type {{ at: number, devices: MeshCtrlDevice[] } | null} */
+    this._devicesCache = null;
     this._execFile = options.execFileFn ?? defaultExecFile;
     this._hasCustomExecFile = Boolean(options.execFileFn);
   }
@@ -598,11 +600,16 @@ export class MeshCtrlClient {
 
   /**
    * Lists all enrolled devices via `ListDevices --json` and updates cached local node info.
+   * Uses a short 2s cache to avoid spawning redundant `ListDevices` subprocesses
+   * during compound status and host-pinning checks.
    *
-   * @param {{ signal?: AbortSignal }} [opts]
+   * @param {{ signal?: AbortSignal, forceRefresh?: boolean }} [opts]
    * @returns {Promise<MeshCtrlDevice[]>}
    */
   async listDevices(opts = {}) {
+    if (!opts.forceRefresh && this._devicesCache && Date.now() - this._devicesCache.at < 2_000) {
+      return this._devicesCache.devices.map((d) => ({ ...d }));
+    }
     const { stdout } = await this.run('ListDevices', ['--json'], opts);
     const trimmed = stdout.trim();
     if (!trimmed || /^none$/i.test(trimmed)) {
@@ -652,6 +659,7 @@ export class MeshCtrlClient {
       agentOnline: Boolean(onlineLocal),
     });
 
+    this._devicesCache = { at: Date.now(), devices: devices.map((d) => ({ ...d })) };
     return devices;
   }
 

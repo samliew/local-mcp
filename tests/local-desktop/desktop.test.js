@@ -13,6 +13,7 @@ import {
   listDesktopWindows,
   queryActiveWindow,
   resizeDesktopWindow,
+  terminateOcrWorkers,
 } from '../../src/local-desktop/tools.js';
 
 /**
@@ -585,4 +586,104 @@ test('createDesktopTools covers clipboard, screen, ocr, window, Read-Only guards
   await assert.rejects(() =>
     resizeDesktopWindow({ title: 'NonExistentWindow12345_LMCP', x: 0, y: 0, width: 800, height: 600 })
   );
+});
+
+test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with security guards', async () => {
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64'
+  );
+  const tools = createDesktopTools({
+    clipboard: {
+      read: async () => 'clip-content',
+      write: async () => {},
+    },
+    screenshot: {
+      capture: async () => pngBytes,
+      listDisplays: async () => [{ id: '0', name: 'Primary', width: 1920, height: 1080, primary: true }],
+    },
+    activeWindow: async () => ({ title: 'Editor', processName: 'code', pid: 42 }),
+    window: {
+      list: async () => ({
+        supported: true,
+        windows: [{ id: '42', title: 'Editor', processName: 'code', pid: 42 }],
+      }),
+      focus: async (opts) => {
+        if (opts.id === '999') throw new Error('Window not found');
+        return { focused: true, id: opts.id };
+      },
+      resize: async (opts) => ({ resized: true, id: opts.id, width: opts.width, height: opts.height }),
+    },
+  });
+  const map = new Map(tools.map((t) => [t.name, t]));
+  const snapshotTool = /** @type {any} */ (map.get('desktop_snapshot'));
+  const batchWinTool = /** @type {any} */ (map.get('window_batch_manage'));
+  assert.ok(snapshotTool);
+  assert.ok(batchWinTool);
+
+  const rwCtx = /** @type {any} */ ({
+    getDesktopSecurity: () => ({
+      readOnly: false,
+      allowClipboardWrite: true,
+      allowScreenCapture: true,
+      allowOcr: true,
+      allowWindowControl: true,
+    }),
+    requestApproval: async () => ({ approved: true }),
+  });
+
+  const snap = await snapshotTool.handler(
+    {
+      includeDisplays: true,
+      includeActiveWindow: true,
+      includeWindows: true,
+      includeClipboard: true,
+      includeScreenshot: true,
+      format: 'png',
+    },
+    rwCtx
+  );
+  assert.equal(snap.displays.length, 1);
+  assert.equal(snap.activeWindow.title, 'Editor');
+  assert.equal(snap.windows.windows.length, 1);
+  assert.equal(snap.clipboard.text, 'clip-content');
+  assert.equal(snap.screenshot.mimeType, 'image/png');
+  assert.deepEqual(snap.errors, {});
+
+  const noCapCtx = /** @type {any} */ ({
+    ...rwCtx,
+    getDesktopSecurity: () => ({
+      readOnly: true,
+      allowClipboardWrite: false,
+      allowScreenCapture: false,
+      allowOcr: false,
+      allowWindowControl: false,
+    }),
+  });
+  const blockedSnap = await snapshotTool.handler(
+    { includeDisplays: false, includeActiveWindow: false, includeWindows: false, includeScreenshot: true },
+    noCapCtx
+  );
+  assert.match(blockedSnap.errors.screenshot, /disabled/i);
+
+  const batchRes = await batchWinTool.handler(
+    {
+      operations: [
+        { action: 'focus', id: '42' },
+        { action: 'focus', id: '999' },
+        { action: 'resize', id: '42', x: 0, y: 0, width: 1280, height: 720 },
+      ],
+    },
+    rwCtx
+  );
+  assert.equal(batchRes.succeeded, 2);
+  assert.equal(batchRes.failed, 1);
+  assert.equal(batchRes.results[1].ok, false);
+
+  await assert.rejects(
+    () => batchWinTool.handler({ operations: [{ action: 'focus', id: '42' }] }, noCapCtx),
+    /Read-Only/i
+  );
+
+  await terminateOcrWorkers();
 });

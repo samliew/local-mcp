@@ -60,9 +60,9 @@ function makeMockContext() {
   return { calls, approvals, ctx };
 }
 
-test('createTerminalTools returns all 10 expected tools with valid schemas', () => {
+test('createTerminalTools returns all 12 expected tools with valid schemas', () => {
   const tools = createTerminalTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 12);
   const names = tools.map((t) => t.name);
   assert.deepEqual(names, [
     'terminal_list',
@@ -75,6 +75,8 @@ test('createTerminalTools returns all 10 expected tools with valid schemas', () 
     'terminal_run_preset',
     'terminal_create_preset',
     'terminal_run_checks',
+    'terminal_read_batch',
+    'terminal_exec_batch',
   ]);
   for (const t of tools) {
     assert.ok(t.zodSchema);
@@ -170,4 +172,74 @@ test('createTerminalTools enforces Read-Only on mutations while allowing termina
 
   await assert.rejects(() => getTool('terminal_create').handler({}, roCtx), /Read-Only/i);
   await assert.rejects(() => getTool('terminal_write').handler({ sessionId: 's1', data: 'ls\n' }, roCtx), /Read-Only/i);
+});
+
+test('terminal_read_batch reads multiple sessions, captures errors, and enforces maxTotalChars', async () => {
+  const tools = new Map(createTerminalTools().map((t) => [t.name, t]));
+  const { ctx } = makeMockContext();
+  ctx.pty.readSession = (/** @type {string} */ id, /** @type {{ maxChars?: number }} */ opts) => {
+    if (id === 'missing') throw new Error('Session not found');
+    const text = 'x'.repeat(Math.min(600, opts?.maxChars ?? 600));
+    return { id, output: text, nextOffset: text.length, truncated: text.length < 600, alive: true };
+  };
+
+  const res = /** @type {any} */ (
+    await tools.get('terminal_read_batch')?.handler(
+      {
+        sessions: [{ sessionId: 's1' }, { sessionId: 'missing' }, { sessionId: 's2' }, { sessionId: 's3' }],
+        maxTotalChars: 1024,
+      },
+      ctx
+    )
+  );
+  assert.equal(res.results.length, 4);
+  assert.equal(res.results[0].ok, true);
+  assert.equal(res.results[0].output.length, 600);
+  assert.equal(res.results[1].ok, false);
+  assert.match(res.results[1].error, /not found/i);
+  assert.equal(res.results[2].ok, true);
+  assert.equal(res.results[2].output.length, 424);
+  assert.equal(res.results[3].ok, false);
+  assert.match(res.results[3].error, /budget exceeded/i);
+  assert.equal(res.totalChars, 1024);
+  assert.equal(res.truncated, true);
+});
+
+test('terminal_exec_batch supports concurrent execution, stopOnError, and approval enforcement', async () => {
+  const tools = new Map(createTerminalTools().map((t) => [t.name, t]));
+  const { approvals, ctx } = makeMockContext();
+  ctx.pty.execOneShot = async (/** @type {string} */ cmd) => {
+    if (cmd === 'fail') return { command: cmd, exitCode: 1, timedOut: false, output: 'err' };
+    if (cmd === 'throw') throw new Error('spawn failed');
+    return { command: cmd, exitCode: 0, timedOut: false, output: `ok:${cmd}` };
+  };
+
+  const batchRes = /** @type {any} */ (
+    await tools.get('terminal_exec_batch')?.handler(
+      {
+        commands: [{ command: 'a' }, { command: 'fail' }, { command: 'throw' }],
+        concurrency: 2,
+      },
+      ctx
+    )
+  );
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].tool, 'terminal_exec_batch');
+  assert.equal(batchRes.succeeded, 1);
+  assert.equal(batchRes.failed, 2);
+  assert.equal(batchRes.stoppedEarly, false);
+
+  const stopRes = /** @type {any} */ (
+    await tools.get('terminal_exec_batch')?.handler(
+      {
+        commands: [{ command: 'a' }, { command: 'fail' }, { command: 'b' }],
+        stopOnError: true,
+      },
+      ctx
+    )
+  );
+  assert.equal(stopRes.succeeded, 1);
+  assert.equal(stopRes.failed, 1);
+  assert.equal(stopRes.stoppedEarly, true);
+  assert.equal(stopRes.results.length, 2);
 });
