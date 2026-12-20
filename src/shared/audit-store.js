@@ -57,15 +57,37 @@ export function inferService(toolName, reqPath) {
 }
 
 /**
+ * Builds a safe SQLite FTS5 prefix MATCH expression for alphanumeric/underscore word queries.
+ * Returns `null` for queries containing punctuation/paths/symbols (e.g. `d.js`, `/mcp`) so
+ * `AuditStore.query()` falls back to the bounded escaped `LIKE` clause for substring parity.
+ *
+ * @param {string | null | undefined} rawQuery
+ * @returns {string | null}
+ */
+export function buildFtsMatchQuery(rawQuery) {
+  const trimmed = String(rawQuery ?? '')
+    .slice(0, 200)
+    .trim();
+  if (trimmed.length < 2) return null;
+  if (!/^[\p{L}\p{N}_\s]+$/u.test(trimmed)) return null;
+  const tokens = trimmed.split(/\s+/).filter(Boolean).slice(0, 8);
+  if (tokens.length === 0) return null;
+  return tokens.map((tok) => `"${tok.replace(/"/g, '""')}"*`).join(' AND ');
+}
+
+/**
  * SQLite-backed index for redacted MCP audit entries and historical telemetry rollups.
- * Uses Node.js 22 built-in `node:sqlite` (`DatabaseSync`) in WAL mode.
+ * Uses Node.js 22 built-in `node:sqlite` (`DatabaseSync`) in WAL mode with optional FTS5 indexing.
  */
 export class AuditStore {
   /**
    * @param {string} dbPath Absolute path to the SQLite database file (or `:memory:`).
+   * @param {{ disableFts?: boolean }} [options]
    */
-  constructor(dbPath) {
+  constructor(dbPath, options = {}) {
     this.dbPath = dbPath;
+    this._disableFts = Boolean(options.disableFts);
+    this._ftsEnabled = false;
     if (dbPath !== ':memory:') {
       mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     }
@@ -78,6 +100,15 @@ export class AuditStore {
       }
     }
     this._initSchema();
+  }
+
+  /**
+   * Whether SQLite FTS5 full-text indexing is active on this database.
+   *
+   * @returns {boolean}
+   */
+  get ftsEnabled() {
+    return this._ftsEnabled;
   }
 
   _initSchema() {
@@ -121,6 +152,8 @@ export class AuditStore {
       this._db.exec('ALTER TABLE audit_entries ADD COLUMN args_payload TEXT');
     }
 
+    this._initFts();
+
     this._insertAuditStmt = this._db.prepare(`
       INSERT INTO audit_entries (
         timestamp, service, client_ip, http_method, transport, path,
@@ -137,6 +170,59 @@ export class AuditStore {
         total_ms = telemetry_rollups.total_ms + excluded.total_ms,
         max_ms = MAX(telemetry_rollups.max_ms, excluded.max_ms)
     `);
+  }
+
+  /**
+   * Initializes the optional SQLite FTS5 virtual table and sync triggers.
+   * Falls back cleanly to `LIKE` on Node 22.13–22.15 where `node:sqlite` lacks FTS5.
+   */
+  _initFts() {
+    if (this._disableFts) {
+      this._ftsEnabled = false;
+      return;
+    }
+    try {
+      const existing = this._db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'audit_entries_fts'")
+        .get();
+      this._db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS audit_entries_fts USING fts5(
+          tool_name,
+          args_summary,
+          args_payload,
+          note,
+          path,
+          content='audit_entries',
+          content_rowid='id',
+          tokenize='unicode61'
+        );
+        CREATE TRIGGER IF NOT EXISTS audit_entries_ai AFTER INSERT ON audit_entries BEGIN
+          INSERT INTO audit_entries_fts(rowid, tool_name, args_summary, args_payload, note, path)
+          VALUES (new.id, new.tool_name, new.args_summary, new.args_payload, new.note, new.path);
+        END;
+        CREATE TRIGGER IF NOT EXISTS audit_entries_ad AFTER DELETE ON audit_entries BEGIN
+          INSERT INTO audit_entries_fts(audit_entries_fts, rowid, tool_name, args_summary, args_payload, note, path)
+          VALUES ('delete', old.id, old.tool_name, old.args_summary, old.args_payload, old.note, old.path);
+        END;
+        CREATE TRIGGER IF NOT EXISTS audit_entries_au AFTER UPDATE ON audit_entries BEGIN
+          INSERT INTO audit_entries_fts(audit_entries_fts, rowid, tool_name, args_summary, args_payload, note, path)
+          VALUES ('delete', old.id, old.tool_name, old.args_summary, old.args_payload, old.note, old.path);
+          INSERT INTO audit_entries_fts(rowid, tool_name, args_summary, args_payload, note, path)
+          VALUES (new.id, new.tool_name, new.args_summary, new.args_payload, new.note, new.path);
+        END;
+      `);
+      if (!existing) {
+        const countRow = /** @type {{ cnt: number }} */ (
+          this._db.prepare('SELECT COUNT(*) AS cnt FROM audit_entries').get()
+        );
+        if (Number(countRow?.cnt ?? 0) > 0) {
+          this._db.exec("INSERT INTO audit_entries_fts(audit_entries_fts) VALUES('rebuild');");
+        }
+      }
+      this._ftsEnabled = true;
+    } catch {
+      this._ftsEnabled = false;
+    }
   }
 
   /**
@@ -227,15 +313,21 @@ export class AuditStore {
       params.push(filter.to);
     }
     if (filter.q) {
-      // Cap search term length and escape SQLite LIKE wildcards to keep args_payload scans bounded.
-      const escaped = String(filter.q)
-        .slice(0, 200)
-        .replace(/[\\%_]/g, '\\$&');
-      clauses.push(
-        "(tool_name LIKE ? ESCAPE '\\' OR args_summary LIKE ? ESCAPE '\\' OR args_payload LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\')"
-      );
-      const like = `%${escaped}%`;
-      params.push(like, like, like, like, like);
+      const ftsQuery = this._ftsEnabled ? buildFtsMatchQuery(filter.q) : null;
+      if (ftsQuery) {
+        clauses.push('id IN (SELECT rowid FROM audit_entries_fts WHERE audit_entries_fts MATCH ?)');
+        params.push(ftsQuery);
+      } else {
+        // Cap search term length and escape SQLite LIKE wildcards to keep args_payload scans bounded.
+        const escaped = String(filter.q)
+          .slice(0, 200)
+          .replace(/[\\%_]/g, '\\$&');
+        clauses.push(
+          "(tool_name LIKE ? ESCAPE '\\' OR args_summary LIKE ? ESCAPE '\\' OR args_payload LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\')"
+        );
+        const like = `%${escaped}%`;
+        params.push(like, like, like, like, like);
+      }
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';

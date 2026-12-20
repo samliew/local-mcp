@@ -2577,6 +2577,25 @@ select.w-auto,
   margin-bottom: 10px;
 }
 
+.xterm-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+
+  input[type='search'] {
+    width: 180px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  .btn {
+    padding: 4px 8px;
+    font-size: 12px;
+    min-width: 28px;
+  }
+}
+
 .xterm-container {
   background: #020617;
   border: 1px solid var(--border);

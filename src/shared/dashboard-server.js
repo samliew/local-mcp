@@ -31,6 +31,7 @@ const PACKAGE_JSON_PATH = path.join(REPO_ROOT, 'package.json');
 const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
 const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
 const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
+const IDIOMORPH_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'idiomorph.bundle.js');
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
 
@@ -849,6 +850,22 @@ export class DashboardServer {
           res.end(js);
         } catch {
           sendJson(res, 404, { error: 'xterm.bundle.js not found. Run npm run build.' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/idiomorph.bundle.js') {
+        try {
+          const js = await readFile(IDIOMORPH_BUNDLE_PATH, 'utf8');
+          res.writeHead(200, {
+            'content-type': 'application/javascript; charset=utf-8',
+            'content-length': String(Buffer.byteLength(js)),
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(js);
+        } catch {
+          sendJson(res, 404, { error: 'idiomorph.bundle.js not found. Run npm run build.' });
         }
         return;
       }

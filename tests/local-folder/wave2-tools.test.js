@@ -4,8 +4,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { OfficeGenerator } from 'officeparser';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { extractAstOutline } from '../../src/local-folder/tools/code-intel.js';
+import { createDocTools } from '../../src/local-folder/tools/doc-tools.js';
 
 /**
  * Builds a minimal valid 1-page PDF containing the given ASCII text.
@@ -119,6 +121,64 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
       );
       assert.equal(pdfParsed.format, 'pdf');
       assert.ok(pdfParsed.text.includes('Hello Local MCP PDF'));
+
+      // Office document (.docx) extraction + metadata + maxChars truncation + Secret Guard + abort
+      const genDocx = await OfficeGenerator.generate(
+        /** @type {any} */ ({
+          type: 'docx',
+          content: [{ type: 'paragraph', text: 'Hello Office Quick Wins ' + 'word '.repeat(60) }],
+          metadata: { title: 'Quick Wins Report' },
+        }),
+        'docx'
+      );
+      writeFileSync(path.join(tmpDir, 'report.docx'), /** @type {Buffer} */ (genDocx.value));
+      writeFileSync(path.join(tmpDir, '.env.docx'), /** @type {Buffer} */ (genDocx.value));
+      writeFileSync(path.join(tmpDir, 'corrupt.docx'), Buffer.from('not-a-valid-zip-docx'));
+
+      const docxRes = await svc._dispatchRpc(
+        {
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'read_document', arguments: { mount: 'ws', path: 'report.docx', maxChars: 200 } },
+        },
+        { method: 'token', scopes: ['folder:read'] },
+        '127.0.0.1',
+        'POST',
+        '/mcp'
+      );
+      const docxParsed = JSON.parse(
+        /** @type {{ result: { content: Array<{ text: string }> } }} */ (docxRes).result.content[0].text
+      );
+      assert.equal(docxParsed.format, 'docx');
+      assert.equal(docxParsed.truncated, true);
+      assert.equal(docxParsed.text.length, 200);
+      assert.ok(docxParsed.text.includes('Hello Office Quick Wins'));
+      assert.equal(docxParsed.metadata?.title, 'Quick Wins Report');
+
+      await assert.rejects(
+        () => svc.callTool('read_document', { mount: 'ws', path: '.env.docx' }, { scopes: ['folder:read'] }),
+        /Secret Guard/i
+      );
+      await assert.rejects(
+        () => svc.callTool('read_document', { mount: 'ws', path: 'corrupt.docx' }, { scopes: ['folder:read'] }),
+        Error
+      );
+      const ac = new AbortController();
+      ac.abort();
+      const readDocTool = createDocTools()[0];
+      await assert.rejects(
+        () =>
+          readDocTool.handler(
+            { mount: 'ws', path: 'report.docx' },
+            {
+              mounts: svc.mounts,
+              getSecurity: () => ({ secretGuardEnabled: true }),
+              signal: ac.signal,
+            }
+          ),
+        /cancelled/i
+      );
       await svc.stop();
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

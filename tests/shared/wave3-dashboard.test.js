@@ -93,18 +93,29 @@ describe('Wave 3: Tool Playground & Live Terminal Dashboard', () => {
     assert.ok(invokeJson.result.content[0].text.includes('hi-playground'));
   });
 
-  it('serves xterm assets and renders Live Terminal panel on /terminal', async () => {
-    const [jsRes, cssRes, termHtmlRes] = await Promise.all([
+  it('serves xterm + idiomorph assets and renders Live Terminal search, safe links, and WebGL fallback on /terminal', async () => {
+    const [jsRes, cssRes, idioRes, termHtmlRes] = await Promise.all([
       fetch(`${baseUrl}/assets/xterm.bundle.js`),
       fetch(`${baseUrl}/assets/xterm.css`),
+      fetch(`${baseUrl}/assets/idiomorph.bundle.js`),
       fetch(`${baseUrl}/terminal`),
     ]);
     assert.equal(jsRes.status, 200);
     assert.equal(cssRes.status, 200);
+    assert.equal(idioRes.status, 200);
     assert.equal(termHtmlRes.status, 200);
-    const termHtml = await termHtmlRes.text();
+    const [xtermJs, idioJs, termHtml] = await Promise.all([jsRes.text(), idioRes.text(), termHtmlRes.text()]);
+    assert.ok(xtermJs.includes('SearchAddon') && xtermJs.includes('WebLinksAddon') && xtermJs.includes('WebglAddon'));
+    assert.ok(idioJs.includes('Idiomorph'));
     assert.ok(termHtml.includes('sec-terminal-live'));
     assert.ok(termHtml.includes('/assets/xterm.bundle.js'));
+    assert.ok(termHtml.includes('/assets/idiomorph.bundle.js'));
+    assert.ok(termHtml.includes('id="xterm-search-input"'));
+    assert.ok(termHtml.includes('id="xterm-search-prev"'));
+    assert.ok(termHtml.includes('id="xterm-search-next"'));
+    assert.ok(termHtml.includes('openSafeWebLink'));
+    assert.ok(termHtml.includes('onContextLoss'));
+    assert.ok(termHtml.includes('window.Idiomorph.morph'));
   });
 
   it('supports PtyManager.subscribe() and /api/terminal/input + /resize', async () => {

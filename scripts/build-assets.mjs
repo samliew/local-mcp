@@ -19,6 +19,8 @@ const XTERM_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'local-terminal', 'xterm-cli
 const XTERM_BUNDLE_OUT = path.join(JS_DIST_DIR, 'xterm.bundle.js');
 const XTERM_CSS_SRC = path.join(ROOT_DIR, 'node_modules', '@xterm', 'xterm', 'css', 'xterm.css');
 const XTERM_CSS_OUT = path.join(CSS_DIST_DIR, 'xterm.css');
+const IDIOMORPH_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'idiomorph-client.js');
+const IDIOMORPH_BUNDLE_OUT = path.join(JS_DIST_DIR, 'idiomorph.bundle.js');
 
 /** @type {Array<{ id: string, templatePath: string, entryPath: string, outPath: string, injectBaseCss: boolean }>} */
 export const MCP_APP_BUNDLES = [
@@ -189,7 +191,8 @@ export async function buildAllMcpAppHtmls() {
 }
 
 /**
- * Bundles `@xterm/xterm` + `@xterm/addon-fit` for the `/terminal` dashboard view.
+ * Bundles `@xterm/xterm` + `@xterm/addon-fit`, `@xterm/addon-search`, `@xterm/addon-web-links`,
+ * and `@xterm/addon-webgl` for the `/terminal` dashboard view.
  *
  * @returns {Promise<{ js: string, css: string | null }>}
  */
@@ -212,12 +215,36 @@ export async function buildXtermAssets() {
   return { js, css };
 }
 
+/**
+ * Bundles `idiomorph` for flicker-free DOM morphing across dashboard views.
+ *
+ * @returns {Promise<string>}
+ */
+export async function buildIdiomorphAsset() {
+  const bundleResult = await esbuild.build({
+    entryPoints: [IDIOMORPH_ENTRY_PATH],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: true,
+    legalComments: 'none',
+  });
+  const js = bundleResult.outputFiles?.[0]?.text ?? '';
+  if (!js) {
+    throw new Error('esbuild produced empty bundle for src/shared/idiomorph-client.js');
+  }
+  return js;
+}
+
 async function main() {
   const isCheck = process.argv.includes('--check');
-  const [appOutputs, cssOutputs, xtermAssets] = await Promise.all([
+  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs] = await Promise.all([
     buildAllMcpAppHtmls(),
     buildScssAssets(),
     buildXtermAssets(),
+    buildIdiomorphAsset(),
   ]);
 
   if (isCheck) {
@@ -272,12 +299,25 @@ async function main() {
       }
     }
 
+    try {
+      const curIdiomorphJs = await fs.readFile(IDIOMORPH_BUNDLE_OUT, 'utf8');
+      if (curIdiomorphJs !== idiomorphJs) {
+        console.error(`Built idiomorph bundle at ${IDIOMORPH_BUNDLE_OUT} is out of date. Run "npm run build".`);
+        stale = true;
+      }
+    } catch {
+      console.error(`Missing built idiomorph bundle at ${IDIOMORPH_BUNDLE_OUT}. Run "npm run build".`);
+      stale = true;
+    }
+
     if (stale) {
       process.exitCode = 1;
       return;
     }
     const appSummary = appOutputs.map((a) => `${a.id}: ${Buffer.byteLength(a.html, 'utf8')} bytes`).join(', ');
-    console.log(`Assets up to date (${appSummary}, ${cssOutputs.length} CSS bundle(s), xterm.bundle.js).`);
+    console.log(
+      `Assets up to date (${appSummary}, ${cssOutputs.length} CSS bundle(s), xterm.bundle.js, idiomorph.bundle.js).`
+    );
     return;
   }
 
@@ -286,10 +326,11 @@ async function main() {
     ...appOutputs.map((a) => fs.writeFile(a.outPath, a.html, 'utf8')),
     fs.writeFile(XTERM_BUNDLE_OUT, xtermAssets.js, 'utf8'),
     ...(xtermAssets.css !== null ? [fs.writeFile(XTERM_CSS_OUT, xtermAssets.css, 'utf8')] : []),
+    fs.writeFile(IDIOMORPH_BUNDLE_OUT, idiomorphJs, 'utf8'),
     ...cssOutputs.map((item) => fs.writeFile(item.out, item.css, 'utf8')),
   ]);
   const appSummary = appOutputs.map((a) => `${a.id} (${Buffer.byteLength(a.html, 'utf8')} bytes)`).join(', ');
-  console.log(`Built ${appSummary}, xterm.bundle.js, and ${cssOutputs.length} CSS bundle(s).`);
+  console.log(`Built ${appSummary}, xterm.bundle.js, idiomorph.bundle.js, and ${cssOutputs.length} CSS bundle(s).`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

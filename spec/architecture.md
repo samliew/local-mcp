@@ -3,9 +3,9 @@
 ## 1. Technology Stack
 - **Runtime**: Node.js 22+ native ES Modules (`"type": "module"`), pure ES6+ JavaScript with `// @ts-check` and strict JSDoc types.
 - **Runtime Dependencies**:
-  - `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier` (Browser, gateway UI, media, tray & desktop UX).
-  - `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown` (Local Folder search, editing & web extraction).
-  - `node-pty`, `strip-ansi`, `tree-kill` (Local Terminal PTY management).
+  - `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier`, `idiomorph` (Browser, gateway UI morphing, media, tray & desktop UX).
+  - `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown`, `unpdf`, `officeparser` (Local Folder search, editing, PDF/Office document extraction & web extraction).
+  - `node-pty`, `strip-ansi`, `tree-kill`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-search`, `@xterm/addon-web-links`, `@xterm/addon-webgl` (Local Terminal PTY management & Live Terminal dashboard).
   - `clipboardy`, `screenshot-desktop`, `meshcentral` (Local Desktop clipboard, screen capture & integrated remote desktop sidecar).
   - `typescript` (pinned for runtime/tooling checks alongside dev tooling).
 - **Native Node.js Core**: `node:http`, `node:zlib` (Brotli/Gzip), `node:crypto` (SHA-256 + `timingSafeEqual`), `node:fs/promises`, `node:sqlite`, `node:test`.

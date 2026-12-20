@@ -1090,7 +1090,8 @@ ${getAuditClientScript()}
         });
       }
     })();
-  </script>${extraScript}
+  </script>
+  <script src="/assets/idiomorph.bundle.js"></script>${extraScript}
 </body>
 </html>`;
 }

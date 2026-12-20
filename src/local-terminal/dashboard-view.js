@@ -285,6 +285,12 @@ export function renderTerminalDashboardView(state) {
               ${state.sessions.length === 0 ? '<option value="">No active sessions</option>' : state.sessions.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${escapeHtml(s.shell)})</option>`).join('')}
             </select>
             <span id="xterm-conn-status" class="muted">Idle</span>
+            <div class="xterm-search">
+              <input type="search" id="xterm-search-input" placeholder="Find in terminal…" aria-label="Search terminal output" data-no-autosave="true" />
+              <button type="button" id="xterm-search-prev" class="btn" title="Previous match (Shift+Enter)" aria-label="Previous match">↑</button>
+              <button type="button" id="xterm-search-next" class="btn" title="Next match (Enter)" aria-label="Next match">↓</button>
+              <button type="button" id="xterm-search-clear" class="btn" title="Clear search (Esc)" aria-label="Clear search">×</button>
+            </div>
           </div>
           <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>
         </div>
@@ -383,8 +389,30 @@ export function renderTerminalDashboardView(state) {
 (() => {
   let term = null;
   let fitAddon = null;
+  let searchAddon = null;
+  let webglAddon = null;
+  let resizeObserver = null;
   let es = null;
   let activeSid = '';
+
+  function openSafeWebLink(_ev, uri) {
+    try {
+      const parsed = new URL(uri);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      window.open(parsed.href, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Ignore malformed URLs.
+    }
+  }
+
+  function safeFit() {
+    if (!fitAddon || !term) return;
+    try {
+      fitAddon.fit();
+    } catch {
+      // Ignore fit errors when container is collapsed.
+    }
+  }
 
   function connectSession(sid) {
     if (es) { es.close(); es = null; }
@@ -407,9 +435,41 @@ export function renderTerminalDashboardView(state) {
         fitAddon = new lib.FitAddon();
         term.loadAddon(fitAddon);
       }
+      if (lib.SearchAddon) {
+        searchAddon = new lib.SearchAddon();
+        term.loadAddon(searchAddon);
+      }
+      if (lib.WebLinksAddon) {
+        term.loadAddon(new lib.WebLinksAddon(openSafeWebLink));
+      }
       mountEl.innerHTML = '';
       term.open(mountEl);
-      if (fitAddon) fitAddon.fit();
+      if (lib.WebglAddon) {
+        try {
+          webglAddon = new lib.WebglAddon();
+          if (typeof webglAddon.onContextLoss === 'function') {
+            webglAddon.onContextLoss(() => {
+              try { webglAddon?.dispose(); } catch {}
+              webglAddon = null;
+            });
+          }
+          term.loadAddon(webglAddon);
+        } catch {
+          webglAddon = null;
+        }
+      }
+      safeFit();
+      if (typeof ResizeObserver === 'function' && !resizeObserver) {
+        resizeObserver = new ResizeObserver(() => safeFit());
+        resizeObserver.observe(mountEl);
+      }
+      const liveDetails = document.querySelector('#sec-terminal-live details.sec-details');
+      if (liveDetails && !liveDetails.dataset.fitBound) {
+        liveDetails.dataset.fitBound = '1';
+        liveDetails.addEventListener('toggle', () => {
+          if (liveDetails instanceof HTMLDetailsElement && liveDetails.open) safeFit();
+        });
+      }
       term.onData((data) => {
         if (!activeSid) return;
         fetch('/api/terminal/input', {
@@ -444,6 +504,72 @@ export function renderTerminalDashboardView(state) {
     };
   }
 
+  function bindSearchControls() {
+    const input = document.getElementById('xterm-search-input');
+    const prevBtn = document.getElementById('xterm-search-prev');
+    const nextBtn = document.getElementById('xterm-search-next');
+    const clearBtn = document.getElementById('xterm-search-clear');
+    if (input instanceof HTMLInputElement && !input.dataset.bound) {
+      input.dataset.bound = '1';
+      const runFind = (dir) => {
+        if (!searchAddon) return;
+        const q = input.value;
+        if (!q) {
+          if (typeof searchAddon.clearDecorations === 'function') searchAddon.clearDecorations();
+          return;
+        }
+        if (dir === 'prev') searchAddon.findPrevious(q);
+        else searchAddon.findNext(q);
+      };
+      input.addEventListener('input', () => runFind('next'));
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          runFind(ev.shiftKey ? 'prev' : 'next');
+        } else if (ev.key === 'Escape') {
+          input.value = '';
+          if (searchAddon && typeof searchAddon.clearDecorations === 'function') searchAddon.clearDecorations();
+          term?.focus();
+        }
+      });
+      if (prevBtn && !prevBtn.dataset.bound) {
+        prevBtn.dataset.bound = '1';
+        prevBtn.addEventListener('click', () => runFind('prev'));
+      }
+      if (nextBtn && !nextBtn.dataset.bound) {
+        nextBtn.dataset.bound = '1';
+        nextBtn.addEventListener('click', () => runFind('next'));
+      }
+      if (clearBtn && !clearBtn.dataset.bound) {
+        clearBtn.dataset.bound = '1';
+        clearBtn.addEventListener('click', () => {
+          input.value = '';
+          if (searchAddon && typeof searchAddon.clearDecorations === 'function') searchAddon.clearDecorations();
+          term?.focus();
+        });
+      }
+    }
+  }
+
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+      const liveSec = document.getElementById('sec-terminal-live');
+      if (liveSec && liveSec.contains(document.activeElement)) {
+        const input = document.getElementById('xterm-search-input');
+        if (input instanceof HTMLInputElement) {
+          ev.preventDefault();
+          input.focus();
+          input.select();
+        }
+      }
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (es) { es.close(); es = null; }
+    if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+  });
+
   function syncSessionDropdown() {
     const sel = document.getElementById('xterm-session-select');
     if (!(sel instanceof HTMLSelectElement)) return;
@@ -471,6 +597,7 @@ export function renderTerminalDashboardView(state) {
   }
 
   function initXtermPanel() {
+    bindSearchControls();
     const sel = document.getElementById('xterm-session-select');
     if (!sel) return;
     syncSessionDropdown();

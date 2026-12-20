@@ -1523,7 +1523,24 @@ export function renderServiceClientScript(opts) {
                 else nextDet.removeAttribute('open');
               }
               if (curEl.innerHTML !== nextEl.innerHTML) {
-                curEl.innerHTML = nextEl.innerHTML;
+                if (window.Idiomorph && typeof window.Idiomorph.morph === 'function') {
+                  window.Idiomorph.morph(curEl, nextEl, {
+                    morphStyle: 'innerHTML',
+                    ignoreActiveValue: true,
+                    restoreFocus: true,
+                    callbacks: {
+                      beforeNodeMorphed(oldNode, newNode) {
+                        if (oldNode instanceof HTMLDetailsElement && newNode instanceof HTMLDetailsElement) {
+                          if (oldNode.open) newNode.setAttribute('open', '');
+                          else newNode.removeAttribute('open');
+                        }
+                        return true;
+                      },
+                    },
+                  });
+                } else {
+                  curEl.innerHTML = nextEl.innerHTML;
+                }
               }
               const urlsDataEl = nextEl.querySelector('#' + SERVICE_ID + '-urls-data');
               if (urlsDataEl && urlsDataEl.textContent) {
