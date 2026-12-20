@@ -3,7 +3,14 @@ setlocal
 pushd "%~dp0"
 call "%~dp0stop.bat"
 
-set "BUILD_ERR_FILE=%USERPROFILE%\.local-mcp\last-build-error.json"
+if defined LOCAL_MCP_DATA_DIR (
+  set "LMCP_DATA_DIR=%LOCAL_MCP_DATA_DIR%"
+) else if defined LBM_DATA_DIR (
+  set "LMCP_DATA_DIR=%LBM_DATA_DIR%"
+) else (
+  set "LMCP_DATA_DIR=%USERPROFILE%\.local-mcp"
+)
+set "BUILD_ERR_FILE=%LMCP_DATA_DIR%\last-build-error.json"
 set "BUILD_LOG=%TEMP%\local-mcp-build-%RANDOM%%RANDOM%.log"
 
 call npm run build > "%BUILD_LOG%" 2>&1

@@ -2828,6 +2828,7 @@ export class BrowserTaskAgent {
       },
       Math.max(50, taSettings.timeoutMs)
     );
+    deadlineTimer.unref?.();
     const onCallerAbort = () => taskAbortController.abort(ctx.signal?.reason ?? new Error('Aborted'));
     if (ctx.signal) {
       if (ctx.signal.aborted) onCallerAbort();
@@ -3249,6 +3250,7 @@ export class BrowserTaskAgent {
         return { data: opt.buffer.toString('base64'), mimeType: opt.mimeType };
       };
 
+      let consecutiveNoToolCalls = 0;
       for (let step = 1; step <= maxSteps; step++) {
         if (timedOut || Date.now() >= deadlineMs) {
           return await formatOutcome(
@@ -3401,11 +3403,13 @@ export class BrowserTaskAgent {
         if (llmResp.toolCalls.length === 0) {
           const textMsg = llmResp.text.trim() || 'Model returned no tool call.';
           conversation.push({ role: 'assistant', content: truncateText(textMsg, 300) });
-          if (step === maxSteps) {
+          consecutiveNoToolCalls += 1;
+          if (step === maxSteps || consecutiveNoToolCalls >= 3) {
             return await formatOutcome('max_steps_reached', textMsg);
           }
           continue;
         }
+        consecutiveNoToolCalls = 0;
 
         /** @type {string[]} */
         const stepOutcomeNotes = [];

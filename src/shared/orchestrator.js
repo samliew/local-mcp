@@ -3378,6 +3378,20 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<Record<string, unknown>>}
    */
   async start() {
+    if (this._startPromise) {
+      return this._startPromise;
+    }
+    if (this._stopPromise) {
+      await this._stopPromise;
+    }
+    this._startPromise = this._startInternal().finally(() => {
+      this._startPromise = null;
+    });
+    return this._startPromise;
+  }
+
+  /** @returns {Promise<Record<string, unknown>>} */
+  async _startInternal() {
     this._stopping = false;
     this._stopPromise = null;
     this._startedAt = new Date().toISOString();
@@ -3766,7 +3780,7 @@ export class LocalBrowserMcpOrchestrator {
 
     await safeStop('trayManager', () => this.trayManager.stopAll());
 
-    if (this._funnelOwned || this.tunnelManager.provider !== 'none' || this.tunnelManager.getStatus().active) {
+    if (this._funnelOwned) {
       this._funnelOwned = false;
       try {
         await this.tunnelManager.disable();

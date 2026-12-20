@@ -198,6 +198,8 @@ export class ConnectorHttpClient {
    *   body?: string | Buffer,
    *   json?: unknown,
    *   contentType?: string,
+   *   maxBytes?: number,
+   *   timeoutMs?: number,
    *   signal?: AbortSignal,
    *   _retried?: boolean,
    * }} req
@@ -250,8 +252,16 @@ export class ConnectorHttpClient {
         }
       }
 
-      const maxBytes = settings.maxResponseBytes ?? 1_048_576;
-      const timeoutMs = settings.timeoutMs ?? 30_000;
+      const defaultMaxBytes = settings.maxResponseBytes ?? 1_048_576;
+      const defaultTimeoutMs = settings.timeoutMs ?? 30_000;
+      const maxBytes =
+        typeof req.maxBytes === 'number' && Number.isFinite(req.maxBytes) && req.maxBytes > 0
+          ? Math.min(Math.floor(req.maxBytes), defaultMaxBytes)
+          : defaultMaxBytes;
+      const timeoutMs =
+        typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0
+          ? Math.min(Math.floor(req.timeoutMs), defaultTimeoutMs)
+          : defaultTimeoutMs;
 
       /** @type {Awaited<ReturnType<typeof pinnedFetch>>} */
       let res;

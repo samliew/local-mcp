@@ -1754,8 +1754,8 @@ export class AuthProxyServer {
         };
 
         upstreamRes.on('error', handleStreamError);
-        /** @type {import('node:stream').Transform | null} */
-        let activeTransform = null;
+        /** @type {import('node:stream').Transform[]} */
+        const activeTransforms = [];
 
         /** @type {string | null} */
         let registeredLegacySessionId = null;
@@ -1764,7 +1764,11 @@ export class AuthProxyServer {
             registeredLegacySessionId = sid;
             if (this._legacySseSessions.size >= 100) {
               const oldest = this._legacySseSessions.keys().next().value;
-              if (oldest !== undefined) this._legacySseSessions.delete(oldest);
+              if (oldest !== undefined) {
+                const oldRes = this._legacySseSessions.get(oldest);
+                this._legacySseSessions.delete(oldest);
+                if (oldRes && !oldRes.writableEnded && !oldRes.destroyed) oldRes.end();
+              }
             }
             this._legacySseSessions.set(sid, res);
           });
@@ -1886,7 +1890,7 @@ export class AuthProxyServer {
             }
             return frame;
           };
-          activeTransform = msgTransformer;
+          activeTransforms.push(rewriter, msgTransformer);
           rewriter.on('error', handleStreamError);
           msgTransformer.on('error', handleStreamError);
           upstreamRes.on('data', () => {
@@ -1903,7 +1907,7 @@ export class AuthProxyServer {
             clientEncoding === 'br'
               ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
               : zlib.createGzip({ level: 6 });
-          activeTransform = compressor;
+          activeTransforms.push(compressor);
           compressor.on('data', (c) => {
             afterBytes += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c);
           });
@@ -1930,13 +1934,13 @@ export class AuthProxyServer {
           recordAudit(isSse ? 'SSE stream' : null);
         });
         res.once('close', () => {
-          if (registeredLegacySessionId) {
+          if (registeredLegacySessionId && this._legacySseSessions.get(registeredLegacySessionId) === res) {
             this._legacySseSessions.delete(registeredLegacySessionId);
           }
           if (!res.writableEnded) {
             upstreamRes.destroy();
-            if (activeTransform && !activeTransform.destroyed) {
-              activeTransform.destroy();
+            for (const tr of activeTransforms) {
+              if (tr && !tr.destroyed) tr.destroy();
             }
           }
           cleanupInFlight();

@@ -140,9 +140,9 @@ export async function forceKillPidIfNameMatches(
     }
   }
 
-  let procText = (await exec('ps', ['-p', String(pid), '-o', 'args='])).trim().toLowerCase();
+  let procText = (await exec('ps', ['-p', String(pid), '-o', 'comm='])).trim().toLowerCase();
   if (!procText) {
-    procText = (await exec('ps', ['-p', String(pid), '-o', 'comm='])).trim().toLowerCase();
+    procText = (await exec('ps', ['-p', String(pid), '-o', 'args='])).trim().toLowerCase();
   }
   const truncatedExpected = expected.length > 15 ? expected.slice(0, 15) : expected;
   if (!procText || (!procText.includes(expected) && !procText.includes(truncatedExpected))) return false;
@@ -228,6 +228,7 @@ export async function killProcessTree(pid, options = {}) {
     }, 1_500);
     try {
       tk(pid, 'SIGTERM', (err) => {
+        if (settled) return;
         if (err) {
           escalate();
           return;

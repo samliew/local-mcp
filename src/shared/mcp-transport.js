@@ -133,7 +133,13 @@ export class McpSseSessionManager {
       this._owners.set(sessionId, opts.owner);
     }
 
+    let closed = false;
     const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      res.off('error', cleanup);
+      res.off('close', cleanup);
+      req?.off('close', cleanup);
       this.remove(sessionId);
       opts.onClose?.();
     };

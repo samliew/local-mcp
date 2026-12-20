@@ -678,6 +678,18 @@ export async function pinnedFetch(rawUrl, options = {}) {
         break;
       } catch (err) {
         lastIpErr = err instanceof Error ? err : new Error(String(err));
+        const code = /** @type {{ code?: string }} */ (lastIpErr).code;
+        const isConnectErr =
+          code === 'ECONNREFUSED' ||
+          code === 'EHOSTUNREACH' ||
+          code === 'ENETUNREACH' ||
+          code === 'ETIMEDOUT' ||
+          code === 'ECONNRESET' ||
+          code === 'ENOTFOUND' ||
+          code === 'EAI_AGAIN';
+        if (!isConnectErr || options.signal?.aborted) {
+          break;
+        }
       }
     }
     if (lastIpErr || !res) {

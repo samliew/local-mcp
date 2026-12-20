@@ -330,7 +330,7 @@ export function createConnectorTools(deps) {
           pathAllowlist: z.array(z.string().max(256)).max(100).optional(),
           readOnly: z.boolean().optional(),
           requireApproval: z.enum(['off', 'writes', 'always']).optional(),
-          rateLimitPerMin: z.number().int().min(1).max(6000).optional(),
+          rateLimitPerMin: z.number().int().min(1).max(600).optional(),
           enabled: z.boolean().optional(),
         })
         .strict(),
@@ -375,7 +375,7 @@ export function createConnectorTools(deps) {
           pathAllowlist: z.array(z.string().max(256)).max(100).optional(),
           readOnly: z.boolean().optional(),
           requireApproval: z.enum(['off', 'writes', 'always']).optional(),
-          rateLimitPerMin: z.number().int().min(1).max(6000).optional(),
+          rateLimitPerMin: z.number().int().min(1).max(600).optional(),
           enabled: z.boolean().optional(),
         })
         .strict(),
@@ -464,7 +464,7 @@ export function createConnectorTools(deps) {
           presetId: z.string().max(64).optional(),
           webhookTemplateType: z.enum(['ntfy', 'discord', 'telegram', 'generic']).optional(),
           requireApproval: z.enum(['off', 'writes', 'always']).optional(),
-          rateLimitPerMin: z.number().int().min(1).max(6000).optional(),
+          rateLimitPerMin: z.number().int().min(1).max(600).optional(),
           enabled: z.boolean().optional(),
         })
         .strict(),
@@ -648,6 +648,8 @@ export function createConnectorTools(deps) {
               : { json: args.body }
             : {}),
           contentType,
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+          ...(typeof args.maxResponseBytes === 'number' ? { maxBytes: args.maxResponseBytes } : {}),
           signal: ctx?.signal,
         });
       },
@@ -712,6 +714,8 @@ export function createConnectorTools(deps) {
           path: gqlPath,
           headers: /** @type {Record<string, string> | undefined} */ (args.headers),
           json: payload,
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+          ...(typeof args.maxResponseBytes === 'number' ? { maxBytes: args.maxResponseBytes } : {}),
           signal: ctx?.signal,
         });
       },
@@ -793,6 +797,8 @@ export function createConnectorTools(deps) {
             path: currentPath,
             query: currentQuery,
             headers: /** @type {Record<string, string> | undefined} */ (args.headers),
+            maxBytes: remainingBytes,
+            ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
             signal: ctx?.signal,
           });
 
@@ -963,6 +969,8 @@ export function createConnectorTools(deps) {
                     : { json: item.body }
                   : {}),
                 contentType,
+                maxBytes: Math.max(1, aggregateCap - totalBytes),
+                ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
                 signal: ctx?.signal,
               });
               totalBytes += res.bytes;

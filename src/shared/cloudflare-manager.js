@@ -415,16 +415,19 @@ export class CloudflareManager {
       return this._stopPromise;
     }
     const child = this._child;
-    this._child = null;
     this._publicUrl = null;
     this._mode = null;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      this._child = null;
+      return;
+    }
     this._stopPromise = new Promise((resolve) => {
       let resolved = false;
       const done = () => {
         if (resolved) return;
         resolved = true;
         clearTimeout(killTimer);
+        if (this._child === child) this._child = null;
         resolve(undefined);
       };
       const killTimer = setTimeout(() => {

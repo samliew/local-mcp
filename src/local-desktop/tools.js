@@ -297,13 +297,13 @@ export async function resizeDesktopWindow(target) {
       if (winId.startsWith('-') || /[\x00-\x1f\x7f]/.test(winId)) {
         throw new Error('Invalid wmctrl window ID.');
       }
-      await execFileAsync('wmctrl', ['-ir', winId, '-e', spec], { timeout: 3_000 });
+      await execFileAsync('wmctrl', ['-ir', winId, '-e', spec], { timeout: 3_000, signal: target.signal });
     } else if (target.title) {
       const winTitle = String(target.title);
       if (winTitle.startsWith('-') || /[\x00-\x1f\x7f]/.test(winTitle)) {
         throw new Error('Invalid wmctrl window title.');
       }
-      await execFileAsync('wmctrl', ['-r', winTitle, '-e', spec], { timeout: 3_000 });
+      await execFileAsync('wmctrl', ['-r', winTitle, '-e', spec], { timeout: 3_000, signal: target.signal });
     }
     return { resized: true };
   }
