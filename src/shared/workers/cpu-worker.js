@@ -1,4 +1,5 @@
 // @ts-check
+import { readFile } from 'node:fs/promises';
 import { createPatch } from 'diff';
 import sharp from 'sharp';
 
@@ -62,9 +63,195 @@ function computeDiff(payload) {
 }
 
 /**
+ * Picks safe string metadata fields from an OfficeParser metadata object.
+ *
+ * @param {unknown} rawMeta
+ * @returns {Record<string, string>}
+ */
+function pickOfficeMetadata(rawMeta) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  if (!rawMeta || typeof rawMeta !== 'object') return out;
+  const meta = /** @type {Record<string, unknown>} */ (rawMeta);
+  for (const key of ['title', 'author', 'subject', 'creator', 'description']) {
+    if (typeof meta[key] === 'string' && meta[key].trim()) {
+      out[key] = meta[key].trim().slice(0, 500);
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts text and metadata from a PDF (`unpdf`) or Office document (`officeparser`) in a worker thread.
+ *
+ * @param {{
+ *   kind: 'pdf' | 'office',
+ *   buffer: Uint8Array | ArrayBuffer,
+ *   pageStart?: number,
+ *   pageEnd?: number,
+ *   maxChars: number,
+ * }} payload
+ * @returns {Promise<{
+ *   totalPages: number,
+ *   pageRange?: [number, number],
+ *   metadata: Record<string, unknown>,
+ *   truncated: boolean,
+ *   text: string,
+ * }>}
+ */
+async function extractDocument(payload) {
+  const maxChars = Number.isFinite(payload.maxChars) ? Math.max(200, Number(payload.maxChars)) : 30_000;
+  const u8 =
+    payload.buffer instanceof ArrayBuffer
+      ? new Uint8Array(payload.buffer)
+      : new Uint8Array(payload.buffer.buffer, payload.buffer.byteOffset, payload.buffer.byteLength);
+
+  if (payload.kind === 'office') {
+    const { parseOffice } = await import('officeparser');
+    const buf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+    const ast = await parseOffice(buf);
+    const rendered = await ast.to('text');
+    const rawExtracted = String(rendered?.value ?? '')
+      .replace(/\r\n/g, '\n')
+      .trimEnd();
+    const truncated = rawExtracted.length > maxChars;
+    return {
+      totalPages: 1,
+      metadata: pickOfficeMetadata(ast?.metadata),
+      truncated,
+      text: rawExtracted.slice(0, maxChars),
+    };
+  }
+
+  const { extractText, getMeta } = await import('unpdf');
+  const [{ totalPages, text: pages }, metaRes] = await Promise.all([
+    extractText(u8, { mergePages: false }),
+    getMeta(u8).catch(() => ({ info: {}, metadata: null })),
+  ]);
+
+  const pageList = Array.isArray(pages) ? pages : [String(pages || '')];
+  const pStart = Math.max(1, Number(payload.pageStart ?? 1));
+  const pEnd = Math.min(totalPages || pageList.length, Number(payload.pageEnd ?? pageList.length));
+  if (payload.pageStart !== undefined && payload.pageEnd !== undefined && pStart > pEnd) {
+    throw new Error(`Invalid page range: pageStart (${pStart}) > pageEnd (${pEnd}).`);
+  }
+  const selected = pageList.slice(pStart - 1, Math.max(pStart - 1, pEnd));
+  const joined = selected
+    .map((pageText, idx) => `--- Page ${pStart + idx} ---\n${String(pageText || '').trim()}`)
+    .join('\n\n');
+  const truncated = joined.length > maxChars;
+
+  return {
+    totalPages: totalPages || pageList.length,
+    pageRange: [pStart, pEnd],
+    metadata: /** @type {Record<string, unknown>} */ (metaRes?.info ?? {}),
+    truncated,
+    text: joined.slice(0, maxChars),
+  };
+}
+
+/**
+ * Extracts a verified `.zip` archive into a staging directory inside a worker thread.
+ *
+ * @param {{ archivePath: string, stagingDir: string, maxTotalBytes: number }} payload
+ * @returns {Promise<{ ok: true }>}
+ */
+async function extractZip(payload) {
+  const { extractZipToStaging } = await import('../../local-download/archive.js');
+  await extractZipToStaging(payload.archivePath, payload.stagingDir, payload.maxTotalBytes);
+  return { ok: true };
+}
+
+/**
+ * Runs batch `@ast-grep/napi` structural search or replacement computation over pre-validated files.
+ *
+ * @param {{
+ *   files: Array<{ absPath: string, relPath: string, langKey: 'javascript' | 'typescript' | 'tsx' | 'html' | 'css' }>,
+ *   pattern: string,
+ *   replacement?: string,
+ *   maxResults?: number,
+ * }} payload
+ * @returns {Promise<{
+ *   matches?: Array<{ path: string, line: number, endLine: number, text: string }>,
+ *   edits?: Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }>,
+ * }>}
+ */
+async function astScanFiles(payload) {
+  const { Lang, parse: astParse } = await import('@ast-grep/napi');
+  const langMap = {
+    javascript: Lang.JavaScript,
+    typescript: Lang.TypeScript,
+    tsx: Lang.Tsx,
+    html: Lang.Html,
+    css: Lang.Css,
+  };
+  const pattern = String(payload.pattern);
+
+  if (payload.replacement === undefined) {
+    const maxResults = Number(payload.maxResults ?? 50);
+    /** @type {Array<{ path: string, line: number, endLine: number, text: string }>} */
+    const matches = [];
+    for (const file of payload.files) {
+      if (matches.length >= maxResults) break;
+      const lang = langMap[file.langKey];
+      if (!lang) continue;
+      const content = await readFile(file.absPath, 'utf8').catch(() => null);
+      if (content === null) continue;
+      const root = astParse(lang, content).root();
+      const found = root.findAll(pattern);
+      for (const node of found) {
+        if (matches.length >= maxResults) break;
+        const r = node.range();
+        matches.push({
+          path: file.relPath,
+          line: r.start.line + 1,
+          endLine: r.end.line + 1,
+          text: node.text().slice(0, 400),
+        });
+      }
+    }
+    return { matches };
+  }
+
+  const replacement = String(payload.replacement);
+  /** @type {Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }>} */
+  const editsOut = [];
+  for (const file of payload.files) {
+    const lang = langMap[file.langKey];
+    if (!lang) continue;
+    const content = await readFile(file.absPath, 'utf8').catch(() => null);
+    if (content === null) continue;
+    const root = astParse(lang, content).root();
+    const nodes = root.findAll(pattern);
+    if (nodes.length === 0) continue;
+    const edits = nodes.map((n) => {
+      const filled = replacement.replace(/\$\$\$([A-Z0-9_]+)|\$([A-Z0-9_]+)/g, (m, multi, single) => {
+        if (multi) {
+          const matched = n.getMultipleMatches(multi);
+          return matched.length > 0 ? matched.map((x) => x.text()).join('') : m;
+        }
+        return n.getMatch(single)?.text() ?? m;
+      });
+      return n.replace(filled);
+    });
+    const updated = root.commitEdits(edits);
+    if (updated !== content) {
+      editsOut.push({
+        absPath: file.absPath,
+        relPath: file.relPath,
+        beforeContent: content,
+        afterContent: updated,
+        replacements: nodes.length,
+      });
+    }
+  }
+  return { edits: editsOut };
+}
+
+/**
  * Dispatches CPU-intensive tasks inside the Piscina worker thread.
  *
- * @param {{ task: 'sharpOptimize' | 'computeDiff', payload: unknown }} input
+ * @param {{ task: import('../worker-pool.js').CpuWorkerTaskName, payload: unknown }} input
  * @returns {Promise<unknown>}
  */
 export default async function runWorkerTask(input) {
@@ -73,6 +260,12 @@ export default async function runWorkerTask(input) {
       return await sharpOptimize(/** @type {Parameters<typeof sharpOptimize>[0]} */ (input.payload));
     case 'computeDiff':
       return computeDiff(/** @type {Parameters<typeof computeDiff>[0]} */ (input.payload));
+    case 'extractDocument':
+      return await extractDocument(/** @type {Parameters<typeof extractDocument>[0]} */ (input.payload));
+    case 'extractZip':
+      return await extractZip(/** @type {Parameters<typeof extractZip>[0]} */ (input.payload));
+    case 'astScanFiles':
+      return await astScanFiles(/** @type {Parameters<typeof astScanFiles>[0]} */ (input.payload));
     default:
       throw new Error(`Unknown CPU worker task: ${String(input.task)}`);
   }

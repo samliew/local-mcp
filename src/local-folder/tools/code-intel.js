@@ -12,7 +12,11 @@ import ts from 'typescript';
 import { z } from 'zod';
 import { LruCache } from '../../shared/perf.js';
 import { processRegistry } from '../../shared/process-registry.js';
+import { runCpuTask } from '../../shared/worker-pool.js';
 import { checkSecretGuard } from '../secret-guard.js';
+
+const AST_WORKER_MIN_FILES = 6;
+const AST_WORKER_CHUNK_SIZE = 25;
 
 const OUTLINE_CACHE = new LruCache(256, 5 * 60_000);
 
@@ -521,13 +525,13 @@ export function extractSymbolBodies(content, filePath, symbolName) {
 }
 
 /**
- * Resolves `@ast-grep/napi` `Lang` from an explicit language name or file extension.
+ * Resolves a serialisable language key for `@ast-grep/napi` from an explicit language name or file extension.
  *
  * @param {string} [langName]
  * @param {string} [filePath]
- * @returns {Lang | null}
+ * @returns {'javascript' | 'typescript' | 'tsx' | 'html' | 'css' | null}
  */
-function resolveAstLang(langName, filePath = '') {
+function resolveAstLangKey(langName, filePath = '') {
   const key = (langName || path.extname(filePath).replace(/^\./, '')).toLowerCase();
   switch (key) {
     case 'js':
@@ -535,16 +539,39 @@ function resolveAstLang(langName, filePath = '') {
     case 'cjs':
     case 'jsx':
     case 'javascript':
-      return Lang.JavaScript;
+      return 'javascript';
     case 'ts':
     case 'mts':
     case 'cts':
+    case 'typescript':
+      return 'typescript';
+    case 'tsx':
+      return 'tsx';
+    case 'html':
+    case 'htm':
+      return 'html';
+    case 'css':
+      return 'css';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Resolves `@ast-grep/napi` `Lang` from a language key.
+ *
+ * @param {'javascript' | 'typescript' | 'tsx' | 'html' | 'css' | null} langKey
+ * @returns {Lang | null}
+ */
+function langFromKey(langKey) {
+  switch (langKey) {
+    case 'javascript':
+      return Lang.JavaScript;
     case 'typescript':
       return Lang.TypeScript;
     case 'tsx':
       return Lang.Tsx;
     case 'html':
-    case 'htm':
       return Lang.Html;
     case 'css':
       return Lang.Css;
@@ -606,12 +633,12 @@ export function createAstTools() {
             });
         const maxResults = Number(args.maxResults ?? 50);
         const pattern = String(args.pattern);
-        const matches = [];
         const realRoot = await realpath(mount.rootPath);
+        /** @type {Array<{ absPath: string, relPath: string, langKey: 'javascript' | 'typescript' | 'tsx' | 'html' | 'css' }>} */
+        const candidates = [];
 
         for (const file of files) {
           if (ctx.signal?.aborted) throw new Error('Operation aborted.');
-          if (matches.length >= maxResults) break;
           const lst = await lstat(file).catch(() => null);
           if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) continue;
           const realFile = await realpath(file).catch(() => null);
@@ -620,21 +647,50 @@ export function createAstTools() {
           if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
           const rel = relCheck.replace(/\\/g, '/');
           if (checkSecretGuard(rel, { enabled: sec.secretGuardEnabled !== false }).blocked) continue;
-          const lang = resolveAstLang(args.language ? String(args.language) : undefined, realFile);
-          if (!lang) continue;
-          const content = await readFile(realFile, 'utf8').catch(() => null);
-          if (content === null) continue;
-          const root = astParse(lang, content).root();
-          const found = root.findAll(pattern);
-          for (const node of found) {
+          const langKey = resolveAstLangKey(args.language ? String(args.language) : undefined, realFile);
+          if (!langKey) continue;
+          candidates.push({ absPath: realFile, relPath: rel, langKey });
+        }
+
+        /** @type {Array<{ path: string, line: number, endLine: number, text: string }>} */
+        const matches = [];
+        if (candidates.length >= AST_WORKER_MIN_FILES) {
+          for (let i = 0; i < candidates.length && matches.length < maxResults; i += AST_WORKER_CHUNK_SIZE) {
+            if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+            const chunk = candidates.slice(i, i + AST_WORKER_CHUNK_SIZE);
+            const res =
+              /** @type {{ matches?: Array<{ path: string, line: number, endLine: number, text: string }> }} */ (
+                await runCpuTask(
+                  'astScanFiles',
+                  { files: chunk, pattern, maxResults: maxResults - matches.length },
+                  { signal: ctx.signal }
+                )
+              );
+            for (const m of res.matches ?? []) {
+              if (matches.length >= maxResults) break;
+              matches.push(m);
+            }
+          }
+        } else {
+          for (const file of candidates) {
+            if (ctx.signal?.aborted) throw new Error('Operation aborted.');
             if (matches.length >= maxResults) break;
-            const r = node.range();
-            matches.push({
-              path: rel,
-              line: r.start.line + 1,
-              endLine: r.end.line + 1,
-              text: node.text().slice(0, 400),
-            });
+            const lang = langFromKey(file.langKey);
+            if (!lang) continue;
+            const content = await readFile(file.absPath, 'utf8').catch(() => null);
+            if (content === null) continue;
+            const root = astParse(lang, content).root();
+            const found = root.findAll(pattern);
+            for (const node of found) {
+              if (matches.length >= maxResults) break;
+              const r = node.range();
+              matches.push({
+                path: file.relPath,
+                line: r.start.line + 1,
+                endLine: r.end.line + 1,
+                text: node.text().slice(0, 400),
+              });
+            }
           }
         }
 
@@ -694,6 +750,8 @@ export function createAstTools() {
         const replacement = String(args.replacement);
         const changedFiles = [];
         const realRoot = await realpath(mount.rootPath);
+        /** @type {Array<{ absPath: string, relPath: string, langKey: 'javascript' | 'typescript' | 'tsx' | 'html' | 'css' }>} */
+        const candidates = [];
 
         for (const file of files) {
           if (ctx.signal?.aborted) throw new Error('Operation aborted.');
@@ -713,46 +771,79 @@ export function createAstTools() {
           ) {
             continue;
           }
-          const lang = resolveAstLang(args.language ? String(args.language) : undefined, realFile);
-          if (!lang) continue;
-          const content = await readFile(realFile, 'utf8').catch(() => null);
-          if (content === null) continue;
-          const root = astParse(lang, content).root();
-          const nodes = root.findAll(pattern);
-          if (nodes.length === 0) continue;
-          const edits = nodes.map((n) => {
-            const filled = replacement.replace(/\$\$\$([A-Z0-9_]+)|\$([A-Z0-9_]+)/g, (m, multi, single) => {
-              if (multi) {
-                const matched = n.getMultipleMatches(multi);
-                return matched.length > 0 ? matched.map((x) => x.text()).join('') : m;
-              }
-              return n.getMatch(single)?.text() ?? m;
+          const langKey = resolveAstLangKey(args.language ? String(args.language) : undefined, realFile);
+          if (!langKey) continue;
+          candidates.push({ absPath: realFile, relPath: rel, langKey });
+        }
+
+        /** @type {Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }>} */
+        const computedEdits = [];
+        if (candidates.length >= AST_WORKER_MIN_FILES) {
+          for (let i = 0; i < candidates.length; i += AST_WORKER_CHUNK_SIZE) {
+            if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+            const chunk = candidates.slice(i, i + AST_WORKER_CHUNK_SIZE);
+            const res =
+              /** @type {{ edits?: Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }> }} */ (
+                await runCpuTask('astScanFiles', { files: chunk, pattern, replacement }, { signal: ctx.signal })
+              );
+            for (const ed of res.edits ?? []) {
+              computedEdits.push(ed);
+            }
+          }
+        } else {
+          for (const file of candidates) {
+            if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+            const lang = langFromKey(file.langKey);
+            if (!lang) continue;
+            const content = await readFile(file.absPath, 'utf8').catch(() => null);
+            if (content === null) continue;
+            const root = astParse(lang, content).root();
+            const nodes = root.findAll(pattern);
+            if (nodes.length === 0) continue;
+            const edits = nodes.map((n) => {
+              const filled = replacement.replace(/\$\$\$([A-Z0-9_]+)|\$([A-Z0-9_]+)/g, (m, multi, single) => {
+                if (multi) {
+                  const matched = n.getMultipleMatches(multi);
+                  return matched.length > 0 ? matched.map((x) => x.text()).join('') : m;
+                }
+                return n.getMatch(single)?.text() ?? m;
+              });
+              return n.replace(filled);
             });
-            return n.replace(filled);
-          });
-          const updated = root.commitEdits(edits);
-          if (updated !== content) {
-            if (!dryRun) {
-              const tmpPath = `${realFile}.lmcp-ast-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
-              try {
-                await writeFile(tmpPath, updated, 'utf8');
-                await rename(tmpPath, realFile);
-              } catch (err) {
-                await unlink(tmpPath).catch(() => {});
-                throw err;
-              }
-              ctx.snapshots?.record?.({
-                tool: 'ast_replace',
-                mountName: mount.name,
-                relPath: rel || relPath,
-                absPath: realFile,
-                existedBefore: true,
+            const updated = root.commitEdits(edits);
+            if (updated !== content) {
+              computedEdits.push({
+                absPath: file.absPath,
+                relPath: file.relPath,
                 beforeContent: content,
                 afterContent: updated,
+                replacements: nodes.length,
               });
             }
-            changedFiles.push({ path: rel || relPath, replacements: nodes.length });
           }
+        }
+
+        for (const edit of computedEdits) {
+          if (!dryRun) {
+            const tmpPath = `${edit.absPath}.lmcp-ast-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+            try {
+              await writeFile(tmpPath, edit.afterContent, 'utf8');
+              await rename(tmpPath, edit.absPath);
+            } catch (err) {
+              await unlink(tmpPath).catch(() => {});
+              throw err;
+            }
+            ctx.snapshots?.record?.({
+              tool: 'ast_replace',
+              mountName: mount.name,
+              relPath: edit.relPath || relPath,
+              absPath: edit.absPath,
+              existedBefore: true,
+              beforeContent: edit.beforeContent,
+              afterContent: edit.afterContent,
+            });
+          }
+          changedFiles.push({ path: edit.relPath || relPath, replacements: edit.replacements });
         }
 
         if (!dryRun && changedFiles.length > 0) {

@@ -5,6 +5,10 @@ import { Piscina } from 'piscina';
 
 const WORKER_FILENAME = fileURLToPath(new URL('./workers/cpu-worker.js', import.meta.url));
 
+/**
+ * @typedef {'sharpOptimize' | 'computeDiff' | 'extractDocument' | 'extractZip' | 'astScanFiles'} CpuWorkerTaskName
+ */
+
 /** @type {Piscina | null} */
 let sharedPool = null;
 
@@ -29,12 +33,13 @@ export function getWorkerPool(options = {}) {
 }
 
 /**
- * Executes a named CPU task on the shared `Piscina` worker pool with `AbortSignal` support.
+ * Executes a named CPU task on the shared `Piscina` worker pool with `AbortSignal`
+ * and optional zero-copy `transferList` support.
  *
  * @template T
- * @param {'sharpOptimize' | 'computeDiff'} task
+ * @param {CpuWorkerTaskName} task
  * @param {unknown} payload
- * @param {{ signal?: AbortSignal }} [options]
+ * @param {{ signal?: AbortSignal, transferList?: Array<ArrayBuffer | MessagePort> }} [options]
  * @returns {Promise<T>}
  */
 export async function runCpuTask(task, payload, options = {}) {
@@ -42,7 +47,13 @@ export async function runCpuTask(task, payload, options = {}) {
     throw new Error('Task aborted');
   }
   const pool = getWorkerPool();
-  return /** @type {Promise<T>} */ (pool.run({ task, payload }, { signal: options.signal }));
+  /** @type {{ signal?: AbortSignal, transferList?: any[] }} */
+  const runOpts = {};
+  if (options.signal) runOpts.signal = options.signal;
+  if (Array.isArray(options.transferList) && options.transferList.length > 0) {
+    runOpts.transferList = options.transferList;
+  }
+  return /** @type {Promise<T>} */ (pool.run({ task, payload }, runOpts));
 }
 
 /**

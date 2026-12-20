@@ -20,6 +20,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+import { runCpuTask } from '../shared/worker-pool.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -660,7 +661,7 @@ async function verifyExtractedTree(stagingDir, maxTotalBytes) {
  * @param {number} maxTotalBytes
  * @returns {Promise<void>}
  */
-async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes) {
+export async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes) {
   const zipEntries = await readZipCentralDirectory(archivePath);
   const stagingReal = await realpath(stagingDir);
   const archiveStat = await stat(archivePath);
@@ -790,6 +791,8 @@ async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes) {
  *   execFileFn?: ArchiveExecFileFn,
  *   maxEntries?: number,
  *   maxTotalBytes?: number,
+ *   signal?: AbortSignal,
+ *   useWorker?: boolean,
  * }} [options]
  * @returns {Promise<{ format: ArchiveFormat, destDir: string, entryCount: number, totalBytes: number, files: string[] }>}
  */
@@ -829,7 +832,11 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
 
   try {
     if (inspection.format === 'zip') {
-      await extractZipToStaging(archivePath, stagingDir, maxTotalBytes);
+      if (options.useWorker === false) {
+        await extractZipToStaging(archivePath, stagingDir, maxTotalBytes);
+      } else {
+        await runCpuTask('extractZip', { archivePath, stagingDir, maxTotalBytes }, { signal: options.signal });
+      }
     } else {
       const execFn = options.execFileFn ?? defaultExecFile;
       const extractFlag = inspection.format === 'tar.gz' ? '-xzf' : '-xf';

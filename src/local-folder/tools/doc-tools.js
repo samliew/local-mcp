@@ -1,31 +1,100 @@
 // @ts-check
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { parseOffice } from 'officeparser';
-import { extractText, getMeta } from 'unpdf';
 import { z } from 'zod';
+import { runCpuTask } from '../../shared/worker-pool.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024; // 25 MiB
+const DOCUMENT_TIMEOUT_MS = 15_000;
 const OFFICE_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp', '.rtf']);
 
 /**
- * Picks safe string metadata fields from an OfficeParser metadata object.
+ * Returns a `Uint8Array` backed by an exact-sized `ArrayBuffer` suitable for zero-copy transfer.
  *
- * @param {unknown} rawMeta
- * @returns {Record<string, string>}
+ * @param {Buffer} buf
+ * @returns {Uint8Array}
  */
-function pickOfficeMetadata(rawMeta) {
-  /** @type {Record<string, string>} */
-  const out = {};
-  if (!rawMeta || typeof rawMeta !== 'object') return out;
-  const meta = /** @type {Record<string, unknown>} */ (rawMeta);
-  for (const key of ['title', 'author', 'subject', 'creator', 'description']) {
-    if (typeof meta[key] === 'string' && meta[key].trim()) {
-      out[key] = meta[key].trim().slice(0, 500);
-    }
+function toTransferableUint8Array(buf) {
+  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
+    return new Uint8Array(buf.buffer);
   }
-  return out;
+  const copy = new Uint8Array(buf.byteLength);
+  copy.set(buf);
+  return copy;
+}
+
+/**
+ * Runs PDF or Office document extraction on the shared `Piscina` worker pool with a 15s timeout
+ * and `AbortSignal` cancellation.
+ *
+ * @param {{
+ *   kind: 'pdf' | 'office',
+ *   buffer: Buffer,
+ *   pageStart?: number,
+ *   pageEnd?: number,
+ *   maxChars: number,
+ *   signal?: AbortSignal,
+ * }} opts
+ * @returns {Promise<{
+ *   totalPages: number,
+ *   pageRange?: [number, number],
+ *   metadata: Record<string, unknown>,
+ *   truncated: boolean,
+ *   text: string,
+ * }>}
+ */
+async function extractDocumentInWorker(opts) {
+  if (opts.signal?.aborted) {
+    throw new Error('Request cancelled.');
+  }
+  const taskAc = new AbortController();
+  let timedOut = false;
+  let cancelled = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    taskAc.abort();
+  }, DOCUMENT_TIMEOUT_MS);
+  timer.unref?.();
+
+  const onCallerAbort = () => {
+    cancelled = true;
+    taskAc.abort();
+  };
+  opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  const u8 = toTransferableUint8Array(opts.buffer);
+  try {
+    return await runCpuTask(
+      'extractDocument',
+      {
+        kind: opts.kind,
+        buffer: u8,
+        pageStart: opts.pageStart,
+        pageEnd: opts.pageEnd,
+        maxChars: opts.maxChars,
+      },
+      {
+        signal: taskAc.signal,
+        transferList: [/** @type {ArrayBuffer} */ (u8.buffer)],
+      }
+    );
+  } catch (err) {
+    if (cancelled || opts.signal?.aborted) {
+      throw new Error('Request cancelled.');
+    }
+    if (timedOut) {
+      throw new Error(
+        opts.kind === 'office'
+          ? 'Office document extraction timed out after 15s.'
+          : 'PDF extraction timed out after 15s.'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 /**
@@ -89,50 +158,20 @@ export function createDocTools() {
             throw new Error('Request cancelled.');
           }
           const buf = await readFile(absPath);
-          const OFFICE_TIMEOUT_MS = 15_000;
-          /** @type {NodeJS.Timeout | undefined} */
-          let officeTimer;
-          /** @type {(() => void) | undefined} */
-          let onOfficeAbort;
-          const { text: rawExtracted, metadata } = await Promise.race([
-            (async () => {
-              const ast = await parseOffice(buf);
-              const rendered = await ast.to('text');
-              return {
-                text: String(rendered?.value ?? '')
-                  .replace(/\r\n/g, '\n')
-                  .trimEnd(),
-                metadata: pickOfficeMetadata(ast?.metadata),
-              };
-            })(),
-            new Promise((_, reject) => {
-              officeTimer = setTimeout(
-                () => reject(new Error('Office document extraction timed out after 15s.')),
-                OFFICE_TIMEOUT_MS
-              );
-              officeTimer.unref?.();
-              if (ctx?.signal) {
-                if (ctx.signal.aborted) reject(new Error('Request cancelled.'));
-                else {
-                  onOfficeAbort = () => reject(new Error('Request cancelled.'));
-                  ctx.signal.addEventListener('abort', onOfficeAbort, { once: true });
-                }
-              }
-            }),
-          ]).finally(() => {
-            if (officeTimer) clearTimeout(officeTimer);
-            if (onOfficeAbort) ctx?.signal?.removeEventListener('abort', onOfficeAbort);
+          const extracted = await extractDocumentInWorker({
+            kind: 'office',
+            buffer: buf,
+            maxChars,
+            signal: ctx?.signal,
           });
-
-          const truncated = rawExtracted.length > maxChars;
           return {
             mount: mount.name,
             path: relPath,
             format: ext.slice(1),
-            totalPages: 1,
-            metadata,
-            truncated,
-            text: rawExtracted.slice(0, maxChars),
+            totalPages: extracted.totalPages,
+            metadata: extracted.metadata,
+            truncated: extracted.truncated,
+            text: extracted.text,
           };
         }
 
@@ -153,55 +192,28 @@ export function createDocTools() {
           };
         }
 
-        const buf = await readFile(absPath);
-        const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-        const PDF_TIMEOUT_MS = 15_000;
-        /** @type {NodeJS.Timeout | undefined} */
-        let pdfTimer;
-        /** @type {(() => void) | undefined} */
-        let onPdfAbort;
-        const [{ totalPages, text: pages }, metaRes] = await Promise.race([
-          Promise.all([
-            extractText(data, { mergePages: false }),
-            getMeta(data).catch(() => ({ info: {}, metadata: null })),
-          ]),
-          new Promise((_, reject) => {
-            pdfTimer = setTimeout(() => reject(new Error('PDF extraction timed out after 15s.')), PDF_TIMEOUT_MS);
-            pdfTimer.unref?.();
-            if (ctx?.signal) {
-              if (ctx.signal.aborted) reject(new Error('Request cancelled.'));
-              else {
-                onPdfAbort = () => reject(new Error('Request cancelled.'));
-                ctx.signal.addEventListener('abort', onPdfAbort, { once: true });
-              }
-            }
-          }),
-        ]).finally(() => {
-          if (pdfTimer) clearTimeout(pdfTimer);
-          if (onPdfAbort) ctx?.signal?.removeEventListener('abort', onPdfAbort);
-        });
-
-        const pageList = Array.isArray(pages) ? pages : [String(pages || '')];
-        const pStart = Math.max(1, Number(args.pageStart ?? 1));
-        const pEnd = Math.min(totalPages || pageList.length, Number(args.pageEnd ?? pageList.length));
-        if (args.pageStart !== undefined && args.pageEnd !== undefined && pStart > pEnd) {
-          throw new Error(`Invalid page range: pageStart (${pStart}) > pageEnd (${pEnd}).`);
+        if (ctx?.signal?.aborted) {
+          throw new Error('Request cancelled.');
         }
-        const selected = pageList.slice(pStart - 1, Math.max(pStart - 1, pEnd));
-        const joined = selected
-          .map((pageText, idx) => `--- Page ${pStart + idx} ---\n${String(pageText || '').trim()}`)
-          .join('\n\n');
-        const truncated = joined.length > maxChars;
+        const buf = await readFile(absPath);
+        const extracted = await extractDocumentInWorker({
+          kind: 'pdf',
+          buffer: buf,
+          pageStart: args.pageStart !== undefined ? Number(args.pageStart) : undefined,
+          pageEnd: args.pageEnd !== undefined ? Number(args.pageEnd) : undefined,
+          maxChars,
+          signal: ctx?.signal,
+        });
 
         return {
           mount: mount.name,
           path: relPath,
           format: 'pdf',
-          totalPages: totalPages || pageList.length,
-          pageRange: [pStart, pEnd],
-          metadata: metaRes?.info ?? {},
-          truncated,
-          text: joined.slice(0, maxChars),
+          totalPages: extracted.totalPages,
+          pageRange: extracted.pageRange,
+          metadata: extracted.metadata,
+          truncated: extracted.truncated,
+          text: extracted.text,
         };
       },
     },
