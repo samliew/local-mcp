@@ -32,8 +32,8 @@ Expose private local capabilities — **browser**, **files**, **terminal**, **de
 | --- | --- | --- |
 | **Local Browser** | `/browser/mcp` | Pinned `@playwright/mcp`; Bridge extension auto-detect (`mmlmfjhmonkocbjadbfplnigmagldckm`) with managed Chrome fallback; Read-Only Mode; SSRF/domain guardrails; ApprovalQueue; `sharp` screenshot optimization; behavioral humanization; self-healing recipes; LLM-driven `browser_run_task`. |
 | **Local Folder** | `/folder/mcp` | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
-| **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
-| **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), `screen_ocr`, `active_window`, `window_*`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
+| **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); batch session reads & command execution; Command Presets; Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
+| **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), warm-pooled `screen_ocr`, `active_window`, `window_*`, `desktop_snapshot`, `window_batch_manage`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
 | **Local Download** | `/download/mcp` | Headless **Mister Download Manager** sidecar (`npm run setup:mdm` or one-click loopback install); multi-connection HTTP(S)/FTP(S)/magnet downloads, SSRF + redirect pre-resolution, folder confinement, `yt-dlp`/`ffmpeg` media inspection & download, cross-platform safe `.zip`/`.tar.gz` inspection & extraction, `ApprovalQueue` gates, and `download_run_task`. |
 | **Local Connector** | `/connector/mcp` | *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 built-in presets, Saved Actions, origin lock, cloud-metadata/self-port SSRF guards, secret scrubbing, and `connector_run_task`. |
 
@@ -41,7 +41,7 @@ Cross-cutting:
 
 - **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
-- **Antigravity MCP App Panels**: 6 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, and **Local Desktop & Remote Access**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
+- **Antigravity MCP App Panels**: 7 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, **Local Desktop & Remote Access**, and **Local Connector**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
 - **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
 
 ## Tools
@@ -53,7 +53,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Group | Tools |
 | --- | --- |
 | MCP App Panel | `lmcp_open_control_center`, `lmcp_control_center_get_state` (internal `app` state) |
-| Same-machine Operator (`localhost` only) | `lmcp_operator_status`, `lmcp_decide_approval`, `lmcp_update_settings`, `lmcp_set_service_enabled` |
+| Same-machine Operator (`localhost` only) | `lmcp_operator_status`, `lmcp_decide_approval`, `lmcp_revoke_approval_grant`, `lmcp_update_settings`, `lmcp_set_service_enabled` |
 
 ### Local Browser
 
@@ -72,11 +72,11 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 
 | Group | Tools |
 | --- | --- |
-| Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `get_file_info` |
-| Read & search | `read_file`, `read_files`, `find_files`, `search_files` |
-| Code intelligence | `file_outline`, `read_symbol` |
-| Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `create_directory`, `move_file`, `delete_file` |
-| Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches` |
+| Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `list_directories`, `get_file_info`, `batch_stat` |
+| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search` |
+| Code intelligence | `file_outline`, `read_symbol`, `ast_search`, `ast_replace` |
+| Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `batch_file_ops`, `create_directory`, `move_file`, `delete_file` |
+| Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`, `git_inspect` |
 | Shell & jobs | `folder_run_preset`, `folder_create_preset`, `folder_run_checks`, `execute_command`, `start_job`, `job_status`, `stop_job`, `list_jobs` |
 | Web | `fetch_url` |
 | MCP App Panel | `folder_open_panel`, `folder_app_get_state`, `folder_app_list_dir` |
@@ -86,7 +86,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 
 | Group | Tools |
 | --- | --- |
-| Sessions | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_write`, `terminal_resize`, `terminal_kill`, `terminal_exec` |
+| Sessions & batch | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_read_batch`, `terminal_write`, `terminal_resize`, `terminal_kill`, `terminal_exec`, `terminal_exec_batch` |
 | Command Presets | `terminal_run_preset`, `terminal_create_preset`, `terminal_run_checks` |
 | MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
@@ -95,7 +95,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 
 | Group | Tools |
 | --- | --- |
-| System | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize` |
+| System & batch | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize`, `desktop_snapshot`, `window_batch_manage` |
 | Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_inspect_host`, `remote_desktop_events`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` & `remote_desktop_revoke_all` (allowed in Read-Only mode), `remote_desktop_handoff` (ApprovalQueue gated), `remote_desktop_toast`, `remote_desktop_message`, `remote_desktop_open_url` (SSRF + ApprovalQueue gated), `remote_desktop_power` (opt-in OFF by default, ApprovalQueue gated) |
 | MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
@@ -105,7 +105,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Group | Tools |
 | --- | --- |
 | Core MDM | `download_status`, `download_list`, `download_add`, `download_pause` (allowed in Read-Only mode), `download_resume`, `download_remove` (`ApprovalQueue` on `delete_files: true`), `download_queue_control` (`stop` allowed in Read-Only mode), `download_inspect_video`, `download_inspect_torrent` |
-| Synthetic workflows | `download_probe_url`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_retry_failed`, `download_cleanup`, `download_video`, `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
+| Synthetic & batch workflows | `download_probe_url`, `download_probe_batch`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_control_batch` (`ApprovalQueue` on `delete_files: true`), `download_retry_failed`, `download_cleanup`, `download_video`, `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
 | MCP App Panel | `download_open_panel`, `download_app_get_state` |
 | 🤖 Task agent | `download_run_task` (`ApprovalQueue` gated) |
 
@@ -167,7 +167,7 @@ Every request is authenticated, rate-limited, checked against per-service policy
 
 ## Prerequisites
 
-- **Node.js ≥ 22**
+- **Node.js ≥ 22.13** (CI verifies Node 22 & Node 24)
 - **Chrome or Edge** (Local Browser)
 - **Optional**: [Tailscale](https://tailscale.com) with Funnel enabled, or `cloudflared`, for public HTTPS access
 - **Platform**: Windows, macOS, and Linux run in CI. `install-startup`/`uninstall-startup` (login autostart) are Windows-only; some desktop features may vary by OS.
@@ -222,7 +222,7 @@ Then open the dashboard at <http://127.0.0.1:8933> to copy your Connector URL, c
 | **URL Only (OAuth 2.1)** | `https://<host>/<svc>/mcp` | Client supports OAuth discovery (`/.well-known/oauth-authorization-server`). |
 | **URL + Token** | `https://<host>/<svc>/mcp/<TOKEN>` | Client only accepts a URL. Tokens are `lmcp_…` keys scoped per service. |
 
-`<svc>` is `browser`, `folder`, `terminal`, `desktop`, or `download` (or use the unified `/mcp` endpoint). Legacy SSE is available at `/<svc>/sse` and `/<svc>/messages`. Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
+`<svc>` is `browser`, `folder`, `terminal`, `desktop`, `download`, or `connector` (or use the unified `/mcp` endpoint). Legacy SSE is available at `/<svc>/sse` and `/<svc>/messages`. Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
 
 ## CLI Reference
 
@@ -282,7 +282,7 @@ Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.
 - **Rate limiting**: per-IP lockout after repeated auth failures (default 20 / 60s, 5m lockout).
 - **Loopback-only dashboard**: never tunneled; strict `Host` and `Origin`/`Sec-Fetch-Site` checks.
 - **Service guardrails**: SSRF and domain controls (browser), mount allowlist, secret-file guard and symlink-escape protection (folder), shell allowlist (terminal), screen-capture opt-in (desktop).
-- **Read-Only Mode & ApprovalQueue**: global and per-service; block or hold mutating tools.
+- **Read-Only Mode, ApprovalQueue & Scoped Grants**: global and per-service; block or hold mutating tools, with optional time-boxed scoped grants (auto-revoked on kill switch or Read-Only toggle) and opt-in Alert Webhooks (`ntfy`, Discord, Telegram, HMAC-SHA256 generic).
 - **Kill switch**: Pause returns `503` instantly.
 - **Tunnel safety**: Tailscale Funnel state is inspected first; only our own `(port, path)` is removed — never `funnel reset`.
 

@@ -8,16 +8,16 @@
 
 ## 2. Repository Map
 
-This repository is **`local-mcp`**, a Node.js 22 ESM orchestrator that exposes a local private Playwright MCP server over Tailscale Funnel with path-token authentication, tool guardrails, a local/cloud LLM task agent (`browser_run_task`), and a loopback-only live audit dashboard:
+This repository is **`local-mcp`**, a Node.js 22+ ESM multi-service MCP gateway exposing **Local Browser**, **Local Folder**, **Local Terminal**, **Local Desktop**, **Local Download**, and **Local Connector** over Tailscale Funnel or Cloudflare Tunnel with OAuth 2.1 / Master Keyring authentication, per-service guardrails, shared local/cloud LLM task agents, Antigravity MCP App panels, and a loopback-only live audit dashboard:
 
 | Path | Role |
 |------|------|
-| `.github/workflows/` | GitHub Actions CI (`ci.yml`: `ubuntu-latest` + `windows-latest` Node 22 matrix) |
+| `.github/workflows/` | GitHub Actions CI (`ci.yml`: `ubuntu-latest` + `windows-latest` Node 22 & 24 matrix; `pages.yml`; `release.yml`) |
 | `.githooks/` | Opt-in local git hooks (`pre-commit`: `typecheck` + `lint`) |
 | `bin/` | CLI entrypoint (`bin/local-mcp.js`) |
-| `src/` | Core ES modules (config, settings/secrets/token stores, rate limiter, policy engine, approval queue, audit log, LLM router & browser task agent, MCP transform/telemetry, auth reverse proxy, Playwright manager, Tailscale Funnel manager, idle monitor, loopback dashboard server/UI, doctor, startup installer, orchestrator) |
-| `scripts/` | Repo tooling (`scripts/typecheck.mjs`) |
-| `tests/` | Native `node:test` suites: `tests/unit/` (unit & HTTP tests), `tests/security/` (adversarial security checks), and `tests/integration/` (opt-in real `@playwright/mcp` headless smoke tests) |
+| `src/` | Core ES modules under `src/shared/`, `src/local-browser/`, `src/local-folder/`, `src/local-terminal/`, `src/local-desktop/`, `src/local-download/`, and `src/local-connector/` |
+| `scripts/` | Repo tooling (`build-assets.mjs`, `build-pages.mjs`, `setup-mdm.mjs`, `setup-meshcentral.mjs`, `patch-meshcentral.mjs`, `typecheck.mjs`) |
+| `tests/` | Native `node:test` suites across `tests/shared/`, `tests/local-browser/`, `tests/local-folder/`, `tests/local-terminal/`, `tests/local-desktop/`, `tests/local-download/`, `tests/local-connector/`, `tests/security/`, and `tests/integration/` |
 | `spec/` | Requirements, architecture, permanent guardrails, task tracking, and chronological session context |
 
 ## 3. Mandatory Session Initialisation & Context Loading
@@ -61,7 +61,7 @@ You may only declare a task complete when:
 - **UI Consistency**: Keep `font-size >= 12px` across `common.css`. Place **Security Posture** first in Overview grids using `.overview-card`, keep section headers free of action buttons when collapsed, and wrap Audit Log tables in `.table-wrap` (`vertical-align: top` on audit cells; `vertical-align: middle` on other tables).
 - **Template-Literal `<script>` Escaping**: Double-escape regex character classes (e.g. `\\s+`, `\\d`) inside JS template literals that emit inline `<script>` tags so the browser receives valid `/\s+/` syntax.
 - **Client Widgets Across `refreshView()`**: Any client-populated widget inside a server-refreshed section must listen to `lmcp:view-refreshed` (dispatched by `refreshView()` / `refreshFolderView()`) and include `el.children.length > 0` in signature-cache early returns so DOM replacement never leaves empty containers.
-- **Per-Service Read-Only & Disabled Tool Pills**: Every sub-service (`browser`, `folder`, `terminal`, `desktop`) owns `services.<svc>.readOnly`, computes effective Read-Only as `service.readOnly || settings.readOnlyMode`, and disables its Read-Only button/toggle when Global Read-Only (`readOnlyMode`) is ON. All disabled or blocked tools in Per-Tool Access must carry `.pill.disabled`.
+- **Per-Service Read-Only & Disabled Tool Pills**: Every sub-service (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`) owns `services.<svc>.readOnly`, computes effective Read-Only as `service.readOnly || settings.readOnlyMode`, and disables its Read-Only button/toggle when Global Read-Only (`readOnlyMode`) is ON. All disabled or blocked tools in Per-Tool Access must carry `.pill.disabled`.
 - **Shared LLM Providers & Per-Service Task Agents**: Local/Cloud LLM provider grids, model selection, and API keys belong on Shared (`/` `#sec-shared-providers`, `src/shared/llm-providers.js`); each Task Agent sub-service owns its own `services.<svc>.taskAgent` settings and `#sec-<svc>-agent` section via `renderTaskAgentSectionHtml()` / `renderTaskAgentClientScript()`.
 
 ## 8. Daemon & Service Lifecycle
