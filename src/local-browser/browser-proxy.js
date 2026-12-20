@@ -1209,10 +1209,13 @@ export class AuthProxyServer {
         try {
           for (const toolName of toolsToApprove) {
             let scopeKey = `browser:${toolName}`;
-            const urlMatch = /https?:\/\/[^\s"'<>]+/i.exec(String(rpcInfo.argsPayload || rpcInfo.argsSummary || ''));
-            if (urlMatch) {
+            if (toolName !== 'browser_evaluate' && toolName !== 'browser_run_code' && rpcInfo.argsPayload) {
               try {
-                scopeKey = `domain:${new URL(urlMatch[0]).hostname.toLowerCase()}`;
+                const parsedArgs = JSON.parse(String(rpcInfo.argsPayload));
+                const directUrl = typeof parsedArgs?.url === 'string' ? parsedArgs.url.trim() : '';
+                if (/^https?:\/\//i.test(directUrl)) {
+                  scopeKey = `domain:${new URL(directUrl).hostname.toLowerCase()}`;
+                }
               } catch {
                 // Keep tool-scoped fallback.
               }
@@ -2157,8 +2160,17 @@ export class AuthProxyServer {
                       : decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
                   rem += str;
                   if (rem.length > MAX_TRANSFORM_RESPONSE_BYTES) {
-                    if (!res.writableEnded && !res.destroyed) res.write(rem);
                     rem = '';
+                    upstreamRes.destroy();
+                    if (!res.writableEnded && !res.destroyed) {
+                      res.write(
+                        `event: message\ndata: ${JSON.stringify({
+                          jsonrpc: '2.0',
+                          error: { code: -32004, message: 'Upstream SSE frame exceeded maximum transform size.' },
+                        })}\n\n`
+                      );
+                      res.end();
+                    }
                     return;
                   }
                   const frames = rem.split(/\r?\n\r?\n/);

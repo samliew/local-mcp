@@ -1230,7 +1230,11 @@ export class MeshCentralManager extends EventEmitter {
       }
 
       if (child.exitCode === null) {
-        await this._killTree(pid);
+        try {
+          await this._killTree(pid);
+        } catch {
+          // Continue teardown even if process already exited or killTree errored.
+        }
       }
 
       /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -1248,6 +1252,7 @@ export class MeshCentralManager extends EventEmitter {
       }
 
       await this._waitForPortRelease(portToRelease, Math.min(3_000, this.stopTimeoutMs));
+    } finally {
       this._child = null;
       this._reachedRunning = false;
       this._runningPort = null;
@@ -1258,7 +1263,6 @@ export class MeshCentralManager extends EventEmitter {
       } else {
         this._setState(intentionalStop ? 'stopped' : 'crashed', preserveError);
       }
-    } finally {
       this._stopping = intentionalStop ? true : prevStopping;
       this._cleaningUpStartFailure = prevCleaningUp;
     }

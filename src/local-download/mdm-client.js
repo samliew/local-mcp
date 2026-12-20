@@ -721,10 +721,52 @@ export class MdmCliClient {
    * @returns {NodeJS.ProcessEnv}
    */
   _buildEnv() {
-    return {
-      ...process.env,
-      MDM_DATA_DIR: this._dataDir,
-    };
+    const allowed = new Set([
+      'PATH',
+      'Path',
+      'PATHEXT',
+      'HOME',
+      'USERPROFILE',
+      'HOMEDRIVE',
+      'HOMEPATH',
+      'APPDATA',
+      'LOCALAPPDATA',
+      'TEMP',
+      'TMP',
+      'TMPDIR',
+      'LANG',
+      'LC_ALL',
+      'LC_CTYPE',
+      'SYSTEMROOT',
+      'SystemRoot',
+      'WINDIR',
+      'ComSpec',
+      'COMSPEC',
+      'ProgramFiles',
+      'ProgramFiles(x86)',
+      'ProgramData',
+      'XDG_CONFIG_HOME',
+      'XDG_DATA_HOME',
+      'XDG_CACHE_HOME',
+      'XDG_RUNTIME_DIR',
+      'SSL_CERT_FILE',
+      'SSL_CERT_DIR',
+      'NODE_EXTRA_CA_CERTS',
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'NO_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'no_proxy',
+      'TZ',
+    ]);
+    /** @type {NodeJS.ProcessEnv} */
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && allowed.has(k)) env[k] = v;
+    }
+    env.MDM_DATA_DIR = this._dataDir;
+    return env;
   }
 
   /**
@@ -945,8 +987,13 @@ export class MdmCliClient {
       args.push(`--dir=${opts.dir}`);
     }
     if (opts.name) {
-      if (typeof opts.name !== 'string' || /[\x00-\x1f\x7f]/.test(opts.name)) {
-        throw new Error('Invalid name: control characters are not allowed.');
+      if (
+        typeof opts.name !== 'string' ||
+        /[\x00-\x1f\x7f/\\:]/.test(opts.name) ||
+        opts.name.startsWith('-') ||
+        opts.name.includes('..')
+      ) {
+        throw new Error('Invalid name: leading dashes, path separators, "..", and control characters are not allowed.');
       }
       args.push(`--name=${opts.name}`);
     }

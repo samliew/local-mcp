@@ -1178,12 +1178,14 @@ export class BrowserTaskAgent {
         };
       }
       let agentScopeKey = `browser:${toolName}`;
-      const agentUrlMatch = /https?:\/\/[^\s"'<>]+/i.exec(String(redactedSummary || ''));
-      if (agentUrlMatch) {
-        try {
-          agentScopeKey = `domain:${new URL(agentUrlMatch[0]).hostname.toLowerCase()}`;
-        } catch {
-          // Keep default scopeKey.
+      if (toolName !== 'browser_evaluate' && toolName !== 'browser_run_code') {
+        const directUrl = typeof substitutedArgs?.url === 'string' ? substitutedArgs.url.trim() : '';
+        if (/^https?:\/\//i.test(directUrl)) {
+          try {
+            agentScopeKey = `domain:${new URL(directUrl).hostname.toLowerCase()}`;
+          } catch {
+            // Keep default scopeKey.
+          }
         }
       }
       const approval = await this._approvalQueue.requestApproval({
@@ -2441,6 +2443,10 @@ export class BrowserTaskAgent {
       if (this._isPaused()) {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
+      const postPolicy = this._getEffectivePolicy();
+      if (postPolicy.disabledTools.includes('browser_evaluate')) {
+        return { isError: true, content: [{ type: 'text', text: 'browser_evaluate is disabled by policy.' }] };
+      }
     }
     /** @type {Record<string, unknown>} */
     let up;
@@ -2656,6 +2662,10 @@ export class BrowserTaskAgent {
       }
       if (this._isPaused()) {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
+      }
+      const postPolicy = this._getEffectivePolicy();
+      if (postPolicy.disabledTools.includes('browser_evaluate')) {
+        return { isError: true, content: [{ type: 'text', text: 'browser_evaluate is disabled by policy.' }] };
       }
     }
     /** @type {Record<string, unknown>} */

@@ -136,14 +136,60 @@ export function buildMdmSpawnArgs(options) {
  * @param {{ baseEnv?: NodeJS.ProcessEnv, dataDir: string, downloadDir: string }} options
  * @returns {NodeJS.ProcessEnv}
  */
+const MDM_ALLOWED_ENV_KEYS = new Set([
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'WINDIR',
+  'ComSpec',
+  'COMSPEC',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'ProgramData',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_RUNTIME_DIR',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'TZ',
+]);
+
 export function buildMdmSpawnEnv(options) {
-  return {
-    ...(options.baseEnv ?? process.env),
-    MDM_REMOTE: 'off',
-    MDM_ARIA2: 'off',
-    MDM_DATA_DIR: options.dataDir,
-    MDM_DOWNLOADS: options.downloadDir,
-  };
+  const src = options.baseEnv ?? process.env;
+  /** @type {NodeJS.ProcessEnv} */
+  const env = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (v !== undefined && MDM_ALLOWED_ENV_KEYS.has(k)) {
+      env[k] = v;
+    }
+  }
+  env.MDM_REMOTE = 'off';
+  env.MDM_ARIA2 = 'off';
+  env.MDM_DATA_DIR = options.dataDir;
+  env.MDM_DOWNLOADS = options.downloadDir;
+  return env;
 }
 
 /**

@@ -25,6 +25,48 @@ const ALLOWED_POWER_ACTIONS = new Set(['sleep', 'reset', 'off']);
 const VALID_SHARE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
 /**
+ * Rejects leading dashes and control characters in CLI option values.
+ *
+ * @param {string} label
+ * @param {string} value
+ */
+function assertSafeCliArg(label, value) {
+  if (typeof value !== 'string' || !value || value.startsWith('-') || /[\x00-\x1f\x7f]/.test(value)) {
+    throw new Error(`Invalid ${label}: leading dashes and control characters are not allowed.`);
+  }
+}
+
+/**
+ * Checks whether an HTTP Host header hostname is a loopback, private/LAN/Tailscale IP, or local interface IP.
+ *
+ * @param {string} hostname
+ * @returns {boolean}
+ */
+function isAllowedRequestHostname(hostname) {
+  const raw = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  const lower = raw.toLowerCase();
+  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1') return true;
+  if (net.isIPv4(raw)) {
+    const [a, b] = raw.split('.').map(Number);
+    if (a === 10 || a === 127) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  } else if (net.isIPv6(raw)) {
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:')) return true;
+  }
+  const ifaces = os.networkInterfaces();
+  for (const entries of Object.values(ifaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (entry.address.toLowerCase() === lower) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * @typedef {Object} MeshCtrlDevice
  * @property {string} nodeId
  * @property {string} name
@@ -162,7 +204,7 @@ export function getFirstLanIpv4() {
  */
 export function extractHostnameFromHeader(hostHeader) {
   const raw = String(hostHeader ?? '').trim();
-  if (!raw || /[\s/\\@\r\n\0]/.test(raw)) return null;
+  if (!raw || /[\s/\\@?#%\r\n\0]/.test(raw)) return null;
   if (raw.startsWith('[')) {
     const closeIdx = raw.indexOf(']');
     if (closeIdx <= 1) return null;
@@ -251,7 +293,7 @@ export function rewriteShareUrl(rawUrl, options) {
   }
 
   const reqHostname = extractHostnameFromHeader(options.requestHost);
-  if (reqHostname) {
+  if (reqHostname && isAllowedRequestHostname(reqHostname)) {
     parsed.hostname = reqHostname;
     parsed.port = options.port === 443 ? '' : String(options.port);
     return parsed.toString();
@@ -708,8 +750,13 @@ export class MeshCtrlClient {
         .trim()
         .slice(0, 64) || 'Local MCP User';
 
-    const nodeId =
-      options.nodeId || (await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal })).nodeId;
+    assertSafeCliArg('guestName', guestName);
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    if (options.nodeId && options.nodeId !== localNode.nodeId) {
+      throw new Error('nodeId does not match this local host.');
+    }
+    const nodeId = localNode.nodeId;
+    assertSafeCliArg('nodeId', nodeId);
 
     const cliArgs = [
       '--id',
@@ -757,8 +804,12 @@ export class MeshCtrlClient {
    * @returns {Promise<{ nodeId: string, shares: MeshCtrlShareMetadata[] }>}
    */
   async listShares(opts = {}) {
-    const nodeId =
-      opts.nodeId || (await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal })).nodeId;
+    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
+    if (opts.nodeId && opts.nodeId !== localNode.nodeId) {
+      throw new Error('nodeId does not match this local host.');
+    }
+    const nodeId = localNode.nodeId;
+    assertSafeCliArg('nodeId', nodeId);
     const { stdout } = await this.run('DeviceSharing', ['--id', nodeId], { signal: opts.signal });
     return {
       nodeId,
@@ -818,8 +869,14 @@ export class MeshCtrlClient {
         .trim()
         .slice(0, 120) || 'Local MCP';
 
-    const nodeId =
-      options.nodeId || (await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal })).nodeId;
+    assertSafeCliArg('message', message);
+    assertSafeCliArg('title', title);
+    const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    if (options.nodeId && options.nodeId !== localNode.nodeId) {
+      throw new Error('nodeId does not match this local host.');
+    }
+    const nodeId = localNode.nodeId;
+    assertSafeCliArg('nodeId', nodeId);
     await this.run('DeviceToast', ['--id', nodeId, '--msg', message, '--title', title], {
       signal: options.signal,
     });
@@ -833,8 +890,12 @@ export class MeshCtrlClient {
    * @returns {Promise<{ nodeId: string, info: Record<string, unknown> }>}
    */
   async getDeviceInfo(opts = {}) {
-    const nodeId =
-      opts.nodeId || (await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal })).nodeId;
+    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
+    if (opts.nodeId && opts.nodeId !== localNode.nodeId) {
+      throw new Error('nodeId does not match this local host.');
+    }
+    const nodeId = localNode.nodeId;
+    assertSafeCliArg('nodeId', nodeId);
     const { stdout } = await this.run('DeviceInfo', ['--id', nodeId, '--json'], {
       signal: opts.signal,
     });
@@ -866,8 +927,12 @@ export class MeshCtrlClient {
   async listEvents(opts = {}) {
     const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.round(opts.limit) : 25;
     const limit = Math.min(100, Math.max(1, rawLimit));
-    const nodeId =
-      opts.nodeId || (await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal })).nodeId;
+    const localNode = await this.resolveLocalHostNode({ requireOnline: false, signal: opts.signal });
+    if (opts.nodeId && opts.nodeId !== localNode.nodeId) {
+      throw new Error('nodeId does not match this local host.');
+    }
+    const nodeId = localNode.nodeId;
+    assertSafeCliArg('nodeId', nodeId);
     const { stdout } = await this.run('ListEvents', ['--id', nodeId, '--limit', String(limit), '--json'], {
       signal: opts.signal,
     });
