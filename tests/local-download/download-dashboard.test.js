@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
 import { LocalDownloadService } from '../../src/local-download/service.js';
 import { parseConfig } from '../../src/shared/config.js';
@@ -15,6 +16,7 @@ import { AuditLog } from '../../src/shared/audit-log.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
+import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 import { renderOverviewView } from '../../src/shared/tui/views/overview.js';
 
 const LOCAL_HOST = '127.0.0.1';
@@ -393,9 +395,23 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
       stop: async () => {},
     });
 
+    const mockTs = new TailscaleManager({
+      httpsPort: 443,
+      funnelPath: '/',
+      proxyPort: config.proxyPort,
+      execFileFn: async () => ({ stdout: JSON.stringify({ Web: {}, AllowFunnel: {} }), stderr: '' }),
+    });
+    const mockMc = new MeshCentralManager({
+      baseDir: config.meshcentralDir,
+      settings: { enabled: false },
+      bootstrapFn: async () => ({ skipped: true }),
+    });
     const orchestrator = new LocalBrowserMcpOrchestrator({
       config,
       mdmManager: mockMdm,
+      tailscaleManager: mockTs,
+      meshcentralManager: mockMc,
+      log: () => {},
     });
     try {
       await orchestrator.settingsStore.update({

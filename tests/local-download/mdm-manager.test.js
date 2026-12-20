@@ -8,7 +8,21 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { MdmCliClient, MdmIpcClient } from '../../src/local-download/mdm-client.js';
-import { MDM_NOT_INSTALLED_MESSAGE, MdmManager, redactMdmLog } from '../../src/local-download/mdm-manager.js';
+import {
+  DEFAULT_MDM_VERSION,
+  parseMdmSelfCheckOutput,
+  parseSha256Sums,
+  resolveDefaultMdmBinDir,
+  resolveMdmAssetName,
+  resolveMdmBinaries,
+} from '../../src/local-download/mdm-installer.js';
+import {
+  buildMdmSpawnArgs,
+  buildMdmSpawnEnv,
+  MDM_NOT_INSTALLED_MESSAGE,
+  MdmManager,
+  redactMdmLog,
+} from '../../src/local-download/mdm-manager.js';
 
 /**
  * Starts a minimal loopback TCP JSON-line server simulating MDM's Automation API.
@@ -411,6 +425,39 @@ describe('MdmManager', () => {
       assert.equal(spawned.length, 5);
     } finally {
       await srv.close();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('mdm-installer and mdm-manager helpers handle binDir, asset resolution, checksums, and spawn config', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-cov-'));
+    try {
+      const dir = resolveDefaultMdmBinDir({ LOCALAPPDATA: tmpDir });
+      assert.ok(dir.includes('mdm'));
+
+      const winAsset = resolveMdmAssetName(DEFAULT_MDM_VERSION, 'win32', 'x64');
+      assert.ok(winAsset.endsWith('.zip') || winAsset.endsWith('.tar.gz'));
+      assert.throws(() => resolveMdmAssetName(DEFAULT_MDM_VERSION, 'sunos', 'x64'), /No official portable/i);
+
+      const hash = 'a'.repeat(64);
+      const sums = `${hash}  ${winAsset}\n`;
+      assert.equal(parseSha256Sums(sums, winAsset), hash);
+      assert.equal(parseSha256Sums(sums, 'other.zip'), null);
+
+      const bins = await resolveMdmBinaries({ binDir: tmpDir });
+      assert.equal(bins.installed, false);
+
+      assert.equal(parseMdmSelfCheckOutput(JSON.stringify({ ok: true, version: '0.6.0' }), 0).ok, true);
+      assert.equal(parseMdmSelfCheckOutput('not-json', 1).ok, false);
+
+      const redacted = redactMdmLog('token=secret123', ['secret123']);
+      assert.ok(!redacted.includes('secret123'));
+      assert.ok(redacted.includes('[REDACTED]'));
+
+      assert.ok(Array.isArray(buildMdmSpawnArgs({ dataDir: tmpDir, downloadDir: tmpDir })));
+      assert.equal(typeof buildMdmSpawnEnv({ dataDir: tmpDir, downloadDir: tmpDir }), 'object');
+      assert.ok(new MdmManager({ settings: { enabled: false } }));
+    } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });

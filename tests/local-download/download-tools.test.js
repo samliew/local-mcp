@@ -4,10 +4,18 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import {
+  extractArchiveSafely,
+  listArchiveEntries,
+  parseTarVerboseLine,
+  validateArchiveEntryPath,
+} from '../../src/local-download/archive.js';
 import { MdmCliClient } from '../../src/local-download/mdm-client.js';
 import {
   checkMinFreeDisk,
   resolveAllowedDownloadDir,
+  resolveAllowedDownloadFile,
+  resolveAllowedDownloadRoots,
   sanitizeDownloadArgsForAudit,
   sanitizeUrlForAudit,
   validateCustomHeaders,
@@ -15,6 +23,8 @@ import {
   validateDownloadUrl,
 } from '../../src/local-download/policy.js';
 import { LocalDownloadService } from '../../src/local-download/service.js';
+import { createDownloadTaskAgentTools } from '../../src/local-download/task-agent.js';
+import { createDownloadTools } from '../../src/local-download/tools.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
@@ -840,5 +850,163 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
       await svcWithApproval.stop();
       await rm(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('archive helpers reject unsupported formats/missing files and validate entry paths and tar lines', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-arch-cov-'));
+    try {
+      const badFile = path.join(tmpDir, 'file.unknown');
+      await writeFile(badFile, 'hello');
+
+      await assert.rejects(() => listArchiveEntries(badFile), /unsupported|format/i);
+      await assert.rejects(() => extractArchiveSafely(badFile, tmpDir), /unsupported|format/i);
+      await assert.rejects(() => listArchiveEntries(path.join(tmpDir, 'missing.zip')));
+
+      assert.equal(validateArchiveEntryPath('').safe, false);
+      assert.equal(validateArchiveEntryPath('C:\\evil.txt').safe, false);
+      assert.equal(validateArchiveEntryPath('a\\b\\c.txt').safe, true);
+
+      assert.equal(parseTarVerboseLine(''), null);
+      const dirEntry = parseTarVerboseLine('drwxr-xr-x 0/0 0 2025-01-01 12:00 mydir/');
+      assert.ok(dirEntry);
+      assert.equal(dirEntry.type, 'directory');
+
+      const linkEntry = parseTarVerboseLine('lrwxrwxrwx 0/0 0 2025-01-01 12:00 link -> target');
+      assert.ok(linkEntry);
+      assert.equal(linkEntry.type, 'symlink');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('policy helpers resolveAllowedDownloadRoots, Dir, and File enforce containment', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-pol-cov-'));
+    try {
+      await writeFile(path.join(tmpDir, 'item.bin'), 'data');
+      const settings = { defaultDownloadDir: tmpDir, allowedDownloadDirs: [tmpDir] };
+      assert.ok(resolveAllowedDownloadRoots(settings).roots.length >= 1);
+      assert.equal(resolveAllowedDownloadDir(tmpDir, settings).ok, true);
+      assert.equal(resolveAllowedDownloadDir(path.join(tmpDir, '..', 'outside'), settings).ok, false);
+      assert.equal(resolveAllowedDownloadFile(path.join(tmpDir, 'item.bin'), settings).ok, true);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('createDownloadTools covers not-running IPC errors and feature-gated tool rejections', async () => {
+    /** @type {any} */
+    let snap = { state: 'stopped', lastError: 'crash' };
+    const tools = createDownloadTools({
+      getManager: () => /** @type {any} */ ({ getSnapshot: () => snap }),
+      getIpcClient: () =>
+        /** @type {any} */ ({
+          list: async () => ({ downloads: [], speed: 0, queues: ['main'], categories: [], free: 2048 }),
+          act: async () => ({ ok: true }),
+          queueControl: async () => ({ ok: true }),
+        }),
+      getCliClient: () => /** @type {any} */ ({}),
+      getSettings: () =>
+        /** @type {any} */ ({
+          enabled: true,
+          readOnly: false,
+          defaultDownloadDir: '',
+          allowedDownloadDirs: [],
+          minFreeDiskBytes: 0,
+          redactUrlsInAudit: true,
+          blockInternalUrls: true,
+          allowFtp: false,
+          allowTorrents: false,
+          allowMediaInspect: false,
+          allowMediaDownload: false,
+          allowArchiveExtract: false,
+          allowCustomHeaders: false,
+          requireApprovalForAdd: false,
+        }),
+    });
+    const byName = (/** @type {string} */ n) => /** @type {any} */ (tools.find((t) => t.name === n));
+
+    await assert.rejects(() => byName('download_list').handler({}, {}), /crash/);
+    snap = { state: 'not_installed', lastError: null };
+    await assert.rejects(() => byName('download_list').handler({}, {}), /not running/);
+
+    snap = { state: 'running', lastError: null };
+    const listRes = await byName('download_list').handler({}, {});
+    assert.deepEqual(listRes.downloads, []);
+    assert.equal(typeof (await byName('download_status').handler({}, {})), 'object');
+
+    await assert.rejects(() => byName('download_inspect_torrent').handler({ path: 'a.torrent' }, {}), /disabled/i);
+    await assert.rejects(
+      () => byName('download_inspect_video').handler({ url: 'https://example.com/v' }, {}),
+      /disabled/i
+    );
+    await assert.rejects(() => byName('download_video').handler({ url: 'https://example.com/v' }, {}), /disabled/i);
+    await assert.rejects(() => byName('download_extract_archive').handler({ path: 'a.zip' }, {}), /disabled/i);
+  });
+
+  it('createDownloadTaskAgentTools covers read-only, missing router, empty task, approval, and loop execution', async () => {
+    let readOnly = true;
+    /** @type {any} */
+    let router = null;
+    /** @type {Set<string>} */
+    const disabled = new Set();
+    /** @type {Map<string, any>} */
+    const toolsMap = new Map();
+
+    const tools = createDownloadTaskAgentTools({
+      getLlmRouter: () => router,
+      getTaskAgentSettings: () =>
+        /** @type {any} */ ({
+          enabled: true,
+          maxSteps: 3,
+          timeoutMs: 2000,
+          llmTimeoutMs: 1000,
+          approvalMode: 'auto',
+          fallbackEnabled: true,
+          visionFallback: false,
+          localFallbackOrder: [],
+          cloudFallbackOrder: [],
+        }),
+      getReadOnly: () => readOnly,
+      getDisabledTools: () => disabled,
+      getToolsMap: () => toolsMap,
+      buildContext: () => ({}),
+    });
+
+    const runTask = /** @type {any} */ (tools.find((t) => t.name === 'download_run_task'));
+
+    await assert.rejects(() => runTask.handler({ task: 'dl' }, {}), /Read-Only mode/);
+    readOnly = false;
+    await assert.rejects(() => runTask.handler({ task: 'dl' }, {}), /not configured/);
+
+    router = {
+      completeWithFallback: async () => ({
+        text: 'Done',
+        toolCalls: [],
+        providerId: 'mock',
+        model: 'm1',
+      }),
+    };
+
+    await assert.rejects(() => runTask.handler({ task: '   ' }, {}), /task is required/);
+    await assert.rejects(() => runTask.handler({ task: 'dl' }, {}), /approval queue is required/);
+    await assert.rejects(
+      () => runTask.handler({ task: 'dl' }, { requestApproval: async () => ({ approved: false, reason: 'nope' }) }),
+      /Approval denied.*nope/
+    );
+
+    disabled.add('download_video');
+    toolsMap.set('download_status', {
+      name: 'download_status',
+      description: 'status',
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => ({ state: 'running' }),
+    });
+
+    const res = await runTask.handler(
+      { task: 'check status', maxSteps: 2 },
+      { requestApproval: async () => ({ approved: true }) }
+    );
+    assert.equal(res.summary, 'Done');
+    assert.equal(res.steps, 1);
   });
 });

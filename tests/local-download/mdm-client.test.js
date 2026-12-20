@@ -7,7 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
-import { MdmCliClient, MdmIpcClient, MdmIpcError } from '../../src/local-download/mdm-client.js';
+import {
+  killProcessTree,
+  MdmCliClient,
+  MdmIpcClient,
+  MdmIpcError,
+  readIpcEndpoint,
+} from '../../src/local-download/mdm-client.js';
 
 /**
  * Starts a real loopback TCP JSON-line mock IPC server.
@@ -392,5 +398,35 @@ describe('MdmCliClient', () => {
     await cli2.stopActiveProcesses();
     assert.deepEqual(killedPids, [9876]);
     await assert.rejects(() => pending, /exited with code=null/);
+  });
+
+  it('MdmIpcError, readIpcEndpoint, and killProcessTree handle validation and invalid/self PIDs', async () => {
+    const err = new MdmIpcError('Not found', 'ENOENT', true);
+    assert.equal(err.name, 'MdmIpcError');
+    assert.equal(err.code, 'ENOENT');
+    assert.equal(err.message, 'Not found');
+    assert.equal(err.retryable, true);
+
+    const epDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-ep-'));
+    try {
+      await assert.rejects(() => readIpcEndpoint(epDir), /ENOENT/);
+
+      await writeFile(path.join(epDir, 'ipc.json'), 'not-json');
+      await assert.rejects(() => readIpcEndpoint(epDir));
+
+      await writeFile(path.join(epDir, 'ipc.json'), JSON.stringify({ port: 0, token: 'tok-123' }));
+      await assert.rejects(() => readIpcEndpoint(epDir));
+
+      await writeFile(path.join(epDir, 'ipc.json'), JSON.stringify({ port: 49999, token: 'tok-123' }));
+      const ep = await readIpcEndpoint(epDir);
+      assert.equal(ep.port, 49999);
+      assert.equal(ep.token, 'tok-123');
+    } finally {
+      await rm(epDir, { recursive: true, force: true });
+    }
+
+    await assert.doesNotReject(() => killProcessTree(0));
+    await assert.doesNotReject(() => killProcessTree(-1));
+    await assert.doesNotReject(() => killProcessTree(process.pid));
   });
 });
