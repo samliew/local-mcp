@@ -1050,7 +1050,10 @@ export class OAuthServer {
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'OAuth client has been revoked' });
           return true;
         }
-        const computedChallengeBuf = Buffer.from(PKCE_VERIFIER_RE.test(verifier) ? computePkceS256(verifier) : '', 'utf8');
+        const computedChallengeBuf = Buffer.from(
+          PKCE_VERIFIER_RE.test(verifier) ? computePkceS256(verifier) : '',
+          'utf8'
+        );
         const expectedChallengeBuf = Buffer.from(rec.codeChallenge || '', 'utf8');
         const pkceMatch =
           PKCE_VERIFIER_RE.test(verifier) &&

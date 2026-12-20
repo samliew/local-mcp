@@ -192,7 +192,7 @@ export function createConnectorTools(deps) {
         throw new Error(`Connection "${conn.id}" was disabled or removed while awaiting approval.`);
       }
       activeConn = liveConn;
-      const liveAction = action ? (liveConn.actions ?? []).find((a) => a.id === action.id) ?? action : undefined;
+      const liveAction = action ? ((liveConn.actions ?? []).find((a) => a.id === action.id) ?? action) : undefined;
       const postDecision = decide({
         conn: liveConn,
         method,
@@ -210,7 +210,9 @@ export function createConnectorTools(deps) {
       }
     }
 
-    const rateCheck = deps.getRateLimiter().consume(activeConn.id, activeConn.rateLimitPerMin ?? deps.getSettings().defaultRateLimitPerMin);
+    const rateCheck = deps
+      .getRateLimiter()
+      .consume(activeConn.id, activeConn.rateLimitPerMin ?? deps.getSettings().defaultRateLimitPerMin);
     if (!rateCheck.allowed) {
       const waitSec = Math.ceil((rateCheck.retryAfterMs ?? 1000) / 1000);
       throw new Error(`Rate limit exceeded for connection "${activeConn.id}". Retry after ${waitSec}s.`);

@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   closePinnedFetchAgent,
-  isPrivateIp,
   isPrivateIpAddress,
-  isPrivateIpv4,
-  isPrivateIpv6,
   pinnedFetch,
   pinnedProbe,
   validateOutboundUrl,
@@ -193,10 +190,12 @@ describe('ssrf-guard IPv4/IPv6/NAT64/6to4/Teredo/DNS & pinnedFetch', () => {
           pinnedFetch(`http://127.0.0.1:${targetPort}/big`, {
             allowPrivate: true,
             maxBytes: 64,
-            lookupFn: /** @type {any} */ (async () => [
-              { address: '127.0.0.1', family: 4 },
-              { address: '127.0.0.1', family: 4 },
-            ]),
+            lookupFn: /** @type {any} */ (
+              async () => [
+                { address: '127.0.0.1', family: 4 },
+                { address: '127.0.0.1', family: 4 },
+              ]
+            ),
           }),
         /exceeded/i
       );

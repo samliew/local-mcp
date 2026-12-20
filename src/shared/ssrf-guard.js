@@ -789,7 +789,8 @@ function stripCrossOriginAuthHeaders(headers, extraHeaderNames) {
   const stripped = {};
   for (const [k, v] of Object.entries(headers)) {
     const lower = k.toLowerCase();
-    if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization' || extra.has(lower)) continue;
+    if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization' || extra.has(lower))
+      continue;
     stripped[k] = v;
   }
   return stripped;
