@@ -12,6 +12,14 @@ import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
+import {
+  createAstTools,
+  extractAstOutline,
+  extractSymbolBodies,
+  invalidateCodeIntelCache,
+  searchWithRipgrep,
+} from '../../src/local-folder/tools/code-intel.js';
+import { createFsTools } from '../../src/local-folder/tools/fs-tools.js';
 import { buildScrubbedEnv, suggestPresetsForMount } from '../../src/local-folder/tools/preset-shell-tools.js';
 import { extractReadableContent } from '../../src/local-folder/tools/web-tools.js';
 
@@ -758,6 +766,333 @@ test('LocalFolderService exposes folder_run_task and folder_review_diff dynamica
     assert.match(html, /id="folder-local-fallback-order"/);
     assert.match(html, /id="folder-cloud-fallback-order"/);
     await svc.stop();
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('code-intel.js extractAstOutline, extractSymbolBodies, searchWithRipgrep, and createAstTools cover language & guard branches', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-code-intel-'));
+  try {
+    await mkdir(path.join(tmpDir, 'src'), { recursive: true });
+    await writeFile(
+      path.join(tmpDir, 'src', 'app.js'),
+      'export function greet(name) {\n  console.log(name);\n  return `hi ${name}`;\n}\n'
+    );
+    await writeFile(path.join(tmpDir, 'sample.ts'), 'export function FooBar() { return 123; }\n');
+    await writeFile(path.join(tmpDir, '.env'), 'SECRET_KEY=supersecret\n');
+
+    invalidateCodeIntelCache();
+    const jsCode = [
+      'export class Greeter {',
+      '  sayHello(who) {',
+      '    return who;',
+      '  }',
+      '}',
+      'export const helper = (x) => x + 1;',
+    ].join('\n');
+    const jsOutline = extractAstOutline(jsCode, 'sample.js');
+    assert.ok(jsOutline.some((s) => s.name === 'Greeter' && s.kind === 'class'));
+    assert.ok(jsOutline.some((s) => s.name.includes('sayHello')));
+    assert.ok(jsOutline.some((s) => s.name === 'helper'));
+    assert.strictEqual(extractAstOutline(jsCode, 'sample.js'), jsOutline);
+
+    invalidateCodeIntelCache();
+    const jsOutlineAfterClear = extractAstOutline(jsCode, 'sample.js');
+    assert.notStrictEqual(jsOutlineAfterClear, jsOutline);
+    assert.deepEqual(jsOutlineAfterClear, jsOutline);
+
+    assert.deepEqual(
+      extractAstOutline('# Title\n\nBody\n\n## Sub\n\nText\n', 'README.md').map((e) => e.name),
+      ['Title', 'Sub']
+    );
+    assert.deepEqual(
+      extractAstOutline('{\n  "name": "pkg",\n  "version": "1.0.0"\n}\n', 'package.json').map((e) => e.name),
+      ['name', 'version']
+    );
+    assert.deepEqual(
+      extractAstOutline('def foo(a):\n  return a\n\ndef bar():\n  pass\n', 'mod.py').map((e) => e.name),
+      ['foo', 'bar']
+    );
+    assert.deepEqual(
+      extractAstOutline('pub fn run() {}\nstruct Config {}\n', 'main.rs').map((e) => e.name),
+      ['run', 'Config']
+    );
+    assert.deepEqual(
+      extractAstOutline('func main() {}\nfunc helper(x int) int { return x }\n', 'main.go').map((e) => e.name),
+      ['main', 'helper']
+    );
+    const tsOutline = extractAstOutline('export interface User { id: string; }\nexport enum Role { Admin }\n', 'a.ts');
+    assert.ok(tsOutline.some((s) => s.name === 'User') && tsOutline.some((s) => s.name === 'Role'));
+    assert.ok(extractAstOutline('<div class="box"><span>hi</span></div>', 'a.html').length >= 1);
+    assert.ok(extractAstOutline('.box { color: red; }', 'a.css').length >= 1);
+
+    const svcCode = [
+      'export class Service {',
+      '  fetchData() {',
+      '    return 42;',
+      '  }',
+      '}',
+      'export function topLevel() {',
+      '  return 1;',
+      '}',
+    ].join('\n');
+    assert.deepEqual(extractSymbolBodies(svcCode, 'svc.js', '   '), []);
+    assert.deepEqual(extractSymbolBodies(svcCode, 'svc.js', 'nonExistent'), []);
+    assert.ok(extractSymbolBodies(svcCode, 'svc.js', 'topLevel')[0].content.includes('return 1;'));
+    assert.equal(extractSymbolBodies(svcCode, 'svc.js', 'TOPLEVEL').length, 1);
+    assert.ok(extractSymbolBodies(svcCode, 'svc.js', 'fetchData')[0].content.includes('return 42;'));
+    assert.ok(
+      extractSymbolBodies('# Intro\nHello\n## Details\nWorld\n', 'doc.md', 'Details')[0].content.includes('World')
+    );
+
+    const hits = await searchWithRipgrep({
+      mountRoot: tmpDir,
+      searchRoot: tmpDir,
+      query: 'console.log',
+      isRegex: false,
+      caseSensitive: true,
+      contextLines: 1,
+      maxResults: 10,
+      secretGuardEnabled: true,
+    });
+    assert.ok(Array.isArray(hits));
+    assert.equal(hits.length, 1);
+    assert.ok(hits[0].path.endsWith('app.js') && hits[0].line === 2);
+
+    const regexHits = await searchWithRipgrep({
+      mountRoot: tmpDir,
+      searchRoot: tmpDir,
+      query: 'foobar\\(\\)',
+      isRegex: true,
+      caseSensitive: false,
+      contextLines: 0,
+      maxResults: 5,
+      secretGuardEnabled: true,
+    });
+    assert.ok(Array.isArray(regexHits));
+    assert.equal(regexHits.length, 1);
+
+    const secretHits = await searchWithRipgrep({
+      mountRoot: tmpDir,
+      searchRoot: tmpDir,
+      query: 'supersecret',
+      isRegex: false,
+      caseSensitive: true,
+      contextLines: 0,
+      maxResults: 10,
+      secretGuardEnabled: true,
+    });
+    assert.ok(Array.isArray(secretHits));
+    assert.equal(secretHits.length, 0);
+
+    const tools = createAstTools();
+    const astSearch = /** @type {any} */ (tools.find((t) => t.name === 'ast_search'));
+    const astReplace = /** @type {any} */ (tools.find((t) => t.name === 'ast_replace'));
+    const mockCtx = {
+      mounts: {
+        resolveMount: () => ({ name: 'ws', root: tmpDir, rootPath: tmpDir }),
+        resolvePath: async (/** @type {any} */ { mount, path: p }) => ({
+          mount: { name: mount || 'ws', rootPath: tmpDir },
+          absPath: path.join(tmpDir, p || ''),
+        }),
+      },
+      getSecurity: () => ({ readOnly: false, secretGuardEnabled: true, shellEnabled: false }),
+      snapshots: { record: async () => ({ id: 'snap-1' }), createSnapshot: async () => ({ id: 'snap-1' }) },
+      recordAudit: () => {},
+    };
+
+    const searchRes = await astSearch.handler(
+      { mount: 'ws', pattern: 'console.log($ARG)', language: 'javascript' },
+      mockCtx
+    );
+    assert.equal(searchRes.matches.length, 1);
+    const badLangRes = await astSearch.handler({ mount: 'ws', pattern: 'foo', language: 'brainfuck' }, mockCtx);
+    assert.equal(badLangRes.matches.length, 0);
+
+    const dryRunRes = await astReplace.handler(
+      { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: true },
+      mockCtx
+    );
+    assert.equal(dryRunRes.dryRun, true);
+    assert.equal(dryRunRes.filesChanged, 1);
+
+    const roCtx = {
+      ...mockCtx,
+      getSecurity: () => ({ readOnly: true, secretGuardEnabled: true, shellEnabled: false }),
+    };
+    await assert.rejects(
+      () =>
+        astReplace.handler(
+          { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: false },
+          roCtx
+        ),
+      /Read-Only mode/
+    );
+
+    const appliedRes = await astReplace.handler(
+      { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: false },
+      mockCtx
+    );
+    assert.equal(appliedRes.dryRun, false);
+    assert.equal(appliedRes.filesChanged, 1);
+    assert.ok((await readFile(path.join(tmpDir, 'src', 'app.js'), 'utf8')).includes('logger.info(name)'));
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createFsTools unit coverage: read/write/edit/dryRun/patch/outline/search, Secret Guard, and Read-Only guards', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fs-tools-'));
+  try {
+    await mkdir(path.join(tmpDir, 'sub'), { recursive: true });
+    await writeFile(path.join(tmpDir, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
+    await writeFile(path.join(tmpDir, 'hello.txt'), 'line1\nline2\nline3\nline4\n');
+    await writeFile(path.join(tmpDir, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+    await writeFile(path.join(tmpDir, '.env'), 'API_KEY=secret\n');
+
+    const toolMap = new Map(createFsTools().map((t) => [t.name, /** @type {any} */ (t)]));
+    const rwCtx = {
+      mounts: {
+        listMounts: () => [{ name: 'ws', rootPath: tmpDir, readOnly: false }],
+        resolveMount: (/** @type {string} */ name) => ({ name: name || 'ws', rootPath: tmpDir, readOnly: false }),
+        resolvePath: async (/** @type {{ mount?: string, path?: string }} */ { mount, path: p }) => {
+          const rel = String(p || '');
+          const absPath = path.resolve(tmpDir, rel);
+          if (!absPath.startsWith(tmpDir)) throw new Error('Path traversal blocked');
+          return { mount: { name: mount || 'ws', rootPath: tmpDir, readOnly: false }, absPath, relPath: rel };
+        },
+      },
+      getSecurity: () => ({ readOnly: false, secretGuardEnabled: true, shellEnabled: false }),
+      snapshots: { record: async () => ({ id: 'snap-1' }) },
+      cache: { get: () => null, set: () => {}, invalidateMount: () => {} },
+      recordAudit: () => {},
+    };
+    const roCtx = { ...rwCtx, getSecurity: () => ({ readOnly: true, secretGuardEnabled: true, shellEnabled: false }) };
+
+    assert.equal((await toolMap.get('list_mounts').handler({}, rwCtx)).mounts[0].name, 'ws');
+    assert.ok(Array.isArray((await toolMap.get('project_summary').handler({ mount: 'ws' }, rwCtx)).topLevel));
+    assert.ok(
+      (await toolMap.get('list_directory').handler({ mount: 'ws', path: '' }, rwCtx)).items.some(
+        (/** @type {any} */ e) => e.name === 'hello.txt'
+      )
+    );
+    assert.equal((await toolMap.get('get_file_info').handler({ mount: 'ws', path: 'hello.txt' }, rwCtx)).type, 'file');
+    await assert.rejects(
+      () => toolMap.get('get_file_info').handler({ mount: 'ws', path: '.env' }, rwCtx),
+      /Secret Guard|blocked/i
+    );
+
+    assert.equal(
+      (
+        await toolMap.get('read_file').handler({ mount: 'ws', path: 'hello.txt', startLine: 2, endLine: 3 }, rwCtx)
+      ).content.trim(),
+      'line2\nline3'
+    );
+    await assert.rejects(
+      () => toolMap.get('read_file').handler({ mount: 'ws', path: 'bin.dat' }, rwCtx),
+      /Binary file/
+    );
+    const multiRes = await toolMap
+      .get('read_files')
+      .handler({ mount: 'ws', paths: ['hello.txt', 'missing.txt'] }, rwCtx);
+    assert.equal(multiRes.files.length, 2);
+    assert.ok(multiRes.files[0].content.includes('line1') && multiRes.files[1].error);
+
+    await assert.rejects(
+      () => toolMap.get('write_file').handler({ mount: 'ws', path: 'new.txt', content: 'hi' }, roCtx),
+      /Read-Only/
+    );
+    await assert.rejects(
+      () => toolMap.get('move_file').handler({ mount: 'ws', from: 'hello.txt', to: 'b.txt' }, roCtx),
+      /Read-Only/i
+    );
+    await assert.rejects(
+      () => toolMap.get('delete_file').handler({ mount: 'ws', path: 'hello.txt' }, roCtx),
+      /Read-Only/i
+    );
+
+    assert.equal(
+      (
+        await toolMap
+          .get('edit_file')
+          .handler({ mount: 'ws', path: 'hello.txt', oldText: 'line1', newText: 'L1', dryRun: true }, rwCtx)
+      ).ok,
+      true
+    );
+    await assert.rejects(
+      () =>
+        toolMap
+          .get('edit_file')
+          .handler({ mount: 'ws', path: 'hello.txt', oldText: 'not-present', newText: 'x' }, rwCtx),
+      /not found|match/i
+    );
+
+    await toolMap.get('create_directory').handler({ mount: 'ws', path: 'created-dir' }, rwCtx);
+    await toolMap
+      .get('write_file')
+      .handler({ mount: 'ws', path: 'created-dir/a.txt', content: 'alpha\nbeta\n' }, rwCtx);
+    assert.equal(
+      (
+        await toolMap
+          .get('edit_file')
+          .handler({ mount: 'ws', path: 'created-dir/a.txt', oldText: 'beta', newText: 'gamma' }, rwCtx)
+      ).ok,
+      true
+    );
+    await toolMap.get('move_file').handler({ mount: 'ws', from: 'created-dir/a.txt', to: 'created-dir/b.txt' }, rwCtx);
+    assert.ok((await readFile(path.join(tmpDir, 'created-dir/b.txt'), 'utf8')).includes('gamma'));
+    assert.equal(
+      (await toolMap.get('delete_file').handler({ mount: 'ws', path: 'created-dir/b.txt' }, rwCtx)).ok,
+      true
+    );
+
+    assert.equal(
+      (
+        await toolMap
+          .get('write_files')
+          .handler(
+            { mount: 'ws', files: [{ path: 'mod.js', content: 'export function alpha() {\n  return 1;\n}\n' }] },
+            rwCtx
+          )
+      ).ok,
+      true
+    );
+    assert.ok(
+      (await toolMap.get('file_outline').handler({ mount: 'ws', path: 'mod.js' }, rwCtx)).symbols.some(
+        (/** @type {any} */ s) => s.name === 'alpha'
+      )
+    );
+    assert.ok(
+      (await toolMap.get('read_symbol').handler({ mount: 'ws', path: 'mod.js', symbol: 'alpha' }, rwCtx)).matches
+        .length >= 1
+    );
+    assert.ok(
+      (await toolMap.get('find_files').handler({ mount: 'ws', pattern: '**/*.js' }, rwCtx)).matches.some(
+        (/** @type {string} */ f) => f.endsWith('mod.js')
+      )
+    );
+    assert.ok(await toolMap.get('search_files').handler({ mount: 'ws', query: 'alpha' }, rwCtx));
+
+    const patch = [
+      '--- a/mod.js',
+      '+++ b/mod.js',
+      '@@ -1,3 +1,3 @@',
+      ' export function alpha() {',
+      '-  return 1;',
+      '+  return 42;',
+      ' }',
+    ].join('\n');
+    assert.equal((await toolMap.get('apply_patch').handler({ mount: 'ws', path: 'mod.js', patch }, rwCtx)).ok, true);
+
+    // MountManager removeMount & missing mount edge cases
+    const mm = new MountManager();
+    const m = mm.addMount(tmpDir, { readOnly: false });
+    assert.throws(() => mm.addMount(tmpDir), /already|duplicate/i);
+    assert.throws(() => mm.addMount(path.join(tmpDir, 'missing-dir')));
+    await assert.rejects(() => mm.resolvePath({ mount: 'unknown', path: 'hello.txt' }), /unknown|not found/i);
+    assert.equal(mm.removeMount(m.name), true);
+    assert.equal(mm.removeMount(m.name), false);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

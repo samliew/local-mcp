@@ -6,6 +6,8 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   buildLanBaseUrl,
+  extractHostnameFromHeader,
+  isLocalHostDevice,
   MeshCtrlClient,
   normalizeGroupMeshId,
   parseCreateShareOutput,
@@ -13,6 +15,7 @@ import {
   resolveOsAgentType,
   rewriteShareUrl,
 } from '../../src/local-desktop/meshctrl-client.js';
+import { createRemoteDesktopTools } from '../../src/local-desktop/remote-desktop-tools.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
@@ -511,5 +514,358 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('meshctrl-client helpers handle hostnames, headers, LAN URLs, OS agent types, and share parsing', () => {
+    assert.equal(isLocalHostDevice('MYHOST', '', 'myhost'), true);
+    assert.equal(isLocalHostDevice('other', 'myhost.local', 'myhost'), true);
+    assert.equal(isLocalHostDevice('other', 'remote', 'myhost'), false);
+
+    assert.equal(extractHostnameFromHeader('example.com:8443'), 'example.com');
+    assert.equal(extractHostnameFromHeader('[::1]:8443'), '[::1]');
+    assert.equal(extractHostnameFromHeader(''), null);
+
+    assert.ok(buildLanBaseUrl('myhost.ts.net', 4430, '192.168.1.10').includes('4430'));
+    assert.ok(
+      rewriteShareUrl('https://127.0.0.1:4430/device?c=abc', { externalHost: 'myhost.ts.net', port: 4430 }).includes(
+        'myhost.ts.net'
+      )
+    );
+    assert.ok(resolveOsAgentType('win32', 'x64') > 0);
+    assert.ok(resolveOsAgentType('linux', 'x64') > 0);
+    assert.ok(resolveOsAgentType('darwin', 'arm64') > 0);
+
+    assert.ok(Array.isArray(parseDeviceSharesList('Share ID: s1\nShare ID: s2\n')));
+    assert.equal(typeof parseCreateShareOutput('https://127.0.0.1:4430/device?c=xyz\n'), 'object');
+    assert.equal(normalizeGroupMeshId('mesh//abc'), 'abc');
+    assert.equal(normalizeGroupMeshId('abc'), 'abc');
+  });
+
+  it('createRemoteDesktopTools covers manager/client guards, null-manager fallbacks, approval/TOCTOU checks, and revoke/handoff error branches', async () => {
+    /** @param {Record<string, any>} [overrides] */
+    const makeManager = (overrides = {}) => {
+      const snap = {
+        state: 'running',
+        enabled: true,
+        installed: true,
+        port: 4430,
+        lanOnly: true,
+        externalHost: '',
+        lastError: null,
+        localNodeId: 'node//local-1',
+        agentEnrolled: true,
+        agentOnline: true,
+        ...overrides,
+      };
+      const baseDir = path.join(os.tmpdir(), 'lmcp-rdt-cov');
+      return /** @type {any} */ ({
+        getSnapshot: () => ({ ...snap }),
+        getPaths: () => ({
+          baseDir,
+          dataDir: path.join(baseDir, 'meshcentral-data'),
+          filesDir: path.join(baseDir, 'meshcentral-files'),
+          installersDir: path.join(baseDir, 'installers'),
+          configFile: path.join(baseDir, 'meshcentral-data', 'config.json'),
+          loginKeyFile: path.join(baseDir, 'meshcentral-data', 'mcp-loginkey.txt'),
+          dbFile: path.join(baseDir, 'meshcentral-data', 'meshcentral.db'),
+        }),
+        getLogs: () => [
+          { timestamp: '2026-01-01T00:00:00Z', stream: 'stdout', text: 'ready' },
+          { timestamp: '2026-01-01T00:00:01Z', stream: 'stderr', text: 'warn' },
+        ],
+        ...overrides.methods,
+      });
+    };
+
+    // 1. assertMeshCentralRunning and requireClient guard branches
+    /** @type {any} */
+    let manager = makeManager({ enabled: false });
+    /** @type {any} */
+    let client = null;
+    const guardTools = new Map(
+      createRemoteDesktopTools({
+        getManager: () => manager,
+        getClient: () => client,
+        getSettings: () => ({ ...DEFAULT_MESHCENTRAL_SETTINGS, port: 4444 }),
+        getFirstLanIpv4: () => '10.0.0.5',
+      }).map((t) => [t.name, t])
+    );
+    const baseCtx = /** @type {any} */ ({ getDesktopSecurity: () => ({ readOnly: false }) });
+
+    await assert.rejects(
+      () => /** @type {any} */ (guardTools.get('remote_desktop_devices')).handler({}, baseCtx),
+      /disabled/
+    );
+    manager = makeManager({ state: 'not_installed', installed: false });
+    await assert.rejects(
+      () => /** @type {any} */ (guardTools.get('remote_desktop_devices')).handler({}, baseCtx),
+      /not installed/
+    );
+    manager = makeManager({ state: 'crashed', lastError: 'boom' });
+    await assert.rejects(
+      () => /** @type {any} */ (guardTools.get('remote_desktop_devices')).handler({}, baseCtx),
+      /not running \(state: crashed\) \(boom\)/
+    );
+    manager = makeManager({ state: 'stopped', lastError: null });
+    await assert.rejects(
+      () => /** @type {any} */ (guardTools.get('remote_desktop_devices')).handler({}, baseCtx),
+      /not running \(state: stopped\)\./
+    );
+    manager = null;
+    await assert.rejects(
+      () => /** @type {any} */ (guardTools.get('remote_desktop_devices')).handler({}, baseCtx),
+      /not configured/
+    );
+    await assert.rejects(
+      () => /** @type {any} */ (guardTools.get('remote_desktop_revoke_all')).handler({}, baseCtx),
+      /not configured/i
+    );
+
+    // 2. status, inspect_host, and events fallback/null-manager branches
+    const statusStopped = await /** @type {any} */ (guardTools.get('remote_desktop_status')).handler({}, baseCtx);
+    assert.equal(statusStopped.state, 'stopped');
+    assert.equal(statusStopped.port, 4444);
+    assert.match(statusStopped.lanUrl, /10\.0\.0\.5:4444/);
+
+    const inspectStopped = await /** @type {any} */ (guardTools.get('remote_desktop_inspect_host')).handler(
+      { includeRecentLogs: false },
+      baseCtx
+    );
+    assert.equal(inspectStopped.state, 'stopped');
+    assert.equal(inspectStopped.tls, null);
+    assert.deepEqual(inspectStopped.recentLogs, []);
+
+    const eventsStopped = await /** @type {any} */ (guardTools.get('remote_desktop_events')).handler(
+      { includeProcessLogs: false },
+      baseCtx
+    );
+    assert.equal(eventsStopped.nodeId, null);
+    assert.deepEqual(eventsStopped.events, []);
+    assert.deepEqual(eventsStopped.processLogs, []);
+
+    client = {
+      getLanBaseUrl: () => 'https://10.0.0.5:4444',
+      getServerInfo: async () => ({ version: 123 }),
+      listDevices: async () => [{ nodeId: 'node//foreign', isLocalHost: false, online: true }],
+      listEvents: async () => {
+        throw new Error('events failed');
+      },
+    };
+    const statusNoLocal = await /** @type {any} */ (guardTools.get('remote_desktop_status')).handler({}, baseCtx);
+    assert.equal(statusNoLocal.state, 'running');
+    assert.equal(statusNoLocal.localNodeId, null);
+    assert.equal(statusNoLocal.serverVersion, null);
+
+    const inspectNoLocal = await /** @type {any} */ (guardTools.get('remote_desktop_inspect_host')).handler(
+      { logLimit: 1 },
+      baseCtx
+    );
+    assert.equal(inspectNoLocal.localNodeId, null);
+    assert.equal(inspectNoLocal.activeShareCount, 0);
+
+    manager = makeManager();
+    const eventsWithLogs = await /** @type {any} */ (guardTools.get('remote_desktop_events')).handler(
+      { limit: 1 },
+      baseCtx
+    );
+    assert.equal(eventsWithLogs.processLogs.length, 1);
+    assert.deepEqual(eventsWithLogs.events, []);
+
+    // 3. readOnly, missing requestApproval, approval denied, TOCTOU, URL & power validation
+    let readOnly = true;
+    const writeTools = new Map(
+      createRemoteDesktopTools({
+        getManager: () => makeManager(),
+        getClient: () =>
+          /** @type {any} */ ({
+            createShare: async () => ({ shareId: 's1' }),
+            sendToast: async () => ({ ok: true }),
+            sendMessage: async () => ({ ok: true }),
+            openUrl: async () => ({ ok: true }),
+            sendPowerAction: async () => ({ ok: true }),
+          }),
+        getSettings: () => ({ ...DEFAULT_MESHCENTRAL_SETTINGS, allowPowerActions: true, allowDestructivePower: true }),
+      }).map((t) => [t.name, t])
+    );
+    const makeCtx = (withApproval = true) =>
+      /** @type {any} */ ({
+        getDesktopSecurity: () => ({ readOnly }),
+        ...(withApproval ? { requestApproval: async () => ({ approved: false, reason: '' }) } : {}),
+      });
+
+    for (const [name, args] of /** @type {const} */ ([
+      ['remote_desktop_share_create', {}],
+      ['remote_desktop_toast', { message: 'hi' }],
+      ['remote_desktop_handoff', { reason: 'help' }],
+      ['remote_desktop_message', { message: 'hi' }],
+      ['remote_desktop_open_url', { url: 'https://example.com' }],
+      ['remote_desktop_power', { action: 'sleep', confirmAction: 'sleep', reason: 'nap' }],
+    ])) {
+      await assert.rejects(
+        () => /** @type {any} */ (writeTools.get(name)).handler(args, makeCtx()),
+        /blocked in Read-Only mode/
+      );
+    }
+
+    readOnly = false;
+    for (const [name, args] of /** @type {const} */ ([
+      ['remote_desktop_share_create', {}],
+      ['remote_desktop_handoff', { reason: 'help' }],
+      ['remote_desktop_open_url', { url: 'https://example.com' }],
+      ['remote_desktop_power', { action: 'sleep', confirmAction: 'sleep', reason: 'nap' }],
+    ])) {
+      await assert.rejects(
+        () => /** @type {any} */ (writeTools.get(name)).handler(args, makeCtx(false)),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (writeTools.get(name)).handler(args, makeCtx(true)),
+        /Approval denied by operator\./
+      );
+    }
+
+    const flipToReadOnlyCtx = /** @type {any} */ ({
+      getDesktopSecurity: () => ({ readOnly }),
+      requestApproval: async () => {
+        readOnly = true;
+        return { approved: true };
+      },
+    });
+    for (const [name, args] of /** @type {const} */ ([
+      ['remote_desktop_share_create', {}],
+      ['remote_desktop_handoff', { reason: 'help' }],
+      ['remote_desktop_open_url', { url: 'https://example.com' }],
+      ['remote_desktop_power', { action: 'sleep', confirmAction: 'sleep', reason: 'nap' }],
+    ])) {
+      readOnly = false;
+      await assert.rejects(
+        () => /** @type {any} */ (writeTools.get(name)).handler(args, flipToReadOnlyCtx),
+        /Read-Only mode was enabled/
+      );
+    }
+
+    readOnly = false;
+    await assert.rejects(
+      () => /** @type {any} */ (writeTools.get('remote_desktop_open_url')).handler({ url: 'not a url' }, makeCtx()),
+      /Invalid URL format/
+    );
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (writeTools.get('remote_desktop_open_url')).handler({ url: 'ftp://example.com' }, makeCtx()),
+      /Disallowed URL scheme/
+    );
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (writeTools.get('remote_desktop_open_url')).handler(
+          { url: 'https://user:pass@example.com' },
+          makeCtx()
+        ),
+      /embedded credentials/
+    );
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (writeTools.get('remote_desktop_power')).handler(
+          { action: 'sleep', confirmAction: 'reset', reason: 'mismatch' },
+          makeCtx()
+        ),
+      /confirmation mismatch/
+    );
+
+    // 4. revoke_all fallback/abort and handoff focus/toast abort & fallback branches
+    const controller = new AbortController();
+    let fallbackMgr = makeManager({ methods: { revokeAllActiveShares: async () => ({ revoked: 3 }) } });
+    let focusErr = /** @type {Error | null} */ (null);
+    let toastErr = /** @type {Error | null} */ (null);
+    const toolsMap = new Map([
+      [
+        'window_focus',
+        /** @type {any} */ ({
+          handler: async () => {
+            if (focusErr) throw focusErr;
+            return { focused: true };
+          },
+        }),
+      ],
+    ]);
+    const handoffTools = new Map(
+      createRemoteDesktopTools({
+        getManager: () => fallbackMgr,
+        getClient: () =>
+          /** @type {any} */ ({
+            revokeAllShares: async () => {
+              throw new Error('meshctrl failed');
+            },
+            resolveLocalHostNode: async () => ({ nodeId: 'node//local-1' }),
+            sendToast: async () => {
+              if (toastErr) throw toastErr;
+              return { ok: true };
+            },
+            createShare: async (/** @type {any} */ opts) => ({
+              shareId: 'sh_1',
+              url: 'https://127.0.0.1:4430/?c=1',
+              expiresAt: '2026-01-01',
+              nodeId: opts.nodeId,
+            }),
+          }),
+        getSettings: () => ({ ...DEFAULT_MESHCENTRAL_SETTINGS }),
+        getToolsMap: () => toolsMap,
+        getDisabledTools: () => new Set(),
+      }).map((t) => [t.name, t])
+    );
+    const abortCtx = /** @type {any} */ ({
+      signal: controller.signal,
+      getDesktopSecurity: () => ({ readOnly: false }),
+      requestApproval: async () => ({ approved: true }),
+    });
+
+    const revoked = await /** @type {any} */ (handoffTools.get('remote_desktop_revoke_all')).handler({}, abortCtx);
+    assert.equal(revoked.revoked, 3);
+    assert.equal(revoked.nodeId, 'node//local-1');
+
+    fallbackMgr = makeManager({ methods: {} });
+    await assert.rejects(
+      () => /** @type {any} */ (handoffTools.get('remote_desktop_revoke_all')).handler({}, abortCtx),
+      /meshctrl failed/
+    );
+
+    focusErr = new Error('focus failed');
+    toastErr = new Error('toast failed');
+    const handoffRes = await /** @type {any} */ (handoffTools.get('remote_desktop_handoff')).handler(
+      {
+        reason: 'check',
+        windowTitle: 'Notepad',
+        fileSharing: true,
+        guestName: 'Sam',
+        durationMinutes: 20,
+        interactive: false,
+        consent: 'prompt',
+      },
+      abortCtx
+    );
+    assert.equal(handoffRes.focusedWindow, false);
+    assert.equal(handoffRes.toastSent, false);
+
+    controller.abort();
+    await assert.rejects(
+      () => /** @type {any} */ (handoffTools.get('remote_desktop_revoke_all')).handler({}, abortCtx),
+      /meshctrl failed/
+    );
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (handoffTools.get('remote_desktop_handoff')).handler(
+          { reason: 'check', windowId: 'win1' },
+          abortCtx
+        ),
+      /focus failed/
+    );
+    focusErr = null;
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (handoffTools.get('remote_desktop_handoff')).handler(
+          { reason: 'check', windowId: 'win1' },
+          abortCtx
+        ),
+      /toast failed/
+    );
   });
 });

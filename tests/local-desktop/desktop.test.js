@@ -6,6 +6,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import sharp from 'sharp';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
+import { createDesktopTaskAgentTools } from '../../src/local-desktop/task-agent.js';
+import {
+  createDesktopTools,
+  focusDesktopWindow,
+  listDesktopWindows,
+  queryActiveWindow,
+  resizeDesktopWindow,
+} from '../../src/local-desktop/tools.js';
 
 /**
  * Starts LocalDesktopService behind an HTTP server and connects the official MCP SDK client.
@@ -354,4 +362,227 @@ test('LocalDesktopService records screen_capture into isolated ScreenshotGallery
   gallery.clear('desktop');
   assert.equal(gallery.list('desktop').length, 0);
   assert.equal(gallery.list('browser').length, 1);
+});
+
+test('createDesktopTaskAgentTools covers missing router, disabled tools, read-only, scope, and match/timeout branches', async () => {
+  /** @type {any} */
+  let router = null;
+  let readOnly = false;
+  /** @type {Set<string>} */
+  const disabled = new Set();
+  /** @type {Map<string, any>} */
+  const toolsMap = new Map();
+
+  const tools = createDesktopTaskAgentTools({
+    getLlmRouter: () => router,
+    getTaskAgentSettings: () =>
+      /** @type {any} */ ({
+        enabled: true,
+        maxSteps: 2,
+        timeoutMs: 2000,
+        llmTimeoutMs: 1500,
+        approvalMode: 'auto',
+        fallbackEnabled: true,
+        visionFallback: false,
+        localFallbackOrder: [],
+        cloudFallbackOrder: [],
+      }),
+    getReadOnly: () => readOnly,
+    getDisabledTools: () => disabled,
+    getToolsMap: () => toolsMap,
+    buildContext: () => ({}),
+  });
+
+  const analyze = /** @type {any} */ (tools.find((t) => t.name === 'desktop_analyze_screen'));
+  const watch = /** @type {any} */ (tools.find((t) => t.name === 'desktop_watch_screen'));
+  const transform = /** @type {any} */ (tools.find((t) => t.name === 'clipboard_transform'));
+
+  await assert.rejects(() => analyze.handler({ question: 'q' }, {}), /not configured/);
+  await assert.rejects(() => watch.handler({ condition: 'c' }, {}), /not configured/);
+  await assert.rejects(() => transform.handler({ instruction: 'i' }, {}), /not configured/);
+
+  let replyText = '{"matched":true,"observation":"done"}';
+  router = {
+    completeWithFallback: async () => ({
+      text: replyText,
+      toolCalls: [],
+      providerId: 'mock',
+      model: 'vision-1',
+    }),
+  };
+
+  await assert.rejects(() => analyze.handler({ question: '   ' }, {}), /question is required/);
+  await assert.rejects(() => watch.handler({ condition: '   ' }, {}), /condition is required/);
+  await assert.rejects(() => transform.handler({ instruction: '   ' }, {}), /instruction is required/);
+
+  disabled.add('screen_capture');
+  await assert.rejects(() => analyze.handler({ question: 'what' }, {}), /disabled/);
+  await assert.rejects(() => watch.handler({ condition: 'ready' }, {}), /disabled/);
+  disabled.delete('screen_capture');
+
+  await assert.rejects(() => analyze.handler({ question: 'what' }, {}), /not registered/);
+  await assert.rejects(() => watch.handler({ condition: 'ready' }, {}), /not registered/);
+
+  toolsMap.set('screen_capture', {
+    name: 'screen_capture',
+    description: 'cap',
+    inputSchema: { type: 'object', properties: {} },
+    handler: async () => ({}),
+  });
+  await assert.rejects(() => analyze.handler({ question: 'what' }, {}), /did not return image data/);
+  await assert.rejects(() => watch.handler({ condition: 'ready' }, {}), /did not return image data/);
+
+  let frameNum = 0;
+  toolsMap.set('screen_capture', {
+    name: 'screen_capture',
+    description: 'cap',
+    inputSchema: { type: 'object', properties: {} },
+    handler: async () => {
+      frameNum += 1;
+      return { __imageBlock: { data: `frame-${frameNum}`, mimeType: 'image/jpeg' } };
+    },
+  });
+  toolsMap.set('active_window', {
+    name: 'active_window',
+    description: 'win',
+    inputSchema: { type: 'object', properties: {} },
+    handler: async () => {
+      throw new Error('no win');
+    },
+  });
+
+  replyText = 'An installer window is open';
+  const analyzeRes = await analyze.handler({ question: 'describe', screen: '1', maxWidth: 800, quality: 70 }, {});
+  assert.equal(analyzeRes.answer, 'An installer window is open');
+  assert.equal(analyzeRes.activeWindow, null);
+
+  replyText = '{"matched":true,"observation":"finished"}';
+  const watchRes = await watch.handler({ condition: 'finished', timeoutMs: 2000, intervalMs: 1500 }, {});
+  assert.equal(watchRes.matched, true);
+  assert.equal(watchRes.observation, 'finished');
+
+  disabled.add('clipboard_read');
+  await assert.rejects(() => transform.handler({ instruction: 'trim' }, {}), /disabled/);
+  disabled.delete('clipboard_read');
+
+  readOnly = true;
+  await assert.rejects(() => transform.handler({ instruction: 'trim', writeBack: true }, {}), /Read-Only/);
+  readOnly = false;
+
+  await assert.rejects(
+    () => transform.handler({ instruction: 'trim', writeBack: true }, { scopes: ['desktop:read'] }),
+    /Insufficient scope/
+  );
+
+  disabled.add('clipboard_write');
+  await assert.rejects(
+    () => transform.handler({ instruction: 'trim', writeBack: true }, { scopes: ['desktop:read', 'desktop:write'] }),
+    /disabled/
+  );
+  disabled.delete('clipboard_write');
+});
+
+test(
+  'focusDesktopWindow and resizeDesktopWindow reject invalid inputs on win32',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    await assert.rejects(() => focusDesktopWindow({ id: '-5' }), /Invalid window id/);
+    await assert.rejects(() => focusDesktopWindow({}), /required/);
+    await assert.rejects(
+      () => resizeDesktopWindow({ id: 'abc', x: 0, y: 0, width: 100, height: 100 }),
+      /Invalid window id/
+    );
+    await assert.rejects(() => resizeDesktopWindow({ x: 0, y: 0, width: 100, height: 100 }), /required/);
+  }
+);
+
+test('createDesktopTools covers clipboard, screen, ocr, window, Read-Only guards, and platform paths', async () => {
+  await assert.rejects(() => focusDesktopWindow({}), /window id or non-empty title/i);
+  await assert.rejects(() => resizeDesktopWindow(/** @type {any} */ ({})), /window id or non-empty title/i);
+  await assert.rejects(
+    () => resizeDesktopWindow({ id: '123', x: 0, y: 0, width: -10, height: 100 }),
+    /width|height|positive|>=/i
+  );
+
+  let clipboardText = 'initial';
+  let lastGallery = null;
+
+  const tools = createDesktopTools({
+    clipboard: {
+      read: async () => clipboardText,
+      write: async (text) => {
+        clipboardText = text;
+      },
+    },
+    screenshot: {
+      capture: async () =>
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          'base64'
+        ),
+      listDisplays: async () => [{ id: '0', name: 'Primary', width: 1920, height: 1080, primary: true }],
+    },
+    ocr: async () => ({ text: 'Detected text', confidence: 0.95, language: 'eng' }),
+    window: {
+      list: async () => ({
+        supported: true,
+        windows: [{ id: '42', title: 'Editor', processName: 'code.exe', pid: 42 }],
+      }),
+      focus: async () => ({ focused: true, title: 'Editor' }),
+      resize: async () => ({ resized: true }),
+    },
+  });
+
+  const toolMap = new Map(tools.map((t) => [t.name, t]));
+  /** @param {string} name */
+  const getTool = (name) => {
+    const t = toolMap.get(name);
+    assert.ok(t, `Missing tool ${name}`);
+    return t;
+  };
+
+  const rwCtx = /** @type {any} */ ({
+    getDesktopSecurity: () => ({
+      readOnly: false,
+      allowClipboardWrite: true,
+      allowScreenCapture: true,
+      allowOcr: true,
+      allowWindowControl: true,
+    }),
+    recordScreenshot: (/** @type {any} */ entry) => {
+      lastGallery = entry;
+    },
+    recordAudit: () => {},
+  });
+  const roCtx = /** @type {any} */ ({
+    ...rwCtx,
+    getDesktopSecurity: () => ({ readOnly: true, allowClipboardWrite: false, allowWindowControl: false }),
+  });
+
+  assert.equal(/** @type {any} */ (await getTool('clipboard_read').handler({}, rwCtx)).text, 'initial');
+  assert.equal(/** @type {any} */ (await getTool('clipboard_write').handler({ text: 'updated' }, rwCtx)).ok, true);
+  assert.equal(clipboardText, 'updated');
+  await assert.rejects(() => getTool('clipboard_write').handler({ text: 'blocked' }, roCtx), /disabled/i);
+
+  assert.ok(/** @type {any} */ (await getTool('screen_capture').handler({}, rwCtx)).width > 0);
+  assert.ok(lastGallery !== null);
+  assert.equal(/** @type {any} */ (await getTool('screen_ocr').handler({}, rwCtx)).text, 'Detected text');
+  assert.ok(await getTool('window_list').handler({}, rwCtx));
+  assert.equal(/** @type {any} */ (await getTool('window_focus').handler({ id: '42' }, rwCtx)).focused, true);
+  assert.equal(
+    /** @type {any} */ (
+      await getTool('window_resize').handler({ id: '42', x: 0, y: 0, width: 1024, height: 768 }, rwCtx)
+    ).resized,
+    true
+  );
+
+  const active = await queryActiveWindow();
+  assert.ok(active && typeof active === 'object');
+  const listed = await listDesktopWindows();
+  assert.ok(listed && typeof listed.supported === 'boolean');
+  assert.ok(Array.isArray(listed.windows));
+  await assert.rejects(() => focusDesktopWindow({ title: 'NonExistentWindow12345_LMCP' }));
+  await assert.rejects(() =>
+    resizeDesktopWindow({ title: 'NonExistentWindow12345_LMCP', x: 0, y: 0, width: 800, height: 600 })
+  );
 });

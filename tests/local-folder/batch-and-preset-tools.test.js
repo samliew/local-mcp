@@ -6,10 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { LocalFolderService } from '../../src/local-folder/service.js';
+import { createFolderTaskAgentTools } from '../../src/local-folder/task-agent.js';
 import { createBatchTools } from '../../src/local-folder/tools/batch-tools.js';
+import { createDocTools } from '../../src/local-folder/tools/doc-tools.js';
 import { createGitTools } from '../../src/local-folder/tools/git-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../../src/local-folder/tools/output-schemas.js';
-import { createPresetAndShellTools } from '../../src/local-folder/tools/preset-shell-tools.js';
+import {
+  buildScrubbedEnv,
+  createPresetAndShellTools,
+  suggestPresetsForMount,
+} from '../../src/local-folder/tools/preset-shell-tools.js';
 
 describe('local-folder batch tools, git_inspect, create_preset, and run_checks', () => {
   it('defines TOOL_OUTPUT_SCHEMAS entries for all 8 new tools', () => {
@@ -426,5 +432,334 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('read_document and git tools cover truncation, binary/dir/secret guards, non-git errors, and ref/pathspec validation', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-git-'));
+    try {
+      await writeFile(path.join(tmpDir, 'notes.txt'), 'hello '.repeat(100), 'utf8');
+      await writeFile(path.join(tmpDir, 'notes.md'), '# Heading\nSome text\n', 'utf8');
+      await writeFile(path.join(tmpDir, 'bin.dat'), Buffer.from([0, 1, 2, 3]));
+      await writeFile(path.join(tmpDir, '.env'), 'SECRET=123', 'utf8');
+      await mkdir(path.join(tmpDir, 'subdir'));
+
+      const readDoc = /** @type {any} */ (createDocTools()[0]);
+      const makeDocCtx = (secretGuardEnabled = true) => ({
+        mounts: {
+          resolvePath: async (/** @type {{ mount?: string, path?: string }} */ p) => ({
+            mount: { name: 'test', rootPath: tmpDir },
+            absPath: path.join(tmpDir, p.path || ''),
+            relPath: p.path || '',
+          }),
+        },
+        getSecurity: () => ({ secretGuardEnabled }),
+      });
+
+      const txt = await readDoc.handler({ path: 'notes.txt', maxChars: 200 }, makeDocCtx());
+      assert.equal(txt.format, 'txt');
+      assert.equal(txt.truncated, true);
+      assert.equal(txt.text.length, 200);
+      assert.ok((await readDoc.handler({ path: 'notes.md' }, makeDocCtx())).text.includes('Heading'));
+      await assert.rejects(() => readDoc.handler({ path: 'missing.md' }, makeDocCtx()));
+      await assert.rejects(() => readDoc.handler({ path: '.env' }, makeDocCtx(true)), /Secret Guard/);
+      await assert.rejects(() => readDoc.handler({ path: 'subdir' }, makeDocCtx()), /not a file/);
+      await assert.rejects(() => readDoc.handler({ path: 'bin.dat' }, makeDocCtx()), /Binary file/);
+
+      const gitTools = createGitTools();
+      const byName = (/** @type {string} */ n) => /** @type {any} */ (gitTools.find((t) => t.name === n));
+      // Non-git directory rejects
+      await assert.rejects(() => byName('git_status').handler({ mount: 'test' }, makeDocCtx()));
+
+      // Initialize git repo and test status/diff/log/show/branches + Secret Guard
+      execFileSync('git', ['init'], { cwd: tmpDir });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpDir });
+      await writeFile(path.join(tmpDir, 'a.txt'), 'line1\n', 'utf8');
+      execFileSync('git', ['add', 'a.txt', '.env'], { cwd: tmpDir });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir });
+      await writeFile(path.join(tmpDir, 'a.txt'), 'line1\nline2\n', 'utf8');
+      await writeFile(path.join(tmpDir, '.env'), 'SECRET=456\n', 'utf8');
+
+      const statusSg = await byName('git_status').handler({ mount: 'test' }, makeDocCtx(true));
+      assert.ok(statusSg.output.includes('a.txt') && !statusSg.output.includes('.env'));
+      assert.ok((await byName('git_status').handler({ mount: 'test' }, makeDocCtx(false))).output.includes('.env'));
+
+      assert.ok(
+        (await byName('git_diff').handler({ mount: 'test', path: 'a.txt' }, makeDocCtx(true))).output.includes('line2')
+      );
+      await byName('git_diff').handler({ mount: 'test', staged: true, ref: 'HEAD' }, makeDocCtx(true));
+      await assert.rejects(
+        () => byName('git_diff').handler({ mount: 'test', ref: '--evil' }, makeDocCtx()),
+        /Invalid git ref/
+      );
+      await assert.rejects(
+        () => byName('git_diff').handler({ mount: 'test', ref: 'HEAD:.env' }, makeDocCtx(true)),
+        /Secret Guard/
+      );
+      await assert.rejects(
+        () => byName('git_diff').handler({ mount: 'test', path: ':(glob)*.txt' }, makeDocCtx()),
+        /pathspec magic/
+      );
+      await assert.rejects(
+        () => byName('git_diff').handler({ mount: 'test', path: '.env' }, makeDocCtx(true)),
+        /Secret Guard/
+      );
+
+      assert.ok((await byName('git_log').handler({ mount: 'test', limit: 5 }, makeDocCtx())).output.includes('init'));
+      const showRes = await byName('git_show').handler({ mount: 'test', ref: 'HEAD' }, makeDocCtx(true));
+      assert.ok(showRes.output.includes('a.txt') && !showRes.output.includes('SECRET=123'));
+      await assert.rejects(
+        () => byName('git_show').handler({ mount: 'test', ref: '--bad' }, makeDocCtx()),
+        /Invalid git ref/
+      );
+      await assert.rejects(
+        () => byName('git_show').handler({ mount: 'test', ref: 'HEAD:.env' }, makeDocCtx(true)),
+        /Secret Guard/
+      );
+      assert.equal(typeof (await byName('git_branches').handler({ mount: 'test' }, makeDocCtx())).output, 'string');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preset-shell-tools and folder task-agent cover scrubbed env, suggestions, shell/job lifecycle, and review_diff guards', async () => {
+    process.env.LMCP_TEST_SAFE = 'ok';
+    process.env.TEST_API_KEY = 'secret';
+    process.env.LOCAL_MCP_SECRET = 'secret2';
+    try {
+      const env = buildScrubbedEnv();
+      assert.equal(env.LMCP_TEST_SAFE, 'ok');
+      assert.equal(env.TEST_API_KEY, undefined);
+      assert.equal(env.LOCAL_MCP_SECRET, undefined);
+    } finally {
+      delete process.env.LMCP_TEST_SAFE;
+      delete process.env.TEST_API_KEY;
+      delete process.env.LOCAL_MCP_SECRET;
+    }
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-presets-jobs-'));
+    const { tools, stopAllJobs, listJobsPublic } = createPresetAndShellTools({
+      getPresets: () => [
+        { id: 'p-node', name: 'node-ok', command: process.execPath, args: ['-e', 'console.log("hi")'], mount: 'repo' },
+        {
+          id: 'p-other',
+          name: 'other-mount',
+          command: process.execPath,
+          args: ['-e', 'console.log("x")'],
+          mount: 'other',
+        },
+      ],
+    });
+    const byName = (/** @type {string} */ n) => /** @type {any} */ (tools.find((t) => t.name === n));
+    const makeCtx = (opts = {}) => ({
+      mounts: {
+        resolvePath: async (/** @type {{ mount: string, path: string }} */ p) => ({
+          mount: { name: p.mount || 'repo', readOnly: Boolean(/** @type {any} */ (opts).mountReadOnly) },
+          absPath: tmpDir,
+          relPath: p.path || '',
+        }),
+      },
+      getSecurity: () => ({
+        readOnly: Boolean(/** @type {any} */ (opts).readOnly),
+        shellEnabled: Boolean(/** @type {any} */ (opts).shellEnabled),
+      }),
+    });
+
+    try {
+      await writeFile(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({ scripts: { test: 'node --test', lint: 'eslint .' } })
+      );
+      await writeFile(path.join(tmpDir, 'Cargo.toml'), '[package]\nname = "demo"\n');
+      await writeFile(path.join(tmpDir, 'pyproject.toml'), '[project]\nname = "demo"\n');
+      await writeFile(path.join(tmpDir, 'Makefile'), 'test:\n\techo ok\n');
+      const suggested = await suggestPresetsForMount(tmpDir);
+      for (const name of ['npm:test', 'npm:lint', 'cargo:test', 'pytest', 'make:test']) {
+        assert.ok(
+          suggested.some((s) => s.name === name),
+          `Missing suggested preset ${name}`
+        );
+      }
+      const badDir = path.join(tmpDir, 'bad');
+      await mkdir(badDir);
+      await writeFile(path.join(badDir, 'package.json'), '{not json');
+      assert.deepEqual(await suggestPresetsForMount(badDir), []);
+
+      await assert.rejects(
+        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ readOnly: true })),
+        /Read-Only/
+      );
+      await assert.rejects(
+        () =>
+          byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ mountReadOnly: true })),
+        /read-only/
+      );
+      await assert.rejects(
+        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'missing' }, makeCtx()),
+        /Unknown command preset/
+      );
+      await assert.rejects(
+        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-other' }, makeCtx()),
+        /restricted to mount/
+      );
+      assert.ok(
+        (await byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx())).stdout.includes(
+          'hi'
+        )
+      );
+
+      await assert.rejects(
+        () =>
+          byName('execute_command').handler(
+            { mount: 'repo', command: 'echo 1' },
+            makeCtx({ readOnly: true, shellEnabled: true })
+          ),
+        /Read-Only/
+      );
+      await assert.rejects(
+        () => byName('execute_command').handler({ mount: 'repo', command: 'echo 1' }, makeCtx({ shellEnabled: false })),
+        /disabled/
+      );
+      await assert.rejects(
+        () =>
+          byName('execute_command').handler(
+            { mount: 'repo', command: 'echo 1' },
+            makeCtx({ mountReadOnly: true, shellEnabled: true })
+          ),
+        /read-only/
+      );
+      await assert.rejects(
+        () => byName('execute_command').handler({ mount: 'repo', command: '   ' }, makeCtx({ shellEnabled: true })),
+        /required/
+      );
+      assert.ok(
+        (
+          await byName('execute_command').handler(
+            { mount: 'repo', command: 'echo ok' },
+            makeCtx({ shellEnabled: true })
+          )
+        ).stdout.includes('ok')
+      );
+
+      await assert.rejects(
+        () => byName('start_job').handler({ mount: 'repo', command: 'echo 1' }, makeCtx({ shellEnabled: false })),
+        /Shell enabled/
+      );
+      await assert.rejects(
+        () =>
+          byName('start_job').handler(
+            { mount: 'repo', command: 'echo 1' },
+            makeCtx({ mountReadOnly: true, shellEnabled: true })
+          ),
+        /read-only/
+      );
+      await assert.rejects(
+        () => byName('start_job').handler({ mount: 'repo', command: '' }, makeCtx({ shellEnabled: true })),
+        /required/
+      );
+      await assert.rejects(() => byName('job_status').handler({ jobId: 'nope' }, makeCtx()), /not found/);
+      await assert.rejects(() => byName('stop_job').handler({ jobId: 'nope' }, makeCtx()), /not found/);
+
+      const started = await byName('start_job').handler(
+        { mount: 'repo', command: process.platform === 'win32' ? 'Start-Sleep -Seconds 5' : 'sleep 5' },
+        makeCtx({ shellEnabled: true })
+      );
+      assert.equal(started.ok, true);
+      assert.equal((await byName('job_status').handler({ jobId: started.jobId }, makeCtx())).id, started.jobId);
+      assert.ok(listJobsPublic().length >= 1);
+      assert.ok((await byName('list_jobs').handler({}, makeCtx())).jobs.length >= 1);
+      assert.equal((await byName('stop_job').handler({ jobId: started.jobId }, makeCtx())).status, 'stopped');
+    } finally {
+      await stopAllJobs();
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
+    }
+
+    // Folder task-agent guards & review_diff
+    /** @type {any} */
+    let router = null;
+    let readOnly = false;
+    /** @type {Set<string>} */
+    const disabled = new Set();
+    /** @type {Map<string, any>} */
+    const toolsMap = new Map();
+    const makeTaCtx = (scopes = ['folder:read', 'folder:write']) => ({
+      scopes,
+      mounts: { listMounts: () => [{ name: 'repo' }] },
+    });
+    const taTools = createFolderTaskAgentTools({
+      getLlmRouter: () => router,
+      getTaskAgentSettings: () =>
+        /** @type {any} */ ({
+          enabled: true,
+          maxSteps: 2,
+          timeoutMs: 1500,
+          llmTimeoutMs: 1000,
+          approvalMode: 'auto',
+          fallbackEnabled: true,
+          visionFallback: false,
+          localFallbackOrder: [],
+          cloudFallbackOrder: [],
+        }),
+      getReadOnly: () => readOnly,
+      getDisabledTools: () => disabled,
+      getToolsMap: () => toolsMap,
+      buildContext: () => makeTaCtx(),
+    });
+    const runTask = /** @type {any} */ (taTools.find((t) => t.name === 'folder_run_task'));
+    const reviewDiff = /** @type {any} */ (taTools.find((t) => t.name === 'folder_review_diff'));
+
+    await assert.rejects(() => runTask.handler({ task: 'x' }, makeTaCtx()), /not configured/);
+    await assert.rejects(() => reviewDiff.handler({}, makeTaCtx()), /not configured/);
+
+    router = {
+      completeWithFallback: async () => ({
+        text: '{"summary":"looks good","riskLevel":"low","findings":[],"filesChanged":["a.js"]}',
+        toolCalls: [],
+        providerId: 'mock',
+        model: 'm1',
+      }),
+    };
+    await assert.rejects(() => runTask.handler({ task: '   ' }, makeTaCtx()), /task is required/);
+    await assert.rejects(
+      () => runTask.handler({ task: 'edit', allowWrite: true }, makeTaCtx(['folder:read'])),
+      /Insufficient scope/
+    );
+
+    toolsMap.set('read_file', {
+      name: 'read_file',
+      description: 'read',
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => ({ content: 'ok' }),
+    });
+    assert.equal(
+      typeof (await runTask.handler({ task: 'inspect repo', mount: 'repo', allowWrite: true }, makeTaCtx())).summary,
+      'string'
+    );
+
+    disabled.add('git_status');
+    await assert.rejects(() => reviewDiff.handler({}, makeTaCtx()), /disabled/);
+    disabled.delete('git_status');
+    await assert.rejects(() => reviewDiff.handler({}, makeTaCtx()), /not registered/);
+
+    toolsMap.set('git_status', {
+      name: 'git_status',
+      description: 'status',
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => {
+        throw new Error('status failed');
+      },
+    });
+    toolsMap.set('git_diff', {
+      name: 'git_diff',
+      description: 'diff',
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => ({ output: '+line' }),
+    });
+    assert.equal(
+      (await reviewDiff.handler({ mount: 'repo', ref: 'HEAD', focus: 'security' }, makeTaCtx())).riskLevel,
+      'low'
+    );
+    readOnly = true;
+    assert.equal((await runTask.handler({ task: 'readonly check' }, makeTaCtx())).steps >= 1, true);
   });
 });

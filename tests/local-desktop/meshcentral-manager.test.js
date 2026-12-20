@@ -7,12 +7,21 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
+  buildManualAgentCommand,
+  buildWindowsElevatedCommand,
+  findLocalMeshAgentBinary,
+} from '../../src/local-desktop/meshagent-installer.js';
+import {
   buildMeshCentralSpawnArgs,
+  isLocalPortOpen,
+  killMeshCentralTree,
   matchLocalHostNodeFromDevicesJson,
   MESHCENTRAL_NOT_INSTALLED_MESSAGE,
   MeshCentralManager,
   parseShareIdsFromOutput,
   redactMeshCentralLog,
+  waitForLocalPort,
+  waitForLocalPortRelease,
 } from '../../src/local-desktop/meshcentral-manager.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import { parseConfig } from '../../src/shared/config.js';
@@ -542,6 +551,82 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
       } finally {
         await svc.stop();
       }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('meshagent-installer and meshcentral-manager helpers cover edge cases, port polling, and tree kill', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ma-cov-'));
+    try {
+      const cmd = buildWindowsElevatedCommand('C:\\MeshAgent\\MeshAgent.exe', '-fullinstall');
+      assert.ok(cmd.includes('Start-Process') && cmd.includes('-fullinstall'));
+
+      const manual = buildManualAgentCommand({ action: 'install', installersDir: tmpDir });
+      assert.ok(typeof manual === 'string' && manual.length > 0);
+
+      const found = await findLocalMeshAgentBinary({
+        installersDir: tmpDir,
+        platform: 'win32',
+        existsSyncFn: () => false,
+      });
+      assert.equal(found, null);
+
+      assert.ok(typeof MESHCENTRAL_NOT_INSTALLED_MESSAGE === 'string' && MESHCENTRAL_NOT_INSTALLED_MESSAGE.length > 0);
+      assert.equal(await isLocalPortOpen(1, 50), false);
+      assert.doesNotThrow(() => killMeshCentralTree(0));
+      assert.doesNotThrow(() => killMeshCentralTree(-1));
+
+      const redacted = redactMeshCentralLog('Login with pass=mysecret123 and token=abc', ['mysecret123']);
+      assert.ok(!redacted.includes('mysecret123') && redacted.includes('[REDACTED]'));
+
+      const args = buildMeshCentralSpawnArgs({
+        entry: '/mc/meshcentral.js',
+        dataDir: '/tmp/mc-data',
+        filesDir: '/tmp/mc-files',
+      });
+      assert.ok(args.includes('/mc/meshcentral.js') && args.includes('--datapath') && args.includes('/tmp/mc-data'));
+
+      const ids = parseShareIdsFromOutput('Share ID: abc123\nShare ID: def456\nShare ID: abc123\n');
+      assert.ok(ids.includes('abc123') && ids.includes('def456'));
+
+      let calls = 0;
+      await assert.doesNotReject(() =>
+        waitForLocalPort(
+          4430,
+          500,
+          () => null,
+          async () => {
+            calls += 1;
+            return calls >= 2;
+          }
+        )
+      );
+      await assert.rejects(
+        () =>
+          waitForLocalPort(
+            4430,
+            500,
+            () => 'aborted',
+            async () => false
+          ),
+        /abort/i
+      );
+      await assert.doesNotReject(() => waitForLocalPortRelease(4430, 500, async () => false));
+
+      assert.equal(matchLocalHostNodeFromDevicesJson('not-json', 'myhost').localNodeId, null);
+      assert.equal(matchLocalHostNodeFromDevicesJson('[]', 'myhost').localNodeId, null);
+      const devices = JSON.stringify([
+        { _id: 'node//foreign', name: 'otherhost', conn: 1 },
+        { _id: 'node//local-off', name: 'myhost', conn: 0 },
+        { _id: 'node//local-on', name: 'MYHOST', conn: 1 },
+      ]);
+      const match = matchLocalHostNodeFromDevicesJson(devices, 'myhost');
+      assert.equal(match.localNodeId, 'node//local-on');
+      assert.equal(match.agentOnline, true);
+
+      const mgr = new MeshCentralManager({ settings: { enabled: false, port: 4430 } });
+      assert.equal(mgr._state, 'stopped');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
