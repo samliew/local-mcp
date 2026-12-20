@@ -116,6 +116,7 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | Connections & presets | `connections_list`, `connection_get`, `connection_presets_list`, `connection_add` (non-secret, `ApprovalQueue`), `connection_update`, `connection_delete`, `connection_toggle`, `connection_webhook_add`, `connection_test` |
 | API, GraphQL & webhooks | `connection_call_api`, `connection_graphql`, `connection_paginate`, `connection_batch_call`, `connection_webhook_send` |
 | Saved Actions & OAuth 2.0 | `connection_action_list`, `connection_action_run`, `connection_oauth_status`, `connection_oauth_start` |
+| MCP App Panel | `connector_open_panel`, `connector_app_get_state` |
 | 🤖 Task agent | `connector_run_task` (`ApprovalQueue` gated) |
 
 ## Configuring LLMs for Task Agents

@@ -321,5 +321,78 @@ describe('Local Connector Dashboard & Secret Preservation', () => {
       body: JSON.stringify({ readOnly: false }),
     });
     assert.equal(setRes.status, 200);
+
+    // Verify Read-Only + OpenAPI + paused + audit branches in SSR renderer directly
+    const { renderConnectorDashboardView } = await import('../../src/local-connector/dashboard-view.js');
+    const roHtml = renderConnectorDashboardView({
+      enabled: true,
+      state: 'running',
+      readOnly: true,
+      globalReadOnly: true,
+      paused: true,
+      enableOpenApi: true,
+      linkMode: 'oauth',
+      disabledTools: ['connection_delete'],
+      urls: {
+        sharedPublicMcp: 'https://example.ts.net/mcp',
+        sharedLocalMcp: 'http://127.0.0.1:8932/mcp',
+        openApiUrl: 'https://example.ts.net/connector/openapi.json',
+      },
+      connectorSettings: {
+        enabled: true,
+        trayEnabled: false,
+        readOnly: true,
+        disabledTools: ['connection_delete'],
+        enableOpenApi: true,
+        maxResponseBytes: 524288,
+        timeoutMs: 15000,
+        defaultRateLimitPerMin: 30,
+        connections: [],
+      },
+      connections: [
+        {
+          id: 'ro-conn',
+          name: 'RO Conn',
+          kind: 'rest',
+          baseUrl: 'https://api.example.com',
+          enabled: true,
+          readOnly: true,
+          requireApproval: 'always',
+          auth: { type: 'apiKey', hasSecret: true },
+          health: { lastTestOk: false, lastError: 'Timeout' },
+          actions: [],
+        },
+      ],
+      tools: [
+        { name: 'connections_list', category: 'read', readOnlyAllowed: true },
+        { name: 'connection_delete', category: 'write' },
+      ],
+      availableTools: [{ name: 'connections_list', description: 'List connections' }],
+      extraTools: [{ name: 'connector_run_task', title: 'Run Connector Task', active: false, reason: 'Offline' }],
+      audit: [
+        {
+          timestamp: new Date().toISOString(),
+          service: 'connector',
+          tool: 'connection_call_api',
+          outcome: 'allowed',
+          status: 200,
+          durationMs: 12,
+        },
+      ],
+      telemetry: {
+        totalRequests: 5,
+        apiCalls: 4,
+        writesBlocked: 1,
+        approvalsRequested: 1,
+        oauthRefreshes: 0,
+        bytesIn: 2048,
+        p50Ms: 10,
+        p95Ms: 25,
+        topTools: [{ tool: 'connection_call_api', count: 4 }],
+      },
+    });
+    assert.ok(roHtml.includes('RO Conn'));
+    assert.ok(roHtml.includes('openapi.json'));
+    assert.ok(roHtml.includes('connection_call_api'));
   });
 });

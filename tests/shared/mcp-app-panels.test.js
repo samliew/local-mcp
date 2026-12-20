@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { MCP_APP_BUNDLES } from '../../scripts/build-assets.mjs';
+import { LocalConnectorService, MCP_APP_CONNECTOR_PANEL_URI } from '../../src/local-connector/service.js';
 import { LocalDesktopService, MCP_APP_DESKTOP_PANEL_URI } from '../../src/local-desktop/service.js';
 import { LocalDownloadService, MCP_APP_DOWNLOAD_PANEL_URI } from '../../src/local-download/service.js';
 import { LocalFolderService, MCP_APP_FOLDER_PANEL_URI } from '../../src/local-folder/service.js';
@@ -21,11 +22,13 @@ const ALL_SCOPES = [
   'folder:write',
   'desktop:read',
   'desktop:write',
+  'connector:read',
+  'connector:write',
 ];
 
 describe('Antigravity MCP App Plugin Panels', () => {
-  it('builds all 6 self-contained MCP App HTML bundles under 10 MiB with font-weight <= 500', async () => {
-    assert.equal(MCP_APP_BUNDLES.length, 6);
+  it('builds all 7 self-contained MCP App HTML bundles under 10 MiB with font-weight <= 500', async () => {
+    assert.equal(MCP_APP_BUNDLES.length, 7);
     for (const bundle of MCP_APP_BUNDLES) {
       const html = await fs.readFile(bundle.outPath, 'utf8');
       assert.ok(Buffer.byteLength(html, 'utf8') < 10 * 1024 * 1024, `${bundle.id} must be < 10 MiB`);
@@ -57,12 +60,23 @@ describe('Antigravity MCP App Plugin Panels', () => {
     const desktopSvc = new LocalDesktopService({
       isGlobalReadOnly: () => globalReadOnly,
     });
+    const connectorSvc = new LocalConnectorService({
+      enabled: true,
+      isGlobalReadOnly: () => globalReadOnly,
+    });
 
-    await Promise.all([terminalSvc.start(), downloadSvc.start(), folderSvc.start(), desktopSvc.start()]);
+    await Promise.all([
+      terminalSvc.start(),
+      downloadSvc.start(),
+      folderSvc.start(),
+      desktopSvc.start(),
+      connectorSvc.start(),
+    ]);
     registry.register(terminalSvc);
     registry.register(downloadSvc);
     registry.register(folderSvc);
     registry.register(desktopSvc);
+    registry.register(connectorSvc);
 
     const gateway = new UnifiedMcpGateway({
       registry,
@@ -117,6 +131,7 @@ describe('Antigravity MCP App Plugin Panels', () => {
         MCP_APP_DOWNLOAD_PANEL_URI,
         MCP_APP_FOLDER_PANEL_URI,
         MCP_APP_DESKTOP_PANEL_URI,
+        MCP_APP_CONNECTOR_PANEL_URI,
       ];
       for (const uri of expectedUris) {
         const found = resources.find((r) => r.uri === uri);
@@ -157,6 +172,7 @@ describe('Antigravity MCP App Plugin Panels', () => {
         { tool: 'download_open_panel', uri: MCP_APP_DOWNLOAD_PANEL_URI, hideComposer: false },
         { tool: 'folder_open_panel', uri: MCP_APP_FOLDER_PANEL_URI, hideComposer: false },
         { tool: 'desktop_open_panel', uri: MCP_APP_DESKTOP_PANEL_URI, hideComposer: false },
+        { tool: 'connector_open_panel', uri: MCP_APP_CONNECTOR_PANEL_URI, hideComposer: false },
       ];
 
       for (const spec of expectedPanels) {
@@ -240,6 +256,7 @@ describe('Antigravity MCP App Plugin Panels', () => {
         'folder_app_get_state',
         'folder_app_list_dir',
         'desktop_app_get_state',
+        'connector_app_get_state',
       ]) {
         const t = tools.find((item) => item.name === appTool);
         assert.ok(t, `Expected app tool ${appTool} in tools/list`);

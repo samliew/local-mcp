@@ -6,6 +6,10 @@
  * outbound webhooks with per-connection allowlists, origin locking, self-port &
  * IMDS protection, `ApprovalQueue` scoped grants, and secret scrubbing.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_CONNECTOR_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { ConnectionStore } from './connection-store.js';
@@ -14,6 +18,24 @@ import { ConnectorOAuthManager } from './oauth.js';
 import { sanitizeConnectorArgsForAudit, TokenBucketLimiter } from './policy.js';
 import { createConnectorTaskAgentTools } from './task-agent.js';
 import { createConnectorTools } from './tools.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const CONNECTOR_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_CONNECTOR_PANEL_URI = 'ui://local-connector/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedConnectorPanelHtml;
+function loadConnectorPanelHtml() {
+  if (cachedConnectorPanelHtml !== undefined) return cachedConnectorPanelHtml;
+  try {
+    cachedConnectorPanelHtml = fs.readFileSync(CONNECTOR_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedConnectorPanelHtml = null;
+  }
+  return cachedConnectorPanelHtml;
+}
 
 /**
  * Formats an approval summary with short critical fields first (within 200 chars).
@@ -180,6 +202,102 @@ export class LocalConnectorService extends McpServiceBase {
     ]) {
       this.registerTool(t);
     }
+
+    this.registerUiResource({
+      uri: MCP_APP_CONNECTOR_PANEL_URI,
+      name: 'Local Connector',
+      title: 'Local Connector',
+      description: 'Interactive Local Connector panel for inspecting connections, health status, and service limits.',
+      loadHtml: loadConnectorPanelHtml,
+    });
+
+    const buildPanelState = (
+      /** @type {Record<string, unknown>} */ ctx,
+      /** @type {string | undefined} */ activeTab
+    ) => {
+      const cfg = this._getConnectorSettings();
+      const dashBase =
+        typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl ? ctx.dashboardUrl : this._getDashboardUrl();
+      return {
+        isLocalhost: Boolean(ctx.isLocalhost),
+        ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        state: this.state,
+        dashboardUrl: `${dashBase.replace(/\/+$/, '')}/connector`,
+        settings: {
+          maxResponseBytes: cfg.maxResponseBytes,
+          timeoutMs: cfg.timeoutMs,
+          defaultRateLimitPerMin: cfg.defaultRateLimitPerMin,
+        },
+        connections: this._connectionStore.listPublic(),
+        ...(activeTab ? { activeTab } : {}),
+      };
+    };
+
+    this.registerTool({
+      name: 'connector_open_panel',
+      title: 'Local Connector',
+      category: 'read',
+      requiredScope: 'connector:read',
+      readOnlyAllowed: true,
+      description:
+        'Open the interactive Local Connector panel to inspect configured API/webhook connections, health, and limits.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: MCP_APP_CONNECTOR_PANEL_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Local Connector' },
+            { type: 'global', title: 'Local Connector' },
+          ],
+        },
+      },
+      zodSchema: z.object({
+        tab: z.enum(['connections', 'safety']).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['connections', 'safety'],
+            description: 'Optional initial tab to open inside the Local Connector panel.',
+          },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => buildPanelState(ctx, typeof args?.tab === 'string' ? args.tab : undefined),
+    });
+
+    this.registerTool({
+      name: 'connector_app_get_state',
+      title: 'Get Local Connector Panel State',
+      category: 'read',
+      requiredScope: 'connector:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only state query for the Local Connector panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      zodSchema: z.object({}),
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      handler: async (_args, ctx) => buildPanelState(ctx, undefined),
+    });
   }
 
   /** @returns {ConnectionStore} */

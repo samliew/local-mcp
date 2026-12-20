@@ -1,0 +1,223 @@
+// @ts-check
+import {
+  $,
+  appendKv,
+  canMutate,
+  clearEl,
+  connectApp,
+  el,
+  initTabs,
+  renderReadOnlyNotice,
+  setBadge,
+  showToast,
+} from '../../shared/mcp-app-shell.js';
+
+/**
+ * @typedef {Object} ConnectorPanelConnection
+ * @property {string} id
+ * @property {string} [name]
+ * @property {string} [kind]
+ * @property {string} [baseUrl]
+ * @property {boolean} [enabled]
+ * @property {boolean} [readOnly]
+ * @property {string} [requireApproval]
+ * @property {{ type?: string }} [auth]
+ * @property {{ lastTestOk?: boolean | null, lastError?: string | null }} [health]
+ */
+
+/**
+ * @typedef {Object} ConnectorPanelState
+ * @property {boolean} [isLocalhost]
+ * @property {string} [toolProfile]
+ * @property {boolean} [readOnly]
+ * @property {string} [state]
+ * @property {string} [dashboardUrl]
+ * @property {string} [activeTab]
+ * @property {{ maxResponseBytes?: number, timeoutMs?: number, defaultRateLimitPerMin?: number }} [settings]
+ * @property {ConnectorPanelConnection[]} [connections]
+ */
+
+/** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
+let callServerTool = null;
+
+const { selectTab } = initTabs(['connections', 'safety']);
+
+/**
+ * @param {number} bytes
+ * @returns {string}
+ */
+function fmtBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+/**
+ * @param {ConnectorPanelState | null} st
+ */
+function render(st) {
+  if (!st) return;
+
+  const svcState = String(st.state || 'running').toLowerCase();
+  const connections = Array.isArray(st.connections) ? st.connections : [];
+  const enabledCount = connections.filter((c) => c.enabled).length;
+  const healthyCount = connections.filter((c) => c.health?.lastTestOk === true).length;
+  const mutable = canMutate(st);
+
+  setBadge(
+    $('badge-status'),
+    st.readOnly ? 'READ-ONLY' : svcState.toUpperCase(),
+    st.readOnly ? 'warn' : svcState === 'running' ? 'ok' : 'warn'
+  );
+  setBadge($('badge-count'), `${connections.length} connection${connections.length === 1 ? '' : 's'}`);
+  renderReadOnlyNotice($('readonly-notice'), st);
+
+  const wrap = $('connections-wrap');
+  if (wrap) {
+    clearEl(wrap);
+    wrap.className = '';
+    if (connections.length === 0) {
+      wrap.className = 'empty';
+      wrap.textContent = 'No connections configured yet. Add one in the Local Connector dashboard.';
+    } else {
+      const tbody = el('tbody');
+      for (const c of connections) {
+        const health = c.health ?? {};
+        const healthText =
+          health.lastTestOk === true ? 'Healthy' : health.lastTestOk === false ? 'Failing' : 'Untested';
+        const healthClass =
+          health.lastTestOk === true ? 'badge ok' : health.lastTestOk === false ? 'badge err' : 'badge';
+        const authLabel = c.kind === 'webhook' ? 'webhook' : String(c.auth?.type || 'none');
+
+        const actions = [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              disabled: !c.enabled,
+              onclick: async () => {
+                if (!callServerTool) return;
+                try {
+                  await callServerTool('connection_test', { id: c.id });
+                  showToast(`Tested ${c.id}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Test failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+              },
+            },
+            ['Test']
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: c.enabled ? 'sm' : 'sm primary',
+              disabled: !mutable,
+              onclick: async () => {
+                if (!callServerTool) return;
+                try {
+                  await callServerTool('connection_toggle', { id: c.id, enabled: !c.enabled });
+                  showToast(`${c.enabled ? 'Disabled' : 'Enabled'} ${c.id}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Toggle failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+              },
+            },
+            [c.enabled ? 'Disable' : 'Enable']
+          ),
+        ];
+
+        tbody.appendChild(
+          el('tr', {}, [
+            el('td', {}, [el('div', {}, [String(c.name || c.id)]), el('div', { className: 'mono conn-sub' }, [c.id])]),
+            el('td', { className: 'mono' }, [`${c.kind || 'rest'} / ${authLabel}`]),
+            el('td', {}, [
+              el('span', { className: c.enabled ? 'badge ok' : 'badge warn' }, [c.enabled ? 'Enabled' : 'Disabled']),
+            ]),
+            el('td', {}, [el('span', { className: healthClass }, [healthText])]),
+            el('td', {}, [el('div', { className: 'actions' }, actions)]),
+          ])
+        );
+      }
+
+      wrap.appendChild(
+        el('table', {}, [
+          el('thead', {}, [
+            el('tr', {}, [
+              el('th', {}, ['Connection']),
+              el('th', {}, ['Type / Auth']),
+              el('th', {}, ['State']),
+              el('th', {}, ['Health']),
+              el('th', {}, ['Actions']),
+            ]),
+          ]),
+          tbody,
+        ])
+      );
+    }
+  }
+
+  const kpi = $('safety-kpi');
+  if (kpi) {
+    clearEl(kpi);
+    appendKv(kpi, 'Connections', `${enabledCount} / ${connections.length} enabled`);
+    appendKv(kpi, 'Healthy', String(healthyCount));
+    appendKv(kpi, 'Mode', st.readOnly ? 'Read-Only' : 'Writable');
+  }
+
+  const safetyRows = $('safety-rows');
+  if (safetyRows) {
+    clearEl(safetyRows);
+    safetyRows.className = '';
+    const s = st.settings ?? {};
+    const rows = [
+      ['Max Response Size', fmtBytes(s.maxResponseBytes ?? 1048576)],
+      ['Request Timeout', `${Math.round(Number(s.timeoutMs ?? 30000) / 1000)}s`],
+      ['Default Rate Limit', `${Number(s.defaultRateLimitPerMin ?? 60)} req/min`],
+      ['Dashboard URL', st.dashboardUrl || 'http://127.0.0.1:8933/connector'],
+    ];
+    for (const [label, val] of rows) {
+      safetyRows.appendChild(
+        el(
+          'div',
+          {
+            className: 'row-between',
+            style: 'padding:6px 0;border-bottom:1px solid var(--color-border-primary,#e5e7eb);',
+          },
+          [el('span', {}, [label]), el('span', { className: 'badge mono' }, [val])]
+        )
+      );
+    }
+  }
+}
+
+async function refreshState() {
+  if (!callServerTool) return;
+  try {
+    const data = await callServerTool('connector_app_get_state', {});
+    if (data) render(/** @type {ConnectorPanelState} */ (data));
+  } catch (err) {
+    showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+$('btn-refresh')?.addEventListener('click', () => void refreshState());
+
+connectApp({
+  name: 'Local Connector',
+  version: '1.3.0',
+  onToolResult: (data) => {
+    if (!data) return;
+    const st = /** @type {ConnectorPanelState} */ (data);
+    render(st);
+    if (st.activeTab === 'connections' || st.activeTab === 'safety') {
+      selectTab(st.activeTab);
+    }
+  },
+}).then((ctx) => {
+  callServerTool = ctx.callTool;
+});
