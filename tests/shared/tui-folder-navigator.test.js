@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -38,7 +38,7 @@ test('validateMountPathSafety: blocks POSIX roots, system dirs, .local-mcp, and 
 });
 
 test('validateMountPathSafety: blocks symlink pointing to ~/.local-mcp', async (t) => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-nav-sym-'));
+  const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-nav-sym-')));
   try {
     const fakeHome = path.join(tmpDir, 'fake-home');
     const lmcpDir = path.join(fakeHome, '.local-mcp');

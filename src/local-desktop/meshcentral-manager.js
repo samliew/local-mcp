@@ -242,7 +242,6 @@ export function waitForLocalPort(port, timeoutMs, shouldAbort, probeFn = isLocal
       const retryTimer = setTimeout(() => {
         void attempt();
       }, 200);
-      retryTimer.unref?.();
     };
     void attempt();
   });
@@ -748,7 +747,6 @@ export class MeshCentralManager extends EventEmitter {
         fn().catch(() => fallback),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve(fallback), timeoutMs);
-          timer.unref?.();
         }),
       ]);
     } finally {

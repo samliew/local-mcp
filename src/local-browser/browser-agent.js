@@ -2828,7 +2828,6 @@ export class BrowserTaskAgent {
       },
       Math.max(50, taSettings.timeoutMs)
     );
-    deadlineTimer.unref?.();
     const onCallerAbort = () => taskAbortController.abort(ctx.signal?.reason ?? new Error('Aborted'));
     if (ctx.signal) {
       if (ctx.signal.aborted) onCallerAbort();
