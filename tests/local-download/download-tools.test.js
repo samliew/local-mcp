@@ -363,7 +363,7 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
     });
 
     try {
-      assert.equal(svc.listRegisteredTools().length, 21);
+      assert.equal(svc.listRegisteredTools().length, 23);
 
       // 1. Scope enforcement: download:read cannot invoke download:write
       await assert.rejects(
@@ -1042,21 +1042,20 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
           allowCustomHeaders: false,
           requireApprovalForAdd: false,
         }),
-      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
-      fetchFn: async (/** @type {string} */ url) => {
-        const headers = new Headers({
-          'content-type': 'application/octet-stream',
-          'content-length': url.includes('big') ? '5000' : '2000',
-          'accept-ranges': 'bytes',
-        });
-        return /** @type {any} */ ({
-          status: 200,
-          ok: true,
-          url,
-          headers,
-          body: { cancel: async () => {} },
-        });
-      },
+      getLookupFn: () => /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+      getProbeFn: () =>
+        /** @type {any} */ (
+          async (/** @type {string} */ url) => ({
+            finalUrl: url,
+            status: 200,
+            contentType: 'application/octet-stream',
+            contentDisposition: null,
+            contentLength: url.includes('big') ? 5000 : 2000,
+            acceptRanges: 'bytes',
+            etag: null,
+            lastModified: null,
+          })
+        ),
     });
     const byName = (/** @type {string} */ n) => /** @type {any} */ (tools.find((t) => t.name === n));
 
