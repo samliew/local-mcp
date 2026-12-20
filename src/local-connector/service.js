@@ -1,0 +1,294 @@
+// @ts-check
+/**
+ * `Local Connector` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
+ *
+ * Bridges local/LAN/cloud REST APIs, GraphQL endpoints, OAuth 2.0 services, and
+ * outbound webhooks with per-connection allowlists, origin locking, self-port &
+ * IMDS protection, `ApprovalQueue` scoped grants, and secret scrubbing.
+ */
+import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { DEFAULT_CONNECTOR_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
+import { ConnectionStore } from './connection-store.js';
+import { ConnectorHttpClient } from './http-client.js';
+import { ConnectorOAuthManager } from './oauth.js';
+import { sanitizeConnectorArgsForAudit, TokenBucketLimiter } from './policy.js';
+import { createConnectorTaskAgentTools } from './task-agent.js';
+import { createConnectorTools } from './tools.js';
+
+/**
+ * Formats an approval summary with short critical fields first (within 200 chars).
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown>} args
+ * @returns {string}
+ */
+export function formatConnectorApprovalSummary(toolName, args) {
+  /** @type {string[]} */
+  const parts = [];
+  const priorityKeys = ['connectionId', 'id', 'method', 'path', 'actionId', 'mode', 'preset', 'name', 'enabled'];
+  const seen = new Set();
+  for (const key of priorityKeys) {
+    if (args[key] !== undefined && args[key] !== '') {
+      parts.push(`${key}=${typeof args[key] === 'string' ? args[key] : JSON.stringify(args[key])}`);
+      seen.add(key);
+    }
+  }
+  for (const [k, v] of Object.entries(args)) {
+    if (seen.has(k) || v === undefined || v === '') continue;
+    parts.push(`${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
+  }
+  const summary = parts.length > 0 ? `${toolName}: ${parts.join(' ')}` : toolName;
+  return summary.length > 200 ? `${summary.slice(0, 197)}...` : summary;
+}
+
+/**
+ * `Local Connector` MCP service (`id: 'connector'`, `routePrefix: '/connector'`).
+ */
+export class LocalConnectorService extends McpServiceBase {
+  /**
+   * @param {{
+   *   enabled?: boolean,
+   *   trayEnabled?: boolean,
+   *   readOnly?: boolean,
+   *   disabledTools?: string[],
+   *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   approvalTimeoutMs?: number,
+   *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
+   *   settingsStore?: import('../shared/settings-store.js').SettingsStore | null,
+   *   connectionStore?: ConnectionStore | null,
+   *   oauthManager?: ConnectorOAuthManager | null,
+   *   httpClient?: ConnectorHttpClient | null,
+   *   getConnectorSettings?: () => import('../shared/settings-store.js').ConnectorServiceSettings,
+   *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
+   *   getBlockedLocalPorts?: () => number[],
+   *   getDashboardUrl?: () => string,
+   *   isGlobalReadOnly?: () => boolean,
+   *   lookupFn?: import('node:dns/promises').lookup,
+   *   fetchFn?: typeof import('../shared/ssrf-guard.js').pinnedFetch,
+   * }} [options]
+   */
+  constructor(options = {}) {
+    super({
+      id: 'connector',
+      name: 'Local Connector',
+      description: 'Authenticated REST/GraphQL APIs, OAuth 2.0 services, Saved Actions, and outbound webhooks.',
+      routePrefix: '/connector',
+      dashboardPath: '/connector',
+      scopes: ['connector:read', 'connector:write'],
+      enabled: options.enabled ?? false,
+      trayEnabled: options.trayEnabled ?? false,
+      readOnly: options.readOnly ?? false,
+      isGlobalReadOnly: options.isGlobalReadOnly,
+      auditLog: options.auditLog ?? null,
+      approvalQueue: options.approvalQueue ?? null,
+      llmRouter: options.llmRouter ?? null,
+    });
+
+    this._settingsStore = options.settingsStore ?? null;
+    this._getConnectorSettings =
+      options.getConnectorSettings ??
+      (() => this._settingsStore?.get().services?.connector ?? DEFAULT_CONNECTOR_SETTINGS);
+    this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
+    this._getBlockedLocalPorts = options.getBlockedLocalPorts ?? (() => [8931, 8932, 8933, 4430]);
+    this._getDashboardUrl = options.getDashboardUrl ?? (() => 'http://127.0.0.1:8933');
+    this._lookupFn = options.lookupFn;
+
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
+    this.disabledTools = new Set(options.disabledTools ?? []);
+    /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
+    this.state = this.enabled ? 'running' : 'stopped';
+
+    this._telemetry = {
+      totalRequests: 0,
+      apiCalls: 0,
+      writesBlocked: 0,
+      approvalsRequested: 0,
+      oauthRefreshes: 0,
+      bytesIn: 0,
+    };
+
+    this._connectionStore =
+      options.connectionStore ??
+      (this._settingsStore
+        ? new ConnectionStore({
+            settingsStore: this._settingsStore,
+            onChanged: () => this.notifyToolsListChanged(),
+          })
+        : new ConnectionStore({
+            settingsStore: /** @type {any} */ ({
+              get: () => ({ services: { connector: this._getConnectorSettings() } }),
+              update: async () => {},
+              setConnectorSecrets: async () => {},
+            }),
+            onChanged: () => this.notifyToolsListChanged(),
+          }));
+
+    const getBlockedPortSet = () => new Set(this._getBlockedLocalPorts());
+
+    this._oauthManager =
+      options.oauthManager ??
+      new ConnectorOAuthManager({
+        connectionStore: this._connectionStore,
+        getBlockedLocalPorts: getBlockedPortSet,
+        fetchFn: options.fetchFn,
+        onTokenRefreshed: () => {
+          this._telemetry.oauthRefreshes += 1;
+        },
+      });
+
+    this._httpClient =
+      options.httpClient ??
+      new ConnectorHttpClient({
+        connectionStore: this._connectionStore,
+        oauthManager: this._oauthManager,
+        getBlockedLocalPorts: getBlockedPortSet,
+        onBytesIn: (n) => {
+          this._telemetry.bytesIn += n;
+        },
+        fetchFn: options.fetchFn,
+      });
+
+    this._rateLimiter = new TokenBucketLimiter();
+
+    for (const t of [
+      ...createConnectorTools({
+        getStore: () => this._connectionStore,
+        getHttpClient: () => this._httpClient,
+        getOAuthManager: () => this._oauthManager,
+        getRateLimiter: () => this._rateLimiter,
+        getSettings: () => this._getConnectorSettings(),
+        getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getBlockedLocalPorts: () => this._getBlockedLocalPorts(),
+        getDashboardUrl: () => this._getDashboardUrl(),
+        getLookupFn: () => this._lookupFn,
+        onMetric: (kind) => {
+          if (kind === 'apiCall') this._telemetry.apiCalls += 1;
+          else if (kind === 'writeBlocked') this._telemetry.writesBlocked += 1;
+          else if (kind === 'approvalRequested') this._telemetry.approvalsRequested += 1;
+        },
+        onConnectionsChanged: () => this.notifyToolsListChanged(),
+      }),
+      ...createConnectorTaskAgentTools({
+        getLlmRouter: () => this._llmRouter,
+        getTaskAgentSettings: () => this._getTaskAgentSettings(),
+        getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        getDisabledTools: () => this.disabledTools,
+        getToolsMap: () => this._tools,
+        buildContext: (signal) => this._buildToolContext({ signal }),
+      }),
+    ]) {
+      this.registerTool(t);
+    }
+  }
+
+  /** @returns {ConnectionStore} */
+  getConnectionStore() {
+    return this._connectionStore;
+  }
+
+  /** @returns {ConnectorOAuthManager} */
+  getOAuthManager() {
+    return this._oauthManager;
+  }
+
+  /** @returns {ConnectorHttpClient} */
+  getHttpClient() {
+    return this._httpClient;
+  }
+
+  /**
+   * Returns all active connector secrets for `RestRouter` / gateway error redaction.
+   *
+   * @returns {string[]}
+   */
+  getRedactSecrets() {
+    return this._connectionStore.getAllSecretValues();
+  }
+
+  /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
+  getStatus() {
+    const base = super.getStatus();
+    const conns = this._connectionStore.listPublic();
+    return {
+      ...base,
+      details: {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        connections: {
+          total: conns.length,
+          enabled: conns.filter((c) => c.enabled).length,
+          healthy: conns.filter((c) => c.health.lastTestOk === true).length,
+          failing: conns.filter((c) => c.health.lastTestOk === false).length,
+        },
+      },
+    };
+  }
+
+  /**
+   * @returns {{ totalRequests: number, apiCalls: number, writesBlocked: number, approvalsRequested: number, oauthRefreshes: number, bytesIn: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }}
+   */
+  getTelemetry() {
+    const snap = this._telemetryTracker.getSnapshot();
+    return {
+      ...this._telemetry,
+      sampleCount: snap.sampleCount,
+      p50Ms: snap.p50Ms,
+      p95Ms: snap.p95Ms,
+      topTools: snap.topTools,
+    };
+  }
+
+  /**
+   * @override
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} _tool
+   * @param {unknown} _result
+   */
+  _onToolExecuted(_tool, _result) {
+    this._telemetry.totalRequests += 1;
+  }
+
+  /**
+   * Strips any connector secrets and sensitive headers before recording audit entries.
+   *
+   * @override
+   * @param {string} toolName
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  _sanitizeAuditArgs(toolName, args) {
+    return sanitizeConnectorArgsForAudit(toolName, args, this.getRedactSecrets());
+  }
+
+  /**
+   * Wires `ApprovalQueue` with `scopeKey` / `grantable` and short-field-first summaries.
+   *
+   * @override
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string, clientIp?: string }} runtime
+   * @returns {Record<string, unknown>}
+   */
+  _buildToolContext(runtime) {
+    const base = super._buildToolContext(runtime);
+    const approvalQueue = this._approvalQueue;
+    return {
+      ...base,
+      requestApproval: async (
+        /** @type {string} */ toolName,
+        /** @type {Record<string, unknown>} */ args,
+        /** @type {{ scopeKey?: string, grantable?: boolean }} */ opts = {}
+      ) => {
+        if (!approvalQueue) return { approved: true };
+        const sanitized = this._sanitizeAuditArgs(toolName, args);
+        const argsSummary = formatConnectorApprovalSummary(toolName, sanitized);
+        return approvalQueue.requestApproval({
+          toolName,
+          argsSummary,
+          clientIp: runtime.clientIp ?? '127.0.0.1',
+          timeoutMs: this.approvalTimeoutMs,
+          signal: runtime.signal,
+          scopeKey: opts.scopeKey,
+          grantable: opts.grantable ?? false,
+        });
+      },
+    };
+  }
+}

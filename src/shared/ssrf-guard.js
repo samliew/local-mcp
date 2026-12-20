@@ -1,13 +1,16 @@
 // @ts-check
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
+import os from 'node:os';
 import { Pool } from 'undici';
 import { LruCache } from './perf.js';
+import { redactWebhookText } from './webhook-notifier.js';
 
 const DNS_TIMEOUT_MS = 3_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_REDIRECTS = 3;
+const VALID_PINNED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 
 /** @type {LruCache<Pool>} */
 const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000, (pool) => {
@@ -255,22 +258,160 @@ async function lookupWithTimeout(hostname, lookupFn = lookup) {
 }
 
 /**
+ * Returns true if the IP (v4 or v6, including IPv4-mapped IPv6) is a cloud instance metadata
+ * address (`169.254.169.254` or `fd00:ec2::254`).
+ *
+ * @param {string} rawIp
+ * @returns {boolean}
+ */
+export function isCloudMetadataIp(rawIp) {
+  const clean = String(rawIp || '')
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .toLowerCase();
+  const kind = net.isIP(clean);
+  if (kind === 4) {
+    return clean === '169.254.169.254';
+  }
+  if (kind === 6) {
+    const g = parseIpv6Groups(clean);
+    if (!g) return false;
+    // fd00:ec2::254
+    if (
+      g[0] === 0xfd00 &&
+      g[1] === 0x0ec2 &&
+      g[2] === 0 &&
+      g[3] === 0 &&
+      g[4] === 0 &&
+      g[5] === 0 &&
+      g[6] === 0 &&
+      g[7] === 0x0254
+    ) {
+      return true;
+    }
+    // IPv4-mapped ::ffff:169.254.169.254 / IPv4-translated / IPv4-compatible
+    const embedded = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+    const isAllZero = (/** @type {number} */ count) => g.slice(0, count).every((v) => v === 0);
+    if ((isAllZero(5) && g[5] === 0xffff) || (isAllZero(4) && g[4] === 0xffff && g[5] === 0) || isAllZero(6)) {
+      return embedded === '169.254.169.254';
+    }
+  }
+  return false;
+}
+
+/**
+ * Collects all normalized local IP addresses currently bound on this host via `os.networkInterfaces()`.
+ *
+ * @returns {Set<string>}
+ */
+function getHostLocalIps() {
+  /** @type {Set<string>} */
+  const ips = new Set();
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (entry && typeof entry.address === 'string') {
+          ips.add(entry.address.replace(/%.*$/, '').toLowerCase());
+        }
+      }
+    }
+  } catch {
+    // Ignore interface enumeration errors
+  }
+  return ips;
+}
+
+/**
+ * Checks whether an IP points to this local host (loopback `127.0.0.0/8` / `::1`,
+ * wildcard `0.0.0.0` / `::`, IPv4-mapped forms of any of those, or any active host LAN IP).
+ *
+ * @param {string} rawIp
+ * @param {Set<string>} [hostIps]
+ * @returns {boolean}
+ */
+export function isLocalHostIp(rawIp, hostIps = getHostLocalIps()) {
+  const clean = String(rawIp || '')
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .toLowerCase();
+  if (!clean) return false;
+  if (hostIps.has(clean)) return true;
+  const kind = net.isIP(clean);
+  if (kind === 4) {
+    const parts = clean.split('.').map(Number);
+    return parts.length === 4 && (parts[0] === 127 || clean === '0.0.0.0');
+  }
+  if (kind === 6) {
+    const g = parseIpv6Groups(clean);
+    if (!g) return false;
+    const isAllZero = (/** @type {number} */ count) => g.slice(0, count).every((v) => v === 0);
+    // :: and ::1
+    if (isAllZero(7) && (g[7] === 0 || g[7] === 1)) return true;
+    // IPv4-mapped / IPv4-translated / IPv4-compatible
+    if ((isAllZero(5) && g[5] === 0xffff) || (isAllZero(4) && g[4] === 0xffff && g[5] === 0) || isAllZero(6)) {
+      const embedded = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+      return isLocalHostIp(embedded, hostIps);
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the effective TCP port for an http/https URL.
+ *
+ * @param {URL} parsed
+ * @returns {number}
+ */
+function resolveEffectivePort(parsed) {
+  if (parsed.port) {
+    const n = Number(parsed.port);
+    if (Number.isInteger(n) && n > 0 && n <= 65535) return n;
+  }
+  return parsed.protocol === 'https:' ? 443 : 80;
+}
+
+/**
+ * Resolves `blockedLocalPorts` option (Set or live getter) into a Set of ports.
+ *
+ * @param {Set<number> | (() => Set<number>) | undefined} opt
+ * @returns {Set<number> | null}
+ */
+function resolveBlockedLocalPorts(opt) {
+  if (!opt) return null;
+  const set = typeof opt === 'function' ? opt() : opt;
+  return set instanceof Set && set.size > 0 ? set : null;
+}
+
+/**
  * Validates an outbound URL against SSRF rules (http/https only, non-private host,
  * DNS resolution check to prevent DNS rebinding to internal IPs).
  *
  * @param {string} rawUrl
- * @param {{ lookupFn?: typeof lookup }} [options]
+ * @param {{
+ *   lookupFn?: typeof lookup,
+ *   allowPrivate?: boolean,
+ *   blockedLocalPorts?: Set<number> | (() => Set<number>),
+ *   blockMetadataIps?: boolean,
+ * }} [options]
  * @returns {Promise<{ ok: true, url: URL, resolvedIps: Array<{ address: string, family: number }> } | { ok: false, reason: string }>}
  */
 export async function validateOutboundUrl(rawUrl, options = {}) {
+  const allowPrivate = Boolean(options.allowPrivate);
+  const blockMetadataIps = options.blockMetadataIps ?? true;
+  const blockedPorts = resolveBlockedLocalPorts(options.blockedLocalPorts);
+
   /** @type {URL} */
   let parsed;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    const safeUrl = String(rawUrl || '')
-      .replace(/\/\/[^:@/\s]+:[^@/\s]+@/g, '//[REDACTED]@')
-      .replace(/([?#]).*$/, '$1[REDACTED]');
+    const safeUrl = redactWebhookText(
+      String(rawUrl || '')
+        .replace(/\/\/[^:@/\s]+:[^@/\s]+@/g, '//[REDACTED]@')
+        .replace(/([?#]).*$/, '$1[REDACTED]')
+    );
     return { ok: false, reason: `Invalid URL: "${safeUrl}"` };
   }
 
@@ -285,22 +426,47 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
     .toLowerCase()
     .replace(/^\[|\]$/g, '')
     .replace(/\.+$/, '');
+  if (!hostname) {
+    return { ok: false, reason: 'Blocked empty hostname.' };
+  }
   if (
-    !hostname ||
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal') ||
-    hostname.endsWith('.ts.net')
+    !allowPrivate &&
+    (hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal') ||
+      hostname.endsWith('.ts.net'))
   ) {
     return { ok: false, reason: `Blocked internal hostname "${hostname}".` };
   }
 
+  const port = resolveEffectivePort(parsed);
+  const hostIps = blockedPorts && blockedPorts.has(port) ? getHostLocalIps() : null;
+
+  /**
+   * @param {string} ip
+   * @param {boolean} fromDns
+   * @returns {string | null}
+   */
+  const checkResolvedIp = (ip, fromDns) => {
+    if (blockMetadataIps && isCloudMetadataIp(ip)) {
+      return `Blocked SSRF: cloud metadata IP address "${ip}".`;
+    }
+    if (hostIps && isLocalHostIp(ip, hostIps)) {
+      return `Blocked SSRF: local-mcp internal port ${port} on host address "${ip}".`;
+    }
+    if (!allowPrivate && isPrivateIp(ip)) {
+      return fromDns
+        ? `Blocked SSRF: "${hostname}" resolved to private/internal IP ${ip}.`
+        : `Blocked private/internal IP address "${ip}".`;
+    }
+    return null;
+  };
+
   const ipVersion = net.isIP(hostname);
   if (ipVersion !== 0) {
-    if (isPrivateIp(hostname)) {
-      return { ok: false, reason: `Blocked private/internal IP address "${hostname}".` };
-    }
+    const err = checkResolvedIp(hostname, false);
+    if (err) return { ok: false, reason: redactWebhookText(err) };
     return { ok: true, url: parsed, resolvedIps: [{ address: hostname, family: ipVersion }] };
   }
 
@@ -312,7 +478,9 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
   } catch (err) {
     return {
       ok: false,
-      reason: `DNS lookup failed for "${hostname}": ${err instanceof Error ? err.message : String(err)}`,
+      reason: redactWebhookText(
+        `DNS lookup failed for "${hostname}": ${err instanceof Error ? err.message : String(err)}`
+      ),
     };
   }
 
@@ -321,12 +489,8 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
   }
 
   for (const rec of records) {
-    if (isPrivateIp(rec.address)) {
-      return {
-        ok: false,
-        reason: `Blocked SSRF: "${hostname}" resolved to private/internal IP ${rec.address}.`,
-      };
-    }
+    const err = checkResolvedIp(rec.address, true);
+    if (err) return { ok: false, reason: redactWebhookText(err) };
   }
 
   return {
@@ -340,15 +504,32 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
 }
 
 /**
+ * Filters response headers from undici, dropping `set-cookie` and normalizing values to strings.
+ *
+ * @param {Record<string, string | string[] | undefined>} rawHeaders
+ * @returns {Record<string, string>}
+ */
+function filterResponseHeaders(rawHeaders) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [k, v] of Object.entries(rawHeaders ?? {})) {
+    const lower = k.toLowerCase();
+    if (lower === 'set-cookie' || v === undefined) continue;
+    out[lower] = Array.isArray(v) ? v.join(', ') : String(v);
+  }
+  return out;
+}
+
+/**
  * @param {URL} targetUrl
  * @param {{ address: string, family: number }} pinned
  * @param {Record<string, string>} headers
  * @param {number} timeoutMs
  * @param {number} maxBytes
  * @param {AbortSignal} [signal]
- * @param {'GET' | 'POST'} [method]
+ * @param {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} [method]
  * @param {string | Buffer} [body]
- * @returns {Promise<{ redirect: string, crossOrigin: boolean } | { status: number, contentType: string, etag?: string, body: Buffer }>}
+ * @returns {Promise<{ redirect: string, status: number, crossOrigin: boolean } | { status: number, contentType: string, headers: Record<string, string>, etag?: string, body: Buffer }>}
  */
 async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, signal, method = 'GET', body) {
   if (signal?.aborted) {
@@ -368,7 +549,7 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
       path: `${targetUrl.pathname}${targetUrl.search}`,
       method,
       headers,
-      ...(body !== undefined ? { body } : {}),
+      ...(body !== undefined && method !== 'GET' && method !== 'HEAD' ? { body } : {}),
       headersTimeout: timeoutMs,
       bodyTimeout: timeoutMs,
       signal: ac.signal,
@@ -384,7 +565,7 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
         // Ignore drain errors on redirects.
       }
       const nextUrl = new URL(location, targetUrl);
-      return { redirect: nextUrl.toString(), crossOrigin: nextUrl.origin !== targetUrl.origin };
+      return { redirect: nextUrl.toString(), status, crossOrigin: nextUrl.origin !== targetUrl.origin };
     }
 
     /** @type {Buffer[]} */
@@ -400,15 +581,14 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
       chunks.push(buf);
     }
 
-    const rawCt = res.headers['content-type'];
-    const contentType = String(Array.isArray(rawCt) ? rawCt[0] : rawCt || '');
-    const rawEtag = res.headers.etag;
-    const etagVal = Array.isArray(rawEtag) ? rawEtag[0] : rawEtag;
-    const etag = typeof etagVal === 'string' && etagVal.trim() ? etagVal.trim() : undefined;
+    const filteredHeaders = filterResponseHeaders(res.headers);
+    const contentType = filteredHeaders['content-type'] ?? '';
+    const etag = filteredHeaders.etag?.trim() || undefined;
 
     return {
       status,
       contentType,
+      headers: filteredHeaders,
       ...(etag ? { etag } : {}),
       body: Buffer.concat(chunks),
     };
@@ -424,12 +604,12 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
 }
 
 /**
- * Performs an HTTP(S) GET request pinned to the DNS-validated IP address to prevent DNS rebinding,
+ * Performs an HTTP(S) request pinned to the DNS-validated IP address to prevent DNS rebinding,
  * re-validating every redirect hop and enforcing a hard streaming byte limit.
  *
  * @param {string} rawUrl
  * @param {{
- *   method?: 'GET' | 'POST',
+ *   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS',
  *   body?: string | Buffer,
  *   maxBytes?: number,
  *   timeoutMs?: number,
@@ -437,16 +617,24 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
  *   headers?: Record<string, string>,
  *   lookupFn?: typeof lookup,
  *   signal?: AbortSignal,
+ *   allowPrivate?: boolean,
+ *   blockedLocalPorts?: Set<number> | (() => Set<number>),
+ *   blockMetadataIps?: boolean,
  * }} [options]
- * @returns {Promise<{ finalUrl: string, status: number, contentType: string, etag?: string, body: Buffer }>}
+ * @returns {Promise<{ finalUrl: string, status: number, contentType: string, headers?: Record<string, string>, etag?: string, body: Buffer }>}
  */
 export async function pinnedFetch(rawUrl, options = {}) {
-  const method = options.method === 'POST' ? 'POST' : 'GET';
-  const body = options.body;
+  const rawMethod = typeof options.method === 'string' ? options.method.trim().toUpperCase() : 'GET';
+  const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
+    VALID_PINNED_METHODS.has(rawMethod) ? rawMethod : 'GET'
+  );
+  let currentMethod = method;
+  let currentBody = options.body;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
-  const maxRedirects = options.maxRedirects ?? (method === 'POST' ? 0 : DEFAULT_MAX_REDIRECTS);
+  const isReadMethod = method === 'GET' || method === 'HEAD';
+  const maxRedirects = options.maxRedirects ?? (isReadMethod ? DEFAULT_MAX_REDIRECTS : 0);
   let currentHeaders = { ...(options.headers ?? {}) };
 
   let currentUrl = rawUrl;
@@ -455,7 +643,12 @@ export async function pinnedFetch(rawUrl, options = {}) {
     if (remainingBeforeDns <= 0) {
       throw new Error(`Request timed out after ${timeoutMs}ms`);
     }
-    const check = await validateOutboundUrl(currentUrl, { lookupFn: options.lookupFn });
+    const check = await validateOutboundUrl(currentUrl, {
+      lookupFn: options.lookupFn,
+      allowPrivate: options.allowPrivate,
+      blockedLocalPorts: options.blockedLocalPorts,
+      blockMetadataIps: options.blockMetadataIps,
+    });
     if (!check.ok) {
       throw new Error(check.reason);
     }
@@ -470,7 +663,16 @@ export async function pinnedFetch(rawUrl, options = {}) {
         throw new Error(`Request timed out after ${timeoutMs}ms`);
       }
       try {
-        res = await pinnedHttpGet(targetUrl, pinned, currentHeaders, remaining, maxBytes, options.signal, method, body);
+        res = await pinnedHttpGet(
+          targetUrl,
+          pinned,
+          currentHeaders,
+          remaining,
+          maxBytes,
+          options.signal,
+          currentMethod,
+          currentBody
+        );
         lastIpErr = null;
         break;
       } catch (err) {
@@ -485,25 +687,33 @@ export async function pinnedFetch(rawUrl, options = {}) {
       if (hop === maxRedirects) {
         throw new Error(`Too many redirects (>${maxRedirects})`);
       }
-      if ('crossOrigin' in res && res.crossOrigin) {
-        /** @type {Record<string, string>} */
-        const stripped = {};
-        for (const [k, v] of Object.entries(currentHeaders)) {
-          const lower = k.toLowerCase();
-          if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') continue;
-          stripped[k] = v;
+      const is307Or308 = res.status === 307 || res.status === 308;
+      if (res.crossOrigin) {
+        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders);
+        if (currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+          if (is307Or308) {
+            throw new Error('Blocked cross-origin 307/308 redirect for non-GET/HEAD request.');
+          }
+          currentMethod = 'GET';
+          currentBody = undefined;
         }
-        currentHeaders = stripped;
+      } else if (!is307Or308 && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+        currentMethod = 'GET';
+        currentBody = undefined;
       }
       currentUrl = res.redirect;
       continue;
     }
 
-    const finalRes = /** @type {{ status: number, contentType: string, etag?: string, body: Buffer }} */ (res);
+    const finalRes =
+      /** @type {{ status: number, contentType: string, headers: Record<string, string>, etag?: string, body: Buffer }} */ (
+        res
+      );
     return {
       finalUrl: targetUrl.toString(),
       status: finalRes.status,
       contentType: finalRes.contentType,
+      headers: finalRes.headers,
       ...(finalRes.etag ? { etag: finalRes.etag } : {}),
       body: finalRes.body,
     };

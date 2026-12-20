@@ -32,6 +32,7 @@ import {
   validateDownloadFilename,
   validateDownloadUrl,
 } from '../local-download/policy.js';
+import { LocalConnectorService } from '../local-connector/service.js';
 import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
@@ -558,12 +559,43 @@ export class LocalBrowserMcpOrchestrator {
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'download'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
+    /** @type {LocalConnectorService} */
+    this.connectorService = new LocalConnectorService({
+      enabled: initialSettings.services.connector.enabled,
+      trayEnabled: initialSettings.services.connector.trayEnabled,
+      readOnly: initialSettings.services.connector.readOnly,
+      disabledTools: initialSettings.services.connector.disabledTools,
+      auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
+      llmRouter: this.llmRouter,
+      settingsStore: this.settingsStore,
+      getConnectorSettings: () => this.settingsStore.get().services.connector,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'connector'),
+      getBlockedLocalPorts: () => {
+        /** @type {number[]} */
+        const ports = [
+          this.gateway?.port || this.config.proxyPort,
+          this.dashboard?.getPort() || this.config.dashboardPort,
+          this.config.playwrightPort,
+          this.meshcentral?.getSnapshot?.()?.port ||
+            this.settingsStore.get().services.desktop.meshcentral?.port ||
+            4430,
+        ];
+        const mdmIpcPort = this.mdmManager?.getSnapshot?.()?.ipcPort;
+        if (typeof mdmIpcPort === 'number' && mdmIpcPort > 0) ports.push(mdmIpcPort);
+        return ports.filter((/** @type {number} */ p) => typeof p === 'number' && p > 0);
+      },
+      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+    });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
     this.registry.register(this.terminalService);
     this.registry.register(this.desktopService);
     this.registry.register(this.downloadService);
+    this.registry.register(this.connectorService);
 
+    /** @type {GatewayServer} */
     this.gateway = new GatewayServer({
       host: '127.0.0.1',
       port: this.config.proxyPort,
@@ -572,6 +604,7 @@ export class LocalBrowserMcpOrchestrator {
       oauth: this.oauthServer,
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
+      getExtraRedactSecrets: () => this.connectorService.getRedactSecrets(),
       isPaused: () => this.proxy.isPaused(),
       getPublicBaseUrl: () => this._getPublicBaseUrl(),
       isOpenApiEnabled: (serviceId) => {
@@ -1393,6 +1426,100 @@ export class LocalBrowserMcpOrchestrator {
           }
           return { status: this.meshcentral.getSnapshot() };
         },
+        getConnectorDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          await this.connectorService._beforeListTools();
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            navServices: this.registry.list().map((svc) => svc.getStatus()),
+            enabled: this.connectorService.enabled,
+            state: this.connectorService.state,
+            readOnly: this.connectorService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            enableOpenApi: Boolean(s.services?.connector?.enableOpenApi),
+            disabledTools: Array.from(this.connectorService.disabledTools),
+            tools: this.connectorService.listRegisteredTools(),
+            availableTools: this.connectorService.listActiveTools(),
+            registeredTools: this.connectorService.listRegisteredTools(),
+            extraTools: this.connectorService.getExtraToolsStatus(),
+            audit: this.auditLog.getRecent(80).filter((e) => String(e.transport) === 'connector'),
+            urls: {
+              sharedPublicMcp: allUrls.sharedPublicMcp,
+              sharedLocalMcp: allUrls.sharedLocalMcp,
+              openApiUrl: allUrls.connectorOpenApiUrl,
+            },
+            dashboardBaseUrl: allUrls.dashboard,
+            linkMode: s.linkMode,
+            proxy: this.proxy.getStats(),
+            telemetry: this.connectorService.getTelemetry(),
+            connectorSettings: this.settingsStore.getPublic().services.connector,
+            connections: this.connectorService.getConnectionStore().listPublic(),
+            taskAgent: resolveTaskAgentSettings(s, 'connector'),
+            agent: await this.llmRouter.probeAll({ force: false, serviceId: 'connector' }).catch(() => null),
+            userSettings: this.settingsStore.getPublic(),
+            collapsedSections: s.dashboardCollapsedSections ?? {},
+            paused: this.proxy.isPaused(),
+          };
+        },
+        updateConnectorSettings: async (patch) => {
+          await this.applySettings({ services: { connector: patch } });
+          return { ok: true, settings: this.settingsStore.getPublic().services.connector };
+        },
+        connectorUpsert: async (connInput) => {
+          const saved = await this.connectorService.getConnectionStore().upsert(connInput, { allowSecrets: false });
+          return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
+        },
+        connectorSetSecrets: async (id, secrets) => {
+          const saved = await this.connectorService.getConnectionStore().setSecrets(id, secrets);
+          return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
+        },
+        connectorDelete: async (id) => {
+          await this.connectorService.getConnectionStore().delete(id);
+          return { deleted: true, id };
+        },
+        connectorToggle: async (id, enabled) => {
+          const saved = await this.connectorService.getConnectionStore().toggle(id, enabled);
+          return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
+        },
+        connectorTest: async (id) => {
+          return /** @type {Promise<Record<string, unknown>>} */ (
+            this.connectorService.callTool('connection_test', { id }, { scopes: ['connector:read'] })
+          );
+        },
+        connectorActionMutate: async (payload) => {
+          const connId = typeof payload.connectionId === 'string' ? payload.connectionId : '';
+          const op = payload.op === 'delete' ? 'delete' : 'upsert';
+          if (op === 'delete') {
+            const actionId = typeof payload.actionId === 'string' ? payload.actionId : '';
+            const saved = await this.connectorService.getConnectionStore().deleteAction(connId, actionId);
+            return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
+          }
+          const saved = await this.connectorService
+            .getConnectionStore()
+            .upsertAction(connId, /** @type {Record<string, unknown>} */ (payload.action ?? {}));
+          return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
+        },
+        connectorOauthStart: async (id, redirectUri) => {
+          const conn = this.connectorService.getConnectionStore().get(id);
+          if (!conn) throw new Error(`Connection "${id}" not found.`);
+          const { url } = this.connectorService.getOAuthManager().startAuthorization(conn, redirectUri);
+          return { authorizeUrl: url };
+        },
+        connectorOauthCallback: async (params) => {
+          const res = await this.connectorService.getOAuthManager().handleCallback(params);
+          if (!res.ok) {
+            throw new Error(res.error || 'OAuth authorization failed.');
+          }
+          return { connectionId: res.connectionId };
+        },
+        connectorOauthDisconnect: async (id) => {
+          const conn = this.connectorService.getConnectionStore().get(id);
+          if (!conn) throw new Error(`Connection "${id}" not found.`);
+          await this.connectorService.getOAuthManager().disconnect(conn);
+          return { disconnected: true, id };
+        },
         getDownloadDashboardState: async () => {
           const s = this.settingsStore.get();
           const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
@@ -1865,6 +1992,7 @@ export class LocalBrowserMcpOrchestrator {
             if (serviceId === 'terminal') cur.terminal.enabled = enabled;
             if (serviceId === 'desktop') cur.desktop.enabled = enabled;
             if (serviceId === 'download') cur.download.enabled = enabled;
+            if (serviceId === 'connector') cur.connector.enabled = enabled;
           });
           if (serviceId === 'download') {
             this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -1887,6 +2015,7 @@ export class LocalBrowserMcpOrchestrator {
               if (serviceId === 'terminal') cur.terminal.enabled = prevEnabled;
               if (serviceId === 'desktop') cur.desktop.enabled = prevEnabled;
               if (serviceId === 'download') cur.download.enabled = prevEnabled;
+              if (serviceId === 'connector') cur.connector.enabled = prevEnabled;
             }).catch(() => null);
             if (serviceId === 'download') {
               this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -1963,6 +2092,9 @@ export class LocalBrowserMcpOrchestrator {
             } else if (svc === this.downloadService) {
               this.downloadService.trayEnabled = enabled;
               cur.download.trayEnabled = enabled;
+            } else if (svc === this.connectorService) {
+              this.connectorService.trayEnabled = enabled;
+              cur.connector.trayEnabled = enabled;
             }
           });
           if (enabled && !this.settingsStore.get().trayEnabled) {
@@ -2606,6 +2738,18 @@ export class LocalBrowserMcpOrchestrator {
         }
       }
       this.downloadService.notifyToolsListChanged();
+
+      this.connectorService.enabled = updated.services.connector.enabled;
+      this.connectorService.trayEnabled = updated.services.connector.trayEnabled;
+      this.connectorService.readOnly = updated.services.connector.readOnly;
+      this.connectorService.disabledTools = new Set(updated.services.connector.disabledTools);
+      const connWasRunning = this.connectorService.state !== 'stopped';
+      if (updated.services.connector.enabled && !connWasRunning) {
+        await this.connectorService.start().catch(() => {});
+      } else if (!updated.services.connector.enabled && connWasRunning) {
+        await this.connectorService.stop().catch(() => {});
+      }
+      this.connectorService.notifyToolsListChanged();
       this.gateway.getUnifiedMcp().clearBridgeSessions();
     }
 
@@ -2899,6 +3043,7 @@ export class LocalBrowserMcpOrchestrator {
       terminalOpenApiUrl: `${openApiOrigin}/terminal/openapi.json${tokenSuffix}`,
       desktopOpenApiUrl: `${openApiOrigin}/desktop/openapi.json${tokenSuffix}`,
       downloadOpenApiUrl: `${openApiOrigin}/download/openapi.json${tokenSuffix}`,
+      connectorOpenApiUrl: `${openApiOrigin}/connector/openapi.json${tokenSuffix}`,
     };
   }
 
@@ -2920,7 +3065,9 @@ export class LocalBrowserMcpOrchestrator {
               ? this.desktopService.readOnly
               : svcId === 'download'
                 ? this.downloadService.readOnly
-                : Boolean(s.services?.browser?.readOnly),
+                : svcId === 'connector'
+                  ? this.connectorService.readOnly
+                  : Boolean(s.services?.browser?.readOnly),
       serviceState: this.registry.get(svcId)?.getStatus().state,
       funnelActive: tunnelActive,
     }));

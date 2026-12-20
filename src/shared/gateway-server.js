@@ -33,6 +33,7 @@ export class GatewayServer {
    *   unifiedMcp?: UnifiedMcpGateway,
    *   dashboardUrl?: string,
    *   operatorController?: import('./unified-mcp.js').OperatorController,
+   *   getExtraRedactSecrets?: () => string[],
    * }} options
    */
   constructor(options) {
@@ -55,6 +56,7 @@ export class GatewayServer {
         dashboardUrl: options.dashboardUrl,
         operatorController: options.operatorController,
       });
+    this._getExtraRedactSecrets = options.getExtraRedactSecrets ?? (() => []);
     this._restRouter = new RestRouter({
       registry: this.registry,
       unifiedMcp: this._unifiedMcp,
@@ -65,7 +67,10 @@ export class GatewayServer {
       getProxyPort: () => this.port,
       authenticate: (req, res, pathname, cleanSubPath, rawPathToken, target) =>
         this._authenticateGatewayRequest(req, res, pathname, cleanSubPath, rawPathToken, target),
-      getRedactSecrets: () => this.keyring.keys.map((k) => k.secret).filter(Boolean),
+      getRedactSecrets: () => [
+        ...this.keyring.keys.map((k) => k.secret).filter(Boolean),
+        ...this._getExtraRedactSecrets().filter(Boolean),
+      ],
       onActivity: this._onActivity ?? undefined,
     });
     /** @type {http.Server | null} */

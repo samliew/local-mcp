@@ -119,6 +119,7 @@ function buildLlmsTxt(meta) {
     '- **Local Terminal (`/terminal/mcp`)**: Interactive PTY sessions (`node-pty` with `spawn` fallback), Read-Only Mode, and ApprovalQueue.',
     '- **Local Desktop (`/desktop/mcp`)**: Clipboard, screen capture/OCR, window management, and integrated MeshCentral browser Remote Desktop.',
     '- **Local Download (`/download/mcp`)**: Headless Mister Download Manager sidecar for multi-connection HTTP(S)/FTP(S)/magnet downloads, media inspection/download, and safe archive extraction.',
+    '- **Local Connector (`/connector/mcp`)**: Disabled-by-default authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 presets, Saved Actions, and `connector_run_task`.',
     '',
     '## Quick Start',
     '',

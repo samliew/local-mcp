@@ -65,9 +65,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "node scripts/typecheck.mjs && npx --no-install tsc --noEmit",
-    "test": "node --test --test-timeout=90000 tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/security/*.test.js",
-    "test:coverage": "node --test --experimental-test-coverage tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/security/*.test.js",
-    "test:coverage:ci": "node --test --test-timeout=90000 --experimental-test-coverage --test-coverage-lines=87 --test-coverage-branches=73 --test-coverage-functions=76 tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/security/*.test.js",
+    "test": "node --test --test-timeout=90000 tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/local-connector/*.test.js tests/security/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/local-connector/*.test.js tests/security/*.test.js",
+    "test:coverage:ci": "node --test --test-timeout=90000 --experimental-test-coverage --test-coverage-lines=87 --test-coverage-branches=73 --test-coverage-functions=76 tests/shared/*.test.js tests/local-browser/*.test.js tests/local-folder/*.test.js tests/local-terminal/*.test.js tests/local-desktop/*.test.js tests/local-download/*.test.js tests/local-connector/*.test.js tests/security/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js",
     "ci": "npm run build:check && npm run lint && npm run format:check && npm run typecheck && npm run test:coverage:ci"
   },

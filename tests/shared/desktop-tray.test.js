@@ -57,7 +57,7 @@ describe('DesktopTray', () => {
   it('detectWindowsDarkTheme resolves to a boolean and buildIcoBase64 supports all icon kinds', async () => {
     const result = await detectWindowsDarkTheme();
     assert.equal(typeof result, 'boolean');
-    for (const kind of ['browser', 'folder', 'terminal', 'desktop', 'download']) {
+    for (const kind of ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector']) {
       const b64 = buildIcoBase64(true, /** @type {any} */ (kind));
       const buf = Buffer.from(b64, 'base64');
       assert.equal(buf.readUInt16LE(0), 0);

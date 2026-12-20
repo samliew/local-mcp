@@ -47,12 +47,14 @@ export function inferService(toolName, reqPath) {
     return 'desktop';
   }
   if (t.startsWith('download_')) return 'download';
+  if (t.startsWith('connection_') || t.startsWith('connections_') || t.startsWith('connector_')) return 'connector';
   if (t.startsWith('browser_')) return 'browser';
   const p = String(reqPath || '');
   if (p.includes('/folder')) return 'folder';
   if (p.includes('/terminal')) return 'terminal';
   if (p.includes('/desktop')) return 'desktop';
   if (p.includes('/download')) return 'download';
+  if (p.includes('/connector')) return 'connector';
   return 'gateway';
 }
 

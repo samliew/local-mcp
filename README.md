@@ -7,7 +7,7 @@
 
 [![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
 
-Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, and **downloads** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
+Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, and **authenticated API/webhook connectors** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
 ## Contents
 
@@ -35,13 +35,14 @@ Expose private local capabilities — **browser**, **files**, **terminal**, **de
 | **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
 | **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), `screen_ocr`, `active_window`, `window_*`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
 | **Local Download** | `/download/mcp` | Headless **Mister Download Manager** sidecar (`npm run setup:mdm` or one-click loopback install); multi-connection HTTP(S)/FTP(S)/magnet downloads, SSRF + redirect pre-resolution, folder confinement, `yt-dlp`/`ffmpeg` media inspection & download, cross-platform safe `.zip`/`.tar.gz` inspection & extraction, `ApprovalQueue` gates, and `download_run_task`. |
+| **Local Connector** | `/connector/mcp` | *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 built-in presets, Saved Actions, origin lock, cloud-metadata/self-port SSRF guards, secret scrubbing, and `connector_run_task`. |
 
 Cross-cutting:
 
 - **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
 - **Antigravity MCP App Panels**: 6 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, and **Local Desktop & Remote Access**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
-- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
+- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
 
 ## Tools
 
@@ -108,6 +109,15 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 | MCP App Panel | `download_open_panel`, `download_app_get_state` |
 | 🤖 Task agent | `download_run_task` (`ApprovalQueue` gated) |
 
+### Local Connector
+
+| Group | Tools |
+| --- | --- |
+| Connections & presets | `connections_list`, `connection_get`, `connection_presets_list`, `connection_add` (non-secret, `ApprovalQueue`), `connection_update`, `connection_delete`, `connection_toggle`, `connection_webhook_add`, `connection_test` |
+| API, GraphQL & webhooks | `connection_call_api`, `connection_graphql`, `connection_paginate`, `connection_batch_call`, `connection_webhook_send` |
+| Saved Actions & OAuth 2.0 | `connection_action_list`, `connection_action_run`, `connection_oauth_status`, `connection_oauth_start` |
+| 🤖 Task agent | `connector_run_task` (`ApprovalQueue` gated) |
+
 ## Configuring LLMs for Task Agents
 
 Task-agent tools (🤖 above) use an LLM to plan and act. Each service owns its own **Task Agent** settings (enable, fallback behaviour, provider order), while **providers, models, and API keys are shared** and configured once on the dashboard Overview (`/`, **Shared → LLM Providers**).
@@ -148,6 +158,7 @@ flowchart LR
     Proxy -->|/terminal| T["Local Terminal"]
     Proxy -->|/desktop| D["Local Desktop"]
     Proxy -->|/download| DL["Local Download<br/>(MDM headless)"]
+    Proxy -->|/connector| CN["Local Connector<br/>(APIs & Webhooks)"]
     Dash["Dashboard<br/>127.0.0.1:8933<br/>(never tunneled)"] -.manages.- Proxy
 ```
 

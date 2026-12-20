@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
 import { renderSVG } from 'uqr';
+import { renderConnectorDashboardView } from '../local-connector/dashboard-view.js';
 import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
@@ -15,7 +16,7 @@ import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js
 import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
 import { redactInlineCredentials } from './audit-log.js';
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
-import { buildServiceNavItems } from './dashboard-shell.js';
+import { buildServiceNavItems, escapeHtml } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { sendJson as sendHttpJson } from './http-utils.js';
 import { redactToken } from './keyring-store.js';
@@ -111,6 +112,17 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(opts?: { url?: string, name?: string, dir?: string, category?: string, queue?: string, later?: boolean, clientIp?: string }) => Promise<Record<string, unknown>>} [addDownloadFromDashboard]
  * @property {(opts?: { action?: string, ids?: unknown[], clientIp?: string }) => Promise<Record<string, unknown>>} [actDownloadFromDashboard]
  * @property {(opts?: { action?: string, queue?: string, clientIp?: string }) => Promise<Record<string, unknown>>} [controlDownloadQueueFromDashboard]
+ * @property {() => Promise<Record<string, unknown>>} [getConnectorDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateConnectorSettings]
+ * @property {(connInput: Record<string, unknown>) => Promise<Record<string, unknown>>} [connectorUpsert]
+ * @property {(id: string, secrets: Record<string, unknown>) => Promise<Record<string, unknown>>} [connectorSetSecrets]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [connectorDelete]
+ * @property {(id: string, enabled: boolean) => Promise<Record<string, unknown>>} [connectorToggle]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [connectorTest]
+ * @property {(payload: Record<string, unknown>) => Promise<Record<string, unknown>>} [connectorActionMutate]
+ * @property {(id: string, redirectUri: string) => Promise<{ authorizeUrl: string }>} [connectorOauthStart]
+ * @property {(params: { state?: string, code?: string, error?: string, errorDescription?: string }) => Promise<{ connectionId: string }>} [connectorOauthCallback]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [connectorOauthDisconnect]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
@@ -999,6 +1011,108 @@ export class DashboardServer {
           'content-security-policy': DASHBOARD_HTML_CSP,
         });
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/connector') {
+        if (!this._controller.getConnectorDashboardState) {
+          sendJson(res, 501, { error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const html = renderConnectorDashboardView(
+          /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ (
+            await this._controller.getConnectorDashboardState()
+          )
+        );
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/connector/oauth/start') {
+        if (!isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))) {
+          sendJson(res, 403, { error: 'OAuth sign-in is only allowed from this computer (loopback).' });
+          return;
+        }
+        if (!this._controller.connectorOauthStart) {
+          sendJson(res, 501, { error: 'Local Connector OAuth is not available.' });
+          return;
+        }
+        const connId = parsedUrl.searchParams.get('id') || '';
+        const redirectUri = `http://127.0.0.1:${this.getPort()}/connector/oauth/callback`;
+        try {
+          const { authorizeUrl } = await this._controller.connectorOauthStart(connId, redirectUri);
+          res.writeHead(302, {
+            location: authorizeUrl,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const html = `<!doctype html><meta charset="utf-8"><title>OAuth Error</title><p>${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
+          res.writeHead(400, {
+            'content-type': 'text/html; charset=utf-8',
+            'content-length': String(Buffer.byteLength(html)),
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(html);
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/connector/oauth/callback') {
+        if (!isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))) {
+          sendJson(res, 403, { error: 'OAuth callback is only allowed from this computer (loopback).' });
+          return;
+        }
+        if (!this._controller.connectorOauthCallback) {
+          sendJson(res, 501, { error: 'Local Connector OAuth is not available.' });
+          return;
+        }
+        const stateParam = parsedUrl.searchParams.get('state') || undefined;
+        const codeParam = parsedUrl.searchParams.get('code') || undefined;
+        const errorParam = parsedUrl.searchParams.get('error') || undefined;
+        const errorDescParam = parsedUrl.searchParams.get('error_description') || undefined;
+        try {
+          const result = await this._controller.connectorOauthCallback({
+            state: stateParam,
+            code: codeParam,
+            error: errorParam,
+            errorDescription: errorDescParam,
+          });
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          res.writeHead(302, {
+            location: `/connector?oauth=ok&id=${encodeURIComponent(result.connectionId)}`,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const html = `<!doctype html><meta charset="utf-8"><title>OAuth Sign-In Failed</title><p>OAuth sign-in failed: ${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
+          res.writeHead(400, {
+            'content-type': 'text/html; charset=utf-8',
+            'content-length': String(Buffer.byteLength(html)),
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': DASHBOARD_HTML_CSP,
+          });
+          res.end(html);
+        }
         return;
       }
 
@@ -2284,6 +2398,156 @@ export class DashboardServer {
               ? err.statusCode
               : 503;
           sendJson(res, statusCode, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/connector/state') {
+        if (!this._controller.getConnectorDashboardState) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const state = await this._controller.getConnectorDashboardState();
+        sendJson(res, 200, { ok: true, ...state });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/settings') {
+        if (!this._controller.updateConnectorSettings) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.updateConnectorSettings(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/connections') {
+        if (!this._controller.connectorUpsert) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.connectorUpsert(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = /already exists|conflict/i.test(msg) ? 409 : /blocked|loopback|metadata/i.test(msg) ? 403 : 400;
+          sendJson(res, code, { ok: false, error: msg });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/secrets') {
+        if (!this._controller.connectorSetSecrets) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const id = typeof body.id === 'string' ? body.id : '';
+          const secrets =
+            body.secrets && typeof body.secrets === 'object' && !Array.isArray(body.secrets)
+              ? /** @type {Record<string, unknown>} */ (body.secrets)
+              : {};
+          const result = await this._controller.connectorSetSecrets(id, secrets);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = /blocked|loopback|metadata/i.test(msg) ? 403 : 400;
+          sendJson(res, code, { ok: false, error: msg });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/delete') {
+        if (!this._controller.connectorDelete) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.connectorDelete(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/toggle') {
+        if (!this._controller.connectorToggle) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.connectorToggle(
+            typeof body.id === 'string' ? body.id : '',
+            Boolean(body.enabled)
+          );
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/test') {
+        if (!this._controller.connectorTest) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.connectorTest(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, result.ok === false ? 503 : 200, result);
+        } catch (err) {
+          sendJson(res, 503, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/actions') {
+        if (!this._controller.connectorActionMutate) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.connectorActionMutate(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/oauth/disconnect') {
+        if (!this._controller.connectorOauthDisconnect) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.connectorOauthDisconnect(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
         }
         return;
       }

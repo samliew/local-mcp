@@ -84,7 +84,10 @@ function summarizeParsedJson(toolName, parsed) {
     .replace(/\s*\(\+\d+\)$/, '')
     .trim()
     .toLowerCase();
-  const baseTool = rawTool.replace(/^(?:folder|browser|terminal|desktop|download)_/, '');
+  const baseTool = rawTool.replace(
+    /^(?:folder|browser|terminal|desktop|download|connection|connections|connector)_/,
+    ''
+  );
 
   // Folder / filesystem tools
   if (rawTool === 'read_file' || baseTool === 'read_file') {

@@ -1041,7 +1041,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const entry = ev.detail;
           if (!entry || typeof entry !== 'object') return;
           const tr = String(entry.transport || '');
-          if (tr === 'folder' || tr === 'terminal' || tr === 'desktop' || tr === 'download') return;
+          if (tr === 'folder' || tr === 'terminal' || tr === 'desktop' || tr === 'download' || tr === 'connector') return;
           auditEntries.unshift(entry);
           if (auditEntries.length > 500) auditEntries.length = 500;
           renderAudit();

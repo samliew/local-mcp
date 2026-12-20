@@ -1,0 +1,510 @@
+// @ts-check
+import { pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
+import { buildWebhookRequest, redactWebhookText } from '../shared/webhook-notifier.js';
+import { validateConnectorHeaders } from './connection-store.js';
+import { normalizeRequestPath } from './policy.js';
+
+const RETRYABLE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const MAX_RETRIES = 2;
+const MAX_RETRY_DELAY_MS = 5_000;
+const MAX_TEXT_PREVIEW_CHARS = 200_000;
+
+/**
+ * Builds a deduplicated list of plain and encoded secret variants (length >= 8)
+ * to scrub from responses, headers, and error messages.
+ *
+ * @param {import('../shared/settings-store.js').ConnectorSecrets | undefined} secrets
+ * @returns {string[]}
+ */
+export function buildSecretScrubList(secrets) {
+  /** @type {Set<string>} */
+  const set = new Set();
+  if (!secrets || typeof secrets !== 'object') return [];
+  const addVariants = (/** @type {string} */ val) => {
+    if (typeof val !== 'string' || val.length < 8) return;
+    set.add(val);
+    const urlEnc = encodeURIComponent(val);
+    if (urlEnc.length >= 8) set.add(urlEnc);
+    const jsonEsc = JSON.stringify(val).slice(1, -1);
+    if (jsonEsc.length >= 8) set.add(jsonEsc);
+  };
+  for (const val of Object.values(secrets)) {
+    if (typeof val === 'string') addVariants(val);
+  }
+  if (secrets.username && secrets.password) {
+    const b64 = Buffer.from(`${secrets.username}:${secrets.password}`, 'utf8').toString('base64');
+    addVariants(b64);
+  }
+  return [...set].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Scrubs all plain and encoded secret values plus webhook URL tokens from a string.
+ *
+ * @param {string} text
+ * @param {string[]} scrubList
+ * @returns {string}
+ */
+export function scrubSecrets(text, scrubList) {
+  let out = String(text ?? '');
+  for (const s of scrubList) {
+    if (s.length >= 8) {
+      out = out.split(s).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+/**
+ * Recursively scrubs secret strings from parsed JSON values.
+ *
+ * @param {unknown} val
+ * @param {string[]} scrubList
+ * @returns {unknown}
+ */
+function scrubJsonValue(val, scrubList) {
+  if (typeof val === 'string') return scrubSecrets(val, scrubList);
+  if (Array.isArray(val)) return val.map((item) => scrubJsonValue(item, scrubList));
+  if (val && typeof val === 'object') {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (val))) {
+      out[k] = scrubJsonValue(v, scrubList);
+    }
+    return out;
+  }
+  return val;
+}
+
+/**
+ * Resolves `baseUrl` + `rawPath` + optional query params and enforces exact origin matching.
+ *
+ * @param {string} baseUrl
+ * @param {string} rawPath
+ * @param {Record<string, string | number | boolean> | undefined} [query]
+ * @returns {URL}
+ */
+export function resolveConnectionUrl(baseUrl, rawPath, query) {
+  const base = new URL(baseUrl);
+  const qIdx = String(rawPath || '').indexOf('?');
+  const rawQueryFromPath =
+    qIdx !== -1
+      ? String(rawPath)
+          .slice(qIdx + 1)
+          .split('#')[0]
+      : '';
+  const normalizedPath = normalizeRequestPath(rawPath);
+
+  const basePathClean = base.pathname.replace(/\/+$/, '');
+  const joinedPath = normalizedPath === '/' ? basePathClean || '/' : `${basePathClean}${normalizedPath}`;
+  const target = new URL(base.origin);
+  target.pathname = joinedPath;
+
+  if (rawQueryFromPath) {
+    const pathParams = new URLSearchParams(rawQueryFromPath);
+    for (const [k, v] of pathParams.entries()) {
+      target.searchParams.append(k, v);
+    }
+  }
+  if (query && typeof query === 'object') {
+    for (const [k, v] of Object.entries(query)) {
+      if (v === undefined || v === null) continue;
+      target.searchParams.set(k, String(v));
+    }
+  }
+  if (target.origin !== base.origin) {
+    throw new Error('Resolved request URL escaped the connection origin.');
+  }
+  return target;
+}
+
+/**
+ * Waits for `ms` milliseconds, aborting early if `signal` fires.
+ *
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+function sleepWithSignal(ms, signal) {
+  if (signal?.aborted) return Promise.reject(new Error('Request cancelled.'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Request cancelled.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Parses `Retry-After` header (seconds or HTTP date) into milliseconds, capped at `MAX_RETRY_DELAY_MS`.
+ *
+ * @param {string | undefined} rawHeader
+ * @param {number} attempt
+ * @returns {number}
+ */
+function computeRetryDelayMs(rawHeader, attempt) {
+  if (rawHeader) {
+    const secs = Number(rawHeader.trim());
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.round(secs * 1000));
+    }
+    const dateMs = Date.parse(rawHeader);
+    if (Number.isFinite(dateMs)) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, dateMs - Date.now()));
+    }
+  }
+  return Math.min(MAX_RETRY_DELAY_MS, 250 * 2 ** attempt);
+}
+
+/**
+ * Outbound HTTP client for Local Connector connections.
+ */
+export class ConnectorHttpClient {
+  /**
+   * @param {{
+   *   connectionStore: import('./connection-store.js').ConnectionStore,
+   *   oauthManager: import('./oauth.js').ConnectorOAuthManager,
+   *   getBlockedLocalPorts?: () => Set<number>,
+   *   fetchFn?: typeof pinnedFetch,
+   *   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>,
+   *   onBytesIn?: (bytes: number) => void,
+   * }} options
+   */
+  constructor(options) {
+    this._store = options.connectionStore;
+    this._oauth = options.oauthManager;
+    this._getBlockedLocalPorts = options.getBlockedLocalPorts;
+    this._fetchFn = options.fetchFn ?? pinnedFetch;
+    this._sleepFn = options.sleepFn ?? sleepWithSignal;
+    this._onBytesIn = options.onBytesIn ?? (() => {});
+  }
+
+  /**
+   * Executes an HTTP request against a configured connection.
+   *
+   * @param {{
+   *   conn: import('../shared/settings-store.js').ConnectorConnection,
+   *   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS',
+   *   path?: string,
+   *   query?: Record<string, string | number | boolean>,
+   *   headers?: Record<string, string>,
+   *   body?: string | Buffer,
+   *   json?: unknown,
+   *   contentType?: string,
+   *   signal?: AbortSignal,
+   *   _retried?: boolean,
+   * }} req
+   * @returns {Promise<{
+   *   status: number,
+   *   ok: boolean,
+   *   headers: Record<string, string>,
+   *   contentType: string,
+   *   body: unknown,
+   *   truncated: boolean,
+   *   bytes: number,
+   *   durationMs: number,
+   * }>}
+   */
+  async executeRequest(req) {
+    const startedAt = Date.now();
+    const conn = req.conn;
+    const settings = this._store.getSettings();
+    const scrubList = buildSecretScrubList(conn.secrets);
+    const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
+      String(req.method || 'GET')
+        .trim()
+        .toUpperCase()
+    );
+
+    try {
+      const targetUrl = resolveConnectionUrl(conn.baseUrl, req.path ?? '/', req.query);
+      const callerHeaders = req.headers ? validateConnectorHeaders(req.headers, 'request headers') : {};
+      /** @type {Record<string, string>} */
+      const mergedHeaders = {
+        'user-agent': 'local-mcp-connector/1.0',
+        ...(conn.defaultHeaders ?? {}),
+        ...callerHeaders,
+      };
+
+      // Inject auth
+      await this._injectAuth(conn, targetUrl, mergedHeaders);
+
+      /** @type {string | Buffer | undefined} */
+      let outboundBody;
+      if (req.json !== undefined) {
+        outboundBody = JSON.stringify(req.json);
+        if (!Object.keys(mergedHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+          mergedHeaders['content-type'] = 'application/json';
+        }
+      } else if (req.body !== undefined) {
+        outboundBody = req.body;
+        if (req.contentType && !Object.keys(mergedHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+          mergedHeaders['content-type'] = req.contentType;
+        }
+      }
+
+      const maxBytes = settings.maxResponseBytes ?? 1_048_576;
+      const timeoutMs = settings.timeoutMs ?? 30_000;
+
+      /** @type {Awaited<ReturnType<typeof pinnedFetch>>} */
+      let res;
+      const canRetry = RETRYABLE_METHODS.has(method);
+      for (let attempt = 0; ; attempt++) {
+        res = await this._fetchFn(targetUrl.toString(), {
+          method,
+          headers: mergedHeaders,
+          ...(outboundBody !== undefined ? { body: outboundBody } : {}),
+          maxBytes,
+          timeoutMs,
+          signal: req.signal,
+          allowPrivate: true,
+          blockedLocalPorts: this._getBlockedLocalPorts,
+          blockMetadataIps: true,
+        });
+
+        if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < MAX_RETRIES) {
+          const delayMs = computeRetryDelayMs(res.headers?.['retry-after'], attempt);
+          await this._sleepFn(delayMs, req.signal);
+          continue;
+        }
+        break;
+      }
+
+      // 401 -> single OAuth refresh & retry
+      if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
+        await this._oauth.forceRefresh(conn);
+        const refreshed = this._store.get(conn.id) ?? conn;
+        return this.executeRequest({ ...req, conn: refreshed, _retried: true });
+      }
+
+      const shaped = this._shapeResponse(res, scrubList, Date.now() - startedAt);
+      this._onBytesIn(shaped.bytes);
+      this._store.recordHealth(conn.id, {
+        lastUsedAt: new Date().toISOString(),
+        lastError: shaped.ok ? null : `HTTP ${shaped.status}`,
+      });
+      return shaped;
+    } catch (err) {
+      const safeMsg = scrubSecrets(err instanceof Error ? err.message : String(err), scrubList);
+      this._store.recordHealth(conn.id, {
+        lastUsedAt: new Date().toISOString(),
+        lastError: safeMsg,
+      });
+      throw new Error(safeMsg);
+    }
+  }
+
+  /**
+   * Sends a webhook request (raw JSON by default, or `template: true` reusing `buildWebhookRequest()`).
+   *
+   * @param {{
+   *   conn: import('../shared/settings-store.js').ConnectorConnection,
+   *   payload?: unknown,
+   *   template?: boolean,
+   *   title?: string,
+   *   message?: string,
+   *   event?: 'approval_requested' | 'tunnel_failed' | 'job_completed' | 'test',
+   *   signal?: AbortSignal,
+   * }} req
+   * @returns {Promise<{ status: number, ok: boolean, headers: Record<string, string>, contentType: string, body: unknown, truncated: boolean, bytes: number, durationMs: number }>}
+   */
+  async executeWebhookSend(req) {
+    const startedAt = Date.now();
+    const conn = req.conn;
+    const settings = this._store.getSettings();
+    const scrubList = buildSecretScrubList(conn.secrets);
+    const webhookUrl = String(conn.secrets?.webhookUrl || conn.baseUrl || '').trim();
+    if (!webhookUrl) {
+      throw new Error(`Webhook connection "${conn.id}" has no webhookUrl configured.`);
+    }
+
+    try {
+      // Explicit pre-send guard check on webhook URL
+      const preCheck = await validateOutboundUrl(webhookUrl, {
+        allowPrivate: true,
+        blockedLocalPorts: this._getBlockedLocalPorts,
+        blockMetadataIps: true,
+      });
+      if (!preCheck.ok) {
+        throw new Error(preCheck.reason);
+      }
+
+      /** @type {string} */
+      let targetUrl = webhookUrl;
+      /** @type {Record<string, string>} */
+      let headers = { 'content-type': 'application/json', ...(conn.defaultHeaders ?? {}) };
+      /** @type {string} */
+      let body;
+
+      if (req.template) {
+        const built = buildWebhookRequest(
+          {
+            id: conn.id,
+            type: conn.webhookTemplateType ?? 'generic',
+            url: webhookUrl,
+            secret: conn.secrets?.webhookSecret || conn.secrets?.apiKey,
+            chatId: conn.secrets?.chatId,
+            enabled: conn.enabled,
+          },
+          {
+            event: req.event ?? 'job_completed',
+            title: req.title || conn.name,
+            message: req.message || (typeof req.payload === 'string' ? req.payload : JSON.stringify(req.payload ?? {})),
+          }
+        );
+        targetUrl = built.url;
+        headers = { ...(conn.defaultHeaders ?? {}), ...built.headers };
+        body = built.body;
+      } else {
+        body = typeof req.payload === 'string' ? req.payload : JSON.stringify(req.payload ?? {});
+      }
+
+      const res = await this._fetchFn(targetUrl, {
+        method: 'POST',
+        headers,
+        body,
+        maxBytes: settings.maxResponseBytes ?? 1_048_576,
+        timeoutMs: settings.timeoutMs ?? 30_000,
+        maxRedirects: 0,
+        signal: req.signal,
+        allowPrivate: true,
+        blockedLocalPorts: this._getBlockedLocalPorts,
+        blockMetadataIps: true,
+      });
+
+      const shaped = this._shapeResponse(res, scrubList, Date.now() - startedAt);
+      this._onBytesIn(shaped.bytes);
+      this._store.recordHealth(conn.id, {
+        lastUsedAt: new Date().toISOString(),
+        lastError: shaped.ok ? null : `HTTP ${shaped.status}`,
+      });
+      return shaped;
+    } catch (err) {
+      const safeMsg = redactWebhookText(scrubSecrets(err instanceof Error ? err.message : String(err), scrubList));
+      this._store.recordHealth(conn.id, {
+        lastUsedAt: new Date().toISOString(),
+        lastError: safeMsg,
+      });
+      throw new Error(safeMsg);
+    }
+  }
+
+  /**
+   * Injects connection auth into headers or query string.
+   *
+   * @param {import('../shared/settings-store.js').ConnectorConnection} conn
+   * @param {URL} targetUrl
+   * @param {Record<string, string>} headers
+   */
+  async _injectAuth(conn, targetUrl, headers) {
+    const auth = conn.auth;
+    const secrets = conn.secrets ?? {};
+    if (auth.type === 'none') return;
+    if (auth.type === 'bearer') {
+      const token = secrets.apiKey || secrets.accessToken;
+      if (!token) throw new Error(`Connection "${conn.id}" is missing a bearer token.`);
+      headers.authorization = `Bearer ${token}`;
+      return;
+    }
+    if (auth.type === 'apiKey') {
+      const key = secrets.apiKey;
+      if (!key) throw new Error(`Connection "${conn.id}" is missing an API key.`);
+      const cfg = auth.apiKey ?? { in: 'header', name: 'X-API-Key' };
+      const value = cfg.prefix ? `${cfg.prefix}${key}` : key;
+      if (cfg.in === 'query') {
+        targetUrl.searchParams.set(cfg.name, value);
+      } else {
+        headers[cfg.name] = value;
+      }
+      return;
+    }
+    if (auth.type === 'basic') {
+      if (!secrets.username && !secrets.password) {
+        throw new Error(`Connection "${conn.id}" is missing basic auth credentials.`);
+      }
+      const encoded = Buffer.from(`${secrets.username || ''}:${secrets.password || ''}`, 'utf8').toString('base64');
+      headers.authorization = `Basic ${encoded}`;
+      return;
+    }
+    if (auth.type === 'oauth2') {
+      const token = await this._oauth.getAccessToken(conn);
+      headers.authorization = `Bearer ${token}`;
+    }
+  }
+
+  /**
+   * Shapes and scrubs an outbound HTTP response.
+   *
+   * @param {Awaited<ReturnType<typeof pinnedFetch>>} res
+   * @param {string[]} scrubList
+   * @param {number} durationMs
+   */
+  _shapeResponse(res, scrubList, durationMs) {
+    const bytes = res.body.length;
+    const contentType = res.contentType || '';
+    /** @type {Record<string, string>} */
+    const safeHeaders = {};
+    for (const [k, v] of Object.entries(res.headers ?? {})) {
+      if (k.toLowerCase() === 'set-cookie') continue;
+      safeHeaders[k] = scrubSecrets(v, scrubList);
+    }
+
+    let truncated = false;
+    /** @type {unknown} */
+    let body;
+    const ctLower = contentType.toLowerCase();
+    const isJson = ctLower.includes('application/json') || ctLower.includes('+json');
+    const isText =
+      isJson ||
+      !ctLower ||
+      ctLower.startsWith('text/') ||
+      ctLower.includes('xml') ||
+      ctLower.includes('javascript') ||
+      ctLower.includes('graphql');
+
+    if (!isText && bytes > 0) {
+      body = { binary: true, bytes, contentType };
+    } else {
+      const rawText = res.body.toString('utf8');
+      if (isJson && rawText.trim()) {
+        try {
+          body = scrubJsonValue(JSON.parse(rawText), scrubList);
+        } catch {
+          const scrubbed = scrubSecrets(rawText, scrubList);
+          if (scrubbed.length > MAX_TEXT_PREVIEW_CHARS) {
+            truncated = true;
+            body = `${scrubbed.slice(0, MAX_TEXT_PREVIEW_CHARS)}\n[truncated]`;
+          } else {
+            body = scrubbed;
+          }
+        }
+      } else {
+        const scrubbed = scrubSecrets(rawText, scrubList);
+        if (scrubbed.length > MAX_TEXT_PREVIEW_CHARS) {
+          truncated = true;
+          body = `${scrubbed.slice(0, MAX_TEXT_PREVIEW_CHARS)}\n[truncated]`;
+        } else {
+          body = scrubbed;
+        }
+      }
+    }
+
+    return {
+      status: res.status,
+      ok: res.status >= 200 && res.status < 300,
+      headers: safeHeaders,
+      contentType,
+      body,
+      truncated,
+      bytes,
+      durationMs,
+    };
+  }
+}

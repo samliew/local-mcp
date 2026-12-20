@@ -1,0 +1,1150 @@
+// @ts-check
+/**
+ * Loopback / LAN operator dashboard view for `Local Connector` (`/connector`).
+ *
+ * Follows `AGENTS.md` Section 7 and `Local Download` UI/naming conventions:
+ * - Zero inline `<style>` tags (all styles live in `src/shared/css/common.scss`).
+ * - Security Posture card first in Overview, primary Connections widget before Security Settings.
+ * - Write-only `type="password"` secret inputs (never echo stored secret values).
+ * - Client widgets listen to `lmcp:view-refreshed` and show error toasts on every failed `fetch()`.
+ */
+import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import {
+  renderAuditSection,
+  renderExtraToolsCardHtml,
+  renderOpenApiToggleHtml,
+  renderReopenSetupButton,
+  renderServiceClientScript,
+  renderSetupSection,
+  renderTaskAgentClientScript,
+  renderTaskAgentSectionHtml,
+  renderTelemetrySection,
+  renderToolTogglesHtml,
+  sectionOpenAttr,
+} from '../shared/service-dashboard-helpers.js';
+import {
+  DEFAULT_CONNECTOR_SETTINGS,
+  mergeConnectorSettings,
+  resolvePageSetupDismissed,
+} from '../shared/settings-store.js';
+import { listConnectorPresets } from './presets.js';
+
+/**
+ * Renders SSR rows for the Connections table.
+ *
+ * @param {Array<Record<string, unknown>>} connections
+ * @returns {string}
+ */
+function renderConnectionRowsHtml(connections) {
+  const list = Array.isArray(connections) ? connections : [];
+  if (list.length === 0) {
+    return `<tr><td colspan="6" class="muted">No connections configured yet. Choose a preset below or add a custom connection.</td></tr>`;
+  }
+  return list
+    .map((c) => {
+      const id = String(c.id || '');
+      const name = String(c.name || id);
+      const kind = String(c.kind || 'rest');
+      const preset = String(c.presetId || 'custom');
+      const enabled = c.enabled !== false;
+      const readOnly = Boolean(c.readOnly);
+      const approval = String(c.requireApproval || 'writes');
+      const auth = /** @type {Record<string, unknown>} */ (c.auth || { type: 'none' });
+      const authType = String(auth.type || 'none');
+      const oauth2Cfg = /** @type {Record<string, unknown>} */ (auth.oauth2 || {});
+      const secretsCfg = /** @type {Record<string, boolean>} */ (c.secretsConfigured || {});
+      const hasSecret = Object.keys(secretsCfg).length > 0;
+      const oauthConnected = Boolean(c.oauthConnected);
+      const health = /** @type {Record<string, unknown>} */ (c.health || {});
+      const lastTestOk = health.lastTestOk;
+      const healthPill =
+        lastTestOk === true
+          ? `<span class="pill ok">Healthy</span>`
+          : lastTestOk === false
+            ? `<span class="pill err" title="${escapeHtml(String(health.lastError || 'Test failed'))}">Failing</span>`
+            : `<span class="pill">Untested</span>`;
+
+      let authLabel = authType;
+      if (kind === 'webhook') {
+        authLabel = c.webhookUrlMasked ? `webhook (${String(c.webhookUrlMasked)})` : 'webhook (not set)';
+      } else if (authType === 'oauth2') {
+        authLabel = oauthConnected ? 'oauth2 (connected)' : hasSecret ? 'oauth2 (ready)' : 'oauth2 (no client secret)';
+      } else if (authType !== 'none') {
+        authLabel = hasSecret ? `${authType} (configured)` : `${authType} (missing secret)`;
+      }
+
+      const actionsCount = Array.isArray(c.actions) ? c.actions.length : 0;
+
+      return `<tr>
+        <td>
+          <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></div>
+          <div class="field-desc mono">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}</div>
+        </td>
+        <td class="nowrap">
+          <span class="pill">${escapeHtml(preset)}</span>
+          <span class="pill">${escapeHtml(kind)}</span>
+        </td>
+        <td class="mono">${escapeHtml(authLabel)}</td>
+        <td class="nowrap">
+          <span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span>
+          ${readOnly ? '<span class="pill warn">RO</span>' : ''}
+          <span class="pill">Appr: ${escapeHtml(approval)}</span>
+          ${actionsCount > 0 ? `<span class="pill info">${actionsCount} act</span>` : ''}
+        </td>
+        <td class="nowrap">${healthPill}</td>
+        <td class="text-right nowrap">
+          <div class="controls mt-0">
+            <button type="button" class="btn" data-action="conn-test" data-conn-id="${escapeHtml(id)}" data-tooltip="Run a read-only connectivity check.">Test</button>
+            ${
+              authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials'
+                ? oauthConnected
+                  ? `<button type="button" class="btn warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
+                  : `<button type="button" class="btn primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
+                : ''
+            }
+            <button type="button" class="btn" data-action="conn-edit" data-conn-id="${escapeHtml(id)}">Edit</button>
+            <button type="button" class="btn" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable' : 'Enable'}</button>
+            <button type="button" class="btn danger" data-action="conn-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}">Delete</button>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join('\n');
+}
+
+/**
+ * Renders client-side interactive logic for Local Connector (CRUD, secrets, actions, presets, OAuth).
+ *
+ * @param {{ connections: Array<Record<string, unknown>>, presets: Array<Record<string, unknown>>, dashboardBaseUrl: string }} opts
+ * @returns {string}
+ */
+function renderConnectorWidgetsScript(opts) {
+  const initialJson = JSON.stringify({
+    connections: opts.connections ?? [],
+    presets: opts.presets ?? [],
+    dashboardBaseUrl: opts.dashboardBaseUrl || 'http://127.0.0.1:8933',
+  }).replace(/</g, '\\u003c');
+
+  return `<script>
+    (function () {
+      let connState = ${initialJson};
+
+      function syncConnMetaFromDom() {
+        const el = document.getElementById('connector-page-meta');
+        if (!el || !el.textContent) return;
+        try {
+          const parsed = JSON.parse(el.textContent);
+          if (parsed && typeof parsed === 'object') {
+            connState = parsed;
+          }
+        } catch {}
+      }
+
+      function toast(msg, type) {
+        if (typeof window.showToast === 'function') {
+          window.showToast(msg, type ? { type } : undefined);
+        }
+      }
+
+      function populateConnectionForm(conn) {
+        const setVal = (id, val) => {
+          const el = document.getElementById(id);
+          if (el && 'value' in el) el.value = val ?? '';
+        };
+        const setChk = (id, val) => {
+          const el = document.getElementById(id);
+          if (el && 'checked' in el) el.checked = Boolean(val);
+        };
+        if (!conn) {
+          setVal('conn-id', '');
+          setVal('conn-name', '');
+          setVal('conn-preset', 'custom');
+          setVal('conn-kind', 'rest');
+          setVal('conn-base-url', '');
+          setVal('conn-graphql-path', '');
+          setVal('conn-webhook-format', 'generic');
+          setVal('conn-auth-type', 'bearer');
+          setVal('conn-apikey-in', 'header');
+          setVal('conn-apikey-name', 'X-API-Key');
+          setVal('conn-apikey-prefix', '');
+          setVal('conn-oauth-grant', 'authorization_code');
+          setVal('conn-oauth-client-id', '');
+          setVal('conn-oauth-auth-url', '');
+          setVal('conn-oauth-token-url', '');
+          setVal('conn-oauth-scopes', '');
+          setVal('conn-oauth-token-auth', 'client_secret_post');
+          setVal('conn-allowlist', '');
+          setVal('conn-approval', 'writes');
+          setVal('conn-rate-limit', '60');
+          setVal('conn-notes', '');
+          setChk('conn-readonly', false);
+          setChk('conn-enabled', true);
+          setVal('conn-secret-id', '');
+          setVal('conn-action-conn-id', '');
+          updateAuthVisibility();
+          return;
+        }
+        const auth = conn.auth || { type: 'none' };
+        const apiKeyCfg = auth.apiKey || {};
+        const oauth2Cfg = auth.oauth2 || {};
+        setVal('conn-id', conn.id || '');
+        setVal('conn-name', conn.name || '');
+        setVal('conn-preset', conn.presetId || 'custom');
+        setVal('conn-kind', conn.kind || 'rest');
+        setVal('conn-base-url', conn.baseUrl || '');
+        setVal('conn-graphql-path', conn.graphqlPath || '');
+        setVal('conn-webhook-format', conn.webhookTemplateType || 'generic');
+        setVal('conn-auth-type', auth.type || 'none');
+        setVal('conn-apikey-in', apiKeyCfg.in || 'header');
+        setVal('conn-apikey-name', apiKeyCfg.name || 'X-API-Key');
+        setVal('conn-apikey-prefix', apiKeyCfg.prefix || '');
+        setVal('conn-oauth-grant', oauth2Cfg.grant || 'authorization_code');
+        setVal('conn-oauth-client-id', oauth2Cfg.clientId || '');
+        setVal('conn-oauth-auth-url', oauth2Cfg.authorizeUrl || '');
+        setVal('conn-oauth-token-url', oauth2Cfg.tokenUrl || '');
+        setVal('conn-oauth-scopes', Array.isArray(oauth2Cfg.scopes) ? oauth2Cfg.scopes.join(', ') : '');
+        setVal('conn-oauth-token-auth', oauth2Cfg.tokenAuthMethod || 'client_secret_post');
+        setVal('conn-allowlist', Array.isArray(conn.pathAllowlist) ? conn.pathAllowlist.join('\\n') : '');
+        setVal('conn-approval', conn.requireApproval || 'writes');
+        setVal('conn-rate-limit', String(conn.rateLimitPerMin || 60));
+        setVal('conn-notes', conn.notes || '');
+        setChk('conn-readonly', Boolean(conn.readOnly));
+        setChk('conn-enabled', conn.enabled !== false);
+        setVal('conn-secret-id', conn.id || '');
+        setVal('conn-action-conn-id', conn.id || '');
+        const secretHint = document.getElementById('conn-secret-hint');
+        const hasSecret = Boolean(conn.secretsConfigured && Object.keys(conn.secretsConfigured).length > 0);
+        if (secretHint) {
+          secretHint.textContent = hasSecret
+            ? 'Credentials are configured for "' + conn.id + '". Enter new values only to replace them.'
+            : 'No credentials stored yet for "' + conn.id + '".';
+        }
+        updateAuthVisibility();
+      }
+
+      function applyPresetToForm(presetId) {
+        const preset = (connState.presets || []).find((p) => p.id === presetId);
+        if (!preset) return;
+        populateConnectionForm(null);
+        const setVal = (id, val) => {
+          const el = document.getElementById(id);
+          if (el && 'value' in el) el.value = val ?? '';
+        };
+        setVal('conn-id', preset.id);
+        setVal('conn-name', preset.name);
+        setVal('conn-preset', preset.id);
+        setVal('conn-kind', preset.kind || 'rest');
+        setVal('conn-base-url', preset.baseUrl || '');
+        setVal('conn-graphql-path', preset.graphqlPath || '');
+        setVal('conn-webhook-format', preset.webhookTemplateType || 'generic');
+        const defaultAuth = preset.defaultAuth || { type: (preset.authTypes && preset.authTypes[0]) || 'none' };
+        setVal('conn-auth-type', defaultAuth.type || 'none');
+        if (defaultAuth.type === 'apiKey' && defaultAuth.apiKey) {
+          setVal('conn-apikey-in', defaultAuth.apiKey.in || 'header');
+          setVal('conn-apikey-name', defaultAuth.apiKey.name || 'X-API-Key');
+          setVal('conn-apikey-prefix', defaultAuth.apiKey.prefix || '');
+        }
+        if (defaultAuth.type === 'oauth2' && defaultAuth.oauth2) {
+          setVal('conn-oauth-grant', defaultAuth.oauth2.grant || 'authorization_code');
+          setVal('conn-oauth-auth-url', defaultAuth.oauth2.authorizeUrl || '');
+          setVal('conn-oauth-token-url', defaultAuth.oauth2.tokenUrl || '');
+          setVal('conn-oauth-scopes', Array.isArray(defaultAuth.oauth2.scopes) ? defaultAuth.oauth2.scopes.join(', ') : '');
+          setVal('conn-oauth-token-auth', defaultAuth.oauth2.tokenAuthMethod || 'client_secret_post');
+        }
+        updateAuthVisibility();
+        const formEl = document.getElementById('conn-editor-panel');
+        if (formEl && formEl.scrollIntoView) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast('Loaded preset: ' + preset.name);
+      }
+
+      function updateAuthVisibility() {
+        const kindEl = document.getElementById('conn-kind');
+        const authEl = document.getElementById('conn-auth-type');
+        const kind = kindEl && 'value' in kindEl ? String(kindEl.value) : 'rest';
+        const authType = authEl && 'value' in authEl ? String(authEl.value) : 'none';
+        const show = (id, visible) => {
+          const el = document.getElementById(id);
+          if (el) el.style.display = visible ? '' : 'none';
+        };
+        const isApi = kind !== 'webhook';
+        show('conn-api-fields', isApi);
+        show('conn-webhook-fields', kind === 'webhook');
+        show('conn-apikey-fields', isApi && authType === 'apiKey');
+        show('conn-oauth-fields', isApi && authType === 'oauth2');
+      }
+
+      function bindFormListeners() {
+        syncConnMetaFromDom();
+        const kindEl = document.getElementById('conn-kind');
+        const authEl = document.getElementById('conn-auth-type');
+        if (kindEl) kindEl.onchange = updateAuthVisibility;
+        if (authEl) authEl.onchange = updateAuthVisibility;
+        updateAuthVisibility();
+      }
+
+      window.lmcpConnectorHelpers = {
+        populateById: (id) => {
+          syncConnMetaFromDom();
+          const conn = (connState.connections || []).find((c) => c.id === id);
+          if (conn) {
+            populateConnectionForm(conn);
+            const formEl = document.getElementById('conn-editor-panel');
+            if (formEl && formEl.scrollIntoView) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        },
+        resetForm: () => populateConnectionForm(null),
+        applyPreset: applyPresetToForm,
+      };
+
+      document.addEventListener('lmcp:view-refreshed', bindFormListeners);
+      bindFormListeners();
+
+      // Handle URL query params (?edit=<id>, ?connect=<id>, ?oauth=ok|error)
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const editId = params.get('edit');
+        if (editId) window.lmcpConnectorHelpers.populateById(editId);
+        const oauthStatus = params.get('oauth');
+        const oauthId = params.get('id') || '';
+        if (oauthStatus === 'ok') {
+          toast('OAuth connected for "' + oauthId + '"', 'success');
+        } else if (oauthStatus === 'error') {
+          toast('OAuth failed: ' + (params.get('reason') || 'unknown error'), 'error');
+        }
+      } catch {}
+    })();
+  </script>`;
+}
+
+/**
+ * Renders the full `/connector` HTML dashboard page.
+ *
+ * @param {Record<string, unknown>} state
+ * @returns {string}
+ */
+export function renderConnectorDashboardView(state) {
+  const connSettings = mergeConnectorSettings(
+    /** @type {Partial<import('../shared/settings-store.js').ConnectorServiceSettings>} */ (
+      state.connectorSettings ?? DEFAULT_CONNECTOR_SETTINGS
+    )
+  );
+  const connections = /** @type {Array<Record<string, unknown>>} */ (state.connections ?? []);
+  const presets = listConnectorPresets();
+  const collapsed = /** @type {Record<string, boolean>} */ (state.collapsedSections ?? {});
+  const userSettings =
+    /** @type {{ dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean> } | undefined} */ (
+      state.userSettings
+    );
+  const setupDismissed = resolvePageSetupDismissed(userSettings, 'connector');
+  const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
+  const svcEnabled = Boolean(state.enabled);
+  const svcStatusText = svcEnabled
+    ? state.state === 'running'
+      ? 'RUNNING'
+      : String(state.state || 'STOPPED').toUpperCase()
+    : 'DISABLED';
+  const enabledCount = connections.filter((c) => c.enabled !== false).length;
+  const healthyCount = connections.filter((c) => /** @type {any} */ (c.health)?.lastTestOk === true).length;
+  const failingCount = connections.filter((c) => /** @type {any} */ (c.health)?.lastTestOk === false).length;
+  const tel = /** @type {Record<string, any>} */ (state.telemetry ?? {});
+  const dashboardBaseUrl = String(state.dashboardBaseUrl || 'http://127.0.0.1:8933').replace(/\/+$/, '');
+  const redirectUri = `${dashboardBaseUrl}/connector/oauth/callback`;
+  const tools = /** @type {Array<{ name: string, category?: string, readOnlyAllowed?: boolean, active?: boolean }>} */ (
+    state.tools ?? []
+  );
+  const disabledTools = /** @type {string[]} */ (Array.isArray(state.disabledTools) ? state.disabledTools : []);
+  const auditEntries = /** @type {Array<Record<string, unknown>>} */ (Array.isArray(state.audit) ? state.audit : []);
+  const extraTools =
+    /** @type {Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }> | undefined} */ (
+      Array.isArray(state.extraTools) ? state.extraTools : undefined
+    );
+  const taskAgent = /** @type {import('../shared/settings-store.js').TaskAgentSettings | undefined} */ (
+    state.taskAgent
+  );
+  const agentProbe = /** @type {import('../shared/llm-providers.js').ProviderProbeSummary | null | undefined} */ (
+    state.agent
+  );
+  const openApiUrl =
+    state.urls && typeof state.urls === 'object' && typeof (/** @type {any} */ (state.urls).openApiUrl) === 'string'
+      ? /** @type {any} */ (state.urls).openApiUrl
+      : null;
+  const availableCount = tools.filter((t) => t.active !== false).length;
+
+  const pageMetaJson = JSON.stringify({
+    connections,
+    presets,
+    dashboardBaseUrl,
+  }).replace(/</g, '\\u003c');
+
+  const bodyHtml = `
+    <script id="connector-page-meta" type="application/json">${pageMetaJson}</script>
+    <div class="page-header">
+      <div class="page-header-left">
+        <h1>Local Connector</h1>
+        <span class="pill ${svcEnabled ? 'ok' : ''}">${escapeHtml(svcStatusText)}</span>
+        ${effectiveRo ? '<span class="pill warn">READ-ONLY</span>' : ''}
+      </div>
+      <div class="controls mt-0">
+        ${renderReopenSetupButton(setupDismissed, 'connector')}
+      </div>
+    </div>
+
+    ${renderSetupSection({
+      pageId: 'connector',
+      setupDismissed,
+      subtitle: 'Connect authenticated REST/GraphQL APIs, OAuth 2.0 services, and outbound webhooks.',
+      steps: [
+        {
+          id: 'connector-enable',
+          title: '1. Enable Local Connector',
+          descriptionHtml:
+            'Local Connector ships disabled by default. Enable it in Overview below when you are ready to connect APIs or webhooks.',
+          autoDone: svcEnabled,
+        },
+        {
+          id: 'connector-add',
+          title: '2. Add a Connection & Credentials',
+          descriptionHtml:
+            'Pick a preset (GitHub, Google, Notion, Slack, Ollama, Home Assistant, Discord) or custom API, then save credentials in the write-only secret form.',
+          links: [{ href: '#sec-connector-connections', label: 'Connections' }],
+          autoDone: connections.length > 0,
+        },
+        {
+          id: 'connector-test',
+          title: '3. Test & Set Guardrails',
+          descriptionHtml:
+            'Click Test to verify auth, optionally define Saved Actions or path allowlists, and configure approval/read-only rules.',
+          links: [{ href: '#sec-connector-security', label: 'Security Settings' }],
+          autoDone: healthyCount > 0,
+        },
+      ],
+    })}
+
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-overview"${sectionOpenAttr(collapsed, 'sec-connector-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid mb-0">
+            <div class="card overview-card">
+              <h2>Security Posture</h2>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
+              <div class="meta">Origin Lock: ON • Self-Port &amp; IMDS Guard: ON • Tools: ${availableCount}</div>
+              <div class="controls">
+                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Service Status</h2>
+              <div class="metric">${escapeHtml(svcStatusText)}</div>
+              <div class="controls">
+                <button type="button" class="btn${svcEnabled ? ' danger' : ' primary'}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick">Quick Restart</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Connections</h2>
+              <div class="metric">${enabledCount} / ${connections.length}</div>
+              <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount} • OAuth Redirect: <span class="mono">${escapeHtml(redirectUri)}</span></div>
+              <div class="controls">
+                <a class="btn" href="#sec-connector-connections">Manage Connections</a>
+              </div>
+            </div>
+            ${renderExtraToolsCardHtml(extraTools)}
+          </div>
+        </div>
+      </details>
+    </div>
+
+    ${renderTelemetrySection({
+      sectionId: 'sec-connector-telemetry',
+      collapsedMap: collapsed,
+      totalRequests: tel.totalRequests ?? 0,
+      sampleCount: tel.sampleCount ?? 0,
+      p50Ms: tel.p50Ms ?? 0,
+      p95Ms: tel.p95Ms ?? 0,
+      metrics: [
+        { label: 'API / Webhook Calls', value: tel.apiCalls ?? 0 },
+        { label: 'Writes Blocked', value: tel.writesBlocked ?? 0 },
+        { label: 'Approvals Requested', value: tel.approvalsRequested ?? 0 },
+        { label: 'OAuth Refreshes', value: tel.oauthRefreshes ?? 0 },
+      ],
+      topTools: tel.topTools,
+    })}
+
+    <div id="sec-connector-connections" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-connections"${sectionOpenAttr(collapsed, 'sec-connector-connections')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Connections &amp; Saved Actions</span>
+        </summary>
+        <div class="sec-body">
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Connections">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-xl">Connection</th>
+                  <th class="nowrap">Preset / Kind</th>
+                  <th class="col-md">Auth</th>
+                  <th class="nowrap">Policy</th>
+                  <th class="nowrap">Health</th>
+                  <th class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="conn-table-tbody">
+                ${renderConnectionRowsHtml(connections)}
+              </tbody>
+            </table>
+          </div>
+
+          <div id="conn-editor-panel" class="subpanel mt-10">
+            <div class="svc-subpanel-header">
+              <div class="subpanel-title">Add / Edit Connection (Non-Secret Config)</div>
+              <div class="controls mt-0">
+                <button type="button" class="btn" data-action="conn-form-reset">New Blank</button>
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-id">Connection ID (slug)</label>
+                <input id="conn-id" type="text" data-no-autosave="true" placeholder="e.g. github-personal" />
+              </div>
+              <div class="field">
+                <label for="conn-name">Display Name</label>
+                <input id="conn-name" type="text" data-no-autosave="true" placeholder="e.g. GitHub" />
+              </div>
+              <div class="field">
+                <label for="conn-kind">Kind</label>
+                <select id="conn-kind" data-no-autosave="true">
+                  <option value="rest">REST API</option>
+                  <option value="graphql">GraphQL API</option>
+                  <option value="webhook">Outbound Webhook</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="conn-preset">Preset</label>
+                <input id="conn-preset" type="text" data-no-autosave="true" value="custom" />
+              </div>
+            </div>
+
+            <div id="conn-api-fields">
+              <div class="row mt-10">
+                <div class="field">
+                  <label for="conn-base-url">Base URL (origin-locked)</label>
+                  <input id="conn-base-url" type="text" data-no-autosave="true" placeholder="https://api.github.com" />
+                </div>
+                <div class="field">
+                  <label for="conn-graphql-path">GraphQL Path (optional)</label>
+                  <input id="conn-graphql-path" type="text" data-no-autosave="true" placeholder="/graphql" />
+                </div>
+                <div class="field">
+                  <label for="conn-auth-type">Authentication</label>
+                  <select id="conn-auth-type" data-no-autosave="true">
+                    <option value="none">None</option>
+                    <option value="bearer">Bearer Token</option>
+                    <option value="apiKey">API Key (Header or Query)</option>
+                    <option value="basic">HTTP Basic</option>
+                    <option value="oauth2">OAuth 2.0</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="conn-apikey-fields" class="row mt-10">
+                <div class="field">
+                  <label for="conn-apikey-in">API Key Location</label>
+                  <select id="conn-apikey-in" data-no-autosave="true">
+                    <option value="header">Header</option>
+                    <option value="query">Query Parameter</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="conn-apikey-name">Header / Query Name</label>
+                  <input id="conn-apikey-name" type="text" data-no-autosave="true" placeholder="X-API-Key" />
+                </div>
+                <div class="field">
+                  <label for="conn-apikey-prefix">Prefix (optional)</label>
+                  <input id="conn-apikey-prefix" type="text" data-no-autosave="true" placeholder="e.g. Token " />
+                </div>
+              </div>
+
+              <div id="conn-oauth-fields" class="mt-10">
+                <div class="field-desc">Register this exact Redirect URI in your OAuth app: <code class="mono">${escapeHtml(redirectUri)}</code></div>
+                <div class="row mt-10">
+                  <div class="field">
+                    <label for="conn-oauth-grant">Grant Type</label>
+                    <select id="conn-oauth-grant" data-no-autosave="true">
+                      <option value="authorization_code">Authorization Code + PKCE</option>
+                      <option value="client_credentials">Client Credentials</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="conn-oauth-token-auth">Token Auth Method</label>
+                    <select id="conn-oauth-token-auth" data-no-autosave="true">
+                      <option value="client_secret_post">client_secret_post</option>
+                      <option value="client_secret_basic">client_secret_basic (Notion)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="conn-oauth-scopes">Scopes (comma-separated)</label>
+                    <input id="conn-oauth-scopes" type="text" data-no-autosave="true" placeholder="openid, email, profile" />
+                  </div>
+                </div>
+                <div class="row mt-10">
+                  <div class="field">
+                    <label for="conn-oauth-client-id">OAuth Client ID</label>
+                    <input id="conn-oauth-client-id" type="text" data-no-autosave="true" placeholder="Client ID" />
+                  </div>
+                  <div class="field">
+                    <label for="conn-oauth-auth-url">Authorization URL</label>
+                    <input id="conn-oauth-auth-url" type="text" data-no-autosave="true" placeholder="https://..." />
+                  </div>
+                  <div class="field">
+                    <label for="conn-oauth-token-url">Token URL</label>
+                    <input id="conn-oauth-token-url" type="text" data-no-autosave="true" placeholder="https://..." />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="conn-webhook-fields" class="row mt-10">
+              <div class="field">
+                <label for="conn-webhook-format">Webhook Template Format</label>
+                <select id="conn-webhook-format" data-no-autosave="true">
+                  <option value="generic">Generic JSON</option>
+                  <option value="discord">Discord</option>
+                  <option value="ntfy">ntfy</option>
+                  <option value="telegram">Telegram</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-approval">Approval Policy</label>
+                <select id="conn-approval" data-no-autosave="true">
+                  <option value="writes">Writes only (default)</option>
+                  <option value="always">Always require approval</option>
+                  <option value="off">Off (auto-allow)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="conn-rate-limit">Rate Limit (req / min)</label>
+                <input id="conn-rate-limit" type="number" min="1" max="6000" data-no-autosave="true" value="60" />
+              </div>
+              <div class="field">
+                <label for="conn-notes">Notes (optional)</label>
+                <input id="conn-notes" type="text" data-no-autosave="true" placeholder="Optional description" />
+              </div>
+            </div>
+
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-allowlist">Path Allowlist (one per line, e.g. <code>GET /repos/**</code>; blank = allow all)</label>
+                <textarea id="conn-allowlist" rows="3" data-no-autosave="true" placeholder="GET /repos/**&#10;POST /repos/*/issues"></textarea>
+              </div>
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="conn-readonly">
+                      <span class="toggle-title">Connection Read-Only</span>
+                      <span class="switch"><input id="conn-readonly" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                    </label>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="conn-enabled">
+                      <span class="toggle-title">Connection Enabled</span>
+                      <span class="switch"><input id="conn-enabled" type="checkbox" data-no-autosave="true" checked /><span class="slider"></span></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="controls mt-10">
+              <button type="button" class="btn primary" data-action="conn-save">Save Connection</button>
+            </div>
+          </div>
+
+          <div class="subpanel mt-10">
+            <div class="subpanel-title">Credentials &amp; Secrets (Write-Only)</div>
+            <div id="conn-secret-hint" class="field-desc">Select a connection ID to set or replace credentials. Stored values are never displayed.</div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-secret-id">Connection ID</label>
+                <input id="conn-secret-id" type="text" data-no-autosave="true" placeholder="e.g. github-personal" />
+              </div>
+              <div class="field">
+                <label for="conn-secret-token">Bearer Token / API Key</label>
+                <input id="conn-secret-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
+              <div class="field">
+                <label for="conn-secret-webhook-url">Webhook URL (for webhook connections)</label>
+                <input id="conn-secret-webhook-url" type="password" autocomplete="off" data-no-autosave="true" placeholder="https://discord.com/api/webhooks/..." />
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-secret-username">Basic Auth Username / OAuth Client ID</label>
+                <input id="conn-secret-username" type="text" autocomplete="off" data-no-autosave="true" placeholder="Username or Client ID" />
+              </div>
+              <div class="field">
+                <label for="conn-secret-password">Basic Auth Password / OAuth Client Secret</label>
+                <input id="conn-secret-password" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
+            </div>
+            <div class="controls mt-10">
+              <button type="button" class="btn primary" data-action="conn-save-secrets">Save Credentials</button>
+            </div>
+          </div>
+
+          <div class="subpanel mt-10">
+            <div class="subpanel-title">Saved Actions Editor</div>
+            <div class="field-desc">Define named actions (e.g. <code>list-issues</code> → <code>GET /repos/{owner}/{repo}/issues</code>) so AI agents can call them via <code>connection_action_run</code>.</div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-action-conn-id">Connection ID</label>
+                <input id="conn-action-conn-id" type="text" data-no-autosave="true" placeholder="e.g. github-personal" />
+              </div>
+              <div class="field">
+                <label for="conn-action-id">Action ID (slug)</label>
+                <input id="conn-action-id" type="text" data-no-autosave="true" placeholder="e.g. list-issues" />
+              </div>
+              <div class="field">
+                <label for="conn-action-name">Action Name</label>
+                <input id="conn-action-name" type="text" data-no-autosave="true" placeholder="List Repo Issues" />
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-action-method">HTTP Method</label>
+                <select id="conn-action-method" data-no-autosave="true">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="conn-action-path">Path Template</label>
+                <input id="conn-action-path" type="text" data-no-autosave="true" placeholder="/repos/{owner}/{repo}/issues" />
+              </div>
+              <div class="field">
+                <label for="conn-action-desc">Description (optional)</label>
+                <input id="conn-action-desc" type="text" data-no-autosave="true" placeholder="Returns open issues for a repository" />
+              </div>
+            </div>
+            <div class="controls mt-10">
+              <button type="button" class="btn primary" data-action="conn-action-save">Save Action</button>
+              <button type="button" class="btn danger" data-action="conn-action-delete">Delete Action</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-connector-presets" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-presets"${sectionOpenAttr(collapsed, 'sec-connector-presets')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Built-in Presets</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid mb-0">
+            ${presets
+              .map(
+                (p) => `<div class="card overview-card">
+                  <h2>${escapeHtml(p.name)}</h2>
+                  <div class="field-desc">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</div>
+                  <div class="meta"><span class="pill">${escapeHtml(p.kind)}</span> <span class="pill">${escapeHtml((p.authTypes ?? []).join(' / ') || 'none')}</span></div>
+                  <div class="controls">
+                    <button type="button" class="btn" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}">Use Preset</button>
+                  </div>
+                </div>`
+              )
+              .join('\n')}
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-connector-security" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-security"${sectionOpenAttr(collapsed, 'sec-connector-security')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Limits</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-conn-readonly">
+                    <span class="toggle-title">Service Read-Only Mode</span>
+                    <span class="switch"><input id="set-conn-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks POST/PUT/PATCH/DELETE, GraphQL mutations, and webhooks while allowing GET and GraphQL queries.</div>
+                </div>
+                ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-conn-timeout">Default Timeout (ms)</label>
+              <input id="set-conn-timeout" type="number" min="1000" max="120000" data-autosave-key="timeoutMs" value="${connSettings.timeoutMs}" />
+              <label for="set-conn-max-bytes" class="mt-10">Max Response Bytes</label>
+              <input id="set-conn-max-bytes" type="number" min="4096" max="10485760" data-autosave-key="maxResponseBytes" value="${connSettings.maxResponseBytes}" />
+            </div>
+            <div class="field">
+              <label for="set-conn-rate">Default Rate Limit (req/min)</label>
+              <input id="set-conn-rate" type="number" min="1" max="6000" data-autosave-key="defaultRateLimitPerMin" value="${connSettings.defaultRateLimitPerMin}" />
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-connector-tools" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-tools"${sectionOpenAttr(collapsed, 'sec-connector-tools')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Per-Tool Access</span>
+        </summary>
+        <div class="sec-body">
+          ${renderToolTogglesHtml(tools, disabledTools, effectiveRo)}
+        </div>
+      </details>
+    </div>
+
+    ${renderTaskAgentSectionHtml({
+      serviceId: 'connector',
+      sectionId: 'sec-connector-agent',
+      enabledLabel: 'Enable Connector Task Agent Tool',
+      enabledDesc: 'Enables connector_run_task (requires approval) when an AI provider is ready.',
+      taskAgent,
+      agentProbe,
+      collapsed,
+    })}
+
+    ${renderAuditSection({
+      serviceId: 'connector',
+      sectionId: 'sec-connector-audit',
+      collapsedMap: collapsed,
+      auditEntries,
+    })}
+  `;
+
+  const scriptHtml = renderServiceClientScript({
+    serviceId: 'connector',
+    serviceLabel: 'Local Connector',
+    snippetServerName: 'local-connector',
+    settingsEndpoint: '/api/connector/settings',
+    disabledTools,
+    auditEntries,
+    refreshSectionIds: [
+      'sec-setup',
+      'sec-overview',
+      'sec-connector-telemetry',
+      'sec-connector-connections',
+      'sec-connector-security',
+      'sec-connector-tools',
+      'sec-connector-agent',
+      'sec-connector-audit',
+    ],
+    extraActionsJs: `
+      if (action === 'conn-use-preset') {
+        const pid = btn.getAttribute('data-preset-id') || '';
+        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.applyPreset(pid);
+        return;
+      }
+      if (action === 'conn-edit') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.populateById(cid);
+        return;
+      }
+      if (action === 'conn-form-reset') {
+        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.resetForm();
+        return;
+      }
+      if (action === 'conn-save') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const chk = (id) => {
+          const el = document.getElementById(id);
+          return Boolean(el && 'checked' in el && el.checked);
+        };
+        const kind = val('conn-kind') || 'rest';
+        const isApi = kind !== 'webhook';
+        const authType = kind === 'webhook' ? 'none' : (val('conn-auth-type') || 'none');
+        let auth = { type: authType };
+        if (authType === 'apiKey') {
+          auth = {
+            type: 'apiKey',
+            apiKey: {
+              in: val('conn-apikey-in') || 'header',
+              name: val('conn-apikey-name') || 'X-API-Key',
+              prefix: val('conn-apikey-prefix'),
+            },
+          };
+        } else if (authType === 'oauth2') {
+          auth = {
+            type: 'oauth2',
+            oauth2: {
+              grant: val('conn-oauth-grant') || 'authorization_code',
+              clientId: val('conn-oauth-client-id'),
+              authorizeUrl: val('conn-oauth-auth-url'),
+              tokenUrl: val('conn-oauth-token-url'),
+              scopes: val('conn-oauth-scopes').split(',').map((s) => s.trim()).filter(Boolean),
+              usePkce: true,
+              tokenAuthMethod: val('conn-oauth-token-auth') || 'client_secret_post',
+            },
+          };
+        }
+        const pathAllowlist = val('conn-allowlist').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+        const payload = {
+          id: val('conn-id'),
+          name: val('conn-name'),
+          presetId: val('conn-preset') || 'custom',
+          kind,
+          baseUrl: isApi ? val('conn-base-url') : '',
+          graphqlPath: val('conn-graphql-path') || undefined,
+          webhookTemplateType: val('conn-webhook-format') || 'generic',
+          auth,
+          pathAllowlist,
+          readOnly: chk('conn-readonly'),
+          requireApproval: val('conn-approval') || 'writes',
+          rateLimitPerMin: Number(val('conn-rate-limit') || 60),
+          enabled: chk('conn-enabled'),
+          notes: val('conn-notes'),
+        };
+        try {
+          const r = await fetch('/api/connector/connections', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Save failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          window.showToast('Connection "' + payload.id + '" saved', { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Save error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+      if (action === 'conn-save-secrets') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const id = val('conn-secret-id');
+        if (!id) {
+          window.showToast('Enter a Connection ID first.', { type: 'error' });
+          return;
+        }
+        const secrets = {};
+        const tok = val('conn-secret-token');
+        const wh = val('conn-secret-webhook-url');
+        const user = val('conn-secret-username');
+        const pass = val('conn-secret-password');
+        if (tok) {
+          secrets.apiKey = tok;
+        }
+        if (wh) secrets.webhookUrl = wh;
+        if (user) {
+          secrets.username = user;
+        }
+        if (pass) {
+          secrets.password = pass;
+          secrets.clientSecret = pass;
+        }
+        try {
+          const r = await fetch('/api/connector/secrets', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id, secrets }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Secret update failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          ['conn-secret-token', 'conn-secret-webhook-url', 'conn-secret-password'].forEach((fid) => {
+            const el = document.getElementById(fid);
+            if (el && 'value' in el) el.value = '';
+          });
+          window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Secret error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+      if (action === 'conn-test') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const r = await fetch('/api/connector/test', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Test failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+          } else {
+            window.showToast('Connection "' + id + '" healthy' + (data.status ? ' (HTTP ' + data.status + ')' : ''), { type: 'success' });
+          }
+          await refreshView();
+        } catch (err) {
+          window.showToast('Test error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-toggle') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        const enabled = btn.getAttribute('data-enabled') === 'true';
+        try {
+          const r = await fetch('/api/connector/toggle', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id, enabled }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Toggle failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          window.showToast('Connection "' + id + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Toggle error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+      if (action === 'conn-delete') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        const name = btn.getAttribute('data-conn-name') || id;
+        const ok = await window.lmcpConfirm({
+          title: 'Delete Connection',
+          message: 'Permanently delete "' + name + '" (' + id + ') and its stored credentials?',
+          confirmLabel: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const r = await fetch('/api/connector/delete', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Delete failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          window.showToast('Connection "' + id + '" deleted', { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Delete error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+      if (action === 'conn-oauth-connect') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        window.location.href = '/connector/oauth/start?id=' + encodeURIComponent(id);
+        return;
+      }
+      if (action === 'conn-oauth-disconnect') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        try {
+          const r = await fetch('/api/connector/oauth/disconnect', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id }),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Disconnect failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          window.showToast('OAuth disconnected for "' + id + '"', { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Disconnect error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+      if (action === 'conn-action-save' || action === 'conn-action-delete') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const connectionId = val('conn-action-conn-id');
+        const actionId = val('conn-action-id');
+        if (!connectionId || !actionId) {
+          window.showToast('Enter both Connection ID and Action ID.', { type: 'error' });
+          return;
+        }
+        const op = action === 'conn-action-delete' ? 'delete' : 'upsert';
+        const body = op === 'delete'
+          ? { connectionId, op, actionId }
+          : {
+              connectionId,
+              op,
+              action: {
+                id: actionId,
+                name: val('conn-action-name') || actionId,
+                method: val('conn-action-method') || 'GET',
+                pathTemplate: val('conn-action-path'),
+                description: val('conn-action-desc'),
+              },
+            };
+        try {
+          const r = await fetch('/api/connector/actions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.ok) {
+            window.showToast('Saved Action error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+            return;
+          }
+          window.showToast('Saved Action "' + actionId + '" ' + (op === 'delete' ? 'deleted' : 'saved'), { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Saved Action error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+    `,
+  });
+
+  const taskAgentScript = renderTaskAgentClientScript({
+    serviceId: 'connector',
+    taskAgent,
+    agentProbe,
+  });
+
+  const widgetsScript = renderConnectorWidgetsScript({
+    connections,
+    presets,
+    dashboardBaseUrl,
+  });
+
+  return renderDashboardShell({
+    title: 'Local Connector',
+    activeId: 'connector',
+    navItems: buildServiceNavItems(
+      /** @type {any[]} */ (state.navServices ?? state.services ?? []),
+      Boolean(state.paused)
+    ),
+    bodyHtml,
+    scriptHtml: `${scriptHtml}\n${taskAgentScript}\n${widgetsScript}`,
+    paused: Boolean(state.paused),
+  });
+}
