@@ -269,19 +269,30 @@ export function detectGraphqlOperationType(body, contentType = '', forceGraphql 
   return forceGraphql ? 'unknown' : null;
 }
 
+const MAX_GLOB_CACHE_ENTRIES = 512;
+/** @type {Map<string, RegExp>} */
+const _globCache = new Map();
+
 /**
- * Compiles a single path allowlist glob (`*` = 1 segment, `**` = N segments) into a RegExp.
+ * Compiles a single path allowlist glob (`*` = 1 segment, `**` = N segments) into a cached RegExp.
+ * Collapses repeated wildcard runs to avoid regex backtracking.
  *
  * @param {string} glob
  * @returns {RegExp}
  */
 function compilePathGlob(glob) {
+  const cached = _globCache.get(glob);
+  if (cached) return cached;
+
+  const normalized = glob.replace(/\*{2,}/g, '**').replace(/(?:\*\*\/)+\*\*/g, '**');
   let out = '^';
-  for (let i = 0; i < glob.length; i++) {
-    const ch = glob[i];
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
     if (ch === '*') {
-      if (glob[i + 1] === '*') {
-        out += '.*';
+      if (normalized[i + 1] === '*') {
+        if (!out.endsWith('.*')) {
+          out += '.*';
+        }
         i += 1;
       } else {
         out += '[^/]+';
@@ -293,7 +304,15 @@ function compilePathGlob(glob) {
     }
   }
   out += '$';
-  return new RegExp(out);
+  const compiled = new RegExp(out);
+  if (_globCache.size >= MAX_GLOB_CACHE_ENTRIES) {
+    const oldestKey = _globCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      _globCache.delete(oldestKey);
+    }
+  }
+  _globCache.set(glob, compiled);
+  return compiled;
 }
 
 /**
@@ -535,6 +554,15 @@ export class TokenBucketLimiter {
     const now = this._now();
     let bucket = this._buckets.get(connectionId);
     if (!bucket) {
+      if (this._buckets.size >= 1000) {
+        this.prune();
+        if (this._buckets.size >= 1000) {
+          const oldestKey = this._buckets.keys().next().value;
+          if (oldestKey !== undefined) {
+            this._buckets.delete(oldestKey);
+          }
+        }
+      }
       bucket = { tokens: limit, lastRefillMs: now };
       this._buckets.set(connectionId, bucket);
     } else {
@@ -550,6 +578,34 @@ export class TokenBucketLimiter {
     const deficit = 1 - bucket.tokens;
     const retryAfterMs = Math.ceil((deficit / limit) * 60_000);
     return { allowed: false, retryAfterMs };
+  }
+
+  /**
+   * Removes the rate-limit bucket for a deleted connection.
+   *
+   * @param {string} connectionId
+   * @returns {boolean}
+   */
+  delete(connectionId) {
+    return this._buckets.delete(connectionId);
+  }
+
+  /**
+   * Evicts buckets that have been idle long enough to have fully refilled.
+   *
+   * @param {number} [maxIdleMs]
+   * @returns {number}
+   */
+  prune(maxIdleMs = 15 * 60_000) {
+    const cutoff = this._now() - Math.max(60_000, maxIdleMs);
+    let evicted = 0;
+    for (const [id, bucket] of this._buckets) {
+      if (bucket.lastRefillMs <= cutoff) {
+        this._buckets.delete(id);
+        evicted += 1;
+      }
+    }
+    return evicted;
   }
 
   /**

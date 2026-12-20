@@ -197,7 +197,7 @@ describe('Local Connector policy engine', () => {
     assert.equal(offDec.needsApproval, false);
   });
 
-  it('enforces TokenBucketLimiter rate limits with refill', () => {
+  it('enforces TokenBucketLimiter rate limits with refill, delete, and idle pruning', () => {
     let now = 1_000_000;
     const limiter = new TokenBucketLimiter(() => now);
     assert.equal(limiter.consume('c1', 2).allowed, true);
@@ -207,6 +207,12 @@ describe('Local Connector policy engine', () => {
     assert.ok((blocked.retryAfterMs ?? 0) > 0);
     now += 31_000; // > half a minute -> +1 token refilled
     assert.equal(limiter.consume('c1', 2).allowed, true);
+
+    assert.equal(limiter.delete('c1'), true);
+    assert.equal(limiter.delete('c1'), false);
+    assert.equal(limiter.consume('c2', 1).allowed, true);
+    now += 20 * 60_000;
+    assert.equal(limiter.prune(), 1);
   });
 
   it('redacts sensitive fields in sanitizeConnectorArgsForAudit', () => {

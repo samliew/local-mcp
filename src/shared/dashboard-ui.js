@@ -15,6 +15,7 @@ import {
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
  *
  * @param {import('./dashboard-shell.js').DashboardNavItem[]} [navItems]
+ * @param {{ paused?: boolean }} [opts]
  * @returns {string}
  */
 export function renderDashboardHtml(navItems, opts = {}) {

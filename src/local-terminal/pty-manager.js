@@ -78,6 +78,7 @@ export class PtyManager {
      *   cols: number,
      *   rows: number,
      *   buffer: string,
+     *   bufferBytes: number,
      *   baseOffset: number,
      *   nextOffset: number,
      *   createdAt: string,
@@ -160,12 +161,13 @@ export class PtyManager {
   }
 
   /**
-   * Lists all tracked sessions.
+   * Converts an internal session record into public metadata.
    *
-   * @returns {TerminalSessionInfo[]}
+   * @param {NonNullable<ReturnType<PtyManager['_sessions']['get']>>} s
+   * @returns {TerminalSessionInfo}
    */
-  listSessions() {
-    return Array.from(this._sessions.values()).map((s) => ({
+  _toSessionInfo(s) {
+    return {
       id: s.id,
       shell: s.shell,
       cwd: s.cwd,
@@ -175,11 +177,20 @@ export class PtyManager {
       exitCode: s.exitCode,
       cols: s.cols,
       rows: s.rows,
-      bufferedBytes: Buffer.byteLength(s.buffer, 'utf8'),
+      bufferedBytes: s.bufferBytes,
       nextOffset: s.nextOffset,
       createdAt: s.createdAt,
       lastActivityAt: new Date(s.lastActivityMs).toISOString(),
-    }));
+    };
+  }
+
+  /**
+   * Lists all tracked sessions.
+   *
+   * @returns {TerminalSessionInfo[]}
+   */
+  listSessions() {
+    return Array.from(this._sessions.values(), (s) => this._toSessionInfo(s));
   }
 
   /**
@@ -189,7 +200,8 @@ export class PtyManager {
    * @returns {TerminalSessionInfo | null}
    */
   getSession(id) {
-    return this.listSessions().find((s) => s.id === id) ?? null;
+    const s = this._sessions.get(id);
+    return s ? this._toSessionInfo(s) : null;
   }
 
   /**
@@ -254,6 +266,7 @@ export class PtyManager {
      *   cols: number,
      *   rows: number,
      *   buffer: string,
+     *   bufferBytes: number,
      *   baseOffset: number,
      *   nextOffset: number,
      *   createdAt: string,
@@ -273,6 +286,7 @@ export class PtyManager {
       cols,
       rows,
       buffer: '',
+      bufferBytes: 0,
       baseOffset: 0,
       nextOffset: 0,
       createdAt,
@@ -286,8 +300,9 @@ export class PtyManager {
       if (!chunk) return;
       session.lastActivityMs = Date.now();
       session.buffer += chunk;
+      session.bufferBytes += Buffer.byteLength(chunk, 'utf8');
       session.nextOffset += chunk.length;
-      if (Buffer.byteLength(session.buffer, 'utf8') > this.bufferLimitBytes) {
+      if (session.bufferBytes > this.bufferLimitBytes) {
         const buf = Buffer.from(session.buffer, 'utf8');
         const targetBytes = Math.max(1024, Math.floor(this.bufferLimitBytes * 0.75));
         let start = Math.max(0, buf.length - targetBytes);
@@ -295,9 +310,11 @@ export class PtyManager {
         while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
           start += 1;
         }
-        const sliced = buf.subarray(start).toString('utf8');
+        const slicedBuf = buf.subarray(start);
+        const sliced = slicedBuf.toString('utf8');
         const removedChars = session.buffer.length - sliced.length;
         session.buffer = sliced;
+        session.bufferBytes = slicedBuf.length;
         session.baseOffset += Math.max(0, removedChars);
       }
       const subs = this._subscribers.get(id);

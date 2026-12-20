@@ -2444,7 +2444,7 @@ export class BrowserTaskAgent {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
       const postPolicy = this._getEffectivePolicy();
-      if (postPolicy.disabledTools.includes('browser_evaluate')) {
+      if (postPolicy.disabledTools?.includes('browser_evaluate')) {
         return { isError: true, content: [{ type: 'text', text: 'browser_evaluate is disabled by policy.' }] };
       }
     }
@@ -2664,7 +2664,7 @@ export class BrowserTaskAgent {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
       const postPolicy = this._getEffectivePolicy();
-      if (postPolicy.disabledTools.includes('browser_evaluate')) {
+      if (postPolicy.disabledTools?.includes('browser_evaluate')) {
         return { isError: true, content: [{ type: 'text', text: 'browser_evaluate is disabled by policy.' }] };
       }
     }

@@ -908,8 +908,9 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/browser') {
-        const st = await this.controller.getState();
-        const html = renderDashboardHtml(this._buildNavItems(), { paused: Boolean(st?.proxy?.paused) });
+        const snap = await this._controller.getStatusSnapshot();
+        const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
+        const html = renderDashboardHtml(this._buildNavItems(), { paused: Boolean(proxyInfo?.paused) });
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-length': String(Buffer.byteLength(html)),

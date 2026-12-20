@@ -642,6 +642,7 @@ describe('Code Review Hardening Regressions', () => {
       await import('../../src/local-desktop/tools.js');
     const ocrTool = createDesktopTools().find((tool) => tool.name === 'screen_ocr');
     assert.ok(ocrTool, 'screen_ocr tool should be registered');
+    assert.ok(ocrTool.zodSchema, 'screen_ocr tool should define a zodSchema');
     assert.equal(ocrTool.zodSchema.safeParse({ language: 'eng' }).success, true);
     assert.equal(ocrTool.zodSchema.safeParse({ language: 'eng;invalid' }).success, false);
     if (process.platform === 'win32') {

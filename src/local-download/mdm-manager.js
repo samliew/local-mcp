@@ -176,6 +176,12 @@ const MDM_ALLOWED_ENV_KEYS = new Set([
   'TZ',
 ]);
 
+/**
+ * Builds a minimal, allowlisted environment for spawning the MDM sidecar.
+ *
+ * @param {{ dataDir: string, downloadDir: string, baseEnv?: NodeJS.ProcessEnv }} options
+ * @returns {NodeJS.ProcessEnv}
+ */
 export function buildMdmSpawnEnv(options) {
   const src = options.baseEnv ?? process.env;
   /** @type {NodeJS.ProcessEnv} */
