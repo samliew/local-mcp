@@ -17,7 +17,7 @@ import {
  * @param {import('./dashboard-shell.js').DashboardNavItem[]} [navItems]
  * @returns {string}
  */
-export function renderDashboardHtml(navItems) {
+export function renderDashboardHtml(navItems, opts = {}) {
   const resolvedNavItems =
     Array.isArray(navItems) && navItems.length > 0
       ? navItems
@@ -1041,7 +1041,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const entry = ev.detail;
           if (!entry || typeof entry !== 'object') return;
           const tr = String(entry.transport || '');
-          if (tr === 'folder' || tr === 'terminal' || tr === 'desktop' || tr === 'download' || tr === 'connector') return;
+          if (tr && tr !== 'browser') return;
           auditEntries.unshift(entry);
           if (auditEntries.length > 500) auditEntries.length = 500;
           renderAudit();
@@ -1151,6 +1151,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
     title: 'Local Browser',
     activeId: 'browser',
     navItems: resolvedNavItems,
+    paused: Boolean(opts?.paused),
     topbarActionsHtml,
     bodyHtml,
     scriptHtml,

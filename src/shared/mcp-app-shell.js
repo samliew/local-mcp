@@ -235,7 +235,7 @@ export function initTabs(tabIds, onSelect) {
  * @returns {Promise<{ app: App, callTool: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null> }>}
  */
 export async function connectApp(opts) {
-  const app = new App({ name: opts.name, version: opts.version ?? '0.10.0' }, {});
+  const app = new App({ name: opts.name, version: opts.version ?? '1.3.0' }, {});
 
   /** @param {Record<string, unknown> | undefined} ctx */
   function applyHostContext(ctx) {

@@ -30,9 +30,9 @@ export function renderApiDocsParts() {
             aria-label="Search API endpoints"
           />
           <div class="apidocs-method-group" role="group" aria-label="Filter by HTTP method">
-            <button type="button" class="btn apidocs-method-filter active" data-method="ALL">All</button>
-            <button type="button" class="btn apidocs-method-filter" data-method="GET">GET</button>
-            <button type="button" class="btn apidocs-method-filter" data-method="POST">POST</button>
+            <button type="button" class="btn apidocs-method-filter active" data-method="ALL" aria-pressed="true">All</button>
+            <button type="button" class="btn apidocs-method-filter" data-method="GET" aria-pressed="false">GET</button>
+            <button type="button" class="btn apidocs-method-filter" data-method="POST" aria-pressed="false">POST</button>
           </div>
         </div>
         <nav id="apidocs-categories" class="apidocs-cat-list" aria-label="Endpoint categories"></nav>
@@ -138,6 +138,7 @@ export function renderApiDocsParts() {
     const allBtn = document.createElement('button');
     allBtn.type = 'button';
     allBtn.className = 'apidocs-cat-btn' + (activeCategory === 'all' ? ' active' : '');
+    allBtn.setAttribute('aria-pressed', String(activeCategory === 'all'));
     allBtn.innerHTML = '<span>All Categories</span><span class="pill mono">' + baseMatches.length + '</span>';
     allBtn.addEventListener('click', () => {
       activeCategory = 'all';
@@ -150,6 +151,7 @@ export function renderApiDocsParts() {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'apidocs-cat-btn' + (activeCategory === cat.id ? ' active' : '');
+      btn.setAttribute('aria-pressed', String(activeCategory === cat.id));
       btn.innerHTML = '<span>' + esc(cat.title) + '</span><span class="pill mono">' + count + '</span>';
       btn.addEventListener('click', () => {
         activeCategory = cat.id;
@@ -338,6 +340,7 @@ export function renderApiDocsParts() {
       activeMethod = btn.dataset.method || 'ALL';
       for (const b of methodBtns) {
         b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-pressed', String(b === btn));
       }
       render();
     });

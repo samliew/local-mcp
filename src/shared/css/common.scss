@@ -2,6 +2,7 @@
 // All font sizes MUST remain >= 12px for operator readability.
 
 :root {
+  color-scheme: dark;
   --bg: #0b0e14;
   --surface: #131924;
   --surface-2: #192130;
@@ -10,7 +11,7 @@
   --text: #e6ecf5;
   --muted: #93a3ba;
   --accent: #38bdf8;
-  --accent-strong: #0284c7;
+  --accent-strong: #0369a1;
   --green: #22c55e;
   --amber: #f59e0b;
   --red: #ef4444;
@@ -362,7 +363,7 @@ button {
     color: #fecaca;
 
     &:hover:not(:disabled) {
-      background: var(--red);
+      background: #dc2626;
       color: #fff;
     }
   }

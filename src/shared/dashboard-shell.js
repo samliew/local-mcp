@@ -235,6 +235,11 @@ export function renderDashboardShell(options) {
         document.addEventListener('click', () => closeMenu(false));
       }
 
+      window.lmcpMaskConnectorUrl = function (u) {
+        if (!u) return '';
+        return String(u).replace(/(\\/(?:mcp|sse|messages|openapi\\.json)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+      };
+
       window.escapeHtml = function (str) {
         return String(str ?? '')
           .replace(/&/g, '&amp;')

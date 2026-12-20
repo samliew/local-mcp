@@ -703,15 +703,35 @@ export function renderSharedDashboardView(state) {
             const cur = document.getElementById(id);
             const next = doc.getElementById(id);
             if (!cur || !next) continue;
+            if (cur.querySelector('dialog[open]')) {
+              continue;
+            }
             if (activeEl && cur.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
               continue;
             }
-            const curDetails = cur.querySelector('details.sec-details');
-            const wasOpen = curDetails ? curDetails.open : null;
-            cur.replaceWith(next);
-            if (wasOpen !== null) {
-              const nextDetails = next.querySelector('details.sec-details');
-              if (nextDetails) nextDetails.open = wasOpen;
+            const curDetails = cur.querySelectorAll('details');
+            const nextDetails = next.querySelectorAll('details');
+            for (let di = 0; di < Math.min(curDetails.length, nextDetails.length); di += 1) {
+              if (curDetails[di].open) nextDetails[di].setAttribute('open', '');
+              else nextDetails[di].removeAttribute('open');
+            }
+            if (window.Idiomorph && typeof window.Idiomorph.morph === 'function') {
+              window.Idiomorph.morph(cur, next, {
+                morphStyle: 'outerHTML',
+                ignoreActiveValue: true,
+                restoreFocus: true,
+                callbacks: {
+                  beforeNodeMorphed(oldNode, newNode) {
+                    if (oldNode instanceof HTMLDetailsElement && newNode instanceof HTMLDetailsElement) {
+                      if (oldNode.open) newNode.setAttribute('open', '');
+                      else newNode.removeAttribute('open');
+                    }
+                    return true;
+                  },
+                },
+              });
+            } else {
+              cur.replaceWith(next);
             }
           }
           if (revealShown) {
@@ -744,7 +764,9 @@ export function renderSharedDashboardView(state) {
 
       function maskSharedUrl(u) {
         if (!u) return '';
-        return u.replace(/(\\/(?:mcp|sse|messages)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+        return typeof window.lmcpMaskConnectorUrl === 'function'
+          ? window.lmcpMaskConnectorUrl(u)
+          : u.replace(/(\\/(?:mcp|sse|messages|openapi\\.json)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
       }
 
       function getSharedActiveUrl() {
@@ -1062,7 +1084,9 @@ export function renderSharedDashboardView(state) {
             const json = await res.text();
             const blob = new Blob([json], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
-            const date = new Date().toISOString().slice(0, 10);
+            const date = typeof window.lmcpFormatLocalDateTime === 'function'
+              ? window.lmcpFormatLocalDateTime(new Date(), { mode: 'date' }).date
+              : new Date().toISOString().slice(0, 10);
             const a = document.createElement('a');
             a.href = url;
             a.download = 'local-mcp-settings-' + date + '.json';

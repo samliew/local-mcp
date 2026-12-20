@@ -908,7 +908,8 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/browser') {
-        const html = renderDashboardHtml(this._buildNavItems());
+        const st = await this.controller.getState();
+        const html = renderDashboardHtml(this._buildNavItems(), { paused: Boolean(st?.proxy?.paused) });
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-length': String(Buffer.byteLength(html)),
@@ -1064,8 +1065,10 @@ export class DashboardServer {
             'content-type': 'text/html; charset=utf-8',
             'content-length': String(Buffer.byteLength(html)),
             'cache-control': 'no-store',
-            'referrer-policy': 'no-referrer',
             'x-content-type-options': 'nosniff',
+            'x-frame-options': 'DENY',
+            'referrer-policy': 'no-referrer',
+            'content-security-policy': DASHBOARD_HTML_CSP,
           });
           res.end(html);
         }

@@ -1504,6 +1504,9 @@ export function renderServiceClientScript(opts) {
               if (id === 'sec-' + SERVICE_ID + '-audit' || id === 'sec-' + SERVICE_ID + '-agent') {
                 continue;
               }
+              if (curEl.querySelector('dialog[open]')) {
+                continue;
+              }
               const active = document.activeElement;
               if (
                 active &&
@@ -1516,12 +1519,15 @@ export function renderServiceClientScript(opts) {
               if (id === 'sec-setup') {
                 curEl.className = nextEl.className;
               }
-              const curDet = curEl.querySelector('details');
-              const wasOpen = curDet instanceof HTMLDetailsElement ? curDet.open : undefined;
-              const nextDet = nextEl.querySelector('details');
-              if (nextDet && typeof wasOpen === 'boolean') {
-                if (wasOpen) nextDet.setAttribute('open', '');
-                else nextDet.removeAttribute('open');
+              const curDets = curEl.querySelectorAll('details');
+              const nextDets = nextEl.querySelectorAll('details');
+              for (let di = 0; di < Math.min(curDets.length, nextDets.length); di += 1) {
+                const cd = curDets[di];
+                const nd = nextDets[di];
+                if (cd instanceof HTMLDetailsElement && nd instanceof HTMLDetailsElement) {
+                  if (cd.open) nd.setAttribute('open', '');
+                  else nd.removeAttribute('open');
+                }
               }
               if (curEl.innerHTML !== nextEl.innerHTML) {
                 if (window.Idiomorph && typeof window.Idiomorph.morph === 'function') {
