@@ -46,8 +46,6 @@ Cross-cutting:
 
 ## Tools
 
-Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** = passed through from the pinned `@playwright/mcp` (subject to `local-mcp` guardrails). 🤖 **Task agent** = requires a [configured LLM](#configuring-llms-for-task-agents). Every tool can be toggled under **Per-Tool Access** in its dashboard view.
-
 ### Unified Gateway
 
 | Group | Tools |
@@ -57,16 +55,12 @@ Legend: ⭐ **Native** = implemented by `local-mcp` itself. 🎭 **Playwright** 
 
 ### Local Browser
 
-| Tool | Origin | Purpose |
-| --- | --- | --- |
-| `browser_run_task` | ⭐ 🤖 | Natural-language browser task run by an LLM agent (up to 30 steps, default 15). |
-| `browser_batch_steps` | ⭐ | Run several browser steps in one call. |
-| `browser_inspect_page` | ⭐ | Compact page inspection. |
-| `browser_extract` | ⭐ | Structured data extraction from the page. |
-| `browser_scroll_capture` | ⭐ | Scroll and capture long pages. |
-| `browser_open_monitor` | ⭐ | Open the live monitor MCP App. |
-| `browser_app_get_state`, `browser_app_get_screenshot` | ⭐ | Backing tools for the monitor MCP App. |
-| `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_take_screenshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`, `browser_tabs`, `browser_wait_for`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_resize`, `browser_pdf_save`, `browser_close` | 🎭 | Standard Playwright MCP browser tools. |
+| Group | Tools |
+| --- | --- |
+| Core (Playwright MCP) | `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_take_screenshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`, `browser_tabs`, `browser_wait_for`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_resize`, `browser_pdf_save`, `browser_close` |
+| Batch & extraction | `browser_batch_steps`, `browser_inspect_page`, `browser_extract`, `browser_scroll_capture` |
+| MCP App Panel | `browser_open_monitor`, `browser_app_get_state`, `browser_app_get_screenshot` |
+| 🤖 Task agent | `browser_run_task` |
 
 ### Local Folder
 
