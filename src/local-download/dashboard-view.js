@@ -313,16 +313,9 @@ function renderDownloadWidgetsScript(opts) {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean);
-          await fetch('/api/download/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ allowedDownloadDirs: dirs }),
-          })
-            .then(async (r) => {
-              const d = await r.json().catch(() => ({}));
-              if (!r.ok && typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (d.error || ('HTTP ' + r.status)), { type: 'error' });
-              } else if (typeof window.showToast === 'function') {
+          await window.lmcpPostJson('/api/download/settings', { allowedDownloadDirs: dirs })
+            .then(() => {
+              if (typeof window.showToast === 'function') {
                 window.showToast('Updated allowed download folders', { type: 'success' });
               }
             })
@@ -336,16 +329,9 @@ function renderDownloadWidgetsScript(opts) {
         if (el instanceof HTMLInputElement && el.id === 'set-dl-min-free-mib') {
           const mib = Math.max(0, Math.round(Number(el.value || 0)));
           if (!Number.isFinite(mib)) return;
-          await fetch('/api/download/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ minFreeDiskBytes: mib * 1024 * 1024 }),
-          })
-            .then(async (r) => {
-              const d = await r.json().catch(() => ({}));
-              if (!r.ok && typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (d.error || ('HTTP ' + r.status)), { type: 'error' });
-              } else if (typeof window.showToast === 'function') {
+          await window.lmcpPostJson('/api/download/settings', { minFreeDiskBytes: mib * 1024 * 1024 })
+            .then(() => {
+              if (typeof window.showToast === 'function') {
                 window.showToast('Updated minimum free disk floor', { type: 'success' });
               }
             })
@@ -843,13 +829,17 @@ export function renderDownloadDashboardView(state) {
           if (typeof window.showToast === 'function') {
             window.showToast('Downloading and verifying Downloader Plugin...');
           }
-          const r = await fetch('/api/download/install', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          let data = {};
+          let httpOk = true;
+          let httpStatus = 200;
+          try {
+            data = await window.lmcpPostJson('/api/download/install', {});
+          } catch (postErr) {
+            httpOk = false;
+            httpStatus = postErr.status || 0;
+            data = postErr.data || { error: postErr.message };
+          }
+          if (!httpOk || !data.ok) {
             if (data.reason === 'loopback_required' || data.manualCommand) {
               const cmd = String(data.manualCommand || 'npm run setup:mdm');
               const confirmed = await window.lmcpConfirm({
@@ -866,7 +856,7 @@ export function renderDownloadDashboardView(state) {
                 });
               }
             } else if (typeof window.showToast === 'function') {
-              window.showToast('Install failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Install failed: ' + (data.error || ('HTTP ' + httpStatus)), { type: 'error' });
             }
             return;
           }
@@ -888,14 +878,9 @@ export function renderDownloadDashboardView(state) {
       if (action === 'mdm-self-check') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/self-check', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            const msg = (data.selfCheck && data.selfCheck.error) || data.error || ('HTTP ' + r.status);
+          const data = await window.lmcpPostJson('/api/download/self-check', {});
+          if (!data.ok) {
+            const msg = (data.selfCheck && data.selfCheck.error) || data.error || 'Self-check failed';
             if (typeof window.showToast === 'function') {
               window.showToast('Self-check failed: ' + msg, { type: 'error' });
             }
@@ -923,15 +908,10 @@ export function renderDownloadDashboardView(state) {
           if (typeof window.showToast === 'function') {
             window.showToast('Updating video and audio tools...');
           }
-          const r = await fetch('/api/download/update-helpers', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/download/update-helpers', {});
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Tool update failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Tool update failed: ' + (data.error || 'Unknown error'), { type: 'error' });
             }
             return;
           }
@@ -954,18 +934,7 @@ export function renderDownloadDashboardView(state) {
       if (action === 'restart-mdm') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/restart', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Restart failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            }
-            return;
-          }
+          await window.lmcpPostJson('/api/download/restart', {});
           if (typeof window.showToast === 'function') {
             window.showToast('Downloader Plugin restarted', { type: 'success' });
           }
@@ -983,15 +952,10 @@ export function renderDownloadDashboardView(state) {
       if (action === 'pick-download-folder') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/pick-folder', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/download/pick-folder', {});
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Folder selection error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Folder selection error: ' + (data.error || 'Unknown error'), { type: 'error' });
             }
             return;
           }
@@ -1028,19 +992,14 @@ export function renderDownloadDashboardView(state) {
         }
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/add', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              url,
-              ...(name ? { name } : {}),
-              later,
-            }),
+          const data = await window.lmcpPostJson('/api/download/add', {
+            url,
+            ...(name ? { name } : {}),
+            later,
           });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Add failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Add failed: ' + (data.error || 'Unknown error'), { type: 'error' });
             }
             return;
           }
@@ -1063,15 +1022,10 @@ export function renderDownloadDashboardView(state) {
       if (action === 'pause-all-downloads') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/queue', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'stop_queue' }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/download/queue', { action: 'stop_queue' });
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Stop queue failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Stop queue failed: ' + (data.error || 'Unknown error'), { type: 'error' });
             }
             return;
           }
@@ -1096,15 +1050,10 @@ export function renderDownloadDashboardView(state) {
         if (!qAct) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/queue', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: qAct }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/download/queue', { action: qAct });
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Queue error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Queue error: ' + (data.error || 'Unknown error'), { type: 'error' });
             }
             return;
           }
@@ -1142,15 +1091,10 @@ export function renderDownloadDashboardView(state) {
         }
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/download/action', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: dlAct, ids: [dlId] }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/download/action', { action: dlAct, ids: [dlId] });
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Action failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Action failed: ' + (data.error || 'Unknown error'), { type: 'error' });
             }
             return;
           }

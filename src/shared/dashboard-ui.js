@@ -100,6 +100,15 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <option value="reduced-fingerprint">Reduced Fingerprint</option>
                 </select>
               </div>
+              <div class="controls" style="flex-wrap:wrap;gap:6px;margin-top:6px;">
+                <select id="pw-storage-state-select" aria-label="Saved Session State" style="min-width:160px;">
+                  <option value="">Session State: None</option>
+                </select>
+                <input id="pw-storage-state-file" type="file" accept=".json,application/json" hidden />
+                <button type="button" id="btn-pw-storage-state-import" class="btn" data-tooltip="Import a Playwright storageState JSON file (saved with 0600 permissions, loopback only).">Import State</button>
+                <button type="button" id="btn-pw-storage-state-export" class="btn" disabled data-tooltip="Export the selected storageState JSON file (loopback only).">Export</button>
+                <button type="button" id="btn-pw-storage-state-delete" class="btn danger" disabled data-tooltip="Delete the selected saved storageState file.">Delete</button>
+              </div>
               <div id="pw-cdp-row" class="controls" hidden>
                 <input id="pw-cdp-endpoint" type="text" placeholder="http://127.0.0.1:9222" aria-label="CDP Endpoint URL" data-no-autosave="true" />
                 <button type="button" id="btn-pw-cdp-save" class="btn">Save CDP</button>
@@ -1189,7 +1198,42 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           });
           profSel.value = data.activeProfile || 'default';
           if (delBtn) delBtn.disabled = profSel.value === 'default';
-        } catch {}
+        } catch (err) {
+          console.warn('[local-mcp] Failed to load browser profiles:', err);
+        }
+      }
+
+      async function refreshStorageStates(engineOverride) {
+        const engSel = $('pw-engine-select');
+        const stSel = $('pw-storage-state-select');
+        const expBtn = $('btn-pw-storage-state-export');
+        const delBtn = $('btn-pw-storage-state-delete');
+        if (!stSel) return;
+        const engine = engineOverride || (engSel ? engSel.value : 'chrome');
+        try {
+          const r = await fetch('/api/browser/storage-states?engine=' + encodeURIComponent(engine), { credentials: 'same-origin' });
+          if (!r.ok) return;
+          const data = await r.json();
+          if (!Array.isArray(data.states)) return;
+          stSel.setAttribute('data-engine', engine);
+          stSel.replaceChildren();
+          const noneOpt = document.createElement('option');
+          noneOpt.value = '';
+          noneOpt.textContent = 'Session State: None';
+          stSel.appendChild(noneOpt);
+          data.states.forEach((st) => {
+            const opt = document.createElement('option');
+            opt.value = st.name;
+            opt.textContent = st.name;
+            stSel.appendChild(opt);
+          });
+          stSel.value = data.activeStorageState || '';
+          const hasSelection = Boolean(stSel.value);
+          if (expBtn) expBtn.disabled = !hasSelection;
+          if (delBtn) delBtn.disabled = !hasSelection;
+        } catch (err) {
+          console.warn('[local-mcp] Failed to load browser storage states:', err);
+        }
       }
 
       $('pw-engine-select')?.addEventListener('change', async (ev) => {
@@ -1208,7 +1252,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           if (!okConfirm) { sel.value = prev; return; }
         }
         const ok = await saveSettingPatch({ browserEngine: sel.value, browserProfileName: 'default' }, 'Switched browser engine to ' + sel.value);
-        if (ok) await refreshProfiles(sel.value);
+        if (ok) { await refreshProfiles(sel.value); await refreshStorageStates(sel.value); }
         else sel.value = prev;
       });
       $('pw-mode-select')?.addEventListener('change', async (ev) => {
@@ -1337,6 +1381,100 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           showToast('Launch CDP failed: ' + err.message, { type: 'error' });
         } finally {
           if (btn) btn.disabled = false;
+        }
+      });
+
+      $('pw-storage-state-select')?.addEventListener('change', async (ev) => {
+        const sel = ev.target;
+        if (!(sel instanceof HTMLSelectElement)) return;
+        const name = sel.value || null;
+        const expBtn = $('btn-pw-storage-state-export');
+        const delBtn = $('btn-pw-storage-state-delete');
+        if (expBtn) expBtn.disabled = !name;
+        if (delBtn) delBtn.disabled = !name;
+        await saveSettingPatch({ storageStateName: name }, name ? 'Selected session state ' + name : 'Cleared active session state');
+      });
+      $('btn-pw-storage-state-import')?.addEventListener('click', () => {
+        const fileEl = $('pw-storage-state-file');
+        if (fileEl instanceof HTMLInputElement) {
+          fileEl.value = '';
+          fileEl.click();
+        }
+      });
+      $('pw-storage-state-file')?.addEventListener('change', async (ev) => {
+        const input = ev.target;
+        if (!(input instanceof HTMLInputElement) || !input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const defaultName = String(file.name || 'session')
+          .replace(/\.json$/i, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'session';
+        const stateName = await window.lmcpPrompt({
+          title: 'Import Session State',
+          message: 'Enter a name for this saved Playwright storageState (lowercase letters, digits, hyphens, underscores):',
+          defaultValue: defaultName,
+          confirmLabel: 'Import',
+          cancelLabel: 'Cancel',
+        });
+        if (!stateName || !stateName.trim()) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const engSel = $('pw-engine-select');
+          const engine = engSel ? engSel.value : 'chrome';
+          await apiPost('/api/browser/storage-states/import', { engine, name: stateName.trim().toLowerCase(), state: parsed });
+          showToast('Imported session state "' + stateName.trim().toLowerCase() + '"', { type: 'success' });
+          await refreshStorageStates(engine);
+        } catch (err) {
+          showToast('Import session state failed: ' + err.message, { type: 'error' });
+        }
+      });
+      $('btn-pw-storage-state-export')?.addEventListener('click', async () => {
+        const stSel = $('pw-storage-state-select');
+        const engSel = $('pw-engine-select');
+        const name = stSel instanceof HTMLSelectElement ? stSel.value : '';
+        if (!name) return;
+        const engine = engSel ? engSel.value : 'chrome';
+        try {
+          const r = await fetch('/api/browser/storage-states/export?engine=' + encodeURIComponent(engine) + '&name=' + encodeURIComponent(name), { credentials: 'same-origin' });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok || !data.state) throw new Error(data.error || ('HTTP ' + r.status));
+          const blob = new Blob([JSON.stringify(data.state, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = engine + '-' + name + '-storage-state.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast('Exported session state "' + name + '"', { type: 'success' });
+        } catch (err) {
+          showToast('Export session state failed: ' + err.message, { type: 'error' });
+        }
+      });
+      $('btn-pw-storage-state-delete')?.addEventListener('click', async () => {
+        const stSel = $('pw-storage-state-select');
+        const engSel = $('pw-engine-select');
+        const name = stSel instanceof HTMLSelectElement ? stSel.value : '';
+        if (!name) return;
+        const confirmed = await window.lmcpConfirm({
+          title: 'Delete Session State',
+          message: 'Delete saved session state "' + name + '"?',
+          confirmLabel: 'Delete',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
+        try {
+          const engine = engSel ? engSel.value : 'chrome';
+          await apiPost('/api/browser/storage-states/delete', { engine, name });
+          showToast('Deleted session state "' + name + '"', { type: 'success' });
+          await refreshStorageStates(engine);
+        } catch (err) {
+          showToast('Delete session state failed: ' + err.message, { type: 'error' });
         }
       });
 

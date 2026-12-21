@@ -1144,6 +1144,92 @@ export const API_ENDPOINTS = [
       { code: 501, description: 'CDP launcher is not enabled.' },
     ],
   },
+  {
+    id: 'browser-storage-states-get',
+    method: 'GET',
+    path: '/api/browser/storage-states',
+    category: 'local-browser',
+    summary: 'List saved Playwright storageState session files for an engine',
+    description:
+      'Lists confined `0o600` Playwright `storageState` JSON files stored under `~/.local-mcp/profiles/<engine>/states/`.',
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      activeStorageState: 'work-auth',
+      states: [{ name: 'work-auth', path: '~/.local-mcp/profiles/chrome/states/work-auth.json', sizeBytes: 1024 }],
+    },
+    statusCodes: [
+      { code: 200, description: 'Saved storage states listed.' },
+      { code: 501, description: 'Browser storage state management is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-storage-states-export-get',
+    method: 'GET',
+    path: '/api/browser/storage-states/export',
+    category: 'local-browser',
+    summary: 'Export a saved Playwright storageState JSON file (loopback only)',
+    description:
+      'Reads and returns a confined `0o600` Playwright `storageState` JSON object. Restricted to same-machine loopback callers.',
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      name: 'work-auth',
+      state: { cookies: [], origins: [] },
+    },
+    statusCodes: [
+      { code: 200, description: 'Storage state exported.' },
+      { code: 400, description: 'Invalid or missing storage state.' },
+      { code: 403, description: 'Blocked for non-loopback requests.' },
+      { code: 501, description: 'Browser storage state management is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-storage-states-import-post',
+    method: 'POST',
+    path: '/api/browser/storage-states/import',
+    category: 'local-browser',
+    summary: 'Import a Playwright storageState JSON session file (loopback only)',
+    description:
+      'Saves a validated Playwright `storageState` JSON object with `0o600` permissions. Restricted to same-machine loopback callers.',
+    requestExample: { engine: 'chrome', name: 'work-auth', state: { cookies: [], origins: [] } },
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      name: 'work-auth',
+      states: [{ name: 'work-auth', path: '~/.local-mcp/profiles/chrome/states/work-auth.json', sizeBytes: 28 }],
+    },
+    statusCodes: [
+      { code: 200, description: 'Storage state imported.' },
+      { code: 400, description: 'Invalid engine, name, or JSON state object.' },
+      { code: 403, description: 'Blocked for non-loopback requests.' },
+      { code: 501, description: 'Browser storage state management is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-storage-states-delete-post',
+    method: 'POST',
+    path: '/api/browser/storage-states/delete',
+    category: 'local-browser',
+    summary: 'Delete a saved Playwright storageState session file',
+    description:
+      'Deletes a confined `storageState` JSON file for the specified engine and clears `storageStateName` if it was active.',
+    requestExample: { engine: 'chrome', name: 'work-auth' },
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      name: 'work-auth',
+      deleted: true,
+      states: [],
+    },
+    statusCodes: [
+      { code: 200, description: 'Storage state deleted.' },
+      { code: 400, description: 'Invalid engine or state name.' },
+      { code: 501, description: 'Browser storage state management is not enabled.' },
+    ],
+  },
 
   // 8. Local Folder
   {

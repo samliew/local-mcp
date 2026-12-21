@@ -106,6 +106,10 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(opts?: { engine?: string, name?: string }) => Promise<Record<string, unknown>>} [createBrowserProfile]
  * @property {(opts?: { engine?: string, name?: string }) => Promise<Record<string, unknown>>} [deleteBrowserProfile]
  * @property {(opts?: { isLoopback?: boolean, port?: number }) => Promise<Record<string, unknown>>} [launchLocalChromeCdp]
+ * @property {(opts?: { engine?: string }) => Promise<Record<string, unknown>>} [listBrowserStorageStates]
+ * @property {(opts?: { engine?: string, name?: string, state?: unknown, isLoopback?: boolean }) => Promise<Record<string, unknown>>} [importBrowserStorageState]
+ * @property {(opts?: { engine?: string, name?: string, isLoopback?: boolean }) => Promise<Record<string, unknown>>} [exportBrowserStorageState]
+ * @property {(opts?: { engine?: string, name?: string }) => Promise<Record<string, unknown>>} [deleteBrowserStorageState]
  * @property {() => Promise<Record<string, unknown>>} [getDownloadDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDownloadSettings]
  * @property {(opts?: { isLoopback?: boolean, version?: string }) => Promise<Record<string, unknown>>} [installMdmSidecar]
@@ -1818,6 +1822,86 @@ export class DashboardServer {
         const port = typeof body.port === 'number' && Number.isInteger(body.port) ? body.port : 9222;
         try {
           const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/browser/storage-states') {
+        if (!this._controller.listBrowserStorageStates) {
+          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+          return;
+        }
+        const engine = parsedUrl.searchParams.get('engine') || undefined;
+        try {
+          const result = await this._controller.listBrowserStorageStates({ engine });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/browser/storage-states/export') {
+        if (!this._controller.exportBrowserStorageState) {
+          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+          return;
+        }
+        const isLoopback = isSameMachineRequest(req);
+        if (!isLoopback) {
+          sendJson(res, 403, { error: 'Exporting browser storage state is restricted to loopback requests.' });
+          return;
+        }
+        const engine = parsedUrl.searchParams.get('engine') || undefined;
+        const name = parsedUrl.searchParams.get('name') || '';
+        try {
+          const result = await this._controller.exportBrowserStorageState({ engine, name, isLoopback });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/browser/storage-states/import') {
+        if (!this._controller.importBrowserStorageState) {
+          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+          return;
+        }
+        const isLoopback = isSameMachineRequest(req);
+        if (!isLoopback) {
+          sendJson(res, 403, { error: 'Importing browser storage state is restricted to loopback requests.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const engine = typeof body.engine === 'string' ? body.engine : undefined;
+        const name = typeof body.name === 'string' ? body.name : '';
+        try {
+          const result = await this._controller.importBrowserStorageState({
+            engine,
+            name,
+            state: body.state,
+            isLoopback,
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/browser/storage-states/delete') {
+        if (!this._controller.deleteBrowserStorageState) {
+          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const engine = typeof body.engine === 'string' ? body.engine : undefined;
+        const name = typeof body.name === 'string' ? body.name : '';
+        try {
+          const result = await this._controller.deleteBrowserStorageState({ engine, name });
           sendJson(res, 200, result);
         } catch (err) {
           sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

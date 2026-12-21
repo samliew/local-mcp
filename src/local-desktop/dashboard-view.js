@@ -319,19 +319,7 @@ function renderDesktopWidgetsScript(opts) {
           };
           el.disabled = true;
           try {
-            const r = await fetch('/api/desktop/settings', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ meshcentral: mcPatch }),
-            });
-            if (!r.ok) {
-              const data = await r.json().catch(() => ({}));
-              rollbackPowerToggles();
-              if (typeof window.showToast === 'function') {
-                window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-              }
-              return;
-            }
+            await window.lmcpPostJson('/api/desktop/settings', { meshcentral: mcPatch });
             if (typeof window.showToast === 'function') {
               window.showToast(
                 isSleepToggle
@@ -988,16 +976,11 @@ export function renderDesktopDashboardView(state) {
         }
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/desktop/remote/launch', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.url) {
+          const data = await window.lmcpPostJson('/api/desktop/remote/launch', {});
+          if (!data.url) {
             if (win && !win.closed) win.close();
             if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Error: ' + (data.error || 'No launch URL returned'), { type: 'error' });
             }
             return;
           }
@@ -1051,13 +1034,17 @@ export function renderDesktopDashboardView(state) {
         const modalTitle = isInstall ? 'Install Remote Agent' : 'Uninstall Remote Agent';
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          let data = {};
+          let httpOk = true;
+          let httpStatus = 200;
+          try {
+            data = await window.lmcpPostJson(endpoint, {});
+          } catch (postErr) {
+            httpOk = false;
+            httpStatus = postErr.status || 0;
+            data = postErr.data || { error: postErr.message };
+          }
+          if (!httpOk || !data.ok) {
             if (
               data.reason === 'loopback_required' ||
               data.reason === 'prerequisites_missing' ||
@@ -1066,7 +1053,7 @@ export function renderDesktopDashboardView(state) {
             ) {
               await window.__lmcpDesktop?.showAgentGuidanceModal(modalTitle, data);
             } else if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Error: ' + (data.error || ('HTTP ' + httpStatus)), { type: 'error' });
             }
             return;
           }
@@ -1085,10 +1072,8 @@ export function renderDesktopDashboardView(state) {
             );
           }
           if (isInstall) {
-            await fetch('/api/settings', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ dashboardSetupSteps: { 'desktop-meshagent': 'done' } }),
+            await window.lmcpPostJson('/api/settings', {
+              dashboardSetupSteps: { 'desktop-meshagent': 'done' },
             }).catch(() => {});
             location.reload();
             return;
@@ -1131,15 +1116,10 @@ export function renderDesktopDashboardView(state) {
         if (!confirmed) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/desktop/remote/revoke', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ shareId }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/desktop/remote/revoke', { shareId });
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Error: ' + (data.error || 'Revoke failed'), { type: 'error' });
             }
             return;
           }
@@ -1185,15 +1165,10 @@ export function renderDesktopDashboardView(state) {
         if (!confirmed) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/desktop/remote/revoke-all', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
+          const data = await window.lmcpPostJson('/api/desktop/remote/revoke-all', {});
+          if (!data.ok) {
             if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
+              window.showToast('Error: ' + (data.error || 'Revoke all failed'), { type: 'error' });
             }
             return;
           }
@@ -1217,18 +1192,7 @@ export function renderDesktopDashboardView(state) {
       if (action === 'restart-meshcentral') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/desktop/remote/restart', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: '{}',
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            }
-            return;
-          }
+          await window.lmcpPostJson('/api/desktop/remote/restart', {});
           if (typeof window.showToast === 'function') {
             const st = data.status && typeof data.status.state === 'string' ? data.status.state : '';
             window.showToast(
@@ -1287,18 +1251,7 @@ export function renderDesktopDashboardView(state) {
 
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/desktop/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ meshcentral: patch, restartMeshCentral: true }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok) {
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            }
-            return;
-          }
+          await window.lmcpPostJson('/api/desktop/settings', { meshcentral: patch, restartMeshCentral: true });
           if (typeof window.showToast === 'function') {
             const warning = data.result && typeof data.result.warning === 'string' ? data.result.warning : '';
             if (warning) {

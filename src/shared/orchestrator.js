@@ -22,9 +22,13 @@ import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
 import {
   createNamedProfile,
   deleteNamedProfile,
+  deleteStorageState,
   listNamedProfiles,
+  listStorageStates,
+  readStorageState,
   resolveNamedProfileDir,
   resolveStorageStatePath,
+  writeStorageState,
 } from '../local-browser/profile-manager.js';
 import { LocalBrowserService } from '../local-browser/service.js';
 import { inspectMeshCentralWebCert, syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
@@ -1785,6 +1789,65 @@ export class LocalBrowserMcpOrchestrator {
           const parsedPort = Number.isInteger(port) ? Number(port) : 9222;
           const result = launchLocalChromeForCdp({ dataDir: this.config.dataDir, port: parsedPort });
           return { ok: result.launched, ...result };
+        },
+        listBrowserStorageStates: async ({ engine } = {}) => {
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const states = await listStorageStates(this.config.dataDir, targetEngine);
+          return {
+            ok: true,
+            engine: targetEngine,
+            activeStorageState: settings.storageStateName || '',
+            states,
+          };
+        },
+        importBrowserStorageState: async ({ engine, name, state, isLoopback } = {}) => {
+          if (!isLoopback) {
+            const err = new Error('Importing browser storage state is restricted to loopback requests.');
+            /** @type {any} */ (err).statusCode = 403;
+            throw err;
+          }
+          if (!state || typeof state !== 'object' || Array.isArray(state)) {
+            throw new Error('Storage state must be a JSON object.');
+          }
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const stateName = typeof name === 'string' ? name.trim().toLowerCase() : '';
+          await writeStorageState(
+            this.config.dataDir,
+            targetEngine,
+            stateName,
+            /** @type {Record<string, unknown>} */ (state)
+          );
+          const states = await listStorageStates(this.config.dataDir, targetEngine);
+          return { ok: true, engine: targetEngine, name: stateName, states };
+        },
+        exportBrowserStorageState: async ({ engine, name, isLoopback } = {}) => {
+          if (!isLoopback) {
+            const err = new Error('Exporting browser storage state is restricted to loopback requests.');
+            /** @type {any} */ (err).statusCode = 403;
+            throw err;
+          }
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const stateName = typeof name === 'string' ? name.trim().toLowerCase() : '';
+          const state = await readStorageState(this.config.dataDir, targetEngine, stateName);
+          return { ok: true, engine: targetEngine, name: stateName, state };
+        },
+        deleteBrowserStorageState: async ({ engine, name } = {}) => {
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const stateName = typeof name === 'string' ? name.trim().toLowerCase() : '';
+          const deleted = await deleteStorageState(this.config.dataDir, targetEngine, stateName);
+          if (deleted && settings.storageStateName === stateName && settings.browserEngine === targetEngine) {
+            await this.applySettings({ storageStateName: null });
+          }
+          const states = await listStorageStates(this.config.dataDir, targetEngine);
+          return { ok: true, engine: targetEngine, name: stateName, deleted, states };
         },
         installMdmSidecar: async ({ isLoopback, version } = {}) => {
           if (!isLoopback) {

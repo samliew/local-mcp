@@ -472,19 +472,11 @@ export function renderTerminalDashboardView(state) {
       }
       term.onData((data) => {
         if (!activeSid) return;
-        fetch('/api/terminal/input', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id: activeSid, data }),
-        }).catch(() => {});
+        window.lmcpPostJson('/api/terminal/input', { id: activeSid, data }).catch(() => {});
       });
       term.onResize((sz) => {
         if (!activeSid) return;
-        fetch('/api/terminal/resize', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id: activeSid, cols: sz.cols, rows: sz.rows }),
-        }).catch(() => {});
+        window.lmcpPostJson('/api/terminal/resize', { id: activeSid, cols: sz.cols, rows: sz.rows }).catch(() => {});
       });
     } else {
       term.reset();

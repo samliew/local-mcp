@@ -37,7 +37,8 @@ function requestJson(port, method, reqPath, body = null, headers = {}) {
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
-          let json = {};
+          /** @type {Record<string, unknown>} */
+          let json;
           try {
             json = JSON.parse(text);
           } catch {
@@ -79,6 +80,22 @@ describe('DashboardServer browser profile and CDP launcher routes', () => {
         launchLocalChromeCdp: async (/** @type {any} */ { isLoopback, port } = {}) => {
           calls.push(`launch:${Boolean(isLoopback)}:${port ?? 9222}`);
           return { ok: true, launched: true, endpoint: `http://127.0.0.1:${port ?? 9222}` };
+        },
+        listBrowserStorageStates: async (/** @type {any} */ { engine } = {}) => {
+          calls.push(`states-list:${engine ?? 'default'}`);
+          return { ok: true, engine: engine ?? 'chrome', activeStorageState: '', states: [] };
+        },
+        importBrowserStorageState: async (/** @type {any} */ { engine, name, isLoopback } = {}) => {
+          calls.push(`states-import:${engine ?? 'default'}:${name ?? ''}:${Boolean(isLoopback)}`);
+          return { ok: true, engine: engine ?? 'chrome', name, states: [{ name }] };
+        },
+        exportBrowserStorageState: async (/** @type {any} */ { engine, name, isLoopback } = {}) => {
+          calls.push(`states-export:${engine ?? 'default'}:${name ?? ''}:${Boolean(isLoopback)}`);
+          return { ok: true, engine: engine ?? 'chrome', name, state: { cookies: [], origins: [] } };
+        },
+        deleteBrowserStorageState: async (/** @type {any} */ { engine, name } = {}) => {
+          calls.push(`states-delete:${engine ?? 'default'}:${name ?? ''}`);
+          return { ok: true, engine: engine ?? 'chrome', name, deleted: true, states: [] };
         },
       }),
     });
@@ -138,6 +155,61 @@ describe('DashboardServer browser profile and CDP launcher routes', () => {
       assert.ok(calls.includes('create:chrome:work'));
       assert.ok(calls.includes('delete:chrome:work'));
       assert.ok(calls.includes('launch:true:9222'));
+
+      const stList = await requestJson(port, 'GET', '/api/browser/storage-states?engine=chrome');
+      assert.equal(stList.status, 200);
+      assert.equal(stList.json.engine, 'chrome');
+
+      const stImport = await requestJson(
+        port,
+        'POST',
+        '/api/browser/storage-states/import',
+        { engine: 'chrome', name: 'work-auth', state: { cookies: [], origins: [] } },
+        origin
+      );
+      assert.equal(stImport.status, 200);
+      assert.equal(stImport.json.name, 'work-auth');
+
+      const stImportRemote = await requestJson(
+        port,
+        'POST',
+        '/api/browser/storage-states/import',
+        { engine: 'chrome', name: 'work-auth', state: { cookies: [], origins: [] } },
+        { ...origin, 'x-forwarded-for': '203.0.113.10' }
+      );
+      assert.equal(stImportRemote.status, 403);
+
+      const stExport = await requestJson(
+        port,
+        'GET',
+        '/api/browser/storage-states/export?engine=chrome&name=work-auth'
+      );
+      assert.equal(stExport.status, 200);
+      assert.deepEqual(stExport.json.state, { cookies: [], origins: [] });
+
+      const stExportRemote = await requestJson(
+        port,
+        'GET',
+        '/api/browser/storage-states/export?engine=chrome&name=work-auth',
+        null,
+        { 'x-forwarded-for': '203.0.113.10' }
+      );
+      assert.equal(stExportRemote.status, 403);
+
+      const stDelete = await requestJson(
+        port,
+        'POST',
+        '/api/browser/storage-states/delete',
+        { engine: 'chrome', name: 'work-auth' },
+        origin
+      );
+      assert.equal(stDelete.status, 200);
+      assert.equal(stDelete.json.deleted, true);
+
+      assert.ok(calls.includes('states-list:chrome'));
+      assert.ok(calls.includes('states-import:chrome:work-auth:true'));
+      assert.ok(calls.includes('states-export:chrome:work-auth:true'));
+      assert.ok(calls.includes('states-delete:chrome:work-auth'));
     } finally {
       await server.stop();
     }
