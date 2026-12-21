@@ -101,7 +101,10 @@ describe('local-db SQLite driver & driver-manager', () => {
     assert.deepEqual(res.redactedColumns, ['password_hash']);
 
     await assert.rejects(() => queryDb(conn, 'SELECT * FROM secrets_internal'), /blockedTables/i);
-    await assert.rejects(() => queryDb(conn, 'DELETE FROM users WHERE id = 1'), /Only single-statement read-only/i);
+    await assert.rejects(
+      () => queryDb(conn, 'DELETE FROM users WHERE id = 1'),
+      /Only SELECT \/ WITH statements are permitted/i
+    );
 
     const plan = await explainDb(conn, 'SELECT * FROM users WHERE email = ?', ['alice@example.com']);
     assert.ok(plan.length > 0);
