@@ -102,6 +102,10 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(opts: { isLoopback: boolean }) => Promise<Record<string, unknown>>} [uninstallRemoteDesktopAgent]
  * @property {(opts?: { clientIp?: string }) => Promise<Record<string, unknown>>} [revokeAllRemoteDesktopShares]
  * @property {() => Promise<Record<string, unknown>>} [restartMeshCentral]
+ * @property {(opts?: { engine?: string }) => Promise<Record<string, unknown>>} [listBrowserProfiles]
+ * @property {(opts?: { engine?: string, name?: string }) => Promise<Record<string, unknown>>} [createBrowserProfile]
+ * @property {(opts?: { engine?: string, name?: string }) => Promise<Record<string, unknown>>} [deleteBrowserProfile]
+ * @property {(opts?: { isLoopback?: boolean, port?: number }) => Promise<Record<string, unknown>>} [launchLocalChromeCdp]
  * @property {() => Promise<Record<string, unknown>>} [getDownloadDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDownloadSettings]
  * @property {(opts?: { isLoopback?: boolean, version?: string }) => Promise<Record<string, unknown>>} [installMdmSidecar]
@@ -1814,6 +1818,71 @@ export class DashboardServer {
         const status = await this._controller.getStatusSnapshot();
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, secret: rotated.secret ?? null, status });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/browser/profiles') {
+        if (!this._controller.listBrowserProfiles) {
+          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+          return;
+        }
+        const engine = parsedUrl.searchParams.get('engine') || undefined;
+        sendJson(res, 200, await this._controller.listBrowserProfiles({ engine }));
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/browser/profiles') {
+        if (!this._controller.createBrowserProfile) {
+          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.createBrowserProfile({
+            engine: typeof body.engine === 'string' ? body.engine : undefined,
+            name: typeof body.name === 'string' ? body.name : undefined,
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/browser/profiles/')) {
+        if (!this._controller.deleteBrowserProfile) {
+          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+          return;
+        }
+        const name = decodeURIComponent(pathname.slice('/api/browser/profiles/'.length));
+        const engine = parsedUrl.searchParams.get('engine') || undefined;
+        try {
+          const result = await this._controller.deleteBrowserProfile({ engine, name });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/browser/launch-cdp') {
+        if (!this._controller.launchLocalChromeCdp) {
+          sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
+          return;
+        }
+        const isLoopback = isSameMachineRequest(req);
+        if (!isLoopback) {
+          sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
+          return;
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const port = typeof body.port === 'number' && Number.isInteger(body.port) ? body.port : 9222;
+        try {
+          const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
         return;
       }
 

@@ -19,6 +19,13 @@ import { processRegistry } from './process-registry.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
 import { ScreenshotGallery } from '../local-browser/mcp-transform.js';
+import {
+  createNamedProfile,
+  deleteNamedProfile,
+  listNamedProfiles,
+  resolveNamedProfileDir,
+  resolveStorageStatePath,
+} from '../local-browser/profile-manager.js';
 import { LocalBrowserService } from '../local-browser/service.js';
 import { inspectMeshCentralWebCert, syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
 import { installLocalMeshAgent, uninstallLocalMeshAgent } from '../local-desktop/meshagent-installer.js';
@@ -44,7 +51,7 @@ import { LocalTerminalService } from '../local-terminal/service.js';
 import { DesktopNotifier } from './notifier.js';
 import { WebhookNotifier } from './webhook-notifier.js';
 import { OAuthServer } from './oauth-server.js';
-import { PlaywrightManager } from '../local-browser/playwright-manager.js';
+import { launchLocalChromeForCdp, PlaywrightManager } from '../local-browser/playwright-manager.js';
 import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { validateMountPathSafety } from './path-safety.js';
@@ -275,7 +282,21 @@ export class LocalBrowserMcpOrchestrator {
         cdpEndpoint: this.config.cdpEndpoint,
         allowRemoteCdp: this.config.allowRemoteCdp,
         stealthPreset: this.config.stealthPreset,
-        profileDir: this.config.profileDir,
+        storageStatePath: this.config.storageStateName
+          ? resolveStorageStatePath(
+              this.config.dataDir,
+              this.config.browserEngine ?? 'chrome',
+              this.config.storageStateName
+            )
+          : null,
+        profileDir:
+          (this.config.browserProfileName ?? 'default') !== 'default'
+            ? resolveNamedProfileDir(
+                this.config.dataDir,
+                this.config.browserEngine ?? 'chrome',
+                this.config.browserProfileName
+              )
+            : this.config.profileDir,
         headless: this.config.headless,
         sharedBrowserContext: this.config.sharedBrowserContext,
         startupTimeoutMs: this.config.playwrightStartupTimeoutMs,
@@ -1722,6 +1743,49 @@ export class LocalBrowserMcpOrchestrator {
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return warning ? { ok: true, warning } : { ok: true };
         },
+        listBrowserProfiles: async ({ engine } = {}) => {
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const profiles = await listNamedProfiles(this.config.dataDir, targetEngine);
+          return {
+            ok: true,
+            engine: targetEngine,
+            activeProfile: settings.browserProfileName,
+            profiles,
+          };
+        },
+        createBrowserProfile: async ({ engine, name } = {}) => {
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const profileName = typeof name === 'string' ? name.trim().toLowerCase() : '';
+          const dir = await createNamedProfile(this.config.dataDir, targetEngine, profileName);
+          const profiles = await listNamedProfiles(this.config.dataDir, targetEngine);
+          return { ok: true, engine: targetEngine, name: profileName, path: dir, profiles };
+        },
+        deleteBrowserProfile: async ({ engine, name } = {}) => {
+          const settings = this.settingsStore.get();
+          const targetEngine =
+            typeof engine === 'string' && engine.trim() ? engine.trim().toLowerCase() : settings.browserEngine;
+          const profileName = typeof name === 'string' ? name.trim().toLowerCase() : '';
+          const deleted = await deleteNamedProfile(this.config.dataDir, targetEngine, profileName);
+          if (deleted && settings.browserProfileName === profileName && settings.browserEngine === targetEngine) {
+            await this.applySettings({ browserProfileName: 'default' });
+          }
+          const profiles = await listNamedProfiles(this.config.dataDir, targetEngine);
+          return { ok: true, engine: targetEngine, name: profileName, deleted, profiles };
+        },
+        launchLocalChromeCdp: async ({ isLoopback, port } = {}) => {
+          if (!isLoopback) {
+            const err = new Error('Launching local Chrome for CDP is restricted to loopback requests.');
+            /** @type {any} */ (err).statusCode = 403;
+            throw err;
+          }
+          const parsedPort = Number.isInteger(port) ? Number(port) : 9222;
+          const result = launchLocalChromeForCdp({ dataDir: this.config.dataDir, port: parsedPort });
+          return { ok: result.launched, ...result };
+        },
         installMdmSidecar: async ({ isLoopback, version } = {}) => {
           if (!isLoopback) {
             return {
@@ -2636,6 +2700,11 @@ export class LocalBrowserMcpOrchestrator {
       (this.playwright.options.cdpEndpoint ?? null) !== updated.cdpEndpoint ||
       Boolean(this.playwright.options.allowRemoteCdp) !== updated.allowRemoteCdp ||
       (this.playwright.options.stealthPreset ?? 'standard') !== updated.stealthPreset ||
+      resolveNamedProfileDir(this.config.dataDir, updated.browserEngine, updated.browserProfileName) !==
+        this.playwright.options.profileDir ||
+      (updated.storageStateName
+        ? resolveStorageStatePath(this.config.dataDir, updated.browserEngine, updated.storageStateName)
+        : null) !== (this.playwright.options.storageStatePath ?? null) ||
       this.playwright.options.headless !== updated.headless ||
       this.playwright.options.sharedBrowserContext !== updated.sharedBrowserContext ||
       this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
@@ -2657,6 +2726,14 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.cdpEndpoint = updated.cdpEndpoint;
       this.playwright.options.allowRemoteCdp = updated.allowRemoteCdp;
       this.playwright.options.stealthPreset = updated.stealthPreset;
+      this.playwright.options.profileDir = resolveNamedProfileDir(
+        this.config.dataDir,
+        updated.browserEngine,
+        updated.browserProfileName
+      );
+      this.playwright.options.storageStatePath = updated.storageStateName
+        ? resolveStorageStatePath(this.config.dataDir, updated.browserEngine, updated.storageStateName)
+        : null;
       this.playwright.options.headless = updated.headless;
       this.playwright.options.sharedBrowserContext = updated.sharedBrowserContext;
       this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;

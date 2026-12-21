@@ -70,10 +70,31 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <div class="metric" id="pw-status">—</div>
               <div class="meta" id="pw-meta">127.0.0.1:—</div>
               <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Uses the Bridge extension when installed, or opens a managed browser window otherwise.</div>
-              <div class="controls">
+              <div class="controls" style="flex-wrap:wrap;gap:6px;">
                 <a class="btn primary" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">Install Bridge Extension ↗</a>
                 <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the browser engine.">Restart Browser</button>
+                <button type="button" id="btn-pw-launch-cdp" class="btn" data-tooltip="Launch local Chrome/Edge detached with --remote-debugging-port=9222 and a dedicated Chrome 136+ profile.">Launch Chrome (CDP)</button>
               </div>
+              <div class="controls" style="flex-wrap:wrap;gap:6px;margin-top:8px;">
+                <select id="pw-engine-select" aria-label="Browser Engine" style="min-width:110px;">
+                  <option value="chrome">Chrome</option>
+                  <option value="chromium">Chromium</option>
+                  <option value="msedge">Edge</option>
+                  <option value="firefox">Firefox</option>
+                  <option value="webkit">WebKit</option>
+                </select>
+                <select id="pw-profile-select" aria-label="Browser Profile" style="min-width:110px;">
+                  <option value="default">default</option>
+                </select>
+                <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" style="width:120px;" aria-label="New profile name" />
+                <button type="button" id="btn-pw-profile-create" class="btn" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
+                <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled data-tooltip="Delete the selected non-default browser profile.">Delete</button>
+                <select id="pw-stealth-select" aria-label="Stealth Preset" style="min-width:140px;">
+                  <option value="standard">Standard</option>
+                  <option value="reduced-fingerprint">Reduced Fingerprint</option>
+                </select>
+              </div>
+              <div class="field-desc" id="pw-cdp-hint" style="margin-top:4px;display:none;"></div>
             </div>
             <div class="card overview-card">
               <h2>Extra Tools</h2>
@@ -810,6 +831,37 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
             pwNote.textContent = 'Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window if not installed.';
           }
         }
+        const engSel = $('pw-engine-select');
+        const activeEngine = (state.settings && state.settings.browserEngine) || pw.browserEngine || 'chrome';
+        if (engSel && document.activeElement !== engSel) engSel.value = activeEngine;
+        const stealthSel = $('pw-stealth-select');
+        if (stealthSel && document.activeElement !== stealthSel && state.settings) {
+          stealthSel.value = state.settings.stealthPreset || 'standard';
+        }
+        const profSel = $('pw-profile-select');
+        const activeProfile = (state.settings && state.settings.browserProfileName) || 'default';
+        const delProfBtn = $('btn-pw-profile-delete');
+        if (delProfBtn) delProfBtn.disabled = activeProfile === 'default';
+        if (profSel && profSel.getAttribute('data-engine') !== activeEngine) {
+          profSel.setAttribute('data-engine', activeEngine);
+          fetch('/api/browser/profiles?engine=' + encodeURIComponent(activeEngine), { credentials: 'same-origin' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (!data || !Array.isArray(data.profiles)) return;
+              profSel.innerHTML = '';
+              data.profiles.forEach((p) => {
+                const opt = document.createElement('option');
+                opt.value = p.name;
+                opt.textContent = p.name;
+                profSel.appendChild(opt);
+              });
+              profSel.value = data.activeProfile || activeProfile;
+              if (delProfBtn) delProfBtn.disabled = profSel.value === 'default';
+            })
+            .catch(() => {});
+        } else if (profSel && document.activeElement !== profSel) {
+          profSel.value = activeProfile;
+        }
         const installBridgeBtn = $('btn-install-bridge');
         if (installBridgeBtn) {
           const isInstalled = pw.browserMode === 'extension';
@@ -1103,6 +1155,127 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       $('filter-outcome').addEventListener('change', renderAudit);
       $('search-audit').addEventListener('input', renderAudit);
+
+      async function refreshProfiles(engineOverride) {
+        const engSel = $('pw-engine-select');
+        const profSel = $('pw-profile-select');
+        const delBtn = $('btn-pw-profile-delete');
+        if (!profSel) return;
+        const engine = engineOverride || (engSel ? engSel.value : 'chrome');
+        try {
+          const r = await fetch('/api/browser/profiles?engine=' + encodeURIComponent(engine), { credentials: 'same-origin' });
+          if (!r.ok) return;
+          const data = await r.json();
+          if (!Array.isArray(data.profiles)) return;
+          profSel.setAttribute('data-engine', engine);
+          profSel.innerHTML = '';
+          data.profiles.forEach((p) => {
+            const opt = document.createElement('option');
+            opt.value = p.name;
+            opt.textContent = p.name;
+            profSel.appendChild(opt);
+          });
+          profSel.value = data.activeProfile || 'default';
+          if (delBtn) delBtn.disabled = profSel.value === 'default';
+        } catch {}
+      }
+
+      $('pw-engine-select')?.addEventListener('change', async (ev) => {
+        const sel = ev.target;
+        if (!(sel instanceof HTMLSelectElement)) return;
+        const ok = await saveSettingPatch({ browserEngine: sel.value, browserProfileName: 'default' }, 'Switched browser engine to ' + sel.value);
+        if (ok) await refreshProfiles(sel.value);
+      });
+      $('pw-stealth-select')?.addEventListener('change', async (ev) => {
+        const sel = ev.target;
+        if (!(sel instanceof HTMLSelectElement)) return;
+        await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
+      });
+      $('pw-profile-select')?.addEventListener('change', async (ev) => {
+        const sel = ev.target;
+        if (!(sel instanceof HTMLSelectElement)) return;
+        const name = sel.value || 'default';
+        const delBtn = $('btn-pw-profile-delete');
+        if (delBtn) delBtn.disabled = name === 'default';
+        await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
+      });
+      $('btn-pw-profile-create')?.addEventListener('click', async () => {
+        const input = $('pw-profile-new-name');
+        const engSel = $('pw-engine-select');
+        const name = input instanceof HTMLInputElement ? input.value.trim().toLowerCase() : '';
+        if (!name) {
+          showToast('Enter a profile name (lowercase letters, digits, hyphens, underscores).', { type: 'error' });
+          return;
+        }
+        try {
+          const res = await apiPost('/api/browser/profiles', { engine: engSel ? engSel.value : 'chrome', name });
+          if (input instanceof HTMLInputElement) input.value = '';
+          showToast('Created profile "' + (res.name || name) + '"', { type: 'success' });
+          await refreshProfiles(engSel ? engSel.value : 'chrome');
+        } catch (err) {
+          showToast('Create profile failed: ' + err.message, { type: 'error' });
+        }
+      });
+      $('btn-pw-profile-delete')?.addEventListener('click', async () => {
+        const profSel = $('pw-profile-select');
+        const engSel = $('pw-engine-select');
+        const name = profSel instanceof HTMLSelectElement ? profSel.value : 'default';
+        if (!name || name === 'default') return;
+        const confirmed = await window.lmcpConfirm({
+          title: 'Delete Browser Profile',
+          message: 'Delete named profile "' + name + '" and its saved browser data?',
+          confirmLabel: 'Delete Profile',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
+        try {
+          const engine = engSel ? engSel.value : 'chrome';
+          const r = await fetch('/api/browser/profiles/' + encodeURIComponent(name) + '?engine=' + encodeURIComponent(engine), {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+          });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.error || 'Delete failed');
+          showToast('Deleted profile "' + name + '"', { type: 'success' });
+          await refreshProfiles(engine);
+        } catch (err) {
+          showToast('Delete profile failed: ' + err.message, { type: 'error' });
+        }
+      });
+      $('btn-pw-launch-cdp')?.addEventListener('click', async () => {
+        const btn = $('btn-pw-launch-cdp');
+        const hint = $('pw-cdp-hint');
+        if (btn) btn.disabled = true;
+        try {
+          const data = await apiPost('/api/browser/launch-cdp', { port: 9222 });
+          if (hint) {
+            hint.style.display = '';
+            hint.textContent = data.launched
+              ? 'Launched CDP browser at ' + data.endpoint + ' (PID ' + (data.pid || '—') + ').'
+              : (data.warning || '') + ' ' + (data.command || '');
+          }
+          if (data.launched) {
+            showToast('Launched local Chrome for CDP at ' + data.endpoint, { type: 'success' });
+            const switchNow = await window.lmcpConfirm({
+              title: 'Attach via CDP?',
+              message: 'Local Chrome launched at ' + data.endpoint + '. Switch browserMode to CDP and attach now?',
+              confirmLabel: 'Attach CDP',
+              cancelLabel: 'Not Now',
+            });
+            if (switchNow) {
+              await saveSettingPatch({ browserMode: 'cdp', cdpEndpoint: data.endpoint }, 'Attached to CDP ' + data.endpoint);
+            }
+          } else {
+            showToast(data.warning || 'No local Chrome binary found.', { type: 'error' });
+          }
+        } catch (err) {
+          showToast('Launch CDP failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
 
       loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
     })();
