@@ -361,7 +361,7 @@ export function renderFolderDashboardView(state) {
         <div class="sec-body">
           ${mountsHtml}
           <div class="row mt-10">
-            <input type="text" id="manual-mount-path" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" style="flex:1;min-width:220px;" />
+            <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
             <label class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount Path</button>
             <button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Pick Folder…</button>
@@ -438,7 +438,7 @@ export function renderFolderDashboardView(state) {
           ${presetsHtml}
           <div class="row mt-10">
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" style="max-width:160px;" />
-            <input type="text" id="preset-cmd" aria-label="Preset command" placeholder="Command (e.g. npm test)" style="flex:1;min-width:180px;" />
+            <input type="text" id="preset-cmd" class="search-input" aria-label="Preset command" placeholder="Command (e.g. npm test)" />
             <input type="text" id="preset-cwd" aria-label="Optional mount alias" placeholder="Optional mount alias" style="max-width:160px;" />
             <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add Preset</button>
             <button type="button" class="btn" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest from Mount</button>

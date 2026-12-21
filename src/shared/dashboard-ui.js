@@ -69,13 +69,13 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <h2>Browser Engine</h2>
               <div class="metric" id="pw-status">—</div>
               <div class="meta" id="pw-meta">127.0.0.1:—</div>
-              <div class="field-desc" id="pw-mode-note" style="margin-top:6px;">Uses the Bridge extension when installed, or opens a managed browser window otherwise.</div>
-              <div class="controls" style="flex-wrap:wrap;gap:6px;">
+              <div class="field-desc mt-6" id="pw-mode-note">Uses the Bridge extension when installed, or opens a managed browser window otherwise.</div>
+              <div class="controls">
                 <a class="btn primary" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">Install Bridge Extension ↗</a>
                 <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the browser engine.">Restart Browser</button>
                 <button type="button" id="btn-pw-launch-cdp" class="btn" data-tooltip="Launch local Chrome/Edge detached with --remote-debugging-port=9222 and a dedicated Chrome 136+ profile.">Launch Chrome (CDP)</button>
               </div>
-              <div class="controls" style="flex-wrap:wrap;gap:6px;margin-top:8px;">
+              <div class="controls mt-8">
                 <select id="pw-engine-select" aria-label="Browser Engine" style="min-width:110px;">
                   <option value="chrome">Chrome</option>
                   <option value="chromium">Chromium</option>
@@ -100,7 +100,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <option value="reduced-fingerprint">Reduced Fingerprint</option>
                 </select>
               </div>
-              <div class="controls" style="flex-wrap:wrap;gap:6px;margin-top:6px;">
+              <div class="controls mt-6">
                 <select id="pw-storage-state-select" aria-label="Saved Session State" style="min-width:160px;">
                   <option value="">Session State: None</option>
                 </select>
@@ -184,7 +184,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
           <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
-          <div class="subpanel" style="border-top:0;margin-top:0;padding-top:0;">
+          <div class="subpanel">
             <div class="subpanel-title">Access &amp; Network Safety</div>
             <div class="settings-grid">
               <div class="field">
@@ -216,9 +216,9 @@ export function renderDashboardHtml(navItems, opts = {}) {
                       <span class="switch"><input id="set-browser-openapi" type="checkbox" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
-                    <div id="browser-openapi-url-row" class="mt-6 row-inline" style="gap:8px;align-items:center;" hidden>
+                    <div id="browser-openapi-url-row" class="mt-6 row-inline" hidden>
                       <span class="muted">Schema URL:</span>
-                      <code id="browser-openapi-url-masked" class="mono" style="font-size:12px;"></code>
+                      <code id="browser-openapi-url-masked" class="mono"></code>
                       <button type="button" id="btn-copy-browser-openapi" class="btn btn-icon" data-copy-text="" title="Copy OpenAPI Schema URL" aria-label="Copy OpenAPI Schema URL">${COPY_ICON_SVG}</button>
                     </div>
                   </div>
@@ -227,9 +227,9 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <div class="field">
                 <label for="set-blocked">Blocked Domains (comma-separated, supports *.example.com)</label>
                 <input id="set-blocked" type="text" placeholder="*.bank.com, 1password.com" />
-                <label for="set-allowed" style="margin-top:6px;">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
+                <label for="set-allowed" class="mt-6">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
                 <input id="set-allowed" type="text" placeholder="example.com, *.github.com" />
-                <label for="set-approval-tools" style="margin-top:6px;">High-Risk Tools Requiring Approval (comma-separated)</label>
+                <label for="set-approval-tools" class="mt-6">High-Risk Tools Requiring Approval (comma-separated)</label>
                 <input id="set-approval-tools" type="text" placeholder="browser_evaluate, browser_file_upload" />
               </div>
             </div>
@@ -355,13 +355,13 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <div class="field">
                 <label for="set-pw-caps">Capabilities (comma-separated: vision, pdf, devtools)</label>
                 <input id="set-pw-caps" type="text" data-save-on-change-only="true" placeholder="vision,pdf" />
-                <label for="set-pw-redact" style="margin-top:6px;">Redact URL Params (comma-separated)</label>
+                <label for="set-pw-redact" class="mt-6">Redact URL Params (comma-separated)</label>
                 <input id="set-pw-redact" type="text" data-save-on-change-only="true" placeholder="access_token,code,token,key,secret" />
                 <label for="set-pw-ext-token" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
                   <span>Extension Token</span>
-                  <span id="pw-ext-token-status" class="mono" style="font-size:12px;color:var(--muted);white-space:nowrap;flex-shrink:0;">NOT SET</span>
+                  <span id="pw-ext-token-status" class="mono muted nowrap">NOT SET</span>
                 </label>
-                <div class="row" style="gap:6px;align-items:center;">
+                <div class="row-inline">
                   <input id="set-pw-ext-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Paste PLAYWRIGHT_MCP_EXTENSION_TOKEN" style="flex:1;min-width:0;" />
                   <button type="button" class="btn" id="btn-clear-pw-ext-token" hidden data-tooltip="Clear saved Playwright extension token">Clear</button>
                 </div>
@@ -370,7 +370,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
             </div>
           </div>
 
-          <div id="browser-tool-toggles" style="margin-top:12px;"></div>
+          <div id="browser-tool-toggles" class="mt-10"></div>
         </div>
       </details>
     </div>
@@ -387,7 +387,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
       showVisionToggle: true,
       showStatusRow: false,
       noAutoSave: false,
-      extraFieldsHtml: `<div style="margin-top:8px;">
+      extraFieldsHtml: `<div class="mt-8">
                 <label for="set-humanize-mode">Behavioral Humanize Mode</label>
                 <select id="set-humanize-mode">
                   <option value="careful">Careful (Slower + Typo Simulation + Notch Scroll)</option>

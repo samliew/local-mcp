@@ -913,10 +913,10 @@ ${getAuditClientScript()}
         }
         if (hasGrants) {
           html +=
-            '<div class="row" style="justify-content:space-between;align-items:center;margin-top:' +
-            (hasPending ? '10px' : '0') +
-            ';">' +
-            '<h2 class="text-accent" style="margin:0;">Active Approval Grants (' +
+            '<div class="section-head' +
+            (hasPending ? ' mt-10' : '') +
+            '">' +
+            '<h2 class="text-accent">Active Approval Grants (' +
             activeGrants.length +
             ')</h2>' +
             '<button type="button" class="btn danger" data-global-grants-revoke-all="1">Revoke All</button>' +
