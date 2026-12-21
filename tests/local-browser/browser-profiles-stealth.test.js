@@ -138,7 +138,7 @@ describe('stealthPreset and launchLocalChromeForCdp', () => {
       port: 9333,
       binaryPath: '/nonexistent/chrome',
       spawnFn: /** @type {any} */ (
-        (_cmd, args) => {
+        (/** @type {any} */ _cmd, /** @type {any} */ args) => {
           capturedArgs = args;
           return {
             pid: 4242,

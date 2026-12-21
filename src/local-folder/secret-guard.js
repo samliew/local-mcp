@@ -35,7 +35,6 @@ export function checkSecretGuard(relPath, options = {}) {
     return {
       blocked: true,
       reason: 'Browser storageState.json session file is protected by Secret Guard.',
-      matchedPattern: 'profiles/*/states/*.json',
     };
   }
   if (options.enabled === false) return { blocked: false };
