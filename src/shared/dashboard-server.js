@@ -547,6 +547,11 @@ function sendHtml(res, statusCode, html) {
   res.end(html);
 }
 
+/**
+ * @param {http.ServerResponse} res
+ * @param {number} statusCode
+ * @param {unknown} data
+ */
 function sendJson(res, statusCode, data) {
   sendHttpJson(res, statusCode, data);
 }
