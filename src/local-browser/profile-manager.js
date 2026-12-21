@@ -118,7 +118,7 @@ export function isStorageStateProtectedPath(filePath) {
 export async function listNamedProfiles(dataDir, engine) {
   const eng = assertValidEngine(engine);
   const defaultPath = defaultProfileDirForEngine(dataDir, eng);
-  let defaultExists = false;
+  let defaultExists;
   try {
     defaultExists = (await stat(defaultPath)).isDirectory();
   } catch {
