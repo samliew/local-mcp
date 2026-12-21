@@ -285,3 +285,181 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('MountWatcherManager unit: concurrent getIndexedFiles decouples caller AbortSignal from shared build', async () => {
+  const dir = makeTempDir('lmcp-mw-abort-');
+  try {
+    writeFileSync(path.join(dir, 'one.js'), '1');
+    writeFileSync(path.join(dir, 'two.js'), '2');
+    const mock = createMockWatcher();
+    const mgr = new MountWatcherManager({
+      getMounts: () => [{ name: 'proj', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+      getSecretGuardEnabled: () => true,
+      onResourceUpdated: () => {},
+      onResourcesListChanged: () => {},
+      watcherModule: mock.module,
+    });
+    await mgr.syncMounts();
+
+    const acA = new AbortController();
+    const acB = new AbortController();
+    const pA = mgr.getIndexedFiles('proj', { signal: acA.signal });
+    const pB = mgr.getIndexedFiles('proj', { signal: acB.signal });
+    acA.abort();
+
+    await assert.rejects(() => pA, /Request cancelled/i);
+    assert.deepEqual(await pB, ['one.js', 'two.js']);
+
+    // Already-aborted signal rejects immediately even when cache is warm
+    const acWarm = new AbortController();
+    acWarm.abort();
+    await assert.rejects(() => mgr.getIndexedFiles('proj', { signal: acWarm.signal }), /Request cancelled/i);
+
+    await mgr.stopAll();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MountWatcherManager unit: in-flight index invalidation, moved-in directory create, and top-level list_changed', async () => {
+  const dir = makeTempDir('lmcp-mw-race-');
+  try {
+    writeFileSync(path.join(dir, 'root.js'), 'root');
+    mkdirSync(path.join(dir, 'nested'), { recursive: true });
+    writeFileSync(path.join(dir, 'nested', 'inner.js'), 'inner');
+
+    const mock = createMockWatcher();
+    let listChangedCount = 0;
+    const mgr = new MountWatcherManager({
+      getMounts: () => [{ name: 'proj', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+      getSecretGuardEnabled: () => true,
+      onResourceUpdated: () => {},
+      onResourcesListChanged: () => {
+        listChangedCount += 1;
+      },
+      watcherModule: mock.module,
+      listChangedDebounceMs: 25,
+    });
+    await mgr.syncMounts();
+    const sub = mock.subscriptions[0];
+
+    // Invalidate while an index build is in flight: stale build must not commit
+    const inFlight = mgr.getIndexedFiles('proj');
+    mgr.invalidateMount('proj');
+    const staleResult = await inFlight;
+    assert.equal(staleResult, null);
+
+    // Subsequent call rebuilds cleanly
+    assert.deepEqual(await mgr.getIndexedFiles('proj'), ['nested/inner.js', 'root.js']);
+
+    // Nested file create updates index but does NOT trigger resources/list_changed
+    const nestedNew = path.join(dir, 'nested', 'extra.js');
+    writeFileSync(nestedNew, 'extra');
+    sub.callback(null, [{ type: 'create', path: nestedNew }]);
+    await sleep(50);
+    assert.equal(listChangedCount, 0);
+    assert.deepEqual(await mgr.getIndexedFiles('proj'), ['nested/extra.js', 'nested/inner.js', 'root.js']);
+
+    // Directory create (e.g. moved-in folder) invalidates index so nested children appear on next query
+    const movedDir = path.join(dir, 'moved');
+    mkdirSync(movedDir, { recursive: true });
+    writeFileSync(path.join(movedDir, 'child.js'), 'child');
+    sub.callback(null, [{ type: 'create', path: movedDir }]);
+    await sleep(50);
+    assert.deepEqual(await mgr.getIndexedFiles('proj'), [
+      'moved/child.js',
+      'nested/extra.js',
+      'nested/inner.js',
+      'root.js',
+    ]);
+
+    // Out-of-root event paths are ignored and maxSubscribedUris is enforced
+    sub.callback(null, [{ type: 'create', path: path.join(dir, '..', 'outside.js') }]);
+    await sleep(40);
+    assert.equal(listChangedCount, 1); // only from top-level 'moved' dir create
+
+    await mgr.stopAll();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MountWatcherManager unit: stopAll prevents queued syncMounts from reopening watchers until restart', async () => {
+  const dir = makeTempDir('lmcp-mw-stop-');
+  try {
+    const mock = createMockWatcher();
+    const mgr = new MountWatcherManager({
+      getMounts: () => [{ name: 'proj', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+      getSecretGuardEnabled: () => true,
+      onResourceUpdated: () => {},
+      onResourcesListChanged: () => {},
+      watcherModule: mock.module,
+      maxSubscribedUris: 2,
+    });
+
+    await mgr.syncMounts();
+    assert.equal(mock.subscriptions.length, 1);
+
+    // Enforce maxSubscribedUris cap
+    mgr.subscribeUri('lmcp-folder:///proj/a.js', 'proj', 'a.js');
+    mgr.subscribeUri('lmcp-folder:///proj/b.js', 'proj', 'b.js');
+    assert.throws(
+      () => mgr.subscribeUri('lmcp-folder:///proj/c.js', 'proj', 'c.js'),
+      /Too many resource subscriptions/i
+    );
+
+    // Queue syncMounts alongside stopAll: watcher must stay stopped
+    const stopP = mgr.stopAll();
+    const straySyncP = mgr.syncMounts();
+    await Promise.all([stopP, straySyncP]);
+    assert.equal(mgr.isWatchingMount('proj'), false);
+    assert.equal(mgr.getStatus().backend, 'inactive');
+    assert.equal(mock.subscriptions.length, 1);
+    assert.equal(mock.subscriptions[0].unsubscribed, true);
+
+    // Explicit restart re-enables watching
+    await mgr.syncMounts({ restart: true });
+    assert.equal(mgr.isWatchingMount('proj'), true);
+    assert.equal(mock.subscriptions.length, 2);
+
+    await mgr.stopAll();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('LocalFolderService find_files indexed fast path throws Request cancelled on aborted signal', async () => {
+  const dir = makeTempDir('lmcp-mw-find-abort-');
+  const mountName = path.basename(dir);
+  writeFileSync(path.join(dir, 'alpha.js'), 'export const a = 1;\n');
+  const mock = createMockWatcher();
+  const svc = new LocalFolderService({
+    enabled: true,
+    initialMounts: [{ name: mountName, rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+    watcherModule: mock.module,
+  });
+  try {
+    await svc.start();
+    // Warm index
+    const warm = /** @type {{ matches: string[] }} */ (
+      await svc.callTool('find_files', { mount: mountName, pattern: 'alpha' }, { scopes: ['folder:read'] })
+    );
+    assert.deepEqual(warm.matches, ['alpha.js']);
+
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () =>
+        svc.callTool(
+          'find_files',
+          { mount: mountName, pattern: 'alpha' },
+          { scopes: ['folder:read'] },
+          { signal: ac.signal }
+        ),
+      /Request cancelled/i
+    );
+  } finally {
+    await svc.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

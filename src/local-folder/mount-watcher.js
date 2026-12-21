@@ -39,6 +39,7 @@ export const DEFAULT_LIST_CHANGED_DEBOUNCE_MS = 250;
  * @property {(relPath: string, isDir?: boolean) => boolean} gitignore
  * @property {Set<string> | null} files
  * @property {Promise<string[] | null> | null} indexPromise
+ * @property {number} generation
  * @property {boolean} overflowed
  * @property {boolean} ready
  */
@@ -149,18 +150,25 @@ export class MountWatcherManager {
    * Diffs active native watchers against `getMounts()`.
    * Subscribes new mounts and unsubscribes removed mounts cleanly.
    *
+   * @param {{ restart?: boolean }} [options]
    * @returns {Promise<void>}
    */
-  syncMounts() {
-    this._syncChain = this._syncChain.then(() => this._syncMountsInternal()).catch(() => {});
+  syncMounts(options = {}) {
+    const restart = Boolean(options.restart);
+    this._syncChain = this._syncChain.then(() => this._syncMountsInternal(restart)).catch(() => {});
     return this._syncChain;
   }
 
   /**
+   * @param {boolean} restart
    * @returns {Promise<void>}
    */
-  async _syncMountsInternal() {
-    this._stopped = false;
+  async _syncMountsInternal(restart) {
+    if (restart) {
+      this._stopped = false;
+    } else if (this._stopped) {
+      return;
+    }
     const mounts = this._getMounts();
     const liveMap = new Map(mounts.map((m) => [m.name, m]));
 
@@ -204,6 +212,7 @@ export class MountWatcherManager {
         gitignore,
         files: null,
         indexPromise: null,
+        generation: 0,
         overflowed: false,
         ready: false,
       };
@@ -240,18 +249,23 @@ export class MountWatcherManager {
    */
   async stopAll() {
     this._stopped = true;
-    await this._syncChain.catch(() => {});
-    for (const timer of this._updateTimers.values()) clearTimeout(timer);
-    this._updateTimers.clear();
-    if (this._listChangedTimer) {
-      clearTimeout(this._listChangedTimer);
-      this._listChangedTimer = null;
-    }
-    const entries = Array.from(this._entries.values());
-    this._entries.clear();
-    this._subscribedUris.clear();
-    await Promise.all(entries.map((e) => e.subscription?.unsubscribe().catch(() => {})));
-    this._backend = 'inactive';
+    const stopStep = this._syncChain
+      .catch(() => {})
+      .then(async () => {
+        for (const timer of this._updateTimers.values()) clearTimeout(timer);
+        this._updateTimers.clear();
+        if (this._listChangedTimer) {
+          clearTimeout(this._listChangedTimer);
+          this._listChangedTimer = null;
+        }
+        const entries = Array.from(this._entries.values());
+        this._entries.clear();
+        this._subscribedUris.clear();
+        await Promise.all(entries.map((e) => e.subscription?.unsubscribe().catch(() => {})));
+        this._backend = 'inactive';
+      });
+    this._syncChain = stopStep;
+    await stopStep;
   }
 
   /**
@@ -305,6 +319,7 @@ export class MountWatcherManager {
     if (mountName) {
       const entry = this._entries.get(mountName);
       if (entry) {
+        entry.generation += 1;
         entry.files = null;
         entry.indexPromise = null;
         entry.overflowed = false;
@@ -312,6 +327,7 @@ export class MountWatcherManager {
       return;
     }
     for (const entry of this._entries.values()) {
+      entry.generation += 1;
       entry.files = null;
       entry.indexPromise = null;
       entry.overflowed = false;
@@ -327,6 +343,9 @@ export class MountWatcherManager {
    * @returns {Promise<string[] | null>}
    */
   async getIndexedFiles(mountName, options = {}) {
+    if (options.signal?.aborted) {
+      throw new Error('Request cancelled.');
+    }
     const entry = this._entries.get(mountName);
     if (!entry || !entry.ready || !entry.subscription || entry.overflowed) {
       return null;
@@ -335,24 +354,48 @@ export class MountWatcherManager {
       return Array.from(entry.files).sort();
     }
     if (!entry.indexPromise) {
-      entry.indexPromise = this._buildIndex(entry, options).finally(() => {
-        if (this._entries.get(mountName) === entry) {
+      /** @type {Promise<string[] | null>} */
+      const buildPromise = this._buildIndex(entry, { reportProgress: options.reportProgress }).finally(() => {
+        if (this._entries.get(mountName) === entry && entry.indexPromise === buildPromise) {
           entry.indexPromise = null;
         }
       });
+      entry.indexPromise = buildPromise;
     }
-    return entry.indexPromise;
+    const signal = options.signal;
+    if (!signal) {
+      return entry.indexPromise;
+    }
+    /** @type {() => void} */
+    let onAbort = () => {};
+    /** @type {Promise<never>} */
+    const abortPromise = new Promise((_resolve, reject) => {
+      onAbort = () => reject(new Error('Request cancelled.'));
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    try {
+      return await Promise.race([entry.indexPromise, abortPromise]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
    * @param {MountWatchEntry} entry
-   * @param {{ reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }} options
+   * @param {{ reportProgress?: (progress: number, total?: number, message?: string) => void }} options
    * @returns {Promise<string[] | null>}
    */
   async _buildIndex(entry, options) {
+    const buildGen = entry.generation;
     const sgEnabled = this._getSecretGuardEnabled();
     const gitignore = await loadGitignoreFilter(entry.rootPath);
-    if (this._entries.get(entry.mountName) !== entry) return null;
+    if (this._stopped || this._entries.get(entry.mountName) !== entry || entry.generation !== buildGen) {
+      return null;
+    }
     entry.gitignore = gitignore;
 
     /** @type {Set<string>} */
@@ -364,8 +407,15 @@ export class MountWatcherManager {
 
     /** @param {string} dir @param {number} depth */
     const walk = async (dir, depth) => {
-      if (depth > WALK_MAX_DEPTH || Date.now() > deadline || entry.overflowed) return;
-      if (options.signal?.aborted) throw new Error('Request cancelled.');
+      if (
+        this._stopped ||
+        depth > WALK_MAX_DEPTH ||
+        Date.now() > deadline ||
+        entry.overflowed ||
+        entry.generation !== buildGen
+      ) {
+        return;
+      }
       /** @type {import('node:fs').Dirent[]} */
       let dirents;
       try {
@@ -376,9 +426,8 @@ export class MountWatcherManager {
         throw err;
       }
       for (const e of dirents) {
-        if (Date.now() > deadline || entry.overflowed) return;
+        if (this._stopped || Date.now() > deadline || entry.overflowed || entry.generation !== buildGen) return;
         if (IGNORED_DIRS.has(e.name)) continue;
-        if (options.signal?.aborted) throw new Error('Request cancelled.');
         const full = path.join(dir, e.name);
         const safe = await inspectSafeChild(entry.rootPath, full, sgEnabled);
         if (!safe.ok) continue;
@@ -403,7 +452,9 @@ export class MountWatcherManager {
     };
 
     await walk(entry.rootPath, 0);
-    if (this._entries.get(entry.mountName) !== entry) return null;
+    if (this._stopped || this._entries.get(entry.mountName) !== entry || entry.generation !== buildGen) {
+      return null;
+    }
     if (entry.overflowed) return null;
     if (Date.now() > deadline) {
       // Incomplete walk due to timeout; do not cache a partial index.
@@ -436,6 +487,7 @@ export class MountWatcherManager {
       if (hasIgnoredSegment(relPath)) continue;
 
       if (relPath === '.gitignore') {
+        entry.generation += 1;
         entry.gitignore = await loadGitignoreFilter(entry.rootPath);
         entry.files = null;
         entry.indexPromise = null;
@@ -450,24 +502,36 @@ export class MountWatcherManager {
 
       const isIgnored = entry.gitignore(relPath, false);
 
-      if (entry.files && !isIgnored) {
-        if (ev.type === 'create') {
-          const safe = await inspectSafeChild(entry.rootPath, ev.path, sgEnabled);
-          if (safe.ok && safe.isFile && !entry.gitignore(safe.canonicalRel, false)) {
-            entry.files.add(safe.canonicalRel);
-            if (entry.files.size > this._maxIndexedFiles) {
-              entry.overflowed = true;
+      if (!isIgnored) {
+        if (entry.files) {
+          if (ev.type === 'create') {
+            const safe = await inspectSafeChild(entry.rootPath, ev.path, sgEnabled);
+            if (this._stopped || this._entries.get(mountName) !== entry) return;
+            if (safe.ok && safe.isDir) {
+              entry.generation += 1;
               entry.files = null;
+              entry.indexPromise = null;
+              entry.overflowed = false;
+            } else if (safe.ok && safe.isFile && entry.files && !entry.gitignore(safe.canonicalRel, false)) {
+              entry.files.add(safe.canonicalRel);
+              if (entry.files.size > this._maxIndexedFiles) {
+                entry.overflowed = true;
+                entry.files = null;
+              }
+            }
+          } else if (ev.type === 'delete') {
+            entry.files.delete(relPath);
+            const prefix = `${relPath}/`;
+            for (const existing of Array.from(entry.files)) {
+              if (existing.startsWith(prefix)) {
+                entry.files.delete(existing);
+              }
             }
           }
-        } else if (ev.type === 'delete') {
-          entry.files.delete(relPath);
-          const prefix = `${relPath}/`;
-          for (const existing of Array.from(entry.files)) {
-            if (existing.startsWith(prefix)) {
-              entry.files.delete(existing);
-            }
-          }
+        } else if (entry.indexPromise && (ev.type === 'create' || ev.type === 'delete')) {
+          // A create/delete occurred while an index walk was in flight; invalidate so it won't commit stale data.
+          entry.generation += 1;
+          entry.indexPromise = null;
         }
       }
 
@@ -478,7 +542,7 @@ export class MountWatcherManager {
         }
       }
 
-      if ((ev.type === 'create' || ev.type === 'delete') && !isIgnored) {
+      if ((ev.type === 'create' || ev.type === 'delete') && !isIgnored && !relPath.includes('/')) {
         listChanged = true;
       }
     }

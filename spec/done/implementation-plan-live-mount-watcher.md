@@ -1,6 +1,6 @@
 # Implementation Plan — Priority 7: Live Mount Watcher (`@parcel/watcher`) & Per-Mount File Index
 
-**Status:** Proposed  
+**Status:** Completed (`00270`, `00271`)  
 **Target Branch:** `main`  
 **Scope:** Integrate `@parcel/watcher` into `LocalFolderService` to replace per-file `node:fs.watch` handles with one OS-native recursive watcher per mounted folder, providing:
 

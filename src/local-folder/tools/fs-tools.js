@@ -622,7 +622,6 @@ export function createFsTools() {
           matches: all.slice(offset, offset + maxResults),
           ...(all.length > offset + maxResults ? { nextCursor: encodeCursor(offset + maxResults) } : {}),
         });
-        const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {string[]} */
         const matches = [];
 
@@ -630,6 +629,7 @@ export function createFsTools() {
           if (path.isAbsolute(rawPattern) || rawPattern.split(/[\\/]/).includes('..')) {
             throw new Error('Glob pattern must be relative and cannot contain ".." segments.');
           }
+          const isGitignored = await loadGitignoreFilter(mount.rootPath);
           const globIgnore = Array.from(IGNORED_DIRS).map((d) => `**/${d}/**`);
           const globAc = new AbortController();
           const globTimer = setTimeout(() => globAc.abort(), WALK_TIMEOUT_MS);
@@ -683,7 +683,8 @@ export function createFsTools() {
             const basePrefix = baseRel ? `${baseRel}/` : '';
             let scanned = 0;
             for (const rel of indexed) {
-              if (matches.length >= cap || ctx.signal?.aborted) break;
+              if (ctx.signal?.aborted) throw new Error('Request cancelled.');
+              if (matches.length >= cap) break;
               if (basePrefix && rel !== baseRel && !rel.startsWith(basePrefix)) continue;
               scanned += 1;
               if (scanned % 500 === 0) ctx.reportProgress?.(scanned, undefined, 'Scanning files');
@@ -695,6 +696,7 @@ export function createFsTools() {
             return finishPage(matches);
           }
         }
+        const isGitignored = await loadGitignoreFilter(mount.rootPath);
         /** @type {Set<string>} */
         const visitedRealDirs = new Set([absPath]);
         const deadline = Date.now() + WALK_TIMEOUT_MS;

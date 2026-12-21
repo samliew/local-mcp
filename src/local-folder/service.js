@@ -323,7 +323,7 @@ export class LocalFolderService extends McpServiceBase {
   async start() {
     await super.start();
     if (this._enableWatcher && this.enabled) {
-      await this.mountWatcher.syncMounts().catch(() => {});
+      await this.mountWatcher.syncMounts({ restart: true }).catch(() => {});
     }
   }
 
