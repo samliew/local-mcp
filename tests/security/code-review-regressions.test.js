@@ -151,6 +151,7 @@ describe('Code Review Hardening Regressions', () => {
         () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)+$', isRegex: true }, auth),
         /nested-quantifier/i
       );
+      await svc.stop();
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }
@@ -311,6 +312,7 @@ describe('Code Review Hardening Regressions', () => {
         () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)\\1+', isRegex: true }, auth),
         /backreferences/i
       );
+      await svc.stop();
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }

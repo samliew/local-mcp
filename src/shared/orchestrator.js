@@ -2269,6 +2269,7 @@ export class LocalBrowserMcpOrchestrator {
           }
           if (typeof patch.secretGuardEnabled === 'boolean') {
             this.folderService.secretGuardEnabled = patch.secretGuardEnabled;
+            this.folderService.mountWatcher.invalidateMount();
           }
           if (typeof patch.shellEnabled === 'boolean') this.folderService.shellEnabled = patch.shellEnabled;
           if (Array.isArray(patch.disabledTools)) {
@@ -2606,7 +2607,10 @@ export class LocalBrowserMcpOrchestrator {
       this.folderService.enabled = updated.services.folder.enabled;
       this.folderService.trayEnabled = updated.services.folder.trayEnabled;
       this.folderService.readOnly = updated.services.folder.readOnly;
-      this.folderService.secretGuardEnabled = updated.services.folder.secretGuardEnabled;
+      if (this.folderService.secretGuardEnabled !== updated.services.folder.secretGuardEnabled) {
+        this.folderService.secretGuardEnabled = updated.services.folder.secretGuardEnabled;
+        this.folderService.mountWatcher.invalidateMount();
+      }
       this.folderService.shellEnabled = updated.services.folder.shellEnabled;
       this.folderService.disabledTools = new Set(updated.services.folder.disabledTools);
 

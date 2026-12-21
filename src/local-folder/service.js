@@ -7,6 +7,7 @@ import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
 import { MountManager } from './mount-manager.js';
+import { MountWatcherManager } from './mount-watcher.js';
 import { getPrompt, listPrompts } from './prompts.js';
 import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
 import { SnapshotStore } from './snapshot-store.js';
@@ -64,6 +65,8 @@ export class LocalFolderService extends McpServiceBase {
    *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
    *   snapshotDbPath?: string | null,
    *   isGlobalReadOnly?: () => boolean,
+   *   enableWatcher?: boolean,
+   *   watcherModule?: import('./mount-watcher.js').WatcherModuleLike | null,
    * }} [options]
    */
   constructor(options = {}) {
@@ -85,7 +88,21 @@ export class LocalFolderService extends McpServiceBase {
 
     this.secretGuardEnabled = options.secretGuardEnabled ?? true;
     this.shellEnabled = options.shellEnabled ?? false;
-    this.state = /** @type {'stopped'} */ ('stopped');
+    /** @type {'stopped' | 'running' | 'starting' | 'error' | 'paused'} */
+    this.state = 'stopped';
+
+    this._enableWatcher = options.enableWatcher ?? true;
+    this.mountWatcher = new MountWatcherManager({
+      getMounts: () => this.mounts.listMounts(),
+      getSecretGuardEnabled: () => this.secretGuardEnabled,
+      onResourceUpdated: (uri) => {
+        this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } });
+      },
+      onResourcesListChanged: () => {
+        this.notifyResourcesListChanged();
+      },
+      watcherModule: this._enableWatcher ? options.watcherModule : null,
+    });
 
     this.mounts = new MountManager(options.initialMounts ?? []);
     this.mounts.onChange = () => {
@@ -101,6 +118,9 @@ export class LocalFolderService extends McpServiceBase {
           sub.close();
           this._subscriptions.delete(uri);
         }
+      }
+      if (this.state === 'running' && this._enableWatcher) {
+        void this.mountWatcher.syncMounts();
       }
       this.notifyResourcesListChanged();
     };
@@ -300,9 +320,18 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /** @returns {Promise<void>} */
+  async start() {
+    await super.start();
+    if (this._enableWatcher && this.enabled) {
+      await this.mountWatcher.syncMounts().catch(() => {});
+    }
+  }
+
+  /** @returns {Promise<void>} */
   async stop() {
     for (const sub of this._subscriptions.values()) sub.close();
     this._subscriptions.clear();
+    await this.mountWatcher.stopAll();
     await this._stopAllJobs();
     await super.stop();
     this.snapshots.close();
@@ -325,6 +354,7 @@ export class LocalFolderService extends McpServiceBase {
 
   /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
   getStatus() {
+    const watcherStatus = this.mountWatcher.getStatus();
     return {
       ...super.getStatus(),
       details: {
@@ -334,6 +364,8 @@ export class LocalFolderService extends McpServiceBase {
         shellEnabled: this.shellEnabled,
         presetCount: this.presets.length,
         activeJobs: this.listJobs().filter((j) => j.status === 'running').length,
+        watcherBackend: watcherStatus.backend,
+        indexedFiles: watcherStatus.indexedFiles,
       },
     };
   }
@@ -414,6 +446,11 @@ export class LocalFolderService extends McpServiceBase {
         shellEnabled: this.shellEnabled,
         secretGuardEnabled: this.secretGuardEnabled,
       }),
+      /**
+       * @param {string} mountName
+       * @param {{ reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }} [opts]
+       */
+      getIndexedFiles: (mountName, opts) => this.mountWatcher.getIndexedFiles(mountName, opts),
       isLocalhost: Boolean(runtime.isLocalhost),
       ...(runtime.toolProfile ? { toolProfile: runtime.toolProfile } : {}),
       ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
@@ -639,11 +676,11 @@ export class LocalFolderService extends McpServiceBase {
     if (method === 'resources/unsubscribe') {
       this._subscriptions.get(uri)?.close();
       this._subscriptions.delete(uri);
+      this.mountWatcher.unsubscribeUri(uri);
       return { jsonrpc: '2.0', id, result: {} };
     }
     try {
       if (this._subscriptions.has(uri)) return { jsonrpc: '2.0', id, result: {} };
-      if (this._subscriptions.size >= 100) throw new Error('Too many resource subscriptions (max 100).');
       const parsed = parseResourceUri(uri);
       const { absPath, relPath } = await this.mounts.resolvePath({
         mount: parsed.mount,
@@ -654,6 +691,16 @@ export class LocalFolderService extends McpServiceBase {
       if (sg.blocked) {
         throw new Error(sg.reason || 'Access denied by Secret Guard.');
       }
+      if (this.mountWatcher.isWatchingMount(parsed.mount)) {
+        this.mountWatcher.subscribeUri(uri, parsed.mount, relPath);
+        this._subscriptions.set(uri, {
+          close: () => {
+            this.mountWatcher.unsubscribeUri(uri);
+          },
+        });
+        return { jsonrpc: '2.0', id, result: {} };
+      }
+      if (this._subscriptions.size >= 100) throw new Error('Too many resource subscriptions (max 100).');
       /** @type {NodeJS.Timeout | null} */
       let timer = null;
       const watcher = watch(absPath, { persistent: false }, () => {

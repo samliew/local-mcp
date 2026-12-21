@@ -72,51 +72,57 @@ test('LocalFolderService supports read/write/edit, 1-click Undo snapshots, and s
 
     const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
     await svc.start();
-    svc.mounts.addMount(repoDir);
+    try {
+      svc.mounts.addMount(repoDir);
 
-    const auth = { scopes: ['folder:read', 'folder:write', 'folder:shell'] };
+      const auth = { scopes: ['folder:read', 'folder:write', 'folder:shell'] };
 
-    // Shell tools must not be listed when shellEnabled is false
-    const listed = svc.listActiveTools(auth.scopes).map((t) => t.name);
-    assert.ok(listed.includes('read_file'));
-    assert.ok(!listed.includes('execute_command'));
+      // Shell tools must not be listed when shellEnabled is false
+      const listed = svc.listActiveTools(auth.scopes).map((t) => t.name);
+      assert.ok(listed.includes('read_file'));
+      assert.ok(!listed.includes('execute_command'));
 
-    // Read works, .env is blocked by Secret Guard
-    const readRes = /** @type {any} */ (await svc.callTool('read_file', { mount: 'my-repo', path: 'hello.txt' }, auth));
-    assert.match(readRes.content, /hello world/);
-    await assert.rejects(() => svc.callTool('read_file', { mount: 'my-repo', path: '.env' }, auth), /Secret Guard/i);
+      // Read works, .env is blocked by Secret Guard
+      const readRes = /** @type {any} */ (
+        await svc.callTool('read_file', { mount: 'my-repo', path: 'hello.txt' }, auth)
+      );
+      assert.match(readRes.content, /hello world/);
+      await assert.rejects(() => svc.callTool('read_file', { mount: 'my-repo', path: '.env' }, auth), /Secret Guard/i);
 
-    // Edit creates a snapshot and 1-click Undo restores original content
-    const editRes = /** @type {any} */ (
-      await svc.callTool(
-        'edit_file',
-        { mount: 'my-repo', path: 'hello.txt', oldText: 'hello world', newText: 'hello local-mcp' },
-        auth
-      )
-    );
-    assert.ok(editRes.snapshotId);
-    assert.match(await readFile(path.join(repoDir, 'hello.txt'), 'utf8'), /hello local-mcp/);
+      // Edit creates a snapshot and 1-click Undo restores original content
+      const editRes = /** @type {any} */ (
+        await svc.callTool(
+          'edit_file',
+          { mount: 'my-repo', path: 'hello.txt', oldText: 'hello world', newText: 'hello local-mcp' },
+          auth
+        )
+      );
+      assert.ok(editRes.snapshotId);
+      assert.match(await readFile(path.join(repoDir, 'hello.txt'), 'utf8'), /hello local-mcp/);
 
-    const undoRes = await svc.snapshots.revert(editRes.snapshotId);
-    assert.equal(undoRes.action, 'restored');
-    assert.match(await readFile(path.join(repoDir, 'hello.txt'), 'utf8'), /hello world/);
+      const undoRes = await svc.snapshots.revert(editRes.snapshotId);
+      assert.equal(undoRes.action, 'restored');
+      assert.match(await readFile(path.join(repoDir, 'hello.txt'), 'utf8'), /hello world/);
 
-    // Shell execution is blocked while shellEnabled is false
-    await assert.rejects(
-      () => svc.callTool('execute_command', { mount: 'my-repo', command: 'echo hi' }, auth),
-      /Shell execution is disabled/i
-    );
+      // Shell execution is blocked while shellEnabled is false
+      await assert.rejects(
+        () => svc.callTool('execute_command', { mount: 'my-repo', command: 'echo hi' }, auth),
+        /Shell execution is disabled/i
+      );
 
-    // Telemetry counters track requests, reads, writes, and snapshots
-    const tel = svc.getTelemetry();
-    assert.equal(tel.totalRequests, 3);
-    assert.equal(tel.filesRead, 1);
-    assert.equal(tel.filesWritten, 1);
-    assert.equal(tel.snapshotsCreated, 1);
-    assert.equal(tel.snapshotsReverted, 1);
-    assert.equal(tel.commandsRun, 0);
-    tel.totalRequests = 999;
-    assert.equal(svc.getTelemetry().totalRequests, 3);
+      // Telemetry counters track requests, reads, writes, and snapshots
+      const tel = svc.getTelemetry();
+      assert.equal(tel.totalRequests, 3);
+      assert.equal(tel.filesRead, 1);
+      assert.equal(tel.filesWritten, 1);
+      assert.equal(tel.snapshotsCreated, 1);
+      assert.equal(tel.snapshotsReverted, 1);
+      assert.equal(tel.commandsRun, 0);
+      tel.totalRequests = 999;
+      assert.equal(svc.getTelemetry().totalRequests, 3);
+    } finally {
+      await svc.stop();
+    }
   } finally {
     await rm(tmpRoot, { recursive: true, force: true });
   }
@@ -271,6 +277,7 @@ test('LocalFolderService supports 3-pass edit_file, batch edits[], move_file und
       assert.equal(notifRes.status, 202);
     } finally {
       await new Promise((r) => srv.close(() => r(undefined)));
+      await svc.stop();
     }
   } finally {
     await rm(tmpRoot, { recursive: true, force: true });
@@ -420,6 +427,7 @@ test('LocalFolderService getTelemetry tracks latency percentiles and topTools', 
     initialMounts: [{ name: 'ws', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
   });
   await svc.start();
+  t.after(() => svc.stop());
 
   const res = await svc._dispatchRpc(
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { path: 'ws/hello.txt' } } },
@@ -454,6 +462,7 @@ test('find_files, search_files, edit_file, and apply_patch support .gitignore ne
 
   const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
   await svc.start();
+  t.after(() => svc.stop());
   const mount = svc.mounts.addMount(dir);
   const auth = { scopes: ['folder:read', 'folder:write'] };
 
@@ -555,6 +564,7 @@ test('search_files uses ripgrep with Secret Guard and file_outline/read_symbol e
 
   const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
   await svc.start();
+  t.after(() => svc.stop());
   const mount = svc.mounts.addMount(dir);
   const auth = { scopes: ['folder:read'] };
 

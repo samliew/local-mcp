@@ -27,6 +27,7 @@ import { fileIntelCache } from '../perf.js';
  * @property {import('../mount-manager.js').MountManager} mounts
  * @property {import('../snapshot-store.js').SnapshotStore} snapshots
  * @property {() => { readOnly: boolean, shellEnabled: boolean, secretGuardEnabled?: boolean }} getSecurity
+ * @property {(mountName: string, options?: { reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }) => Promise<string[] | null>} [getIndexedFiles]
  * @property {AbortSignal} [signal] Aborted when the client cancels the request or disconnects.
  * @property {(progress: number, total?: number, message?: string) => void} [reportProgress] Emits `notifications/progress` when the client sent a progressToken.
  */
@@ -79,9 +80,9 @@ async function readSnapshotTextIfSafe(absPath, maxBytes = SNAPSHOT_MAX_BYTES) {
     return null;
   }
 }
-const WALK_MAX_DEPTH = 20;
-const WALK_MAX_FILES = 5_000;
-const WALK_TIMEOUT_MS = 5_000;
+export const WALK_MAX_DEPTH = 20;
+export const WALK_MAX_FILES = 5_000;
+export const WALK_TIMEOUT_MS = 5_000;
 const READ_FILE_MAX_LINES = 2000;
 
 /**
@@ -92,7 +93,7 @@ const READ_FILE_MAX_LINES = 2000;
  * @param {boolean} secretGuardEnabled
  * @returns {Promise<{ ok: true, realPath: string, canonicalRel: string, isDir: boolean, isFile: boolean } | { ok: false }>}
  */
-async function inspectSafeChild(mountRoot, fullPath, secretGuardEnabled) {
+export async function inspectSafeChild(mountRoot, fullPath, secretGuardEnabled) {
   try {
     const lst = await lstat(fullPath);
     const realPath = lst.isSymbolicLink() ? await realpath(fullPath) : fullPath;
@@ -118,7 +119,7 @@ async function inspectSafeChild(mountRoot, fullPath, secretGuardEnabled) {
  * @param {string} rootPath
  * @returns {Promise<(relPath: string, isDir?: boolean) => boolean>}
  */
-async function loadGitignoreFilter(rootPath) {
+export async function loadGitignoreFilter(rootPath) {
   try {
     const raw = await readFile(path.join(rootPath, '.gitignore'), 'utf8');
     const ig = ignore().add(raw);
@@ -673,6 +674,27 @@ export function createFsTools() {
         }
 
         const needle = rawPattern.toLowerCase();
+        if (typeof ctx.getIndexedFiles === 'function') {
+          const indexed = await ctx.getIndexedFiles(mount.name, {
+            reportProgress: ctx.reportProgress,
+            signal: ctx.signal,
+          });
+          if (indexed !== null) {
+            const basePrefix = baseRel ? `${baseRel}/` : '';
+            let scanned = 0;
+            for (const rel of indexed) {
+              if (matches.length >= cap || ctx.signal?.aborted) break;
+              if (basePrefix && rel !== baseRel && !rel.startsWith(basePrefix)) continue;
+              scanned += 1;
+              if (scanned % 500 === 0) ctx.reportProgress?.(scanned, undefined, 'Scanning files');
+              if (checkSecretGuard(rel, { enabled: sgEnabled }).blocked) continue;
+              if (!needle || rel.toLowerCase().includes(needle)) {
+                matches.push(rel);
+              }
+            }
+            return finishPage(matches);
+          }
+        }
         /** @type {Set<string>} */
         const visitedRealDirs = new Set([absPath]);
         const deadline = Date.now() + WALK_TIMEOUT_MS;

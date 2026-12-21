@@ -4,7 +4,7 @@
 - **Runtime**: Node.js 22+ native ES Modules (`"type": "module"`), pure ES6+ JavaScript with `// @ts-check` and strict JSDoc types.
 - **Runtime Dependencies**:
   - `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier`, `idiomorph` (Browser, gateway UI morphing, media, tray & desktop UX).
-  - `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown`, `unpdf`, `officeparser` (Local Folder search, editing, PDF/Office document extraction & web extraction).
+  - `@parcel/watcher`, `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown`, `unpdf`, `officeparser` (Local Folder live mount watching, search, editing, PDF/Office document extraction & web extraction).
   - `node-pty`, `strip-ansi`, `tree-kill`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-search`, `@xterm/addon-web-links`, `@xterm/addon-webgl` (Local Terminal PTY management & Live Terminal dashboard).
   - `clipboardy`, `screenshot-desktop`, `meshcentral` (Local Desktop clipboard, screen capture & integrated remote desktop sidecar).
   - `typescript` (pinned for runtime/tooling checks alongside dev tooling).
@@ -104,6 +104,7 @@
 |   |   |-- dashboard-view.js       # `/folder` dashboard view
 |   |   |-- folder-picker.js        # Native OS folder picker helper
 |   |   |-- mount-manager.js        # Multi-root path validation & symlink guard
+|   |   |-- mount-watcher.js        # `@parcel/watcher` recursive mount watcher & bounded file index
 |   |   |-- prompts.js, resources.js# MCP prompts & filesystem resources
 |   |   |-- mcp-app/                # Local Folder & Mounts MCP App (`app.js`, `template.html`, `panel.html`)
 |   |   |-- secret-guard.js         # Sensitive file/pattern redaction & blocking
@@ -154,7 +155,7 @@
     |-- helpers/                    # Shared test utilities (`test-utils.js`)
     |-- shared/                     # 62 shared gateway, auth, UI, TUI, tunnel, preset & orchestrator suites
     |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
-    |-- local-folder/               # 5 suites (`local-folder`, `sdk-conformance`, `batch-and-preset-tools`, `wave2-tools`, `folder-picker`)
+    |-- local-folder/               # 6 suites (`local-folder`, `sdk-conformance`, `batch-and-preset-tools`, `wave2-tools`, `folder-picker`, `mount-watcher`)
     |-- local-terminal/             # 3 suites (`terminal.test.js`, `pty-manager.test.js`, `tools.test.js`)
     |-- local-desktop/              # 7 desktop, MeshCentral setup/manager/dashboard, synthetic tools & E2E suites
     |-- local-download/             # 5 suites (`mdm-installer`, `mdm-client`, `mdm-manager`, `download-tools`, `download-dashboard`)
