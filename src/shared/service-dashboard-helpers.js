@@ -947,8 +947,7 @@ export function renderTaskAgentSectionHtml(opts) {
     if (!noAutoSave) return '';
     return ` data-no-autosave="true" data-task-agent-field="${field}"${scale ? ` data-task-agent-scale="${scale}"` : ''}`;
   };
-  const visionDesc =
-    opts.visionDesc || 'Allows vision-capable AI providers to inspect compressed screenshots.';
+  const visionDesc = opts.visionDesc || 'Allows vision-capable AI providers to inspect compressed screenshots.';
   const ta = opts.taskAgent ?? {
     enabled: true,
     fallbackEnabled: true,
