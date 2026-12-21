@@ -1875,7 +1875,7 @@ export class DashboardServer {
           sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
           return;
         }
-        const body = await readJsonBody(req).catch(() => ({}));
+        const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
         const port = typeof body.port === 'number' && Number.isInteger(body.port) ? body.port : 9222;
         try {
           const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
