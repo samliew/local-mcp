@@ -190,10 +190,10 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
   it('preserves SQL > 2 KiB in preview.sql and blocks db_execute on TOCTOU policy flip', async () => {
     const longSql = `INSERT INTO orders (customer, total, card_last4) VALUES ('${'A'.repeat(2400)}', 10, '0000')`;
-    /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot | null} */
-    let captured = null;
+    /** @type {Array<import('../../src/shared/approval-queue.js').PendingApprovalSnapshot>} */
+    const captured = [];
     const onReq = (/** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot} */ snap) => {
-      captured = snap;
+      captured.push(snap);
       service.readOnly = true;
       approvalQueue.decide(snap.id, true);
     };
@@ -203,9 +203,9 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
         () => callTool('db_execute', { connectionId: 'orders', sql: longSql }),
         /Read-Only mode while awaiting approval/i
       );
-      assert.ok(captured);
-      assert.equal(captured.preview?.kind, 'sql');
-      assert.equal(captured.preview?.sql, longSql);
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0].preview?.kind, 'sql');
+      assert.equal(captured[0].preview?.sql, longSql);
     } finally {
       service.readOnly = false;
       approvalQueue.off('requested', onReq);

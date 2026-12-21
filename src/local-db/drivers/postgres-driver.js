@@ -51,6 +51,9 @@ export function validatePostgresConnectionString(dsn, requireSsl) {
   }
 }
 
+/**
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ */
 function buildPgConfig(conn) {
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   /** @type {Record<string, unknown>} */
