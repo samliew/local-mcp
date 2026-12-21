@@ -252,7 +252,6 @@ a {
   gap: 6px;
   padding: 3px 10px;
   border-radius: 999px;
-  font-size: 14px;
   font-weight: 500;
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -334,6 +333,11 @@ button {
   &:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  &.btn-small {
+    font-size: 12px;
+    padding: 5px 8px;
   }
 
   &.btn-icon {
@@ -418,7 +422,6 @@ textarea {
 
 .mono {
   font-family: var(--font-mono);
-  font-size: 14px;
   word-break: break-all;
 }
 
@@ -431,7 +434,6 @@ textarea {
 
 .muted {
   color: var(--muted);
-  font-size: 14px;
 }
 
 table {
@@ -450,6 +452,11 @@ table {
   th {
     color: var(--muted);
     font-weight: 500;
+  }
+
+  .btn {
+    font-size: 12px;
+    padding: 5px 8px;
   }
 }
 

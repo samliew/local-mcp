@@ -86,7 +86,7 @@ function renderConnectionRowsHtml(connections) {
         </td>
         <td class="mono">${escapeHtml(authLabel)}</td>
         <td class="nowrap">
-          <span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span>
+          <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
           ${readOnly ? '<span class="pill warn">RO</span>' : ''}
           <span class="pill">Appr: ${escapeHtml(approval)}</span>
           ${actionsCount > 0 ? `<span class="pill info">${actionsCount} act</span>` : ''}
@@ -296,7 +296,7 @@ function renderConnectorWidgetsScript(opts) {
         applyPreset: applyPresetToForm,
       };
 
-      document.addEventListener('lmcp:view-refreshed', bindFormListeners);
+      window.addEventListener('lmcp:view-refreshed', bindFormListeners);
       bindFormListeners();
 
       // Handle URL query params (?edit=<id>, ?connect=<id>, ?oauth=ok|error)
@@ -336,6 +336,10 @@ export function renderConnectorDashboardView(state) {
       state.userSettings
     );
   const setupDismissed = resolvePageSetupDismissed(userSettings, 'connector');
+  const setupStepStates =
+    /** @type {{ dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> } | undefined} */ (
+      state.userSettings
+    )?.dashboardSetupSteps ?? {};
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
   const svcEnabled = Boolean(state.enabled);
   const svcStatusText = svcEnabled
@@ -376,29 +380,19 @@ export function renderConnectorDashboardView(state) {
     dashboardBaseUrl,
   }).replace(/</g, '\\u003c');
 
-  const bodyHtml = `
-    <script id="connector-page-meta" type="application/json">${pageMetaJson}</script>
-    <div class="page-header">
-      <div class="page-header-left">
-        <h1>Local Connector</h1>
-        <span class="pill ${svcEnabled ? 'ok' : ''}">${escapeHtml(svcStatusText)}</span>
-        ${effectiveRo ? '<span class="pill warn">READ-ONLY</span>' : ''}
-      </div>
-      <div class="controls mt-0">
-        ${renderReopenSetupButton(setupDismissed, 'connector')}
-      </div>
-    </div>
+  const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'connector');
 
+  const bodyHtml = `
     ${renderSetupSection({
       pageId: 'connector',
       setupDismissed,
+      setupSteps: setupStepStates,
       subtitle: 'Connect authenticated REST/GraphQL APIs, OAuth 2.0 services, and outbound webhooks.',
       steps: [
         {
           id: 'connector-enable',
           title: '1. Enable Local Connector',
-          descriptionHtml:
-            'Local Connector ships disabled by default. Enable it in Overview below when you are ready to connect APIs or webhooks.',
+          descriptionHtml: 'Enable Local Connector in Overview below when you are ready to connect APIs or webhooks.',
           autoDone: svcEnabled,
         },
         {
@@ -476,9 +470,10 @@ export function renderConnectorDashboardView(state) {
     <div id="sec-connector-connections" class="card section">
       <details class="sec-details" data-section-id="sec-connector-connections"${sectionOpenAttr(collapsed, 'sec-connector-connections')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Connections &amp; Saved Actions</span>
+          <span class="summary-left"><span class="chevron">▾</span>Connections &amp; Saved Actions (${connections.length})</span>
         </summary>
         <div class="sec-body">
+          <script id="connector-page-meta" type="application/json">${pageMetaJson}</script>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Connections">
             <table>
               <thead>
@@ -499,7 +494,7 @@ export function renderConnectorDashboardView(state) {
 
           <div id="conn-editor-panel" class="subpanel mt-10">
             <div class="svc-subpanel-header">
-              <div class="subpanel-title">Add / Edit Connection (Non-Secret Config)</div>
+              <div class="subpanel-title">Add / Edit Connection</div>
               <div class="controls mt-0">
                 <button type="button" class="btn" data-action="conn-form-reset">New Blank</button>
               </div>
@@ -666,7 +661,7 @@ export function renderConnectorDashboardView(state) {
           </div>
 
           <div class="subpanel mt-10">
-            <div class="subpanel-title">Credentials &amp; Secrets (Write-Only)</div>
+            <div class="subpanel-title">Credentials &amp; Secrets</div>
             <div id="conn-secret-hint" class="field-desc">Select a connection ID to set or replace credentials. Stored values are never displayed.</div>
             <div class="row mt-10">
               <div class="field">
@@ -746,22 +741,39 @@ export function renderConnectorDashboardView(state) {
     <div id="sec-connector-presets" class="card section">
       <details class="sec-details" data-section-id="sec-connector-presets"${sectionOpenAttr(collapsed, 'sec-connector-presets')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Built-in Presets</span>
+          <span class="summary-left"><span class="chevron">▾</span>Built-in Presets (${presets.length})</span>
         </summary>
         <div class="sec-body">
-          <div class="grid mb-0">
-            ${presets
-              .map(
-                (p) => `<div class="card overview-card">
-                  <h2>${escapeHtml(p.name)}</h2>
-                  <div class="field-desc">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</div>
-                  <div class="meta"><span class="pill">${escapeHtml(p.kind)}</span> <span class="pill">${escapeHtml((p.authTypes ?? []).join(' / ') || 'none')}</span></div>
-                  <div class="controls">
-                    <button type="button" class="btn" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}">Use Preset</button>
-                  </div>
-                </div>`
-              )
-              .join('\n')}
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Built-in Presets">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-md">Preset</th>
+                  <th class="nowrap">Kind</th>
+                  <th class="col-sm">Auth</th>
+                  <th class="col-xl">Base URL / Docs</th>
+                  <th class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${presets
+                  .map(
+                    (p) => `<tr>
+                      <td>
+                        <div><strong>${escapeHtml(p.name)}</strong></div>
+                        <div class="field-desc mono">${escapeHtml(p.id)}</div>
+                      </td>
+                      <td class="nowrap"><span class="pill">${escapeHtml(p.kind)}</span></td>
+                      <td class="nowrap">${(p.authTypes ?? []).length ? (p.authTypes ?? []).map((a) => `<span class="pill">${escapeHtml(a)}</span>`).join(' ') : '<span class="pill">none</span>'}</td>
+                      <td class="mono">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</td>
+                      <td class="text-right nowrap">
+                        <button type="button" class="btn" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}" data-tooltip="Load ${escapeHtml(p.name)} preset into the connection editor.">Use Preset</button>
+                      </td>
+                    </tr>`
+                  )
+                  .join('\n')}
+              </tbody>
+            </table>
           </div>
         </div>
       </details>
@@ -827,6 +839,7 @@ export function renderConnectorDashboardView(state) {
       sectionId: 'sec-connector-audit',
       collapsedMap: collapsed,
       auditEntries,
+      clearBtnId: 'btn-clear-connector-audit',
     })}
   `;
 
@@ -847,6 +860,23 @@ export function renderConnectorDashboardView(state) {
       'sec-connector-agent',
       'sec-connector-audit',
     ],
+    helperJs: `
+      function blurActiveInSection(sectionId) {
+        const sec = document.getElementById(sectionId);
+        const active = document.activeElement;
+        if (
+          sec &&
+          active instanceof HTMLElement &&
+          sec.contains(active) &&
+          (active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement)
+        ) {
+          active.blur();
+        }
+      }
+      if (typeof window.lmcpInitCollapsibleSections === 'function') {
+        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsed).replace(/</g, '\\u003c')});
+      }
+    `,
     extraActionsJs: `
       if (action === 'conn-use-preset') {
         const pid = btn.getAttribute('data-preset-id') || '';
@@ -915,21 +945,16 @@ export function renderConnectorDashboardView(state) {
           enabled: chk('conn-enabled'),
           notes: val('conn-notes'),
         };
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/connections', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Save failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
-          }
+          await window.lmcpPostJson('/api/connector/connections', payload);
           window.showToast('Connection "' + payload.id + '" saved', { type: 'success' });
+          blurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Save error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -959,25 +984,20 @@ export function renderConnectorDashboardView(state) {
           secrets.password = pass;
           secrets.clientSecret = pass;
         }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/secrets', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id, secrets }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Secret update failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
-          }
+          await window.lmcpPostJson('/api/connector/secrets', { id, secrets });
           ['conn-secret-token', 'conn-secret-webhook-url', 'conn-secret-password'].forEach((fid) => {
             const el = document.getElementById(fid);
             if (el && 'value' in el) el.value = '';
           });
           window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
+          blurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Secret error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          window.showToast('Secret update failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -985,43 +1005,37 @@ export function renderConnectorDashboardView(state) {
         const id = btn.getAttribute('data-conn-id') || '';
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/test', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Test failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-          } else {
-            window.showToast('Connection "' + id + '" healthy' + (data.status ? ' (HTTP ' + data.status + ')' : ''), { type: 'success' });
-          }
-          await refreshView();
+          const data = await window.lmcpPostJson('/api/connector/test', { id });
+          window.showToast('Connection "' + id + '" healthy' + (data && data.status ? ' (HTTP ' + data.status + ')' : ''), { type: 'success' });
         } catch (err) {
-          window.showToast('Test error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          window.showToast('Test failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          blurActiveInSection('sec-connector-connections');
+          await refreshView();
         }
         return;
       }
       if (action === 'conn-toggle') {
         const id = btn.getAttribute('data-conn-id') || '';
         const enabled = btn.getAttribute('data-enabled') === 'true';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/toggle', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id, enabled }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Toggle failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
+          await window.lmcpPostJson('/api/connector/toggle', { id, enabled });
+          btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+          btn.textContent = enabled ? 'Disable' : 'Enable';
+          const statusPill = btn.closest('tr')?.querySelector('[data-conn-status]');
+          if (statusPill) {
+            statusPill.textContent = enabled ? 'Enabled' : 'Disabled';
+            statusPill.classList.toggle('ok', enabled);
           }
           window.showToast('Connection "' + id + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
+          blurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Toggle error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -1035,21 +1049,16 @@ export function renderConnectorDashboardView(state) {
           danger: true,
         });
         if (!ok) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/delete', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Delete failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
-          }
+          await window.lmcpPostJson('/api/connector/delete', { id });
           window.showToast('Connection "' + id + '" deleted', { type: 'success' });
+          blurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Delete error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          window.showToast('Delete failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -1060,21 +1069,16 @@ export function renderConnectorDashboardView(state) {
       }
       if (action === 'conn-oauth-disconnect') {
         const id = btn.getAttribute('data-conn-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/oauth/disconnect', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id }),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Disconnect failed: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
-          }
+          await window.lmcpPostJson('/api/connector/oauth/disconnect', { id });
           window.showToast('OAuth disconnected for "' + id + '"', { type: 'success' });
+          blurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Disconnect error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          window.showToast('Disconnect failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -1103,21 +1107,16 @@ export function renderConnectorDashboardView(state) {
                 description: val('conn-action-desc'),
               },
             };
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const r = await fetch('/api/connector/actions', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(body),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || !data.ok) {
-            window.showToast('Saved Action error: ' + (data.error || ('HTTP ' + r.status)), { type: 'error' });
-            return;
-          }
+          await window.lmcpPostJson('/api/connector/actions', body);
           window.showToast('Saved Action "' + actionId + '" ' + (op === 'delete' ? 'deleted' : 'saved'), { type: 'success' });
+          blurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Saved Action error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -1126,6 +1125,7 @@ export function renderConnectorDashboardView(state) {
 
   const taskAgentScript = renderTaskAgentClientScript({
     serviceId: 'connector',
+    sectionId: 'sec-connector-agent',
     taskAgent,
     agentProbe,
   });
@@ -1143,6 +1143,7 @@ export function renderConnectorDashboardView(state) {
       /** @type {any[]} */ (state.navServices ?? state.services ?? []),
       Boolean(state.paused)
     ),
+    topbarActionsHtml,
     bodyHtml,
     scriptHtml: `${scriptHtml}\n${taskAgentScript}\n${widgetsScript}`,
     paused: Boolean(state.paused),
