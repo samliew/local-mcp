@@ -18,7 +18,7 @@ describe('local-folder data-tools (data_inspect & data_query)', () => {
 
   before(async () => {
     tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-data-tools-')));
-    mounts = new MountManager([{ name: 'work', rootPath: tmpDir, readOnly: false }]);
+    mounts = new MountManager([{ name: 'work', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }]);
     tools = new Map(createDataTools().map((t) => [t.name, t]));
 
     await writeFile(

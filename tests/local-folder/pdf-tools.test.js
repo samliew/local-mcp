@@ -20,7 +20,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
 
   before(async () => {
     tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-pdf-tools-')));
-    mounts = new MountManager([{ name: 'work', rootPath: tmpDir, readOnly: false }]);
+    mounts = new MountManager([{ name: 'work', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }]);
     tools = new Map(createPdfTools().map((t) => [t.name, t]));
 
     // Build a sample PDF with AcroForm fields
@@ -150,21 +150,30 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
       /Read-Only mode/i
     );
 
-    const queue = new ApprovalQueue({ defaultTimeoutMs: 5000 });
-    /** @type {any} */
+    const queue = new ApprovalQueue();
+    /** @type {import('../../src/shared/approval-queue.js').ApprovalPreview | null | undefined} */
     let capturedPreview = null;
     queue.on('requested', (item) => {
       capturedPreview = item.preview;
-      queue.resolve(item.id, 'deny');
+      queue.decide(item.id, false, 'Denied in test');
     });
 
     const ctxWithApproval = {
       ...makeCtx({ requireWriteApproval: true }),
       requestApproval: (
         /** @type {string} */ toolName,
-        /** @type {string} */ target,
-        /** @type {Record<string, any>} */ opts
-      ) => queue.requestApproval({ service: 'folder', toolName, target, ...opts }),
+        /** @type {string | null} */ argsSummary,
+        /** @type {{ scopeKey?: string, grantable?: boolean, preview?: import('../../src/shared/approval-queue.js').ApprovalPreview | null }} */ opts = {}
+      ) =>
+        queue.requestApproval({
+          toolName,
+          argsSummary,
+          clientIp: '127.0.0.1',
+          timeoutMs: 5_000,
+          scopeKey: opts.scopeKey,
+          grantable: opts.grantable,
+          preview: opts.preview ?? null,
+        }),
     };
 
     await assert.rejects(
