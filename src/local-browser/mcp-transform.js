@@ -426,6 +426,7 @@ export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
  * @property {string} [serverName]
  * @property {string[]} [allowedRoots]
  * @property {boolean} [isBatch]
+ * @property {boolean} [supportsPdf]
  */
 
 /**
@@ -478,14 +479,16 @@ async function transformRpcObject(obj, ctx) {
 
   const disabledSet = new Set(Array.isArray(ctx.disabledTools) ? ctx.disabledTools : []);
 
-  // 1. Read-Only & Per-Tool Access tools/list filtering
-  if (Array.isArray(resObj.tools) && (ctx.readOnlyMode || disabledSet.size > 0)) {
+  // 1. Read-Only, Per-Tool Access & Capability tools/list filtering
+  const hidePdf = ctx.supportsPdf === false;
+  if (Array.isArray(resObj.tools) && (ctx.readOnlyMode || disabledSet.size > 0 || hidePdf)) {
     const before = resObj.tools.length;
     resObj.tools = resObj.tools.filter((t) => {
       if (!t || typeof t !== 'object') return false;
       const name = /** @type {Record<string, unknown>} */ (t).name;
       if (typeof name !== 'string') return false;
       if (disabledSet.has(name)) return false;
+      if (hidePdf && name === 'browser_pdf_save') return false;
       if (ctx.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(name)) return false;
       return true;
     });

@@ -244,6 +244,41 @@ export async function runDoctor(config, deps = {}) {
     });
   }
 
+  // 7b. Browser engine & CDP endpoint diagnostics
+  const selectedEngine = config.browserEngine ?? 'chrome';
+  if (config.browserMode === 'cdp') {
+    try {
+      const validCdp = validateCdpEndpoint(config.cdpEndpoint, { allowRemoteCdp: Boolean(config.allowRemoteCdp) });
+      let reachable = false;
+      try {
+        const probeUrl = validCdp.replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '') + '/json/version';
+        const res = await fetch(probeUrl, { signal: AbortSignal.timeout(2000) });
+        reachable = res.ok;
+      } catch {
+        reachable = false;
+      }
+      checks.push({
+        name: 'Browser CDP Endpoint',
+        status: reachable ? 'pass' : 'warn',
+        detail: reachable
+          ? `Reachable at ${validCdp} (external browser will NOT be killed on stop)`
+          : `Unreachable at ${validCdp}. Chrome 136+ blocks --remote-debugging-port on the default profile; launch with: ${getChrome136CdpLaunchHint(config.dataDir)}`,
+      });
+    } catch (err) {
+      checks.push({
+        name: 'Browser CDP Endpoint',
+        status: 'fail',
+        detail: `${err instanceof Error ? err.message : String(err)} (Chrome 136+ hint: ${getChrome136CdpLaunchHint(config.dataDir)})`,
+      });
+    }
+  } else if (selectedEngine === 'firefox' || selectedEngine === 'webkit') {
+    checks.push({
+      name: `Browser Engine (${selectedEngine})`,
+      status: 'pass',
+      detail: `Selected engine "${selectedEngine}" (extension bridge & PDF export unsupported). If missing, run: npx playwright install ${selectedEngine}`,
+    });
+  }
+
   // 8. MeshCentral Remote Desktop diagnostics (read-only)
   if (!mcEnabled) {
     checks.push({

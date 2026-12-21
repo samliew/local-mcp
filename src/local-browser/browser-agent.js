@@ -771,11 +771,12 @@ function extractMcpToolResult(rpcResp) {
  *
  * @param {import('../shared/llm-providers.js').LlmToolSpec[]} allTools
  * @param {string} taskText
+ * @param {{ supportsPdf?: boolean }} [options]
  * @returns {import('../shared/llm-providers.js').LlmToolSpec[]}
  */
-export function selectCompactToolSpecs(allTools, taskText) {
+export function selectCompactToolSpecs(allTools, taskText, options = {}) {
   const lowerTask = taskText.toLowerCase();
-  const wantsPdf = /\bpdf\b|print|invoice|receipt/.test(lowerTask);
+  const wantsPdf = options.supportsPdf !== false && /\bpdf\b|print|invoice|receipt/.test(lowerTask);
   const wantsConsole = /\bconsole\b|\blog\b|\berror\b/.test(lowerTask);
   const wantsNetwork = /\bnetwork\b|\brequest\b|\bapi\b/.test(lowerTask);
   const wantsDrag = /\bdrag\b|\bdrop\b|\bslider\b/.test(lowerTask);
@@ -791,7 +792,9 @@ export function selectCompactToolSpecs(allTools, taskText) {
     return false;
   });
 
-  const pool = filtered.length > 0 ? filtered : allTools;
+  const pool = (filtered.length > 0 ? filtered : allTools).filter(
+    (t) => options.supportsPdf !== false || t.name !== 'browser_pdf_save'
+  );
   return pool.map((t) => ({
     name: t.name,
     description: t.description.length > 140 ? `${t.description.slice(0, 137)}...` : t.description,

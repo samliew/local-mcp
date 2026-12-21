@@ -33,6 +33,9 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @typedef {Object} PlaywrightManagerOptions
  * @property {number} port
  * @property {import('../shared/config.js').BrowserMode} browserMode
+ * @property {import('../shared/config.js').BrowserEngine} [browserEngine]
+ * @property {string | null} [cdpEndpoint]
+ * @property {boolean} [allowRemoteCdp]
  * @property {string} profileDir
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
@@ -249,27 +252,128 @@ export function resolveNpxCliScript(execPath = process.execPath) {
  * Builds validated CLI arguments for `@playwright/mcp`.
  * Always binds strictly to `127.0.0.1` and blocks unsafe host/allowed-hosts overrides.
  *
- * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
+ * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'browserEngine' | 'cdpEndpoint' | 'allowRemoteCdp' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
  * @returns {string[]}
  */
+/**
+ * Supported Playwright browser engines for `@playwright/mcp --browser`.
+ */
+const VALID_ENGINES = new Set(['chrome', 'chromium', 'msedge', 'firefox', 'webkit']);
+
+/**
+ * Derives runtime capabilities for the selected browser engine and mode.
+ *
+ * @param {import('../shared/config.js').BrowserEngine | string | undefined} engine
+ * @param {import('../shared/config.js').BrowserMode | string | undefined} [mode]
+ * @returns {{ supportsExtension: boolean, supportsPdf: boolean }}
+ */
+export function getBrowserCapabilities(engine, mode = 'profile') {
+  const eng = typeof engine === 'string' && engine ? engine.toLowerCase() : 'chrome';
+  const isChromium = eng === 'chrome' || eng === 'chromium' || eng === 'msedge';
+  const supportsExtension = (eng === 'chrome' || eng === 'msedge') && mode !== 'cdp';
+  const supportsPdf = isChromium;
+  return { supportsExtension, supportsPdf };
+}
+
+/**
+ * Validates a Chrome DevTools Protocol (CDP) endpoint URL.
+ * Allows only `http:`, `https:`, `ws:`, and `wss:` schemes without embedded credentials,
+ * whitespace, control characters, or Windows `cmd.exe` metacharacters.
+ * Restricts hosts to loopback unless `allowRemoteCdp` is explicitly enabled.
+ *
+ * @param {unknown} rawUrl
+ * @param {{ allowRemoteCdp?: boolean }} [options]
+ * @returns {string}
+ */
+export function validateCdpEndpoint(rawUrl, options = {}) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error('CDP mode requires a non-empty cdpEndpoint URL (e.g. http://127.0.0.1:9222).');
+  }
+  const trimmed = rawUrl.trim();
+  if (/[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new Error('Invalid cdpEndpoint: must not contain whitespace or control characters.');
+  }
+  if (/[&|<>^%!"'`]/.test(trimmed)) {
+    throw new Error('Invalid cdpEndpoint: must not contain shell metacharacters.');
+  }
+  /** @type {URL} */
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid cdpEndpoint URL: "${trimmed}".`);
+  }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+    throw new Error(`Invalid cdpEndpoint scheme "${parsed.protocol}". Allowed: http:, https:, ws:, wss:.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Invalid cdpEndpoint: embedded credentials (user:pass@) are forbidden.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (!isLoopback && !options.allowRemoteCdp) {
+    throw new Error(
+      `Remote cdpEndpoint host "${parsed.hostname}" is blocked. Only loopback hosts are allowed unless allowRemoteCdp is enabled.`
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Returns a copyable Chrome 136+ launch command configured for safe CDP debugging.
+ *
+ * @param {string} [dataDir]
+ * @returns {string}
+ */
+export function getChrome136CdpLaunchHint(dataDir) {
+  const base = dataDir || path.join(os.homedir(), '.local-mcp');
+  const cdpDir = path.join(base, 'chrome-cdp-profile');
+  if (process.platform === 'win32') {
+    return `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222 --user-data-dir="${cdpDir}"`;
+  }
+  if (process.platform === 'darwin') {
+    return `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir="${cdpDir}"`;
+  }
+  return `google-chrome --remote-debugging-port=9222 --user-data-dir="${cdpDir}"`;
+}
+
 export function buildPlaywrightArgs(options) {
   /** @type {string[]} */
   const args = ['--port', String(options.port), '--host', '127.0.0.1'];
   const extraSet = new Set(options.playwrightExtraArgs.map((t) => t.split('=')[0]));
 
-  if (options.browserMode === 'extension') {
-    args.push('--extension');
-  } else if (options.browserMode === 'isolated') {
-    args.push('--isolated');
-  } else {
-    args.push('--user-data-dir', options.profileDir);
+  const engine =
+    typeof options.browserEngine === 'string' && options.browserEngine.trim()
+      ? options.browserEngine.trim().toLowerCase()
+      : 'chrome';
+  if (!VALID_ENGINES.has(engine)) {
+    throw new Error(
+      `Invalid browserEngine "${options.browserEngine}". Must be chrome, chromium, msedge, firefox, or webkit.`
+    );
   }
 
-  if (options.headless) {
-    args.push('--headless');
-  }
-  if (options.sharedBrowserContext || options.browserMode === 'profile') {
-    args.push('--shared-browser-context');
+  const isCdp = options.browserMode === 'cdp';
+  if (isCdp) {
+    const validatedCdp = validateCdpEndpoint(options.cdpEndpoint, {
+      allowRemoteCdp: Boolean(options.allowRemoteCdp),
+    });
+    args.push('--cdp-endpoint', validatedCdp);
+  } else {
+    args.push('--browser', engine);
+    if (options.browserMode === 'extension') {
+      args.push('--extension');
+    } else if (options.browserMode === 'isolated') {
+      args.push('--isolated');
+    } else {
+      args.push('--user-data-dir', options.profileDir);
+    }
+
+    if (options.headless) {
+      args.push('--headless');
+    }
+    if (options.sharedBrowserContext || options.browserMode === 'profile') {
+      args.push('--shared-browser-context');
+    }
   }
   if (options.playwrightIgnoreRoots && !extraSet.has('--ignore-roots')) {
     args.push('--ignore-roots');
@@ -289,7 +393,12 @@ export function buildPlaywrightArgs(options) {
   if (options.playwrightCaps && !extraSet.has('--caps')) {
     args.push('--caps', options.playwrightCaps);
   }
-  if (options.playwrightViewportSize && options.browserMode !== 'extension' && !extraSet.has('--viewport-size')) {
+  if (
+    options.playwrightViewportSize &&
+    options.browserMode !== 'extension' &&
+    options.browserMode !== 'cdp' &&
+    !extraSet.has('--viewport-size')
+  ) {
     args.push('--viewport-size', options.playwrightViewportSize);
   }
   if (options.playwrightConsoleLevel && !extraSet.has('--console-level')) {
@@ -470,6 +579,10 @@ export class PlaywrightManager extends EventEmitter {
     this._detectExtension = options.detectExtensionFn ?? (() => isPlaywrightExtensionInstalled());
     /** @type {import('../shared/config.js').BrowserMode} */
     this._effectiveBrowserMode = options.browserMode;
+    /** @type {import('../shared/config.js').BrowserEngine} */
+    this._runningEngine = options.browserEngine ?? 'chrome';
+    /** @type {import('../shared/config.js').BrowserMode} */
+    this._runningMode = options.browserMode;
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
     /** @type {PlaywrightStatus} */
@@ -620,7 +733,10 @@ export class PlaywrightManager extends EventEmitter {
     if (this._startAbortRequested) {
       throw new Error('Playwright startup aborted due to stop request.');
     }
-    if (this._child && (this._status === 'running' || this._status === 'starting')) {
+    const requestedEngine = this.options.browserEngine ?? 'chrome';
+    const engineOrModeChanged =
+      this._runningEngine !== requestedEngine || this._runningMode !== this.options.browserMode;
+    if (this._child && (this._status === 'running' || this._status === 'starting') && !engineOrModeChanged) {
       return;
     }
 
@@ -630,7 +746,14 @@ export class PlaywrightManager extends EventEmitter {
     }
 
     let effectiveBrowserMode = this.options.browserMode;
-    if (effectiveBrowserMode === 'extension') {
+    const caps = getBrowserCapabilities(requestedEngine, effectiveBrowserMode);
+    if (effectiveBrowserMode === 'extension' && !caps.supportsExtension) {
+      effectiveBrowserMode = 'profile';
+      this._appendLog(
+        'system',
+        `Playwright Extension is not supported on "${requestedEngine}"; launching managed browser window (--user-data-dir).`
+      );
+    } else if (effectiveBrowserMode === 'extension') {
       const hasExtension = await this._detectExtension().catch(() => false);
       if (this._startAbortRequested) {
         throw new Error('Playwright startup aborted due to stop request.');
@@ -644,8 +767,14 @@ export class PlaywrightManager extends EventEmitter {
       }
     }
     this._effectiveBrowserMode = effectiveBrowserMode;
+    this._runningEngine = requestedEngine;
+    this._runningMode = effectiveBrowserMode;
 
-    const pwArgs = buildPlaywrightArgs({ ...this.options, browserMode: effectiveBrowserMode });
+    const pwArgs = buildPlaywrightArgs({
+      ...this.options,
+      browserMode: effectiveBrowserMode,
+      browserEngine: requestedEngine,
+    });
 
     // Wait briefly if a just-stopped local process is releasing the loopback socket on Windows.
     let portBusy = await isLoopbackPortOpen(this.options.port);
@@ -1079,14 +1208,18 @@ export class PlaywrightManager extends EventEmitter {
   /**
    * Returns a dashboard-safe snapshot of Playwright MCP state and recent logs.
    *
-   * @returns {{ status: PlaywrightStatus, pid: number | null, port: number, browserMode: import('../shared/config.js').BrowserMode, autoRestart: boolean, restartCount: number, lastError: string | null, exitCode: number | null, logs: PlaywrightLogLine[] }}
+   * @returns {{ status: PlaywrightStatus, pid: number | null, port: number, browserMode: import('../shared/config.js').BrowserMode, browserEngine: import('../shared/config.js').BrowserEngine, cdpEndpoint: string | null, capabilities: { supportsExtension: boolean, supportsPdf: boolean }, autoRestart: boolean, restartCount: number, lastError: string | null, exitCode: number | null, logs: PlaywrightLogLine[] }}
    */
   getSnapshot() {
+    const browserEngine = this._runningEngine ?? this.options.browserEngine ?? 'chrome';
     return {
       status: this._status,
       pid: this._child?.pid ?? null,
       port: this.options.port,
       browserMode: this._effectiveBrowserMode,
+      browserEngine,
+      cdpEndpoint: this.options.cdpEndpoint ?? null,
+      capabilities: getBrowserCapabilities(browserEngine, this._effectiveBrowserMode),
       autoRestart: this.autoRestart,
       restartCount: this._restartCount,
       lastError: this._lastError,

@@ -797,13 +797,15 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           browserToggleBtn.setAttribute('data-enabled', browserEnabled ? 'false' : 'true');
         }
         $('pw-status').textContent = (pw.status || 'unknown').toUpperCase();
-        $('pw-meta').textContent = '127.0.0.1:' + (pw.port || '—') + ' • mode: ' + (pw.browserMode || '—') + (pw.pid ? ' • PID ' + pw.pid : '') + (pw.restartCount ? ' • restarts: ' + pw.restartCount : '');
+        $('pw-meta').textContent = '127.0.0.1:' + (pw.port || '—') + ' • engine: ' + (pw.browserEngine || 'chrome') + ' • mode: ' + (pw.browserMode || '—') + (pw.pid ? ' • PID ' + pw.pid : '') + (pw.restartCount ? ' • restarts: ' + pw.restartCount : '');
         const pwNote = $('pw-mode-note');
         if (pwNote) {
           if (pw.browserMode === 'extension') {
             pwNote.textContent = 'Bridge extension detected — attaching to your active Chrome/Edge session.';
+          } else if (pw.browserMode === 'cdp') {
+            pwNote.textContent = 'Attached via CDP (' + (pw.cdpEndpoint || 'external') + '). Stopping local-mcp will not close your browser. Chrome 136+ requires a non-default --user-data-dir (e.g. ~/.local-mcp/chrome-cdp-profile).';
           } else if (pw.browserMode === 'profile') {
-            pwNote.textContent = 'Managed Chrome window (~/.local-mcp/chrome-profile). Install Bridge extension to reuse existing logins.';
+            pwNote.textContent = 'Managed ' + (pw.browserEngine || 'chrome') + ' window (engine-namespaced profile). Install Bridge extension on Chrome/Edge to reuse existing logins.';
           } else {
             pwNote.textContent = 'Auto-detects the Playwright MCP Bridge extension; falls back to a managed browser window if not installed.';
           }

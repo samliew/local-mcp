@@ -314,49 +314,40 @@ export function extractToolCallItems(rawBody) {
           !Array.isArray(args.secrets)
             ? /** @type {Record<string, unknown>} */ (args.secrets)
             : null;
-        for (const key of ['url', 'href', 'uri', 'targetUrl', 'startUrl']) {
-          if (typeof args[key] === 'string' && args[key].trim().length > 0) {
-            let val = args[key].trim();
-            if (secretsMap) {
-              val = val.replace(/\{\{([^{}]+)\}\}/g, (match, k) =>
-                Object.prototype.hasOwnProperty.call(secretsMap, k) && typeof secretsMap[k] === 'string'
-                  ? secretsMap[k]
-                  : match
-              );
-            }
-            urls.push(val);
+        const URL_KEYS = new Set(['url', 'href', 'uri', 'targetUrl', 'startUrl']);
+        const interpolateSecret = (/** @type {string} */ raw) => {
+          const trimmed = raw.trim();
+          if (!secretsMap) return trimmed;
+          return trimmed.replace(/\{\{([^{}]+)\}\}/g, (match, sk) =>
+            Object.prototype.hasOwnProperty.call(secretsMap, sk) && typeof secretsMap[sk] === 'string'
+              ? secretsMap[sk]
+              : match
+          );
+        };
+        const collectNestedUrls = (/** @type {unknown} */ node, /** @type {number} */ depth) => {
+          if (depth > 6 || !node || typeof node !== 'object') return;
+          if (Array.isArray(node)) {
+            for (const el of node) collectNestedUrls(el, depth + 1);
+            return;
           }
-        }
-        if (toolName === 'browser_batch_steps' && Array.isArray(args.steps)) {
-          const collectStepUrls = (/** @type {unknown} */ node, /** @type {number} */ depth) => {
-            if (depth > 4 || !node || typeof node !== 'object') return;
-            if (Array.isArray(node)) {
-              for (const el of node) collectStepUrls(el, depth + 1);
-              return;
-            }
-            const rec = /** @type {Record<string, unknown>} */ (node);
-            for (const [k, v] of Object.entries(rec)) {
-              if (
-                typeof v === 'string' &&
-                ['url', 'href', 'uri', 'targetUrl', 'startUrl'].includes(k) &&
-                v.trim().length > 0
-              ) {
-                let val = v.trim();
-                if (secretsMap) {
-                  val = val.replace(/\{\{([^{}]+)\}\}/g, (match, sk) =>
-                    Object.prototype.hasOwnProperty.call(secretsMap, sk) && typeof secretsMap[sk] === 'string'
-                      ? secretsMap[sk]
-                      : match
-                  );
+          const rec = /** @type {Record<string, unknown>} */ (node);
+          for (const [k, v] of Object.entries(rec)) {
+            if (typeof v === 'string' && URL_KEYS.has(k) && v.trim().length > 0) {
+              urls.push(interpolateSecret(v));
+            } else if (k === 'urls' && Array.isArray(v)) {
+              for (const u of v) {
+                if (typeof u === 'string' && u.trim().length > 0) {
+                  urls.push(interpolateSecret(u));
+                } else if (u && typeof u === 'object') {
+                  collectNestedUrls(u, depth + 1);
                 }
-                urls.push(val);
-              } else if (v && typeof v === 'object') {
-                collectStepUrls(v, depth + 1);
               }
+            } else if (v && typeof v === 'object') {
+              collectNestedUrls(v, depth + 1);
             }
-          };
-          collectStepUrls(args.steps, 0);
-        }
+          }
+        };
+        collectNestedUrls(args, 0);
       }
       if (toolName === 'browser_tabs') {
         const rawAction = args?.action;

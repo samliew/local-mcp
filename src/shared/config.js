@@ -15,7 +15,6 @@ import {
  */
 
 /**
- * @typedef {'extension' | 'isolated' | 'profile'} BrowserMode
  */
 
 /**
@@ -38,6 +37,9 @@ import {
  * @property {boolean} pickFolder
  * @property {import('./settings-store.js').ServicesSettings} services
  * @property {BrowserMode} browserMode
+ * @property {BrowserEngine} browserEngine
+ * @property {string | null} cdpEndpoint
+ * @property {boolean} allowRemoteCdp
  * @property {string} profileDir
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
@@ -139,7 +141,31 @@ const VALID_COMMANDS = new Set([
   'tui',
   'help',
 ]);
-const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
+/**
+ * @typedef {'extension' | 'isolated' | 'profile' | 'cdp'} BrowserMode
+ */
+
+/**
+ * @typedef {'chrome' | 'chromium' | 'msedge' | 'firefox' | 'webkit'} BrowserEngine
+ */
+
+export const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile', 'cdp']);
+export const VALID_BROWSER_ENGINES = new Set(['chrome', 'chromium', 'msedge', 'firefox', 'webkit']);
+
+/**
+ * Returns the default engine-namespaced profile directory to prevent cross-engine corruption.
+ * Chrome and Chromium share `chrome-profile` for backward compatibility.
+ *
+ * @param {string} dataDir
+ * @param {BrowserEngine} engine
+ * @returns {string}
+ */
+export function defaultProfileDirForEngine(dataDir, engine) {
+  if (engine === 'msedge') return path.join(dataDir, 'msedge-profile');
+  if (engine === 'firefox') return path.join(dataDir, 'firefox-profile');
+  if (engine === 'webkit') return path.join(dataDir, 'webkit-profile');
+  return path.join(dataDir, 'chrome-profile');
+}
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_AGENT_PROVIDERS = new Set(['auto', ...VALID_LOCAL_RUNNER_IDS, ...VALID_CLOUD_PROVIDER_IDS]);
 
@@ -243,17 +269,39 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let funnelEnabled =
     rawFunnelEnv !== undefined ? rawFunnelEnv !== 'false' && rawFunnelEnv !== '0' : persisted.funnelEnabled;
 
+  /** @type {BrowserEngine} */
+  let browserEngine = persisted.browserEngine ?? 'chrome';
+  const rawEngineEnv = env.LOCAL_MCP_BROWSER_ENGINE ?? env.LBM_BROWSER_ENGINE;
+  if (rawEngineEnv) {
+    const normalizedEngine = rawEngineEnv.trim().toLowerCase();
+    if (!VALID_BROWSER_ENGINES.has(normalizedEngine)) {
+      throw new Error(
+        `Invalid LOCAL_MCP_BROWSER_ENGINE "${rawEngineEnv}". Must be chrome, chromium, msedge, firefox, or webkit.`
+      );
+    }
+    browserEngine = /** @type {BrowserEngine} */ (normalizedEngine);
+  }
+
   /** @type {BrowserMode} */
   let browserMode = persisted.browserMode;
   if (env.LBM_BROWSER_MODE) {
     const rawMode = env.LBM_BROWSER_MODE.trim().toLowerCase();
     if (!VALID_BROWSER_MODES.has(rawMode)) {
-      throw new Error(`Invalid LBM_BROWSER_MODE "${env.LBM_BROWSER_MODE}". Must be extension, isolated, or profile.`);
+      throw new Error(
+        `Invalid LBM_BROWSER_MODE "${env.LBM_BROWSER_MODE}". Must be extension, isolated, profile, or cdp.`
+      );
     }
     browserMode = /** @type {BrowserMode} */ (rawMode);
   }
 
-  let profileDir = rawProfileEnv ? path.resolve(rawProfileEnv) : path.join(resolvedDataDir, 'chrome-profile');
+  const rawCdpEnv = env.LOCAL_MCP_CDP_ENDPOINT ?? env.LBM_CDP_ENDPOINT;
+  /** @type {string | null} */
+  let cdpEndpoint = rawCdpEnv !== undefined ? rawCdpEnv.trim() || null : (persisted.cdpEndpoint ?? null);
+  let allowRemoteCdp = Boolean(persisted.allowRemoteCdp);
+
+  let profileDir = rawProfileEnv
+    ? path.resolve(rawProfileEnv)
+    : defaultProfileDirForEngine(resolvedDataDir, browserEngine);
   let headless =
     env.LBM_HEADLESS !== undefined ? env.LBM_HEADLESS === '1' || env.LBM_HEADLESS === 'true' : persisted.headless;
   let sharedBrowserContext =
@@ -515,6 +563,26 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--isolated':
         browserMode = 'isolated';
         break;
+      case '--browser': {
+        const rawEng = nextValue(arg).trim().toLowerCase();
+        if (!VALID_BROWSER_ENGINES.has(rawEng)) {
+          throw new Error(`Invalid --browser "${rawEng}". Must be chrome, chromium, msedge, firefox, or webkit.`);
+        }
+        browserEngine = /** @type {BrowserEngine} */ (rawEng);
+        if (!customProfileDir) {
+          profileDir = defaultProfileDirForEngine(resolvedDataDir, browserEngine);
+        }
+        break;
+      }
+      case '--cdp':
+      case '--cdp-endpoint': {
+        browserMode = 'cdp';
+        cdpEndpoint = nextValue(arg).trim() || null;
+        break;
+      }
+      case '--allow-remote-cdp':
+        allowRemoteCdp = true;
+        break;
       case '--profile': {
         browserMode = 'profile';
         const peek = mainArgs[idx + 1];
@@ -752,6 +820,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         : {}),
     },
     browserMode,
+    browserEngine,
+    cdpEndpoint,
+    allowRemoteCdp,
     profileDir,
     headless,
     sharedBrowserContext,

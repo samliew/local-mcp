@@ -339,6 +339,9 @@ const ALLOWED_GLOBAL_SETTING_KEYS = new Set([
   'autoRestartPlaywright',
   'headless',
   'browserMode',
+  'browserEngine',
+  'cdpEndpoint',
+  'allowRemoteCdp',
   'sharedBrowserContext',
 ]);
 

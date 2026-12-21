@@ -395,7 +395,10 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {TunnelSecrets} tunnelSecrets
  * @property {{ healthIntervalMs: number, maxConsecutiveFailures: number }} tunnel
  * @property {ServicesSettings} services
- * @property {'extension' | 'isolated' | 'profile'} browserMode
+ * @property {'extension' | 'isolated' | 'profile' | 'cdp'} browserMode
+ * @property {'chrome' | 'chromium' | 'msedge' | 'firefox' | 'webkit'} browserEngine
+ * @property {string | null} cdpEndpoint
+ * @property {boolean} allowRemoteCdp
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
  * @property {boolean} readOnlyMode
@@ -707,6 +710,9 @@ export const DEFAULT_USER_SETTINGS = {
     },
   },
   browserMode: 'extension',
+  browserEngine: 'chrome',
+  cdpEndpoint: null,
+  allowRemoteCdp: false,
   headless: false,
   sharedBrowserContext: true,
   readOnlyMode: false,
@@ -824,7 +830,8 @@ export function resolvePageSetupDismissed(settings, pageId) {
 const VALID_LINK_MODES = new Set(['oauth', 'token']);
 const VALID_MESHCENTRAL_CONSENT_MODES = new Set(['notify', 'prompt']);
 const VALID_TUNNEL_PROVIDERS = new Set(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']);
-const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile']);
+const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile', 'cdp']);
+const VALID_BROWSER_ENGINES = new Set(['chrome', 'chromium', 'msedge', 'firefox', 'webkit']);
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_CONSOLE_LEVELS = new Set(['error', 'warning', 'info', 'debug']);
 const VALID_PW_CAPS = new Set(['vision', 'pdf', 'devtools']);
@@ -2051,7 +2058,22 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {
-    next.browserMode = /** @type {'extension' | 'isolated' | 'profile'} */ (patch.browserMode);
+    next.browserMode = /** @type {'extension' | 'isolated' | 'profile' | 'cdp'} */ (patch.browserMode);
+  }
+  if (typeof patch.browserEngine === 'string') {
+    const eng = patch.browserEngine.trim().toLowerCase();
+    if (VALID_BROWSER_ENGINES.has(eng)) {
+      next.browserEngine = /** @type {'chrome' | 'chromium' | 'msedge' | 'firefox' | 'webkit'} */ (eng);
+    }
+  }
+  if (patch.cdpEndpoint === null) {
+    next.cdpEndpoint = null;
+  } else if (typeof patch.cdpEndpoint === 'string') {
+    const trimmed = patch.cdpEndpoint.trim();
+    next.cdpEndpoint = trimmed || null;
+  }
+  if (typeof patch.allowRemoteCdp === 'boolean') {
+    next.allowRemoteCdp = patch.allowRemoteCdp;
   }
   if (typeof patch.headless === 'boolean') next.headless = patch.headless;
   if (typeof patch.sharedBrowserContext === 'boolean') next.sharedBrowserContext = patch.sharedBrowserContext;

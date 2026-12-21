@@ -124,6 +124,10 @@ export class LocalBrowserService {
       activeSessions: proxyStats.activeSessions,
       details: {
         browserMode: pw.browserMode,
+        browserEngine: pw.browserEngine ?? 'chrome',
+        cdpEndpoint: pw.cdpEndpoint ?? null,
+        supportsPdf: pw.capabilities?.supportsPdf ?? true,
+        supportsExtension: pw.capabilities?.supportsExtension ?? true,
         playwrightPort: pw.port,
         playwrightRunning: isRunning,
         readOnly: Boolean(this._isReadOnly()),

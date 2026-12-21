@@ -99,6 +99,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {() => boolean} [isSessionRecoveryEnabled]
  * @property {() => number} [getDashboardPort]
  * @property {() => string} [getPlaywrightOutputDir]
+ * @property {() => { supportsExtension: boolean, supportsPdf: boolean }} [getBrowserCapabilities]
  * @property {() => number} [getNavigationTimeoutMs]
  * @property {import('./policy-engine.js').DnsLookupFn} [dnsLookupFn]
  * @property {import('../shared/approval-queue.js').ApprovalQueue | null} [approvalQueue]
@@ -485,6 +486,8 @@ export class AuthProxyServer {
     this._getDashboardPort = options.getDashboardPort ?? (() => 8933);
     this._getPlaywrightOutputDir =
       options.getPlaywrightOutputDir ?? (() => path.join(os.homedir(), '.local-mcp', 'output'));
+    this._getBrowserCapabilities =
+      options.getBrowserCapabilities ?? (() => ({ supportsExtension: true, supportsPdf: true }));
     this._getNavigationTimeoutMs = options.getNavigationTimeoutMs ?? (() => 30_000);
     this._dnsLookupFn = options.dnsLookupFn;
     this._approvalQueue = options.approvalQueue ?? null;
@@ -843,6 +846,35 @@ export class AuthProxyServer {
    * @param {boolean} [isLocalhost]
    * @returns {Promise<Array<Record<string, unknown>>>}
    */
+  /**
+   * Builds shared `transformMcpResponsePayload` options for `tools/list` injection and capability gating.
+   * Consolidates the legacy SSE, buffered-POST SSE, and buffered-POST JSON transformation paths.
+   *
+   * @param {http.IncomingMessage} req
+   * @param {{ readOnlyMode: boolean, disabledTools: string[] }} policy
+   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean }} meta
+   * @returns {Promise<import('./mcp-transform.js').TransformMcpContext>}
+   */
+  async _buildTransformOptions(req, policy, meta) {
+    const extraTools = meta.includeExtraTools
+      ? await this._buildInjectedTools(this._isLocalhostRequest(req))
+      : undefined;
+    const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
+    const caps = this._getBrowserCapabilities();
+    return {
+      readOnlyMode: policy.readOnlyMode,
+      disabledTools: policy.disabledTools,
+      rpcMethod: meta.rpcMethod,
+      toolName: meta.toolName,
+      screenshotOptions: this._getScreenshotOptions(),
+      gallery: this._screenshotGallery,
+      extraTools,
+      allowedRoots: [outputDir],
+      isBatch: meta.isBatch ?? false,
+      supportsPdf: caps.supportsPdf,
+    };
+  }
+
   async _buildInjectedTools(isLocalhost = false) {
     /** @type {Array<Record<string, unknown>>} */
     const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
@@ -1157,6 +1189,37 @@ export class AuthProxyServer {
     const forceReadOnly = trustedInternal && req.headers['x-lmcp-read-only'] === '1';
     const policy = forceReadOnly ? { ...basePolicy, readOnlyMode: true } : basePolicy;
     if (shouldReadBody && bodyText) {
+      if (rpcInfo.rpcMethod === 'tools/call' && rpcInfo.toolName === 'browser_pdf_save') {
+        const caps = this._getBrowserCapabilities();
+        if (!caps.supportsPdf) {
+          this._telemetry?.recordOutcome('blocked');
+          const msg =
+            'Tool "browser_pdf_save" is not supported on the active browser engine. Switch browserEngine to chrome, chromium, or msedge to save PDFs.';
+          sendJson(res, 400, {
+            jsonrpc: '2.0',
+            id: rpcInfo.rpcId,
+            error: { code: -32001, message: msg },
+          });
+          this._auditLog.record(
+            {
+              clientIp,
+              httpMethod,
+              transport: parsed.endpoint,
+              path: rawUrl,
+              rpcMethod: rpcInfo.rpcMethod,
+              toolName: rpcInfo.toolName,
+              argsSummary: rpcInfo.argsSummary,
+              argsPayload: rpcInfo.argsPayload,
+              statusCode: 400,
+              durationMs: Date.now() - startedAt,
+              outcome: 'policy_blocked',
+              note: msg,
+            },
+            activeToken
+          );
+          return;
+        }
+      }
       const decision = await evaluateToolCallPolicyAsync(bodyText, policy, this._dnsLookupFn);
       if (decision.action === 'block') {
         this._telemetry?.recordOutcome('blocked');
@@ -1897,21 +1960,17 @@ export class AuthProxyServer {
               const isInitialize = isObj && Boolean(parsedObj.result?.serverInfo || parsedObj.result?.capabilities);
               const basePolicy = this._getPolicy();
               const forceReadOnly = trustedInternal && req.headers['x-lmcp-read-only'] === '1';
-              const extraTools = isToolsList
-                ? await this._buildInjectedTools(this._isLocalhostRequest(req))
-                : undefined;
-              const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
-              const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
-                readOnlyMode: basePolicy.readOnlyMode || forceReadOnly,
-                disabledTools: basePolicy.disabledTools,
-                rpcMethod: isToolsList ? 'tools/list' : isInitialize ? 'initialize' : 'tools/call',
-                toolName: null,
-                screenshotOptions: this._getScreenshotOptions(),
-                gallery: this._screenshotGallery,
-                extraTools,
-                allowedRoots: [outputDir],
-                isBatch: Array.isArray(parsedObj),
-              });
+              const txOpts = await this._buildTransformOptions(
+                req,
+                { readOnlyMode: basePolicy.readOnlyMode || forceReadOnly, disabledTools: basePolicy.disabledTools },
+                {
+                  rpcMethod: isToolsList ? 'tools/list' : isInitialize ? 'initialize' : 'tools/call',
+                  toolName: null,
+                  isBatch: Array.isArray(parsedObj),
+                  includeExtraTools: isToolsList,
+                }
+              );
+              const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', txOpts);
               if (transformed.modified) {
                 lines[dataIdx] = `data: ${transformed.text}`;
                 return lines.join('\n');
@@ -2124,11 +2183,12 @@ export class AuthProxyServer {
                   res.flushHeaders();
                 }
 
-                const extraTools =
-                  batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'
-                    ? await this._buildInjectedTools(this._isLocalhostRequest(req))
-                    : undefined;
-                const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
+                const sseTxOpts = await this._buildTransformOptions(req, policy, {
+                  rpcMethod: rpcInfo.rpcMethod,
+                  toolName: rpcInfo.toolName,
+                  isBatch: batchInfo?.isBatch ?? false,
+                  includeExtraTools: Boolean(batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'),
+                });
                 const decoder = new StringDecoder('utf8');
                 let rem = '';
                 let bytesSavedTotal = 0;
@@ -2141,17 +2201,7 @@ export class AuthProxyServer {
                     const jsonStr = lines[dataIdx].slice(5).trim();
                     if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
                       try {
-                        const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', {
-                          readOnlyMode: policy.readOnlyMode,
-                          disabledTools: policy.disabledTools,
-                          rpcMethod: rpcInfo.rpcMethod,
-                          toolName: rpcInfo.toolName,
-                          screenshotOptions: this._getScreenshotOptions(),
-                          gallery: this._screenshotGallery,
-                          extraTools,
-                          allowedRoots: [outputDir],
-                          isBatch: batchInfo?.isBatch ?? false,
-                        });
+                        const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', sseTxOpts);
                         bytesSavedTotal += transformed.bytesSaved;
                         if (transformed.modified) {
                           lines[dataIdx] = `data: ${transformed.text}`;
@@ -2431,29 +2481,14 @@ export class AuthProxyServer {
     let finalBuf = upstream.body;
     let extraNote = recoveredSession ? 'Session auto-recovered' : null;
 
-    /** @type {Array<Record<string, unknown>> | undefined} */
-    let extraTools;
-    if (
-      upstream.statusCode >= 200 &&
-      upstream.statusCode < 300 &&
-      (batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list')
-    ) {
-      extraTools = await this._buildInjectedTools(this._isLocalhostRequest(req));
-    }
-
     if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
-      const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
-      const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, {
-        readOnlyMode: policy.readOnlyMode,
-        disabledTools: policy.disabledTools,
+      const txOpts = await this._buildTransformOptions(req, policy, {
         rpcMethod: rpcInfo.rpcMethod,
         toolName: rpcInfo.toolName,
-        screenshotOptions: this._getScreenshotOptions(),
-        gallery: this._screenshotGallery,
-        extraTools,
-        allowedRoots: [outputDir],
         isBatch: batchInfo?.isBatch ?? false,
+        includeExtraTools: Boolean(batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'),
       });
+      const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, txOpts);
       if (transformed.modified) {
         finalBuf = Buffer.from(transformed.text, 'utf8');
       }

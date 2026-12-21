@@ -252,6 +252,7 @@ export class LocalBrowserMcpOrchestrator {
       getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
       getScreenshotOptions,
       getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
+      getBrowserCapabilities: () => this.playwright.getSnapshot().capabilities,
       approvalQueue: this.approvalQueue,
       auditLog: this.auditLog,
       screenshotGallery: this.screenshotGallery,
@@ -265,6 +266,9 @@ export class LocalBrowserMcpOrchestrator {
       new PlaywrightManager({
         port: this.config.playwrightPort,
         browserMode: this.config.browserMode,
+        browserEngine: this.config.browserEngine,
+        cdpEndpoint: this.config.cdpEndpoint,
+        allowRemoteCdp: this.config.allowRemoteCdp,
         profileDir: this.config.profileDir,
         headless: this.config.headless,
         sharedBrowserContext: this.config.sharedBrowserContext,
@@ -2621,6 +2625,9 @@ export class LocalBrowserMcpOrchestrator {
     this.playwright.setAutoRestart(updated.autoRestartPlaywright);
     const pwOptsChanged =
       this.playwright.options.browserMode !== updated.browserMode ||
+      (this.playwright.options.browserEngine ?? 'chrome') !== updated.browserEngine ||
+      (this.playwright.options.cdpEndpoint ?? null) !== updated.cdpEndpoint ||
+      Boolean(this.playwright.options.allowRemoteCdp) !== updated.allowRemoteCdp ||
       this.playwright.options.headless !== updated.headless ||
       this.playwright.options.sharedBrowserContext !== updated.sharedBrowserContext ||
       this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
@@ -2638,6 +2645,9 @@ export class LocalBrowserMcpOrchestrator {
       (updated.playwrightOutputDir || this.config.playwrightOutputDir) !== this.playwright.options.playwrightOutputDir;
     if (pwOptsChanged) {
       this.playwright.options.browserMode = updated.browserMode;
+      this.playwright.options.browserEngine = updated.browserEngine;
+      this.playwright.options.cdpEndpoint = updated.cdpEndpoint;
+      this.playwright.options.allowRemoteCdp = updated.allowRemoteCdp;
       this.playwright.options.headless = updated.headless;
       this.playwright.options.sharedBrowserContext = updated.sharedBrowserContext;
       this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;
