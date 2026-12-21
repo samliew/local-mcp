@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 UA = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
-KEYWORDS = ("not ok ", "AssertionError", "failing tests:", "error TS", "✖", "Process completed with exit code")
+KEYWORDS = ("not ok ", "AssertionError", "failing tests:", "error TS", "##[error]", "✖", "Process completed with exit code")
 
 def api(repo, path, token):
     url = f"https://api.github.com/repos/{repo}/{path}"
