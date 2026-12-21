@@ -108,10 +108,12 @@ describe('Local Folder write approval diff previews', () => {
 
     const editTool = tools.get('edit_file');
     assert.ok(editTool);
-    const editRes = /** @type {{ ok?: boolean }} */ (await editTool.handler(
-      { mount: 'ws', path: 'app.js', oldText: 'version = 1', newText: 'version = 2' },
-      makeCtx(queue, true)
-    ));
+    const editRes = /** @type {{ ok?: boolean }} */ (
+      await editTool.handler(
+        { mount: 'ws', path: 'app.js', oldText: 'version = 1', newText: 'version = 2' },
+        makeCtx(queue, true)
+      )
+    );
     assert.equal(editRes.ok, true);
     assert.equal(await readFile(filePath, 'utf8'), 'export const version = 2;\n');
     assert.equal(seen.length, 1);
