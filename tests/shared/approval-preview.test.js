@@ -70,10 +70,10 @@ describe('Approval preview sanitisation & queue integration', () => {
 
   it('attaches sanitised preview to requested event and getPending() snapshot', async () => {
     const queue = new ApprovalQueue();
-    /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot | null} */
-    let emitted = null;
+    /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot[]} */
+    const emittedList = [];
     queue.on('requested', (snap) => {
-      emitted = snap;
+      emittedList.push(snap);
     });
 
     const pendingPromise = queue.requestApproval({
@@ -89,7 +89,8 @@ describe('Approval preview sanitisation & queue integration', () => {
       },
     });
 
-    assert.ok(emitted);
+    assert.equal(emittedList.length, 1);
+    const emitted = emittedList[0];
     assert.equal(emitted.preview?.kind, 'diff');
     assert.equal(emitted.preview?.filePath, 'src/example.js');
 

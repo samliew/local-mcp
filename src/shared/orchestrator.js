@@ -2473,7 +2473,7 @@ export class LocalBrowserMcpOrchestrator {
       this.notifier.notify('pw_restart', 'Playwright MCP Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
     this.meshcentral.on('state', (/** @type {unknown} */ snapshot) => {
-      this.dashboardServer?.broadcastEvent('meshcentral_status', snapshot ?? this.meshcentral.getSnapshot());
+      this.dashboard?.broadcastEvent('meshcentral_status', snapshot ?? this.meshcentral.getSnapshot());
       this._scheduleStateBroadcast();
       if (this._startedAt && !this._stopping) {
         void this._writeStateFile().catch(() => {});

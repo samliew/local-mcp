@@ -9,7 +9,7 @@ describe('AuditStore & AuditLog per-tool telemetry', () => {
     const store = new AuditStore(':memory:', { disableFts: true });
     try {
       const now = Date.now();
-      const ts = (offsetMs) => new Date(now - offsetMs).toISOString();
+      const ts = (/** @type {number} */ offsetMs) => new Date(now - offsetMs).toISOString();
 
       const durations = [10, 20, 30, 40, 50, 60, 70, 80, 90, 200];
       for (let i = 0; i < durations.length; i += 1) {

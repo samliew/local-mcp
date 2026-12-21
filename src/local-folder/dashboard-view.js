@@ -27,6 +27,7 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   readOnly: boolean,
  *   globalReadOnly?: boolean,
  *   secretGuardEnabled?: boolean,
+ *   requireWriteApproval?: boolean,
  *   shellEnabled: boolean,
  *   enableOpenApi?: boolean,
  *   disabledTools?: string[],

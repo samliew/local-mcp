@@ -26,7 +26,8 @@ import { fileIntelCache } from '../perf.js';
  * @typedef {Object} FolderToolContext
  * @property {import('../mount-manager.js').MountManager} mounts
  * @property {import('../snapshot-store.js').SnapshotStore} snapshots
- * @property {() => { readOnly: boolean, shellEnabled: boolean, secretGuardEnabled?: boolean }} getSecurity
+ * @property {() => { readOnly: boolean, shellEnabled: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean }} getSecurity
+ * @property {(toolName: string, argsSummary: string | null, opts?: { scopeKey?: string, grantable?: boolean, preview?: import('../../shared/approval-queue.js').ApprovalPreview | null }) => Promise<import('../../shared/approval-queue.js').ApprovalResult>} [requestApproval]
  * @property {(mountName: string, options?: { reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }) => Promise<string[] | null>} [getIndexedFiles]
  * @property {AbortSignal} [signal] Aborted when the client cancels the request or disconnects.
  * @property {(progress: number, total?: number, message?: string) => void} [reportProgress] Emits `notifications/progress` when the client sent a progressToken.

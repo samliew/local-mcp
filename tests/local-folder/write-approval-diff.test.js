@@ -22,8 +22,10 @@ describe('Local Folder write approval diff previews', () => {
 
   beforeEach(async () => {
     tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-diff-approval-')));
-    mounts = new MountManager([{ name: 'ws', path: tmpDir, readOnly: false }]);
-    snapshots = new SnapshotStore(null);
+    mounts = new MountManager([
+      { name: 'ws', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() },
+    ]);
+    snapshots = new SnapshotStore({ dbPath: null });
     tools = new Map(createFsTools().map((t) => [t.name, t]));
   });
 
@@ -69,10 +71,10 @@ describe('Local Folder write approval diff previews', () => {
     await writeFile(filePath, 'const a = 1;\n', 'utf8');
 
     const queue = new ApprovalQueue();
-    /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot | null} */
-    let captured = null;
+    /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot[]} */
+    const capturedList = [];
     queue.on('requested', (snap) => {
-      captured = snap;
+      capturedList.push(snap);
       queue.decide(snap.id, false, 'Not now');
     });
 
@@ -83,7 +85,8 @@ describe('Local Folder write approval diff previews', () => {
       /Operator denied write_file: Not now/
     );
 
-    assert.ok(captured);
+    assert.equal(capturedList.length, 1);
+    const captured = capturedList[0];
     assert.equal(captured.preview?.kind, 'diff');
     assert.equal(captured.preview?.filePath, 'ws/hello.js');
     assert.match(captured.preview?.unifiedDiff || '', /-const a = 1;/);
@@ -105,10 +108,10 @@ describe('Local Folder write approval diff previews', () => {
 
     const editTool = tools.get('edit_file');
     assert.ok(editTool);
-    const editRes = await editTool.handler(
+    const editRes = /** @type {{ ok?: boolean }} */ (await editTool.handler(
       { mount: 'ws', path: 'app.js', oldText: 'version = 1', newText: 'version = 2' },
       makeCtx(queue, true)
-    );
+    ));
     assert.equal(editRes.ok, true);
     assert.equal(await readFile(filePath, 'utf8'), 'export const version = 2;\n');
     assert.equal(seen.length, 1);
@@ -119,7 +122,9 @@ describe('Local Folder write approval diff previews', () => {
     const patchTool = tools.get('apply_patch');
     assert.ok(patchTool);
     const patch = createTwoFilesPatch('app.js', 'app.js', 'export const version = 2;\n', 'export const version = 3;\n');
-    const patchRes = await patchTool.handler({ mount: 'ws', path: 'app.js', patch }, makeCtx(queue, true));
+    const patchRes = /** @type {{ ok?: boolean }} */ (
+      await patchTool.handler({ mount: 'ws', path: 'app.js', patch }, makeCtx(queue, true))
+    );
     assert.equal(patchRes.ok, true);
     assert.equal(await readFile(filePath, 'utf8'), 'export const version = 3;\n');
     assert.equal(seen.length, 2);
@@ -137,7 +142,9 @@ describe('Local Folder write approval diff previews', () => {
 
     const writeTool = tools.get('write_file');
     assert.ok(writeTool);
-    const res = await writeTool.handler({ mount: 'ws', path: 'direct.txt', content: 'ok\n' }, makeCtx(queue, false));
+    const res = /** @type {{ ok?: boolean }} */ (
+      await writeTool.handler({ mount: 'ws', path: 'direct.txt', content: 'ok\n' }, makeCtx(queue, false))
+    );
     assert.equal(res.ok, true);
     assert.equal(requestedCount, 0);
     assert.equal(await readFile(path.join(tmpDir, 'direct.txt'), 'utf8'), 'ok\n');
