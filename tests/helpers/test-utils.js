@@ -2,7 +2,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -105,7 +105,7 @@ export function createFakeChild(pid, spawnfile = 'node') {
  * @returns {Promise<T>}
  */
 export async function withTempDir(prefix, fn) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   try {
     return await fn(dir);
   } finally {

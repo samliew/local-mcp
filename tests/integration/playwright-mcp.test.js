@@ -50,7 +50,7 @@ async function parseMcpHttpResponse(res) {
 }
 
 describe('Real @playwright/mcp Headless Integration', () => {
-  it('enforces 403 unauthenticated, completes live MCP initialize + tools/list, and shuts down cleanly', async () => {
+  it('enforces 401 unauthenticated, completes live MCP initialize + tools/list, and shuts down cleanly', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-int-'));
     const pwPort = await getFreePort();
     const proxyPort = await getFreePort();

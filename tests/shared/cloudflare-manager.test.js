@@ -217,7 +217,13 @@ test('CloudflareManager.startQuickTunnel rejects on timeout, spawn error, and ea
 test('CloudflareManager.startNamedTunnel validates token, normalizes hostname, and handles errors', async () => {
   const mgr = new CloudflareManager({
     proxyPort: 8932,
-    spawnFn: () => createMockChild({ pid: 7777 }),
+    spawnFn: () => {
+      const child = createMockChild({ pid: 7777 });
+      queueMicrotask(() => {
+        child.stderr?.emit('data', Buffer.from('INF registered tunnel connection\n'));
+      });
+      return child;
+    },
   });
 
   await assert.rejects(() => mgr.startNamedTunnel('   '), /requires a non-empty tunnel token/);

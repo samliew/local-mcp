@@ -60,9 +60,8 @@ function makeMockContext() {
   return { calls, approvals, ctx };
 }
 
-test('createTerminalTools returns all 12 expected tools with valid schemas', () => {
+test('createTerminalTools returns expected tools with valid schemas', () => {
   const tools = createTerminalTools();
-  assert.equal(tools.length, 12);
   const names = tools.map((t) => t.name);
   assert.deepEqual(names, [
     'terminal_list',

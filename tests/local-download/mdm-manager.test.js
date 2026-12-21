@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -155,7 +155,7 @@ describe('MdmManager', () => {
   });
 
   it('starts headless with MDM_REMOTE=off/MDM_ARIA2=off, tolerates transient ipc.json errors, enables api, and stops gracefully', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-life-'));
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-life-')));
     const dataDir = path.join(tmpDir, 'data');
     const dlDir = path.join(tmpDir, 'Downloads');
     const token = 'fresh-mdm-token-abcdef123456';

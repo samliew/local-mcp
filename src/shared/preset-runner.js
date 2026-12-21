@@ -116,21 +116,26 @@ export function spawnWithTreeTimeout(bin, args, opts) {
     let stderr = '';
     let totalBytes = 0;
     let settled = false;
+    /** @type {Error | null} */
+    let pendingErr = null;
     /** @param {Error | null} err */
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
-      if (err) reject(err);
+      const finalErr = pendingErr ?? err;
+      if (finalErr) reject(finalErr);
       else resolve({ stdout, stderr });
     };
     const onAbort = () => {
-      void killChildProcessTree(child).finally(() => finish(new Error('Command aborted by caller.')));
+      pendingErr = new Error('Command aborted by caller.');
+      void killChildProcessTree(child).finally(() => finish(pendingErr));
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
-      void killChildProcessTree(child).finally(() => finish(new Error(`Command timed out after ${opts.timeoutMs}ms`)));
+      pendingErr = new Error(`Command timed out after ${opts.timeoutMs}ms`);
+      void killChildProcessTree(child).finally(() => finish(pendingErr));
     }, opts.timeoutMs);
 
     const appendChunk = (/** @type {'stdout' | 'stderr'} */ stream, /** @type {string} */ s) => {
