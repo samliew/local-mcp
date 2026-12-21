@@ -42,7 +42,7 @@ function assertSafeCliArg(label, value) {
  * @param {string} hostname
  * @returns {boolean}
  */
-function isAllowedRequestHostname(hostname) {
+export function isAllowedRequestHostname(hostname) {
   const raw = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
   const lower = raw.toLowerCase();
   if (lower === '0.0.0.0' || lower === '::' || lower === '::0') return false;

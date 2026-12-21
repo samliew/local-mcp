@@ -26,7 +26,7 @@ function createFakeManager(baseDir) {
     lastError: null,
     pid: 12345,
     restartCount: 0,
-    localNodeId: 'node//local1',
+    localNodeId: /** @type {string | null} */ ('node//local1'),
     agentEnrolled: true,
     agentOnline: true,
     baseDir,
@@ -105,13 +105,10 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
       execFileFn: async () => ({ stdout: '', stderr: '' }),
     });
     await assert.rejects(
-      () => client.sendMessage({ nodeId: 'node//local1', message: '--loginkeyfile=/etc/passwd' }),
+      () => client.sendMessage({ message: '--loginkeyfile=/etc/passwd' }),
       /cannot start with "-"/i
     );
-    await assert.rejects(
-      () => client.sendMessage({ nodeId: 'node//local1', message: 'hello', title: '--evil' }),
-      /cannot start with "-"/i
-    );
+    await assert.rejects(() => client.sendMessage({ message: 'hello', title: '--evil' }), /cannot start with "-"/i);
   });
 
   it('rejects conflicting fileSharing=false with type containing files in createShare', async () => {
@@ -132,7 +129,7 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
     const manager = createFakeManager(path.join(os.tmpdir(), 'mc-hardening-devices'));
     const client = new MeshCtrlClient({
       manager,
-      hostname: 'test-host',
+      hostnameFn: () => 'test-host',
       execFileFn: async () => {
         calls += 1;
         await new Promise((r) => setTimeout(r, 20));
@@ -191,9 +188,11 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
       getManager: () => manager,
       getClient: () => fakeClient,
       getSettings: () => DEFAULT_MESHCENTRAL_SETTINGS,
-      validateOutboundUrlFn: async () => {
+      validateOutboundUrlFn: async (rawUrl) => {
         ssrfChecks += 1;
-        if (ssrfChecks === 1) return { ok: true };
+        if (ssrfChecks === 1) {
+          return { ok: true, url: new URL(rawUrl), resolvedIps: [{ address: '93.184.216.34', family: 4 }] };
+        }
         return { ok: false, reason: 'DNS rebinding blocked after approval.' };
       },
     });

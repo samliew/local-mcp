@@ -478,6 +478,27 @@ export async function resolveTailscaleDnsName(options = {}) {
 }
 
 /**
+ * Redacts CLI secrets (`--pass`, `--loginkey`, `--loginpass`, `--loginkeyfile`, Bearer tokens,
+ * long hex keys, and explicit extra secrets) from setup error messages.
+ *
+ * @param {string} rawText
+ * @param {string[]} [extraSecrets]
+ * @returns {string}
+ */
+export function redactSetupMessage(rawText, extraSecrets = []) {
+  let out = String(rawText ?? '');
+  for (const secret of extraSecrets) {
+    if (secret && secret.length >= 4) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  out = out.replace(/(--(?:pass|loginkey|loginpass|loginkeyfile)(?:=|\s+))(?:"[^"]*"|'[^']*'|\S+)/gi, '$1[REDACTED]');
+  out = out.replace(/(Authorization:\s*Bearer\s+)\S+/gi, '$1[REDACTED]');
+  out = out.replace(/\b[0-9a-f]{64,}\b/gi, '[REDACTED_HEX]');
+  return out;
+}
+
+/**
  * Provisions a trusted Tailscale Let's Encrypt TLS certificate (`tailscale cert`) into
  * MeshCentral's `webserver-cert-public.crt` and `webserver-cert-private.key` (mode `0600`)
  * and sets `KeepCerts: true` in `meshcentral-data/config.json`.
@@ -500,27 +521,6 @@ export async function resolveTailscaleDnsName(options = {}) {
  * }} [options]
  * @returns {Promise<TailscaleCertProvisionResult>}
  */
-/**
- * Redacts CLI secrets (`--pass`, `--loginkey`, `--loginpass`, `--loginkeyfile`, Bearer tokens,
- * long hex keys, and explicit extra secrets) from setup error messages.
- *
- * @param {string} rawText
- * @param {string[]} [extraSecrets]
- * @returns {string}
- */
-export function redactSetupMessage(rawText, extraSecrets = []) {
-  let out = String(rawText ?? '');
-  for (const secret of extraSecrets) {
-    if (secret && secret.length >= 4) {
-      out = out.split(secret).join('[REDACTED]');
-    }
-  }
-  out = out.replace(/(--(?:pass|loginkey|loginpass|loginkeyfile)(?:=|\s+))(?:"[^"]*"|'[^']*'|\S+)/gi, '$1[REDACTED]');
-  out = out.replace(/(Authorization:\s*Bearer\s+)\S+/gi, '$1[REDACTED]');
-  out = out.replace(/[0-9a-f]{64,}/gi, '[REDACTED_HEX]');
-  return out;
-}
-
 export async function provisionTailscaleMeshCentralCert(options = {}) {
   const settings = mergeMeshCentralSettings(options.settings, DEFAULT_MESHCENTRAL_SETTINGS);
   const paths =
