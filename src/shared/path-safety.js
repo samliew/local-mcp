@@ -44,10 +44,19 @@ export function validateMountPathSafety(candidatePath, opts = {}) {
 
   let resolved = pathApi.resolve(raw);
   if (!opts.skipRealpath && platform === process.platform) {
-    try {
-      resolved = realpathSync.native(resolved);
-    } catch {
-      // Path may not exist yet or may be synthetic in tests; validate resolved path.
+    const tail = [];
+    let probe = resolved;
+    while (true) {
+      try {
+        const realAncestor = realpathSync.native(probe);
+        resolved = tail.length > 0 ? pathApi.join(realAncestor, ...tail.reverse()) : realAncestor;
+        break;
+      } catch {
+        const parent = pathApi.dirname(probe);
+        if (parent === probe) break;
+        tail.push(pathApi.basename(probe));
+        probe = parent;
+      }
     }
   }
 

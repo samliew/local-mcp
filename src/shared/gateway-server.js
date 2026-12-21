@@ -186,7 +186,7 @@ export class GatewayServer {
     }
 
     if (methodUpper === 'OPTIONS') {
-      const isSensitiveOAuth = /(?:^|\/)oauth\/(?:authorize|token|register|revoke)(?:\/|$)/.test(pathname);
+      const isSensitiveOAuth = /(?:^|\/)oauth\/(?:authorize|token|register|revoke)(?:\/|$)/i.test(pathname);
       /** @type {Record<string, string>} */
       const headers = {
         'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
@@ -197,11 +197,22 @@ export class GatewayServer {
       };
       if (!isSensitiveOAuth) {
         const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-        if (origin && /^https?:\/\/[^\s]+$/i.test(origin)) {
-          headers['access-control-allow-origin'] = origin;
-          headers.vary = 'Origin';
-        } else {
-          headers['access-control-allow-origin'] = '*';
+        if (origin) {
+          try {
+            const parsedOrigin = new URL(origin);
+            const publicBase = this._getPublicBaseUrl();
+            const isPublic = publicBase && new URL(publicBase).origin === parsedOrigin.origin;
+            const isLoopback =
+              parsedOrigin.hostname === '127.0.0.1' ||
+              parsedOrigin.hostname === 'localhost' ||
+              parsedOrigin.hostname === '::1';
+            if ((parsedOrigin.protocol === 'https:' || parsedOrigin.protocol === 'http:') && (isPublic || isLoopback)) {
+              headers['access-control-allow-origin'] = parsedOrigin.origin;
+              headers.vary = 'Origin';
+            }
+          } catch {
+            // Invalid Origin header; omit ACAO.
+          }
         }
       }
       res.writeHead(204, headers);

@@ -36,3 +36,8 @@ Execute a clean, lockstep release of `@samliew/local-mcp` across npm, GitHub Rel
 - **Version mismatch breaks CI:** `tests/shared/registry-manifest.test.js` fails if `package.json` and `server.json` versions drift.
 - **Node 24 OIDC requirement:** Keep `.github/workflows/release.yml` on Node 24 for npm OIDC Trusted Publishing and preserve the pinned `mcp-publisher` SHA-256 verification.
 - **MCP App bundle drift:** Updating the version string in `src/shared/mcp-app-shell.js` requires rebuilding all 7 MCP App HTML bundles (`npm run build`) before pushing.
+
+## Bundled Scripts
+
+- Verify version parity across `package.json`, `package-lock.json`, and `server.json`:
+  `node .agents/skills/release-and-registry/scripts/check-version-parity.mjs`

@@ -37,3 +37,7 @@ uv.lock
 *.csv
 *.sqlite
 *.db
+
+# Archived & completed specs (read explicitly only when needed)
+spec/done/
+spec/archive/

@@ -120,6 +120,12 @@ export class ConnectorOAuthManager {
     });
 
     const authUrl = new URL(oa.authorizeUrl);
+    const isLoopbackAuth =
+      authUrl.hostname === '127.0.0.1' || authUrl.hostname === 'localhost' || authUrl.hostname === '[::1]';
+    if (authUrl.protocol !== 'https:' && !(authUrl.protocol === 'http:' && isLoopbackAuth)) {
+      this._pending.delete(state);
+      throw new Error(`Connector OAuth authorizeUrl must use https:// (got ${authUrl.protocol}).`);
+    }
     const reservedParams = new Set([
       'response_type',
       'client_id',

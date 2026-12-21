@@ -67,6 +67,14 @@ function normalizeClientIp(ip) {
 export function extractClientIp(req) {
   const peer = req.socket?.remoteAddress || 'unknown';
   if (isLoopbackAddress(peer)) {
+    const cfIp = req.headers['cf-connecting-ip'];
+    const cfRaw = Array.isArray(cfIp) ? cfIp[cfIp.length - 1] : cfIp;
+    if (typeof cfRaw === 'string' && cfRaw.trim().length > 0 && cfRaw.trim().length <= 64) {
+      const normalizedCf = normalizeClientIp(cfRaw.trim());
+      if (net.isIP(normalizedCf) !== 0) {
+        return normalizedCf;
+      }
+    }
     const xff = req.headers['x-forwarded-for'];
     const raw = Array.isArray(xff) ? xff[xff.length - 1] : xff;
     if (typeof raw === 'string' && raw.trim().length > 0) {

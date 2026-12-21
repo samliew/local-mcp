@@ -753,8 +753,12 @@ export async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes
           if (!writeStream.closed) {
             writeStream.destroy();
             await new Promise((resolve) => {
-              writeStream.once('close', () => resolve(undefined));
-              setTimeout(() => resolve(undefined), 500).unref?.();
+              const t = setTimeout(() => resolve(undefined), 1500);
+              t.unref?.();
+              writeStream.once('close', () => {
+                clearTimeout(t);
+                resolve(undefined);
+              });
             });
           }
           throw err;

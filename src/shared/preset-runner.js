@@ -17,7 +17,7 @@ export function buildScrubbedEnv() {
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (
-      /(^|_)API_KEY$|(^|_)SECRET$|(^|_)TOKEN$|(^|_)PASSWORD$|(^|_)PRIVATE_KEY$|(^|_)ACCESS_KEY$|(^|_)SIGNING_KEY$|_CREDENTIALS$|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^LOCALMCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$/i.test(
+      /(^|_)API_KEY$|(^|_)SECRET$|(^|_)TOKEN$|(^|_)PASSWORD$|(^|_)PRIVATE_KEY$|(^|_)ACCESS_KEY$|(^|_)SIGNING_KEY$|(^|_)PAT$|_CREDENTIALS$|^PGPASSWORD$|^MYSQL_PWD$|^DATABASE_URL$|^REDIS_URL$|^MONGO_URI$|^POSTGRES_URL$|^CONNECTION_STRING$|^NPM_RC$|^GOOGLE_APPLICATION_CREDENTIALS$|^LBM_|^LOCAL_MCP_|^LOCALMCP_|^AWS_|^AZURE_|^CLOUDFLARE_|^SSH_AUTH_SOCK$/i.test(
         k
       )
     ) {
@@ -126,15 +126,12 @@ export function spawnWithTreeTimeout(bin, args, opts) {
       else resolve({ stdout, stderr });
     };
     const onAbort = () => {
-      killChildProcessTree(child);
-      finish(new Error('Command aborted by caller.'));
+      void killChildProcessTree(child).finally(() => finish(new Error('Command aborted by caller.')));
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
-      killChildProcessTree(child);
-      finish(new Error(`Command timed out after ${opts.timeoutMs}ms`));
+      void killChildProcessTree(child).finally(() => finish(new Error(`Command timed out after ${opts.timeoutMs}ms`)));
     }, opts.timeoutMs);
-    timer.unref?.();
 
     const appendChunk = (/** @type {'stdout' | 'stderr'} */ stream, /** @type {string} */ s) => {
       if (settled || !s) return;

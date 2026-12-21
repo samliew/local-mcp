@@ -35,3 +35,8 @@ Guide development, pre-push checks, documentation sync, and commit conventions f
 - **Windows 8.3 temp paths:** Wrap `mkdtemp(path.join(os.tmpdir(), ...))` in `await realpath(...)` in symlink or `realpathSync` tests so `RUNNER~1` short paths match canonical paths on Windows CI.
 - **Scoped caching only:** Never cache security-sensitive discovery calls (`resolvePath`, `listDevices`) globally; scope short-TTL caches only to redundant within-operation verification.
 - **Coverage gates:** Keep overall coverage above the CI thresholds (`lines >= 87%`, `branches >= 73%`, `functions >= 76%`) by pairing every new tool or helper with targeted unit tests.
+
+## Bundled Scripts
+
+- Next 5-digit commit prefix: `node .agents/skills/local-mcp-dev/scripts/next-commit-prefix.mjs`
+- Deterministic invariant check (also part of `npm run ci`): `npm run check:invariants`

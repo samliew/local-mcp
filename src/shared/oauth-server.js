@@ -871,11 +871,14 @@ export class OAuthServer {
         return true;
       }
       if (originHeader) {
-        const expectedHost = String(req.headers.host || '');
+        const expectedHost = String(req.headers.host || '').toLowerCase();
+        const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
         let originMatches = false;
         try {
           const parsedOrigin = new URL(originHeader);
-          if (expectedHost && parsedOrigin.host === expectedHost) originMatches = true;
+          const originHost = parsedOrigin.host.toLowerCase();
+          const protoOk = !forwardedProto || parsedOrigin.protocol === `${forwardedProto}:`;
+          if (expectedHost && originHost === expectedHost && protoOk) originMatches = true;
           if (opts.publicBaseUrl && new URL(opts.publicBaseUrl).origin === parsedOrigin.origin) originMatches = true;
         } catch {
           originMatches = false;

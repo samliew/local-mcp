@@ -87,6 +87,7 @@ export class TunnelHealthMonitor {
     this._stopped = true;
     this._checking = false;
     this._recovering = false;
+    this._recoveryGen = 0;
   }
 
   /**
@@ -134,6 +135,16 @@ export class TunnelHealthMonitor {
    * Resets failure counters after an external or manual tunnel regeneration.
    */
   resetHealthy() {
+    this._recoveryGen += 1;
+    if (this._backoffTimer) {
+      clearTimeout(this._backoffTimer);
+      this._backoffTimer = null;
+    }
+    if (this._backoffResolve) {
+      const resolve = this._backoffResolve;
+      this._backoffResolve = null;
+      resolve(undefined);
+    }
     this._consecutiveFailures = 0;
     this._recoveryAttempt = 0;
     this._lastError = null;
@@ -254,6 +265,7 @@ export class TunnelHealthMonitor {
   async _recover(oldUrl) {
     if (this._recovering || this._stopped) return;
     this._recovering = true;
+    const myGen = this._recoveryGen;
     const attempt = this._recoveryAttempt;
     this._recoveryAttempt += 1;
     this._setState('RECOVERING');
@@ -270,10 +282,10 @@ export class TunnelHealthMonitor {
           }, waitMs);
         });
       }
-      if (this._stopped) return;
+      if (this._stopped || this._recoveryGen !== myGen) return;
 
       const newUrl = await this._onRecover();
-      if (this._stopped) return;
+      if (this._stopped || this._recoveryGen !== myGen) return;
 
       this._consecutiveFailures = 0;
       this._recoveryAttempt = 0;

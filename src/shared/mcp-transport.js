@@ -140,7 +140,9 @@ export class McpSseSessionManager {
       res.off('error', cleanup);
       res.off('close', cleanup);
       req?.off('close', cleanup);
-      this.remove(sessionId);
+      if (this._clients.get(sessionId) === res) {
+        this.remove(sessionId);
+      }
       opts.onClose?.();
     };
 
@@ -187,8 +189,15 @@ export class McpSseSessionManager {
    */
   sendFrame(sessionId, rawFrame) {
     const res = this._clients.get(sessionId);
-    if (!res || res.writableEnded || res.destroyed) {
+    if (!res || res.writableEnded || res.destroyed || (res.writableLength ?? 0) > 1024 * 1024) {
       this.remove(sessionId);
+      if (res && !res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // Ignore close errors.
+        }
+      }
       return false;
     }
     try {
@@ -208,8 +217,15 @@ export class McpSseSessionManager {
   broadcastMessage(payload) {
     const frame = `event: message\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const [sessionId, res] of [...this._clients.entries()]) {
-      if (res.writableEnded || res.destroyed) {
+      if (res.writableEnded || res.destroyed || (res.writableLength ?? 0) > 1024 * 1024) {
         this.remove(sessionId);
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // Ignore close errors.
+          }
+        }
         continue;
       }
       try {

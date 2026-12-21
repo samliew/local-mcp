@@ -162,11 +162,22 @@ export class CloudflareManager {
           ? metaJson.assets.find((a) => a && a.name === asset && typeof a.browser_download_url === 'string')
           : undefined;
         const url = matchedAsset?.browser_download_url || fallbackUrl;
+        if (!url.startsWith('https://github.com/cloudflare/cloudflared/releases/')) {
+          throw new Error(`Refusing to download cloudflared from untrusted URL: ${url}`);
+        }
         const res = await this._fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
         if (!res.ok) {
           throw new Error(`Failed to download cloudflared (${res.status} ${res.statusText}) from ${url}`);
         }
+        const maxBytes = 120 * 1024 * 1024;
+        const contentLen = Number(res.headers?.get?.('content-length') || 0);
+        if (contentLen > maxBytes) {
+          throw new Error(`cloudflared binary exceeds maximum allowed size (${contentLen} bytes).`);
+        }
         const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.byteLength > maxBytes) {
+          throw new Error(`cloudflared binary exceeds maximum allowed size (${buf.byteLength} bytes).`);
+        }
         const actualSha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
         if (actualSha256 !== expectedSha256) {
           throw new Error(`SHA-256 checksum mismatch for ${asset}: expected ${expectedSha256}, got ${actualSha256}`);
@@ -230,6 +241,7 @@ export class CloudflareManager {
       const child = this._spawn(bin, args, {
         shell: false,
         windowsHide: true,
+        env: buildScrubbedEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       this._child = child;
@@ -361,10 +373,11 @@ export class CloudflareManager {
         if (!settled) {
           settled = true;
           child.stderr?.off('data', onStderr);
-          child.stderr?.resume?.();
-          resolve(this.getStatus());
+          this._lastError = 'Timed out waiting for cloudflared named tunnel to register.';
+          void this.stop().catch(() => {});
+          reject(new Error(this._lastError));
         }
-      }, 1_500);
+      }, 20_000);
 
       child.once('error', (err) => {
         if (this._child === child) this._child = null;
