@@ -917,9 +917,17 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           ' • Vis: ' + (tel.agentVisionFallbacks || 0) +
           ' • H/O: ' + ((tel.agentHandoffs || 0) + (tel.agentTimeouts || 0));
         const tools = (tel.topTools || []).slice(0, 3);
-        $('tel-tools').innerHTML = tools.length
-          ? escapeHtml(tools.map((t) => t.tool).join(', '))
-          : '<span class="meta">No tool calls yet</span>';
+        const telToolsEl = $('tel-tools');
+        if (telToolsEl) {
+          if (tools.length) {
+            telToolsEl.textContent = tools.map((t) => t.tool).join(', ');
+          } else {
+            const emptyMeta = document.createElement('span');
+            emptyMeta.className = 'meta';
+            emptyMeta.textContent = 'No tool calls yet';
+            telToolsEl.replaceChildren(emptyMeta);
+          }
+        }
 
         if (Array.isArray(state.screenshots) && typeof window.dispatchEvent === 'function') {
           const detail = { serviceId: 'browser', screenshots: state.screenshots };
@@ -947,7 +955,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (sig === lastBrowserToolsKey) return;
         lastBrowserToolsKey = sig;
         if (!tools.length) {
-          host.innerHTML = '';
+          host.replaceChildren();
           return;
         }
         host.innerHTML = renderToolTogglesHtml(tools, disabledList, readOnly);
@@ -989,7 +997,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (!items.length) {
           if (lastSyntheticToolsKey !== 'empty') {
             lastSyntheticToolsKey = 'empty';
-            listEl.innerHTML = '<div class="meta">Waiting for status...</div>';
+            const waitDiv = document.createElement('div');
+            waitDiv.className = 'meta';
+            waitDiv.textContent = 'Waiting for status...';
+            listEl.replaceChildren(waitDiv);
           }
           return;
         }
@@ -998,21 +1009,50 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (sig === lastSyntheticToolsKey) return;
         lastSyntheticToolsKey = sig;
         const typeLabels = { combo: 'Helper', agent: 'Task Agent' };
-        const rowsHtml = sortedItems.map((t) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'table-wrap synthetic-tools-table-wrap';
+        const table = document.createElement('table');
+        table.className = 'synthetic-tools-table';
+        const thead = document.createElement('thead');
+        const headRow = document.createElement('tr');
+        const thTool = document.createElement('th');
+        thTool.textContent = 'Tool';
+        const thType = document.createElement('th');
+        thType.className = 'nowrap text-right';
+        thType.textContent = 'Type';
+        headRow.append(thTool, thType);
+        thead.appendChild(headRow);
+        const tbody = document.createElement('tbody');
+        sortedItems.forEach((t) => {
           const isActive = Boolean(t.injected);
-          const dotClass = isActive ? 'dot ok' : 'dot';
           const typeLabel = typeLabels[String(t.category || '')] || 'Tool';
-          const titleAttr = escapeHtml((t.title ? t.title + ' — ' : '') + (t.reason || (isActive ? 'Active' : 'Inactive')));
-          return '<tr class="synthetic-tool-row' + (isActive ? '' : ' excluded') + '" tabindex="0" title="' + titleAttr + '" data-tooltip="' + titleAttr + '">'
-            + '<td><span class="synthetic-tool-name"><span class="' + dotClass + '"></span><span>' + escapeHtml(t.name) + '</span></span></td>'
-            + '<td class="nowrap text-right"><span class="muted">' + escapeHtml(typeLabel) + '</span></td>'
-            + '</tr>';
-        }).join('');
-        listEl.innerHTML = '<div class="table-wrap synthetic-tools-table-wrap">'
-          + '<table class="synthetic-tools-table">'
-          + '<thead><tr><th>Tool</th><th class="nowrap text-right">Type</th></tr></thead>'
-          + '<tbody>' + rowsHtml + '</tbody>'
-          + '</table></div>';
+          const titleText = (t.title ? t.title + ' — ' : '') + (t.reason || (isActive ? 'Active' : 'Inactive'));
+          const tr = document.createElement('tr');
+          tr.className = 'synthetic-tool-row' + (isActive ? '' : ' excluded');
+          tr.tabIndex = 0;
+          tr.title = titleText;
+          tr.setAttribute('data-tooltip', titleText);
+          const tdName = document.createElement('td');
+          const nameWrap = document.createElement('span');
+          nameWrap.className = 'synthetic-tool-name';
+          const dot = document.createElement('span');
+          dot.className = isActive ? 'dot ok' : 'dot';
+          const labelSpan = document.createElement('span');
+          labelSpan.textContent = String(t.name || '');
+          nameWrap.append(dot, labelSpan);
+          tdName.appendChild(nameWrap);
+          const tdType = document.createElement('td');
+          tdType.className = 'nowrap text-right';
+          const typeSpan = document.createElement('span');
+          typeSpan.className = 'muted';
+          typeSpan.textContent = typeLabel;
+          tdType.appendChild(typeSpan);
+          tr.append(tdName, tdType);
+          tbody.appendChild(tr);
+        });
+        table.append(thead, tbody);
+        wrap.appendChild(table);
+        listEl.replaceChildren(wrap);
       }
 
       function renderAudit() {

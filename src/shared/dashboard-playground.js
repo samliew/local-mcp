@@ -80,9 +80,12 @@ export function renderPlaygroundParts(tools) {
       (svc === 'all' || t.service === svc) &&
       (!q || t.name.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q))
     );
-    listEl.innerHTML = '';
+    listEl.replaceChildren();
     if (filtered.length === 0) {
-      listEl.innerHTML = '<p class="muted">No matching tools.</p>';
+      const emptyP = document.createElement('p');
+      emptyP.className = 'muted';
+      emptyP.textContent = 'No matching tools.';
+      listEl.replaceChildren(emptyP);
       return;
     }
     for (const tool of filtered) {
@@ -92,16 +95,16 @@ export function renderPlaygroundParts(tools) {
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
       btn.className = 'playground-tool-item' + (isSelected ? ' active' : '');
-      btn.innerHTML = '<span class="mono">' + escapeUi(tool.name) + '</span><span class="pill">' + escapeUi(tool.service) + '</span>';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'mono';
+      nameSpan.textContent = String(tool.name ?? '');
+      const svcSpan = document.createElement('span');
+      svcSpan.className = 'pill';
+      svcSpan.textContent = String(tool.service ?? '');
+      btn.replaceChildren(nameSpan, svcSpan);
       btn.addEventListener('click', () => selectTool(tool));
       listEl.appendChild(btn);
     }
-  }
-
-  function escapeUi(s) {
-    return typeof window.escapeHtml === 'function'
-      ? window.escapeHtml(s)
-      : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function selectTool(tool) {
@@ -118,12 +121,15 @@ export function renderPlaygroundParts(tools) {
   }
 
   function buildForm(schema) {
-    fieldsEl.innerHTML = '';
+    fieldsEl.replaceChildren();
     const props = schema.properties || {};
     const required = new Set(Array.isArray(schema.required) ? schema.required : []);
     const keys = Object.keys(props);
     if (keys.length === 0) {
-      fieldsEl.innerHTML = '<p class="muted">No input parameters required.</p>';
+      const noFieldsP = document.createElement('p');
+      noFieldsP.className = 'muted';
+      noFieldsP.textContent = 'No input parameters required.';
+      fieldsEl.replaceChildren(noFieldsP);
       return;
     }
     for (const key of keys) {
@@ -243,7 +249,7 @@ export function renderPlaygroundParts(tools) {
     runBtn.disabled = true;
     statusEl.textContent = 'Running...';
     imgPreviewEl.classList.add('hidden');
-    imgPreviewEl.innerHTML = '';
+    imgPreviewEl.replaceChildren();
     const t0 = performance.now();
     try {
       const res = await fetch('/api/playground/invoke', {

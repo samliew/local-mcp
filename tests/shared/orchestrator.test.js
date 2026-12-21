@@ -15,11 +15,7 @@ import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 describe('LocalBrowserMcpOrchestrator end-to-end', () => {
   it('orchestrates child MCP process, auth proxy, dashboard, state.json, and idle Funnel auto-off', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-'));
-    const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([
-      getFreePort(),
-      getFreePort(),
-      getFreePort(),
-    ]);
+    const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
     const mockServerScript = path.join(tmpDir, 'mock-playwright-mcp.mjs');
 
     // Minimal loopback mock MCP HTTP server accepting --port <n> --host 127.0.0.1

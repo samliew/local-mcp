@@ -279,7 +279,7 @@ export function renderDashboardShell(options) {
             : type === 'error'
               ? 10000
               : 3200;
-        el.innerHTML = '';
+        el.replaceChildren();
         const wrap = document.createElement('div');
         wrap.className = 'toast-inner';
         const span = document.createElement('span');
@@ -337,7 +337,7 @@ ${getDateTimeClientScript()}
             backdrop.setAttribute('aria-describedby', 'lmcp-modal-body');
             document.body.appendChild(backdrop);
           }
-          backdrop.innerHTML = '';
+          backdrop.replaceChildren();
           const dialog = document.createElement('div');
           dialog.className = 'lmcp-modal';
 
@@ -416,7 +416,7 @@ ${getDateTimeClientScript()}
             document.removeEventListener('keydown', onKeyDown, true);
             backdrop.removeEventListener('click', onBackdropClick);
             backdrop.classList.remove('show');
-            backdrop.innerHTML = '';
+            backdrop.replaceChildren();
             if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
             resolve(result);
           };
@@ -753,7 +753,7 @@ ${getAuditClientScript()}
         if (!box) return;
         if (!Array.isArray(startupDiagnostics) || startupDiagnostics.length === 0) {
           box.classList.remove('show', 'diag-degraded', 'diag-warning', 'diag-repaired');
-          box.innerHTML = '';
+          box.replaceChildren();
           return;
         }
         const hasDegraded = startupDiagnostics.some((d) => d && d.severity === 'degraded');
@@ -811,7 +811,7 @@ ${getAuditClientScript()}
         if (!box) return;
         if (!Array.isArray(pendingOAuth) || pendingOAuth.length === 0) {
           box.classList.remove('show');
-          box.innerHTML = '';
+          box.replaceChildren();
           return;
         }
         box.classList.add('show');
@@ -861,7 +861,7 @@ ${getAuditClientScript()}
         const hasGrants = Array.isArray(activeGrants) && activeGrants.length > 0;
         if (!hasPending && !hasGrants) {
           box.classList.remove('show');
-          box.innerHTML = '';
+          box.replaceChildren();
           return;
         }
         box.classList.add('show');
@@ -1466,21 +1466,20 @@ ${getAuditClientScript()}
         }
         if (truncEl) truncEl.style.display = item.preview.truncated ? 'block' : 'none';
         if (actionsEl) {
-          const id = window.escapeHtml(item.id);
-          const grantBtn =
-            item.grantable !== false
-              ? '<button type="button" class="btn" data-global-approval="approve-15m" data-approval-id="' +
-                id +
-                '">Approve 15m</button>'
-              : '';
-          actionsEl.innerHTML =
-            '<button type="button" class="btn primary" data-global-approval="approve" data-approval-id="' +
-            id +
-            '">Approve</button>' +
-            grantBtn +
-            '<button type="button" class="btn danger" data-global-approval="deny" data-approval-id="' +
-            id +
-            '">Deny</button>';
+          const id = String(item.id ?? '');
+          const mkBtn = (cls, action, label) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = cls;
+            btn.setAttribute('data-global-approval', action);
+            btn.setAttribute('data-approval-id', id);
+            btn.textContent = label;
+            return btn;
+          };
+          const buttons = [mkBtn('btn primary', 'approve', 'Approve')];
+          if (item.grantable !== false) buttons.push(mkBtn('btn', 'approve-15m', 'Approve 15m'));
+          buttons.push(mkBtn('btn danger', 'deny', 'Deny'));
+          actionsEl.replaceChildren(...buttons);
         }
         renderApprovalPreviewBody(item);
         if (typeof dlg.showModal === 'function' && !dlg.open) {
