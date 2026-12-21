@@ -113,7 +113,7 @@ export function validateDbConnectionInput(raw, existing, defaults) {
   let port = 0;
   let database = '';
   let username = '';
-  let ssl = typeof raw.ssl === 'boolean' ? raw.ssl : (existing?.ssl ?? false);
+  const ssl = typeof raw.ssl === 'boolean' ? raw.ssl : (existing?.ssl ?? false);
 
   if (driver === 'sqlite') {
     const candidatePath = typeof raw.filePath === 'string' ? raw.filePath : (existing?.filePath ?? '');

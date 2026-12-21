@@ -1515,7 +1515,6 @@ export class LocalBrowserMcpOrchestrator {
           return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
         },
         getDbDashboardState: async () => {
-          const s = this.settingsStore.get();
           return {
             services: this.registry.list().map((svc) => svc.getStatus()),
             status: this.dbService.getStatus(),
