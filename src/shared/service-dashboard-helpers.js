@@ -943,6 +943,7 @@ export function renderTaskAgentSectionHtml(opts) {
   const cloudListId = opts.cloudListId || `${sid}-cloud-fallback-order`;
   const noAutoSave = opts.noAutoSave !== false;
   const showStatusRow = opts.showStatusRow !== false;
+  /** @param {string} field @param {string} [scale] */
   const fieldAttrs = (field, scale) => {
     if (!noAutoSave) return '';
     return ` data-no-autosave="true" data-task-agent-field="${field}"${scale ? ` data-task-agent-scale="${scale}"` : ''}`;

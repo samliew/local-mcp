@@ -31,6 +31,7 @@ function makeRes() {
   /** @type {{ statusCode: number, headers: Record<string, string>, raw: string }} */
   const state = { statusCode: 0, headers: {}, raw: '' };
   const res = {
+    /** @param {number} status @param {Record<string, unknown>} [headers] */
     writeHead(status, headers = {}) {
       state.statusCode = status;
       for (const [k, v] of Object.entries(headers)) {
@@ -38,6 +39,7 @@ function makeRes() {
       }
       return res;
     },
+    /** @param {unknown} [chunk] */
     end(chunk) {
       if (chunk !== undefined && chunk !== null) {
         state.raw += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
@@ -81,7 +83,7 @@ function makeRouter(overrides = {}) {
     _isToolAllowedByProfile: overrides.isToolAllowedByProfile ?? (() => true),
     _invokePluginRpc:
       overrides.invokePluginRpc ??
-      (async (_plugin, rpc) => {
+      (async (/** @type {any} */ _plugin, /** @type {any} */ rpc) => {
         if (rpc.method === 'tools/list') {
           return {
             jsonrpc: '2.0',
@@ -109,6 +111,7 @@ function makeRouter(overrides = {}) {
     registry: /** @type {any} */ (registry),
     unifiedMcp: /** @type {any} */ (unifiedMcp),
     auditLog: /** @type {any} */ ({
+      /** @param {any} entry */
       record(entry) {
         auditEntries.push(entry);
       },
@@ -268,7 +271,7 @@ test('RestRouter enforces profile blocking, maps empty reply to 502, and handles
   /** @type {any[]} */
   const seenRpcs = [];
   const ok = makeRouter({
-    invokePluginRpc: async (_p, rpc) => {
+    invokePluginRpc: async (/** @type {any} */ _p, /** @type {any} */ rpc) => {
       seenRpcs.push(rpc);
       return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'done' }] } };
     },
@@ -310,7 +313,11 @@ test('RestRouter classifies RPC errors and isError tool results to HTTP status c
 
   for (const tc of cases) {
     const mock = makeRouter({
-      invokePluginRpc: async (_p, rpc) => ({ jsonrpc: '2.0', id: rpc.id, error: tc.rpcError }),
+      invokePluginRpc: async (/** @type {any} */ _p, /** @type {any} */ rpc) => ({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        error: tc.rpcError,
+      }),
     });
     const res = makeRes();
     await mock.router.handleRequest(
@@ -324,7 +331,7 @@ test('RestRouter classifies RPC errors and isError tool results to HTTP status c
   }
 
   const isErr = makeRouter({
-    invokePluginRpc: async (_p, rpc) => ({
+    invokePluginRpc: async (/** @type {any} */ _p, /** @type {any} */ rpc) => ({
       jsonrpc: '2.0',
       id: rpc.id,
       result: { isError: true, content: [{ type: 'text', text: 'File not found' }] },
