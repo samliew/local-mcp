@@ -396,6 +396,13 @@ export function renderFolderDashboardView(state) {
                   </label>
                   <div class="field-desc">Blocks reading .env files, private keys, and other sensitive files.</div>
                 </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-folder-write-approval">
+                    <span class="toggle-title">Require Approval for File Writes</span>
+                    <span class="switch"><input id="set-folder-write-approval" type="checkbox" data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Prompts in the dashboard with a side-by-side diff preview before applying write_file, edit_file, or apply_patch.</div>
+                </div>
               </div>
             </div>
             <div class="field">

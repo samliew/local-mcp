@@ -978,6 +978,30 @@ export function createFsTools() {
         const existedBefore = existsSync(absPath);
         const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
         const afterContent = String(args.content ?? '');
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const fullDiff = createTwoFilesPatch(
+            relPath,
+            relPath,
+            beforeContent ?? '',
+            afterContent,
+            existedBefore ? 'before' : '(new file)',
+            'after',
+            { context: 3 }
+          );
+          const decision = await ctx.requestApproval('write_file', `${mount.name}:${relPath}`, {
+            scopeKey: `folder:${mount.name}:${relPath}`,
+            preview: {
+              kind: 'diff',
+              title: `${existedBefore ? 'Overwrite' : 'Create'} ${relPath}`,
+              filePath: `${mount.name}/${relPath}`,
+              language: path.extname(relPath).replace(/^\./, '') || 'text',
+              unifiedDiff: fullDiff,
+            },
+          });
+          if (!decision.approved) {
+            throw new Error(`Operator denied write_file: ${decision.reason}`);
+          }
+        }
         await mkdir(path.dirname(absPath), { recursive: true });
         await writeFile(absPath, afterContent, 'utf8');
         const snap = ctx.snapshots.record({
@@ -1185,6 +1209,24 @@ export function createFsTools() {
           afterContent = applyTextEdit(afterContent, String(e.oldText), String(e.newText ?? ''), Boolean(e.replaceAll));
         }
 
+        const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, afterContent, 'before', 'after', {
+          context: 3,
+        });
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const decision = await ctx.requestApproval('edit_file', `${mount.name}:${relPath}`, {
+            scopeKey: `folder:${mount.name}:${relPath}`,
+            preview: {
+              kind: 'diff',
+              title: `Edit ${relPath}`,
+              filePath: `${mount.name}/${relPath}`,
+              language: path.extname(relPath).replace(/^\./, '') || 'text',
+              unifiedDiff: fullDiff,
+            },
+          });
+          if (!decision.approved) {
+            throw new Error(`Operator denied edit_file: ${decision.reason}`);
+          }
+        }
         await writeFile(absPath, afterContent, 'utf8');
         const snap = ctx.snapshots.record({
           tool: 'edit_file',
@@ -1194,9 +1236,6 @@ export function createFsTools() {
           existedBefore: true,
           beforeContent,
           afterContent,
-        });
-        const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, afterContent, 'before', 'after', {
-          context: 3,
         });
         const diffTruncated = fullDiff.length > 16_000;
         return {
@@ -1261,6 +1300,24 @@ export function createFsTools() {
         if (patched === false) {
           throw new Error('Patch failed to apply cleanly against current file contents.');
         }
+        const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, patched, 'before', 'after', {
+          context: 3,
+        });
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const decision = await ctx.requestApproval('apply_patch', `${mount.name}:${relPath}`, {
+            scopeKey: `folder:${mount.name}:${relPath}`,
+            preview: {
+              kind: 'diff',
+              title: `Patch ${relPath}`,
+              filePath: `${mount.name}/${relPath}`,
+              language: path.extname(relPath).replace(/^\./, '') || 'text',
+              unifiedDiff: fullDiff,
+            },
+          });
+          if (!decision.approved) {
+            throw new Error(`Operator denied apply_patch: ${decision.reason}`);
+          }
+        }
         await writeFile(absPath, patched, 'utf8');
         const snap = ctx.snapshots.record({
           tool: 'apply_patch',
@@ -1270,9 +1327,6 @@ export function createFsTools() {
           existedBefore: true,
           beforeContent,
           afterContent: patched,
-        });
-        const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, patched, 'before', 'after', {
-          context: 3,
         });
         const diffTruncated = fullDiff.length > 16_000;
         return {

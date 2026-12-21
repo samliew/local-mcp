@@ -763,6 +763,39 @@ export const API_ENDPOINTS = [
 
   // 5. Audit & Screenshots
   {
+    id: 'telemetry-tools-get',
+    method: 'GET',
+    path: '/api/telemetry/tools',
+    category: 'status-lifecycle',
+    summary: 'Query per-tool telemetry aggregates',
+    description:
+      'Returns per-tool call counts, error rates, average/p95/max latency, and average payload size over the requested time window.',
+    params: [
+      {
+        name: 'hours',
+        in: 'query',
+        type: 'number',
+        required: false,
+        description: 'Lookback window in hours (1–720, default 24).',
+      },
+      {
+        name: 'service',
+        in: 'query',
+        type: 'string',
+        required: false,
+        description: 'Optional service filter (e.g. browser, folder, terminal, desktop).',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'number',
+        required: false,
+        description: 'Maximum number of tools to return (1–100, default 15).',
+      },
+    ],
+    statusCodes: [{ code: 200, description: 'Per-tool telemetry rollups returned.' }],
+  },
+  {
     id: 'audit-get',
     method: 'GET',
     path: '/api/audit',

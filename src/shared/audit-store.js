@@ -27,6 +27,27 @@ import { DatabaseSync } from 'node:sqlite';
  */
 
 /**
+ * @typedef {Object} ToolTelemetryRow
+ * @property {string} service
+ * @property {string} toolName
+ * @property {number} calls
+ * @property {number} errors
+ * @property {number} errorRate
+ * @property {number} avgMs
+ * @property {number} p95Ms
+ * @property {number} maxMs
+ * @property {number} avgPayloadBytes
+ */
+
+/**
+ * @typedef {Object} ToolTelemetryResult
+ * @property {number} hours
+ * @property {number} totalCalls
+ * @property {number} totalErrors
+ * @property {ToolTelemetryRow[]} tools
+ */
+
+/**
  * Infers the service name from an `AuditEntry`'s toolName or path.
  *
  * @param {string | null | undefined} toolName
@@ -397,6 +418,101 @@ export class AuditStore {
       avgMs: Number(r.avgMs),
       maxMs: Number(r.maxMs),
     }));
+  }
+
+  /**
+   * Returns per-tool telemetry aggregates (calls, error rate, avg/p95/max latency, and average payload size)
+   * over the requested time window.
+   *
+   * @param {{ hours?: number, service?: string, limit?: number }} [options]
+   * @returns {ToolTelemetryResult}
+   */
+  queryToolTelemetry(options = {}) {
+    const rawHours = Number(options.hours ?? 24);
+    const hours = Number.isFinite(rawHours) ? Math.min(720, Math.max(1, rawHours)) : 24;
+    const rawLimit = Number(options.limit ?? 15);
+    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.round(rawLimit))) : 15;
+    const service = options.service && options.service !== 'all' ? String(options.service) : undefined;
+    const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
+
+    const clauses = ["timestamp >= ?", "tool_name IS NOT NULL", "tool_name != ''"];
+    /** @type {Array<string | number>} */
+    const params = [cutoff];
+    if (service) {
+      clauses.push('service = ?');
+      params.push(service);
+    }
+    const where = clauses.join(' AND ');
+    const errExpr =
+      "CASE WHEN status_code >= 400 OR outcome IN ('policy_blocked', 'approval_denied', 'denied', 'rate_limited', 'error') THEN 1 ELSE 0 END";
+
+    const totalsRow = /** @type {{ totalCalls: number, totalErrors: number } | undefined} */ (
+      this._db
+        .prepare(
+          `SELECT COUNT(*) AS totalCalls, COALESCE(SUM(${errExpr}), 0) AS totalErrors
+           FROM audit_entries
+           WHERE ${where}`
+        )
+        .get(...params)
+    );
+
+    const rows = /** @type {Array<Record<string, unknown>>} */ (
+      this._db
+        .prepare(
+          `SELECT service,
+                  tool_name AS toolName,
+                  COUNT(*) AS calls,
+                  COALESCE(SUM(${errExpr}), 0) AS errors,
+                  ROUND(AVG(duration_ms), 2) AS avgMs,
+                  ROUND(MAX(duration_ms), 2) AS maxMs,
+                  ROUND(AVG(COALESCE(LENGTH(args_payload), LENGTH(args_summary), 0)), 0) AS avgPayloadBytes
+           FROM audit_entries
+           WHERE ${where}
+           GROUP BY service, tool_name
+           ORDER BY calls DESC, avgMs DESC
+           LIMIT ?`
+        )
+        .all(...params, limit)
+    );
+
+    const durStmt = this._db.prepare(
+      `SELECT duration_ms AS durationMs
+       FROM audit_entries
+       WHERE timestamp >= ? AND service = ? AND tool_name = ?
+       ORDER BY id DESC
+       LIMIT 200`
+    );
+
+    /** @type {ToolTelemetryRow[]} */
+    const tools = rows.map((r) => {
+      const svc = String(r.service);
+      const toolName = String(r.toolName);
+      const calls = Number(r.calls ?? 0);
+      const errors = Number(r.errors ?? 0);
+      const durRows = /** @type {Array<{ durationMs: number }>} */ (durStmt.all(cutoff, svc, toolName));
+      const durs = durRows.map((d) => Number(d.durationMs ?? 0)).sort((a, b) => a - b);
+      const p95Idx = durs.length > 0 ? Math.min(durs.length - 1, Math.floor(0.95 * (durs.length - 1))) : 0;
+      const p95Ms = durs.length > 0 ? Math.round(durs[p95Idx] * 100) / 100 : 0;
+      const errorRate = calls > 0 ? Math.round((errors / calls) * 1000) / 10 : 0;
+      return {
+        service: svc,
+        toolName,
+        calls,
+        errors,
+        errorRate,
+        avgMs: Number(r.avgMs ?? 0),
+        p95Ms,
+        maxMs: Number(r.maxMs ?? 0),
+        avgPayloadBytes: Number(r.avgPayloadBytes ?? 0),
+      };
+    });
+
+    return {
+      hours,
+      totalCalls: Number(totalsRow?.totalCalls ?? 0),
+      totalErrors: Number(totalsRow?.totalErrors ?? 0),
+      tools,
+    };
   }
 
   /**

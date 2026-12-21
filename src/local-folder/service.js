@@ -54,7 +54,10 @@ export class LocalFolderService extends McpServiceBase {
    *   trayEnabled?: boolean,
    *   readOnly?: boolean,
    *   secretGuardEnabled?: boolean,
+   *   requireWriteApproval?: boolean,
    *   shellEnabled?: boolean,
+   *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   approvalTimeoutMs?: number,
    *   initialMounts?: import('./mount-manager.js').FolderMount[],
    *   presets?: import('./tools/preset-shell-tools.js').CommandPreset[],
    *   addPreset?: (preset: import('./tools/preset-shell-tools.js').CommandPreset) => Promise<void> | void,
@@ -82,12 +85,15 @@ export class LocalFolderService extends McpServiceBase {
       readOnly: options.readOnly ?? false,
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
+      approvalQueue: options.approvalQueue ?? null,
       llmRouter: options.llmRouter ?? null,
     });
     this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.secretGuardEnabled = options.secretGuardEnabled ?? true;
+    this.requireWriteApproval = options.requireWriteApproval ?? false;
     this.shellEnabled = options.shellEnabled ?? false;
+    this._approvalTimeoutMs = options.approvalTimeoutMs ?? 120_000;
     /** @type {'stopped' | 'running' | 'starting' | 'error' | 'paused'} */
     this.state = 'stopped';
 
@@ -445,7 +451,30 @@ export class LocalFolderService extends McpServiceBase {
         readOnly: effectiveReadOnly,
         shellEnabled: this.shellEnabled,
         secretGuardEnabled: this.secretGuardEnabled,
+        requireWriteApproval: this.requireWriteApproval,
       }),
+      /**
+       * Requests interactive operator approval (with optional diff/structured preview) via ApprovalQueue.
+       *
+       * @param {string} toolName
+       * @param {string | null} argsSummary
+       * @param {{ scopeKey?: string, grantable?: boolean, preview?: import('../shared/approval-queue.js').ApprovalPreview | null }} [opts]
+       */
+      requestApproval: (toolName, argsSummary, opts = {}) => {
+        if (!this._approvalQueue) {
+          return Promise.resolve({ approved: true, reason: 'Approval queue unavailable.' });
+        }
+        return this._approvalQueue.requestApproval({
+          toolName,
+          argsSummary,
+          clientIp: 'local',
+          timeoutMs: this._approvalTimeoutMs,
+          signal: runtime.signal,
+          scopeKey: opts.scopeKey,
+          grantable: opts.grantable,
+          preview: opts.preview ?? null,
+        });
+      },
       /**
        * @param {string} mountName
        * @param {{ reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }} [opts]

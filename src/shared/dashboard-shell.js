@@ -176,6 +176,26 @@ export function renderDashboardShell(options) {
       ${options.bodyHtml}
     </main>
   </div>
+  <dialog id="lmcp-approval-preview-dialog" class="lmcp-payload-dialog lmcp-diff-dialog" aria-labelledby="lmcp-diff-dialog-title">
+    <div class="lmcp-diff-header">
+      <div class="lmcp-diff-title-wrap">
+        <h2 id="lmcp-diff-dialog-title" class="lmcp-diff-title">Approval Preview</h2>
+        <div id="lmcp-diff-meta" class="muted mono"></div>
+      </div>
+      <div class="row">
+        <div id="lmcp-diff-mode-toggle" class="row" style="display:none;">
+          <button type="button" class="btn btn-sm primary" data-diff-mode="split">Side-by-Side</button>
+          <button type="button" class="btn btn-sm" data-diff-mode="unified">Unified</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="lmcp-diff-close-btn">Close</button>
+      </div>
+    </div>
+    <div id="lmcp-diff-body" class="lmcp-diff-body" tabindex="0"></div>
+    <div class="lmcp-diff-footer">
+      <div id="lmcp-diff-truncated-note" class="muted" style="display:none;">Preview truncated to 64 KB for safety.</div>
+      <div class="row" id="lmcp-diff-actions"></div>
+    </div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" role="tooltip"></div>
   <script>
@@ -856,6 +876,13 @@ ${getAuditClientScript()}
                       id +
                       '" data-tooltip="Approve now and auto-approve matching calls in this scope for 15 minutes.">Approve 15m</button>'
                     : '';
+                const previewBtn = a.preview
+                  ? '<button type="button" class="btn" data-global-approval="preview" data-approval-id="' +
+                    id +
+                    '">' +
+                    (a.preview.kind === 'diff' ? 'Inspect Diff' : 'Preview') +
+                    '</button>'
+                  : '';
                 return (
                   '<div class="row banner-row">' +
                   '<div><strong class="mono">' +
@@ -866,6 +893,7 @@ ${getAuditClientScript()}
                   window.escapeHtml(a.argsSummary || a.reason || '') +
                   '</span></div>' +
                   '<div class="row">' +
+                  previewBtn +
                   '<button type="button" class="btn primary" data-global-approval="approve" data-approval-id="' +
                   id +
                   '">Approve</button>' +
@@ -978,6 +1006,13 @@ ${getAuditClientScript()}
         const approvalAction = target.getAttribute('data-global-approval');
         if (approvalAction) {
           const approvalId = target.getAttribute('data-approval-id') || '';
+          if (approvalAction === 'preview') {
+            const item = pendingApprovals.find((a) => a.id === approvalId);
+            if (item && typeof window.lmcpOpenApprovalPreview === 'function') {
+              window.lmcpOpenApprovalPreview(item);
+            }
+            return;
+          }
           const approve = approvalAction === 'approve' || approvalAction === 'approve-15m';
           const payload =
             approvalAction === 'approve-15m'
@@ -1194,9 +1229,266 @@ ${getAuditClientScript()}
           if (!item) return;
           pendingApprovals = pendingApprovals.filter((a) => a.id !== item.id);
           renderGlobalApprovalBanner();
+          if (activePreviewApprovalId && item.id === activePreviewApprovalId) {
+            closeApprovalPreview();
+          }
           window.dispatchEvent(new CustomEvent('lmcp:approval_resolved', { detail: item }));
         });
+        es.addEventListener('meshcentral_status', (ev) => {
+          const detail = safeParse(ev.data);
+          if (detail) window.dispatchEvent(new CustomEvent('lmcp:meshcentral-status', { detail }));
+        });
+        es.addEventListener('remote_shares_changed', (ev) => {
+          const detail = safeParse(ev.data) || {};
+          window.dispatchEvent(new CustomEvent('lmcp:remote-shares-changed', { detail }));
+        });
+        es.addEventListener('remote_devices_changed', (ev) => {
+          const detail = safeParse(ev.data) || {};
+          window.dispatchEvent(new CustomEvent('lmcp:remote-devices-changed', { detail }));
+        });
       }
+
+      let activePreviewApprovalId = null;
+      let activePreviewItem = null;
+      let activeDiffMode = 'split';
+
+      const KW_RE =
+        /\b(const|let|var|function|return|async|await|import|export|from|class|extends|if|else|for|while|switch|case|try|catch|finally|throw|new|typeof|instanceof|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|OFFSET|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|WITH|AS|AND|OR|NOT|IN|IS|EXPLAIN|PRAGMA|BEGIN|COMMIT|ROLLBACK|def|elif|pass|lambda|None|True|False)\b/g;
+
+      function highlightCodeLine(raw) {
+        const escaped = window.escapeHtml(raw || '');
+        if (!escaped) return '&nbsp;';
+        const trimmed = escaped.trim();
+        if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('--')) {
+          return '<span class="tok-cmt">' + escaped + '</span>';
+        }
+        return escaped
+          .replace(/(&quot;(?:\\\\.|[^&])*?&quot;|&#39;(?:\\\\.|[^&])*?&#39;|\`[^\`]*?\`)/g, '<span class="tok-str">$1</span>')
+          .replace(KW_RE, '<span class="tok-kw">$1</span>')
+          .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
+      }
+
+      function parseUnifiedDiffRows(unifiedDiff) {
+        const lines = String(unifiedDiff || '').replace(/\r\n/g, '\n').split('\n');
+        const rows = [];
+        let oldLn = 0;
+        let newLn = 0;
+        const hunkRe = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i];
+          if (line.startsWith('===') || line.startsWith('Index:') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+            continue;
+          }
+          const m = hunkRe.exec(line);
+          if (m) {
+            oldLn = Number(m[1]);
+            newLn = Number(m[2]);
+            rows.push({ type: 'hunk', text: line });
+            continue;
+          }
+          if (line.startsWith('-')) {
+            rows.push({ type: 'del', oldLn: oldLn++, newLn: '', text: line.slice(1) });
+          } else if (line.startsWith('+')) {
+            rows.push({ type: 'add', oldLn: '', newLn: newLn++, text: line.slice(1) });
+          } else if (line.startsWith(' ')) {
+            rows.push({ type: 'ctx', oldLn: oldLn++, newLn: newLn++, text: line.slice(1) });
+          } else if (line.length > 0) {
+            rows.push({ type: 'ctx', oldLn: oldLn > 0 ? oldLn++ : '', newLn: newLn > 0 ? newLn++ : '', text: line });
+          }
+        }
+        return rows;
+      }
+
+      function renderDiffTableHtml(unifiedDiff, mode) {
+        const rows = parseUnifiedDiffRows(unifiedDiff);
+        if (rows.length === 0) {
+          return '<div class="muted" style="padding:12px;">No textual diff hunks to display.</div>';
+        }
+        if (mode === 'unified') {
+          return (
+            '<table class="diff-table diff-unified"><tbody>' +
+            rows
+              .map((r) => {
+                if (r.type === 'hunk') {
+                  return '<tr class="diff-row-hunk"><td colspan="3" class="diff-hunk mono">' + window.escapeHtml(r.text) + '</td></tr>';
+                }
+                const cls = r.type === 'add' ? 'diff-row-add' : r.type === 'del' ? 'diff-row-del' : 'diff-row-ctx';
+                const prefix = r.type === 'add' ? '+' : r.type === 'del' ? '-' : ' ';
+                return (
+                  '<tr class="' +
+                  cls +
+                  '"><td class="diff-ln mono">' +
+                  r.oldLn +
+                  '</td><td class="diff-ln mono">' +
+                  r.newLn +
+                  '</td><td class="diff-code mono"><span class="diff-sign">' +
+                  prefix +
+                  '</span>' +
+                  highlightCodeLine(r.text) +
+                  '</td></tr>'
+                );
+              })
+              .join('') +
+            '</tbody></table>'
+          );
+        }
+        const splitRows = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          const r = rows[i];
+          if (r.type === 'hunk') {
+            splitRows.push('<tr class="diff-row-hunk"><td colspan="4" class="diff-hunk mono">' + window.escapeHtml(r.text) + '</td></tr>');
+            continue;
+          }
+          if (r.type === 'ctx') {
+            const code = highlightCodeLine(r.text);
+            splitRows.push(
+              '<tr class="diff-row-ctx"><td class="diff-ln mono">' +
+                r.oldLn +
+                '</td><td class="diff-code mono">' +
+                code +
+                '</td><td class="diff-ln mono">' +
+                r.newLn +
+                '</td><td class="diff-code mono">' +
+                code +
+                '</td></tr>'
+            );
+            continue;
+          }
+          const dels = [];
+          const adds = [];
+          while (i < rows.length && rows[i].type === 'del') {
+            dels.push(rows[i]);
+            i += 1;
+          }
+          while (i < rows.length && rows[i].type === 'add') {
+            adds.push(rows[i]);
+            i += 1;
+          }
+          i -= 1;
+          const pairCount = Math.max(dels.length, adds.length);
+          for (let j = 0; j < pairCount; j += 1) {
+            const d = dels[j] || null;
+            const a = adds[j] || null;
+            splitRows.push(
+              '<tr>' +
+                '<td class="diff-ln mono ' +
+                (d ? 'diff-row-del' : 'diff-cell-empty') +
+                '">' +
+                (d ? d.oldLn : '') +
+                '</td><td class="diff-code mono ' +
+                (d ? 'diff-row-del' : 'diff-cell-empty') +
+                '">' +
+                (d ? highlightCodeLine(d.text) : '') +
+                '</td><td class="diff-ln mono ' +
+                (a ? 'diff-row-add' : 'diff-cell-empty') +
+                '">' +
+                (a ? a.newLn : '') +
+                '</td><td class="diff-code mono ' +
+                (a ? 'diff-row-add' : 'diff-cell-empty') +
+                '">' +
+                (a ? highlightCodeLine(a.text) : '') +
+                '</td></tr>'
+            );
+          }
+        }
+        return '<table class="diff-table diff-split"><tbody>' + splitRows.join('') + '</tbody></table>';
+      }
+
+      function renderApprovalPreviewBody(item) {
+        const bodyEl = document.getElementById('lmcp-diff-body');
+        const toggleEl = document.getElementById('lmcp-diff-mode-toggle');
+        if (!bodyEl || !item || !item.preview) return;
+        const p = item.preview;
+        if (p.kind === 'diff' && p.unifiedDiff) {
+          if (toggleEl) toggleEl.style.display = 'flex';
+          bodyEl.innerHTML = renderDiffTableHtml(p.unifiedDiff, activeDiffMode);
+        } else if (p.kind === 'sql' && p.sql) {
+          if (toggleEl) toggleEl.style.display = 'none';
+          const lines = String(p.sql).replace(/\r\n/g, '\n').split('\n');
+          bodyEl.innerHTML =
+            '<pre class="lmcp-sql-preview mono">' +
+            lines.map((ln) => highlightCodeLine(ln)).join('\n') +
+            '</pre>';
+        } else {
+          if (toggleEl) toggleEl.style.display = 'none';
+          const entries = p.fields ? Object.entries(p.fields) : [];
+          bodyEl.innerHTML =
+            entries.length > 0
+              ? '<table class="diff-table"><tbody>' +
+                entries
+                  .map(
+                    ([k, v]) =>
+                      '<tr><th class="diff-field-key mono">' +
+                      window.escapeHtml(k) +
+                      '</th><td class="diff-code mono">' +
+                      window.escapeHtml(v) +
+                      '</td></tr>'
+                  )
+                  .join('') +
+                '</tbody></table>'
+              : '<div class="muted" style="padding:12px;">No structured preview fields.</div>';
+        }
+      }
+
+      function closeApprovalPreview() {
+        const dlg = document.getElementById('lmcp-approval-preview-dialog');
+        activePreviewApprovalId = null;
+        activePreviewItem = null;
+        if (dlg && typeof dlg.close === 'function' && dlg.open) {
+          dlg.close();
+        }
+      }
+
+      window.lmcpOpenApprovalPreview = function (item) {
+        const dlg = document.getElementById('lmcp-approval-preview-dialog');
+        const titleEl = document.getElementById('lmcp-diff-dialog-title');
+        const metaEl = document.getElementById('lmcp-diff-meta');
+        const truncEl = document.getElementById('lmcp-diff-truncated-note');
+        const actionsEl = document.getElementById('lmcp-diff-actions');
+        if (!dlg || !item || !item.preview) return;
+        activePreviewApprovalId = item.id;
+        activePreviewItem = item;
+        if (titleEl) titleEl.textContent = item.preview.title || item.toolName || 'Approval Preview';
+        if (metaEl) {
+          const parts = [item.toolName];
+          if (item.preview.filePath) parts.push(item.preview.filePath);
+          if (item.scopeKey) parts.push(item.scopeKey);
+          metaEl.textContent = parts.filter(Boolean).join(' • ');
+        }
+        if (truncEl) truncEl.style.display = item.preview.truncated ? 'block' : 'none';
+        if (actionsEl) {
+          const id = window.escapeHtml(item.id);
+          const grantBtn =
+            item.grantable !== false
+              ? '<button type="button" class="btn" data-global-approval="approve-15m" data-approval-id="' +
+                id +
+                '">Approve 15m</button>'
+              : '';
+          actionsEl.innerHTML =
+            '<button type="button" class="btn primary" data-global-approval="approve" data-approval-id="' +
+            id +
+            '">Approve</button>' +
+            grantBtn +
+            '<button type="button" class="btn danger" data-global-approval="deny" data-approval-id="' +
+            id +
+            '">Deny</button>';
+        }
+        renderApprovalPreviewBody(item);
+        if (typeof dlg.showModal === 'function' && !dlg.open) {
+          dlg.showModal();
+        }
+      };
+
+      document.getElementById('lmcp-diff-close-btn')?.addEventListener('click', closeApprovalPreview);
+      document.getElementById('lmcp-diff-mode-toggle')?.addEventListener('click', (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest('[data-diff-mode]') : null;
+        if (!btn) return;
+        activeDiffMode = btn.getAttribute('data-diff-mode') === 'unified' ? 'unified' : 'split';
+        document.querySelectorAll('#lmcp-diff-mode-toggle [data-diff-mode]').forEach((b) => {
+          b.classList.toggle('primary', b.getAttribute('data-diff-mode') === activeDiffMode);
+        });
+        if (activePreviewItem) renderApprovalPreviewBody(activePreviewItem);
+      });
     })();
   </script>
   <script src="/assets/idiomorph.bundle.js"></script>${extraScript}

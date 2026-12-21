@@ -605,6 +605,71 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
+    <div class="card section" id="sec-shared-telemetry">
+      <details class="sec-details" data-section-id="sec-shared-telemetry"${secOpen('sec-shared-telemetry')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Telemetry &amp; Tool Rollups</span>
+        </summary>
+        <div class="sec-body">
+          <div class="controls">
+            <select id="telemetry-hours" aria-label="Telemetry time window" class="w-auto">
+              <option value="6">Last 6 hours</option>
+              <option value="24" selected>Last 24 hours</option>
+              <option value="72">Last 3 days</option>
+              <option value="168">Last 7 days</option>
+            </select>
+            <select id="telemetry-service" aria-label="Telemetry service filter" class="w-auto">
+              <option value="all">All services</option>
+              ${state.services.map((svc) => `<option value="${escapeHtml(svc.id)}">${escapeHtml(svc.name)}</option>`).join('')}
+            </select>
+            <button type="button" id="btn-refresh-telemetry" class="btn">Refresh Charts</button>
+            <span id="telemetry-summary-pill" class="pill muted">Loading…</span>
+          </div>
+          <div class="telemetry-charts-grid">
+            <div class="telemetry-chart-card">
+              <div class="telemetry-chart-head">
+                <span>Calls &amp; Errors Over Time</span>
+                <span class="muted">Hourly buckets</span>
+              </div>
+              <div class="telemetry-canvas-wrap">
+                <canvas id="telemetry-canvas-calls" class="telemetry-canvas" aria-label="Calls and errors chart"></canvas>
+                <div id="telemetry-tooltip-calls" class="telemetry-tooltip"></div>
+              </div>
+            </div>
+            <div class="telemetry-chart-card">
+              <div class="telemetry-chart-head">
+                <span>Avg &amp; Max Latency (ms)</span>
+                <span class="muted">Hourly buckets</span>
+              </div>
+              <div class="telemetry-canvas-wrap">
+                <canvas id="telemetry-canvas-latency" class="telemetry-canvas" aria-label="Latency chart"></canvas>
+                <div id="telemetry-tooltip-latency" class="telemetry-tooltip"></div>
+              </div>
+            </div>
+          </div>
+          <div class="table-wrap mt-12" tabindex="0" role="region" aria-label="Top Tools Telemetry">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th>Service</th>
+                  <th>Calls</th>
+                  <th>Error %</th>
+                  <th>Avg ms</th>
+                  <th>P95 ms</th>
+                  <th>Max ms</th>
+                  <th>Avg Payload</th>
+                </tr>
+              </thead>
+              <tbody id="telemetry-tools-tbody">
+                <tr><td colspan="8" class="muted">Loading tool telemetry…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </div>
+
     <div class="card section" id="sec-shared-audit">
       <details class="sec-details" data-section-id="sec-shared-audit"${secOpen('sec-shared-audit')}>
         <summary class="section-summary">
@@ -613,6 +678,11 @@ export function renderSharedDashboardView(state) {
         <div class="sec-body">
           <div class="controls audit-controls">
             <input id="search-shared-audit" type="text" aria-label="Search audit log" placeholder="Search tool, details, or IP..." class="w-auto search-input" />
+            <select id="filter-shared-service" aria-label="Filter service" class="w-auto">
+              <option value="all">All services</option>
+              ${state.services.map((svc) => `<option value="${escapeHtml(svc.id)}">${escapeHtml(svc.name)}</option>`).join('')}
+              <option value="gateway">Gateway</option>
+            </select>
             <select id="filter-shared-outcome" aria-label="Filter outcome" class="w-auto">
               <option value="all">All outcomes</option>
               <option value="allowed">Allowed</option>
@@ -623,6 +693,7 @@ export function renderSharedDashboardView(state) {
               <option value="paused">Paused (503)</option>
               <option value="error">Errors</option>
             </select>
+            <button type="button" id="btn-toggle-live-audit" class="btn audit-live-badge" data-tooltip="Pause or resume live SSE audit updates.">Pause Live <span id="shared-audit-unread" class="pill" style="display:none;">0</span></button>
             <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-shared-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
@@ -1514,17 +1585,55 @@ export function renderSharedDashboardView(state) {
       });
 
       let sharedAuditEntries = ${JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c')};
+      let sharedAuditLivePaused = false;
+      let sharedAuditBuffered = [];
+
+      function inferEntryService(e) {
+        if (e && e.service) return String(e.service);
+        const t = String((e && e.toolName) || '');
+        if (t.startsWith('folder_')) return 'folder';
+        if (t.startsWith('terminal_')) return 'terminal';
+        if (t.startsWith('desktop_') || t.startsWith('clipboard_') || t.startsWith('screen_') || t.startsWith('window_') || t.startsWith('remote_desktop_')) return 'desktop';
+        if (t.startsWith('download_')) return 'download';
+        if (t.startsWith('connection_') || t.startsWith('connections_') || t.startsWith('connector_')) return 'connector';
+        if (t.startsWith('browser_')) return 'browser';
+        const p = String((e && e.path) || '');
+        if (p.includes('/folder')) return 'folder';
+        if (p.includes('/terminal')) return 'terminal';
+        if (p.includes('/desktop')) return 'desktop';
+        if (p.includes('/download')) return 'download';
+        if (p.includes('/connector')) return 'connector';
+        return 'gateway';
+      }
+
+      function updateLiveAuditBtn() {
+        const btn = document.getElementById('btn-toggle-live-audit');
+        const badge = document.getElementById('shared-audit-unread');
+        if (!btn) return;
+        const label = sharedAuditLivePaused ? 'Resume Live ' : 'Pause Live ';
+        if (btn.firstChild && btn.firstChild.nodeType === 3) {
+          btn.firstChild.textContent = label;
+        }
+        if (badge) {
+          const n = sharedAuditBuffered.length;
+          badge.textContent = n > 0 ? '+' + n : '0';
+          badge.style.display = sharedAuditLivePaused && n > 0 ? 'inline-flex' : 'none';
+        }
+      }
 
       function renderSharedAudit() {
         const tbody = document.getElementById('shared-audit-tbody');
         if (!tbody) return;
         const filterEl = document.getElementById('filter-shared-outcome');
+        const svcEl = document.getElementById('filter-shared-service');
         const searchEl = document.getElementById('search-shared-audit');
         const filter = filterEl ? filterEl.value : 'all';
+        const svcFilter = svcEl ? svcEl.value : 'all';
         const q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
         const rows = sharedAuditEntries.filter((e) => {
           const outcome = String(e.outcome || e.decision || 'error');
           if (filter !== 'all' && outcome !== filter) return false;
+          if (svcFilter !== 'all' && inferEntryService(e) !== svcFilter) return false;
           if (!q) return true;
           const hay = [e.toolName, e.rpcMethod || e.method, e.argsSummary, e.argsPayload, e.note, e.clientIp, e.path].join(' ').toLowerCase();
           return hay.includes(q);
@@ -1546,7 +1655,17 @@ export function renderSharedDashboardView(state) {
       });
 
       document.getElementById('filter-shared-outcome')?.addEventListener('change', renderSharedAudit);
+      document.getElementById('filter-shared-service')?.addEventListener('change', renderSharedAudit);
       document.getElementById('search-shared-audit')?.addEventListener('input', renderSharedAudit);
+      document.getElementById('btn-toggle-live-audit')?.addEventListener('click', () => {
+        sharedAuditLivePaused = !sharedAuditLivePaused;
+        if (!sharedAuditLivePaused && sharedAuditBuffered.length > 0) {
+          sharedAuditEntries = sharedAuditBuffered.concat(sharedAuditEntries).slice(0, 200);
+          sharedAuditBuffered = [];
+          renderSharedAudit();
+        }
+        updateLiveAuditBtn();
+      });
 
       let cfSaveTimer = null;
       async function saveCfNamed(clearTokenInput = false) {
@@ -1589,10 +1708,239 @@ export function renderSharedDashboardView(state) {
       window.addEventListener('lmcp:entry', (ev) => {
         const e = ev.detail;
         if (!e) return;
+        if (sharedAuditLivePaused) {
+          sharedAuditBuffered.unshift(e);
+          if (sharedAuditBuffered.length > 200) sharedAuditBuffered.length = 200;
+          updateLiveAuditBtn();
+          return;
+        }
         sharedAuditEntries.unshift(e);
         if (sharedAuditEntries.length > 200) sharedAuditEntries.length = 200;
         renderSharedAudit();
       });
+
+      let cachedTelemetryBuckets = [];
+      let cachedTelemetryTools = null;
+
+      function aggregateBucketsByHour(rows) {
+        const map = new Map();
+        (rows || []).forEach((r) => {
+          const b = String(r.bucket || '');
+          if (!b) return;
+          const prev = map.get(b) || { bucket: b, calls: 0, errors: 0, weightedMs: 0, maxMs: 0 };
+          const calls = Number(r.calls || 0);
+          const errors = Number(r.errors || 0);
+          prev.calls += calls;
+          prev.errors += errors;
+          prev.weightedMs += Number(r.avgMs || 0) * calls;
+          prev.maxMs = Math.max(prev.maxMs, Number(r.maxMs || 0));
+          map.set(b, prev);
+        });
+        return Array.from(map.values())
+          .sort((a, b) => a.bucket.localeCompare(b.bucket))
+          .map((x) => ({
+            bucket: x.bucket,
+            calls: x.calls,
+            errors: x.errors,
+            avgMs: x.calls > 0 ? Math.round((x.weightedMs / x.calls) * 10) / 10 : 0,
+            maxMs: Math.round(x.maxMs * 10) / 10,
+          }));
+      }
+
+      function drawTelemetryCanvas(canvasId, tooltipId, seriesList, buckets, unit) {
+        const canvas = document.getElementById(canvasId);
+        const tooltip = document.getElementById(tooltipId);
+        if (!(canvas instanceof HTMLCanvasElement)) return;
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(240, Math.floor(rect.width || 320));
+        const h = Math.max(140, Math.floor(rect.height || 180));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, w, h);
+
+        if (!buckets || buckets.length === 0) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '12px system-ui, sans-serif';
+          ctx.fillText('No telemetry data in this window.', 12, Math.floor(h / 2));
+          return;
+        }
+
+        const padL = 42;
+        const padR = 12;
+        const padT = 14;
+        const padB = 24;
+        const plotW = Math.max(10, w - padL - padR);
+        const plotH = Math.max(10, h - padT - padB);
+        let maxVal = 1;
+        seriesList.forEach((sr) => {
+          buckets.forEach((b) => {
+            const v = Number(b[sr.key] || 0);
+            if (v > maxVal) maxVal = v;
+          });
+        });
+
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '11px system-ui, sans-serif';
+        for (let i = 0; i <= 3; i += 1) {
+          const y = padT + (plotH * i) / 3;
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(w - padR, y);
+          ctx.stroke();
+          const val = Math.round(maxVal * (1 - i / 3));
+          ctx.fillText(String(val), 4, y + 4);
+        }
+
+        const stepX = buckets.length > 1 ? plotW / (buckets.length - 1) : 0;
+        seriesList.forEach((sr) => {
+          ctx.strokeStyle = sr.color;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          buckets.forEach((b, idx) => {
+            const x = buckets.length > 1 ? padL + idx * stepX : padL + plotW / 2;
+            const y = padT + plotH - (Number(b[sr.key] || 0) / maxVal) * plotH;
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.fillStyle = sr.color;
+          buckets.forEach((b, idx) => {
+            const x = buckets.length > 1 ? padL + idx * stepX : padL + plotW / 2;
+            const y = padT + plotH - (Number(b[sr.key] || 0) / maxVal) * plotH;
+            ctx.beginPath();
+            ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        });
+
+        const firstLabel = String(buckets[0].bucket).slice(11, 16);
+        const lastLabel = String(buckets[buckets.length - 1].bucket).slice(11, 16);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillText(firstLabel, padL, h - 6);
+        ctx.fillText(lastLabel, Math.max(padL, w - padR - 34), h - 6);
+
+        if (tooltip) {
+          canvas.onmousemove = (ev) => {
+            const cRect = canvas.getBoundingClientRect();
+            const mx = ev.clientX - cRect.left;
+            const rel = Math.max(0, Math.min(plotW, mx - padL));
+            const idx = buckets.length > 1 ? Math.round((rel / plotW) * (buckets.length - 1)) : 0;
+            const b = buckets[idx];
+            if (!b) return;
+            const lines = [window.escapeHtml(String(b.bucket).replace('T', ' ').slice(0, 16) + ' UTC')];
+            seriesList.forEach((sr) => {
+              lines.push(window.escapeHtml(sr.label + ': ' + b[sr.key] + (unit || '')));
+            });
+            tooltip.innerHTML = lines.join('<br>');
+            tooltip.style.display = 'block';
+            tooltip.style.left = Math.min(w - 130, Math.max(8, mx + 10)) + 'px';
+            tooltip.style.top = '8px';
+          };
+          canvas.onmouseleave = () => {
+            tooltip.style.display = 'none';
+          };
+        }
+      }
+
+      function renderTelemetryCharts() {
+        drawTelemetryCanvas(
+          'telemetry-canvas-calls',
+          'telemetry-tooltip-calls',
+          [
+            { key: 'calls', label: 'Calls', color: '#60a5fa' },
+            { key: 'errors', label: 'Errors', color: '#f87171' },
+          ],
+          cachedTelemetryBuckets,
+          ''
+        );
+        drawTelemetryCanvas(
+          'telemetry-canvas-latency',
+          'telemetry-tooltip-latency',
+          [
+            { key: 'avgMs', label: 'Avg', color: '#34d399' },
+            { key: 'maxMs', label: 'Max', color: '#fbbf24' },
+          ],
+          cachedTelemetryBuckets,
+          ' ms'
+        );
+      }
+
+      function renderTelemetryToolsTable() {
+        const tbody = document.getElementById('telemetry-tools-tbody');
+        const pill = document.getElementById('telemetry-summary-pill');
+        if (!tbody || !cachedTelemetryTools) return;
+        const data = cachedTelemetryTools;
+        if (pill) {
+          const errPct = data.totalCalls > 0 ? Math.round((data.totalErrors / data.totalCalls) * 1000) / 10 : 0;
+          pill.textContent = data.totalCalls + ' calls • ' + data.totalErrors + ' errors (' + errPct + '%)';
+          pill.className = 'pill ' + (errPct >= 10 ? 'warn' : 'ok');
+        }
+        const tools = Array.isArray(data.tools) ? data.tools : [];
+        if (tools.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="8" class="muted">No tool calls recorded in this window.</td></tr>';
+          return;
+        }
+        const maxCalls = Math.max(1, tools[0].calls || 1);
+        tbody.innerHTML = tools
+          .map((t) => {
+            const pct = Math.max(4, Math.round((t.calls / maxCalls) * 100));
+            const errCls = t.errorRate >= 10 ? ' class="text-amber"' : '';
+            return (
+              '<tr>' +
+              '<td class="mono">' + window.escapeHtml(t.toolName) + '</td>' +
+              '<td><span class="pill">' + window.escapeHtml(t.service) + '</span></td>' +
+              '<td><span class="mono">' + t.calls + '</span> <span class="telemetry-bar-track"><span class="telemetry-bar-fill" style="width:' + pct + '%;"></span></span></td>' +
+              '<td' + errCls + '>' + t.errorRate + '%</td>' +
+              '<td class="mono">' + t.avgMs + '</td>' +
+              '<td class="mono">' + t.p95Ms + '</td>' +
+              '<td class="mono">' + t.maxMs + '</td>' +
+              '<td class="mono">' + t.avgPayloadBytes + ' B</td>' +
+              '</tr>'
+            );
+          })
+          .join('');
+      }
+
+      async function loadTelemetry() {
+        const hoursEl = document.getElementById('telemetry-hours');
+        const svcEl = document.getElementById('telemetry-service');
+        const hours = hoursEl ? hoursEl.value : '24';
+        const svc = svcEl ? svcEl.value : 'all';
+        const qs = '?hours=' + encodeURIComponent(hours) + (svc && svc !== 'all' ? '&service=' + encodeURIComponent(svc) : '');
+        try {
+          const [histRes, toolsRes] = await Promise.all([
+            fetch('/api/telemetry/history' + qs, { cache: 'no-store' }),
+            fetch('/api/telemetry/tools' + qs + '&limit=15', { cache: 'no-store' }),
+          ]);
+          if (histRes.ok) {
+            const hist = await histRes.json();
+            cachedTelemetryBuckets = aggregateBucketsByHour(hist && hist.rows ? hist.rows : []);
+            renderTelemetryCharts();
+          }
+          if (toolsRes.ok) {
+            cachedTelemetryTools = await toolsRes.json();
+            renderTelemetryToolsTable();
+          }
+        } catch {
+          // Ignore transient fetch errors while offline/reconnecting.
+        }
+      }
+
+      document.getElementById('telemetry-hours')?.addEventListener('change', () => { void loadTelemetry(); });
+      document.getElementById('telemetry-service')?.addEventListener('change', () => { void loadTelemetry(); });
+      document.getElementById('btn-refresh-telemetry')?.addEventListener('click', () => { void loadTelemetry(); });
+      window.addEventListener('lmcp:view-refreshed', () => {
+        renderTelemetryCharts();
+        renderTelemetryToolsTable();
+        updateLiveAuditBtn();
+      });
+      void loadTelemetry();
 
       window.addEventListener('lmcp:state', (ev) => {
         applySharedState(ev.detail);

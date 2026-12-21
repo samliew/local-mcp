@@ -359,7 +359,30 @@ function renderDesktopWidgetsScript(opts) {
       window.addEventListener('lmcp:view-refreshed', () => {
         lastDevicesSig = '';
         syncMcMetaFromDom();
-        if (Array.isArray(cachedShares)) renderSharesTable(cachedShares);
+        if (Array.isArray(cachedShares)) {
+          renderSharesTable(cachedShares);
+        } else {
+          void loadRemoteShares();
+        }
+      });
+
+      window.addEventListener('lmcp:meshcentral-status', () => {
+        lastDevicesSig = '';
+        void loadRemoteDevices();
+        void loadRemoteShares();
+      });
+
+      window.addEventListener('lmcp:remote-shares-changed', () => {
+        void loadRemoteShares();
+      });
+
+      window.addEventListener('lmcp:remote-devices-changed', () => {
+        lastDevicesSig = '';
+        void loadRemoteDevices();
+      });
+
+      window.addEventListener('lmcp:reconnected', () => {
+        lastDevicesSig = '';
         void loadRemoteDevices();
         void loadRemoteShares();
       });

@@ -6,6 +6,156 @@ export const MIN_GRANT_DURATION_MS = 60_000; // 1 minute
 export const MAX_GRANT_DURATION_MS = 3_600_000; // 60 minutes
 export const DEFAULT_GRANT_DURATION_MS = 15 * 60_000; // 15 minutes
 export const MAX_ACTIVE_GRANTS = 50;
+export const MAX_PREVIEW_BYTES = 65_536; // 64 KiB cap for approval preview payloads
+const MAX_PREVIEW_FIELDS = 40;
+const VALID_PREVIEW_KINDS = new Set(['diff', 'sql', 'structured']);
+
+const PREVIEW_SECRET_PATTERNS = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /((?:password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret)\s*[:=]\s*["']?)([^\s"'`,;\r\n]{4,})(["']?)/gi,
+];
+
+/**
+ * Redacts common secret tokens and credentials from approval preview text before queueing or SSE broadcast.
+ *
+ * @param {string} input
+ * @returns {string}
+ */
+export function redactPreviewText(input) {
+  let out = String(input ?? '');
+  for (let i = 0; i < PREVIEW_SECRET_PATTERNS.length; i += 1) {
+    const re = PREVIEW_SECRET_PATTERNS[i];
+    if (i === 0) {
+      out = out.replace(re, '[REDACTED PRIVATE KEY]');
+    } else if (i === 1) {
+      out = out.replace(re, '$1 [REDACTED]');
+    } else if (i === PREVIEW_SECRET_PATTERNS.length - 1) {
+      out = out.replace(re, '$1[REDACTED]$3');
+    } else {
+      out = out.replace(re, '[REDACTED]');
+    }
+  }
+  return out;
+}
+
+/**
+ * Truncates a UTF-8 string to at most `maxBytes` bytes without splitting surrogate pairs.
+ *
+ * @param {string} text
+ * @param {number} maxBytes
+ * @returns {{ text: string, truncated: boolean }}
+ */
+function truncateUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return { text, truncated: false };
+  }
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  let cut = lo;
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  }
+  return { text: text.slice(0, cut), truncated: true };
+}
+
+/**
+ * Validates, redacts, and size-caps an optional structured preview payload for an approval request.
+ *
+ * @param {unknown} raw
+ * @returns {ApprovalPreview | null}
+ */
+export function sanitizeApprovalPreview(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const kind = typeof obj.kind === 'string' ? obj.kind.trim().toLowerCase() : '';
+  if (!VALID_PREVIEW_KINDS.has(kind)) return null;
+
+  let truncated = Boolean(obj.truncated);
+  /** @type {ApprovalPreview} */
+  const out = { kind: /** @type {'diff' | 'sql' | 'structured'} */ (kind) };
+
+  if (typeof obj.title === 'string' && obj.title.trim()) {
+    out.title = redactPreviewText(obj.title.trim()).slice(0, 200);
+  }
+  if (typeof obj.filePath === 'string' && obj.filePath.trim()) {
+    out.filePath = obj.filePath.trim().slice(0, 500);
+  }
+  if (typeof obj.language === 'string' && obj.language.trim()) {
+    out.language = obj.language.trim().toLowerCase().slice(0, 40);
+  }
+
+  let budget = MAX_PREVIEW_BYTES;
+  if (typeof obj.unifiedDiff === 'string' && obj.unifiedDiff.length > 0) {
+    const redacted = redactPreviewText(obj.unifiedDiff);
+    const capped = truncateUtf8(redacted, budget);
+    out.unifiedDiff = capped.text;
+    if (capped.truncated) truncated = true;
+    budget = Math.max(0, budget - Buffer.byteLength(capped.text, 'utf8'));
+  }
+
+  if (typeof obj.sql === 'string' && obj.sql.length > 0) {
+    const redacted = redactPreviewText(obj.sql);
+    const capped = truncateUtf8(redacted, Math.max(1024, budget));
+    out.sql = capped.text;
+    if (capped.truncated) truncated = true;
+    budget = Math.max(0, budget - Buffer.byteLength(capped.text, 'utf8'));
+  }
+
+  if (obj.fields && typeof obj.fields === 'object' && !Array.isArray(obj.fields)) {
+    /** @type {Record<string, string>} */
+    const cleanFields = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (obj.fields))) {
+      if (count >= MAX_PREVIEW_FIELDS || budget <= 0) {
+        truncated = true;
+        break;
+      }
+      const key = String(k).trim().slice(0, 100);
+      if (!key) continue;
+      const valRedacted = redactPreviewText(typeof v === 'string' ? v : JSON.stringify(v ?? ''));
+      const capped = truncateUtf8(valRedacted, Math.min(2048, budget));
+      cleanFields[key] = capped.text;
+      if (capped.truncated) truncated = true;
+      budget = Math.max(0, budget - Buffer.byteLength(key, 'utf8') - Buffer.byteLength(capped.text, 'utf8'));
+      count += 1;
+    }
+    if (count > 0) {
+      out.fields = cleanFields;
+    }
+  }
+
+  if (truncated) {
+    out.truncated = true;
+  }
+  return out;
+}
+
+/**
+ * @typedef {Object} ApprovalPreview
+ * @property {'diff' | 'sql' | 'structured'} kind
+ * @property {string} [title]
+ * @property {string} [filePath]
+ * @property {string} [language]
+ * @property {string} [unifiedDiff]
+ * @property {string} [sql]
+ * @property {Record<string, string>} [fields]
+ * @property {boolean} [truncated]
+ */
 
 /**
  * @typedef {Object} PendingApprovalSnapshot
@@ -18,6 +168,7 @@ export const MAX_ACTIVE_GRANTS = 50;
  * @property {string} requestedAt
  * @property {number} expiresAt
  * @property {number} remainingMs
+ * @property {ApprovalPreview | null} [preview]
  */
 
 /**
@@ -55,6 +206,7 @@ export const MAX_ACTIVE_GRANTS = 50;
  * @property {boolean} grantable
  * @property {string} requestedAt
  * @property {number} expiresAt
+ * @property {ApprovalPreview | null} preview
  * @property {ReturnType<typeof setTimeout>} timer
  * @property {() => void} cleanupAbort
  * @property {(result: ApprovalResult) => void} resolve
@@ -102,6 +254,7 @@ export class ApprovalQueue extends EventEmitter {
    *   signal?: AbortSignal,
    *   scopeKey?: string,
    *   grantable?: boolean,
+   *   preview?: ApprovalPreview | null,
    * }} request
    * @returns {Promise<ApprovalResult>}
    */
@@ -147,6 +300,7 @@ export class ApprovalQueue extends EventEmitter {
     const timeoutMs = Math.max(50, request.timeoutMs);
     const expiresAt = now + timeoutMs;
     const requestedAt = new Date(now).toISOString();
+    const preview = sanitizeApprovalPreview(request.preview);
 
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -168,6 +322,7 @@ export class ApprovalQueue extends EventEmitter {
         grantable,
         requestedAt,
         expiresAt,
+        preview,
         timer,
         cleanupAbort: () => {
           request.signal?.removeEventListener('abort', onAbort);
@@ -369,6 +524,7 @@ export class ApprovalQueue extends EventEmitter {
       requestedAt: item.requestedAt,
       expiresAt: item.expiresAt,
       remainingMs: Math.max(0, item.expiresAt - this._now()),
+      ...(item.preview ? { preview: item.preview } : {}),
     };
   }
 

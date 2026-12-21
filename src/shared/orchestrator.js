@@ -449,7 +449,10 @@ export class LocalBrowserMcpOrchestrator {
       trayEnabled: initialSettings.services.folder.trayEnabled,
       readOnly: initialSettings.services.folder.readOnly,
       secretGuardEnabled: initialSettings.services.folder.secretGuardEnabled,
+      requireWriteApproval: Boolean(initialSettings.services.folder.requireWriteApproval),
       shellEnabled: initialSettings.services.folder.shellEnabled,
+      approvalQueue: this.approvalQueue,
+      approvalTimeoutMs: initialSettings.approvalTimeoutMs,
       disabledTools: initialSettings.services.folder.disabledTools,
       auditLog: this.auditLog,
       llmRouter: this.llmRouter,
@@ -831,6 +834,7 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.folderService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             secretGuardEnabled: this.folderService.secretGuardEnabled,
+            requireWriteApproval: this.folderService.requireWriteApproval,
             shellEnabled: this.folderService.shellEnabled,
             enableOpenApi: Boolean(this.settingsStore.get().services?.folder?.enableOpenApi),
             disabledTools: Array.from(this.folderService.disabledTools),
@@ -2299,6 +2303,7 @@ export class LocalBrowserMcpOrchestrator {
           return {
             readOnly: this.folderService.readOnly,
             secretGuardEnabled: this.folderService.secretGuardEnabled,
+            requireWriteApproval: this.folderService.requireWriteApproval,
             shellEnabled: this.folderService.shellEnabled,
             enableOpenApi: Boolean(this.settingsStore.get().services?.folder?.enableOpenApi),
             disabledTools: Array.from(this.folderService.disabledTools),
@@ -2467,7 +2472,8 @@ export class LocalBrowserMcpOrchestrator {
     this.playwright.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
       this.notifier.notify('pw_restart', 'Playwright MCP Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
-    this.meshcentral.on('state', () => {
+    this.meshcentral.on('state', (/** @type {unknown} */ snapshot) => {
+      this.dashboardServer?.broadcastEvent('meshcentral_status', snapshot ?? this.meshcentral.getSnapshot());
       this._scheduleStateBroadcast();
       if (this._startedAt && !this._stopping) {
         void this._writeStateFile().catch(() => {});
@@ -3019,6 +3025,7 @@ export class LocalBrowserMcpOrchestrator {
         trayEnabled: this.folderService.trayEnabled,
         readOnly: this.folderService.readOnly,
         secretGuardEnabled: this.folderService.secretGuardEnabled,
+        requireWriteApproval: this.folderService.requireWriteApproval,
         shellEnabled: this.folderService.shellEnabled,
         mounts: this.folderService.mounts.listMounts().map((m) => ({
           name: m.name,
@@ -3438,6 +3445,7 @@ export class LocalBrowserMcpOrchestrator {
     this.folderService.trayEnabled = loadedSettings.services.folder.trayEnabled;
     this.folderService.readOnly = loadedSettings.services.folder.readOnly;
     this.folderService.secretGuardEnabled = loadedSettings.services.folder.secretGuardEnabled;
+    this.folderService.requireWriteApproval = Boolean(loadedSettings.services.folder.requireWriteApproval);
     this.folderService.shellEnabled = loadedSettings.services.folder.shellEnabled;
     this.folderService.disabledTools = new Set(loadedSettings.services.folder.disabledTools);
     for (const m of loadedSettings.services.folder.mounts) {

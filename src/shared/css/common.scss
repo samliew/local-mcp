@@ -2840,3 +2840,208 @@ select.w-auto,
     display: none;
   }
 }
+
+/* Approval Diff & Preview Dialog */
+dialog.lmcp-diff-dialog {
+  width: min(1040px, calc(100vw - 32px));
+  max-width: 1040px;
+  max-height: calc(100vh - 48px);
+  padding: 18px;
+}
+
+.lmcp-diff-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.lmcp-diff-title {
+  margin: 0 0 4px 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.lmcp-diff-body {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated, #12161f);
+  overflow: auto;
+  max-height: 60vh;
+}
+
+.lmcp-diff-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff-table td,
+.diff-table th {
+  padding: 2px 8px;
+  vertical-align: top;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.diff-ln {
+  width: 44px;
+  min-width: 44px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+  border-right: 1px solid var(--border);
+}
+
+.diff-code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-split .diff-code {
+  width: 50%;
+}
+
+.diff-sign {
+  display: inline-block;
+  width: 14px;
+  user-select: none;
+  opacity: 0.85;
+}
+
+.diff-row-add {
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.diff-row-del {
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.diff-row-hunk,
+.diff-hunk {
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--accent, #60a5fa);
+  padding: 4px 8px;
+}
+
+.diff-cell-empty {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.diff-field-key {
+  width: 180px;
+  text-align: left;
+  color: var(--muted);
+  font-weight: 500;
+  border-right: 1px solid var(--border);
+}
+
+.lmcp-sql-preview {
+  margin: 0;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.tok-kw {
+  color: #93c5fd;
+}
+
+.tok-str {
+  color: #86efac;
+}
+
+.tok-cmt {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.tok-num {
+  color: #fcd34d;
+}
+
+/* Telemetry Charts & Live Audit Controls */
+.telemetry-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.telemetry-chart-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.telemetry-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.telemetry-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 180px;
+}
+
+.telemetry-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.telemetry-tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  z-index: 10;
+  white-space: nowrap;
+  display: none;
+}
+
+.telemetry-bar-track {
+  width: 80px;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.telemetry-bar-fill {
+  height: 100%;
+  background: var(--accent, #60a5fa);
+  border-radius: 4px;
+}
+
+.audit-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

@@ -612,6 +612,21 @@ export class AuditLog extends EventEmitter {
   }
 
   /**
+   * Returns per-tool telemetry aggregates from the SQLite store (empty if persistence is disabled).
+   *
+   * @param {{ hours?: number, service?: string, limit?: number }} [options]
+   * @returns {import('./audit-store.js').ToolTelemetryResult}
+   */
+  queryToolTelemetry(options = {}) {
+    const rawHours = Number(options?.hours ?? 24);
+    const hours = Number.isFinite(rawHours) ? Math.min(720, Math.max(1, rawHours)) : 24;
+    if (!this._store) {
+      return { hours, totalCalls: 0, totalErrors: 0, tools: [] };
+    }
+    return this._store.queryToolTelemetry(options);
+  }
+
+  /**
    * Clears all in-memory and SQLite audit entries and emits `'cleared'`.
    */
   clear() {

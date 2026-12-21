@@ -141,7 +141,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
  * @property {(mounts: Array<{ path: string, readOnly?: boolean }>) => Promise<Record<string, unknown>>} [replaceFolderMounts]
  * @property {() => Promise<Array<Record<string, unknown>>>} [listFolderSnapshots]
- * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
+ * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
  * @property {(presetId: string, mountName?: string) => Promise<Record<string, unknown>>} [runFolderPreset]
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
@@ -633,6 +633,16 @@ export class DashboardServer {
    */
   broadcastState(snapshot) {
     this._broadcast('state', snapshot);
+  }
+
+  /**
+   * Pushes a named real-time SSE event to all connected dashboard tabs.
+   *
+   * @param {string} eventName
+   * @param {unknown} payload
+   */
+  broadcastEvent(eventName, payload) {
+    this._broadcast(eventName, payload);
   }
 
   /**
@@ -1509,6 +1519,20 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/telemetry/tools') {
+        const sp = parsedUrl.searchParams;
+        const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
+        const service = sp.get('service') || undefined;
+        const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : 15;
+        const result = this._auditLog.queryToolTelemetry({
+          hours: Number.isFinite(hours) ? hours : 24,
+          service,
+          limit: Number.isFinite(rawLimit) ? rawLimit : 15,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/audit/export') {
         const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
         const body = this._auditLog.exportEntries(format);
@@ -2077,10 +2101,11 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
-        /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }} */
+        /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }} */
         const patch = {};
         if (typeof body.readOnly === 'boolean') patch.readOnly = body.readOnly;
         if (typeof body.secretGuardEnabled === 'boolean') patch.secretGuardEnabled = body.secretGuardEnabled;
+        if (typeof body.requireWriteApproval === 'boolean') patch.requireWriteApproval = body.requireWriteApproval;
         if (typeof body.shellEnabled === 'boolean') patch.shellEnabled = body.shellEnabled;
         if (typeof body.enableOpenApi === 'boolean') patch.enableOpenApi = body.enableOpenApi;
         if (Array.isArray(body.disabledTools)) patch.disabledTools = body.disabledTools.map(String);
@@ -2301,6 +2326,9 @@ export class DashboardServer {
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
         delete payload.statusCode;
+        if (statusCode < 400) {
+          this._broadcast('remote_shares_changed', { action: 'revoke', shareId });
+        }
         sendJson(res, statusCode, payload);
         return;
       }
@@ -2382,6 +2410,9 @@ export class DashboardServer {
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
         const payload = { ...result };
         delete payload.statusCode;
+        if (statusCode < 400) {
+          this._broadcast('remote_shares_changed', { action: 'revoke_all' });
+        }
         sendJson(res, statusCode, payload);
         return;
       }
