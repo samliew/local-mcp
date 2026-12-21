@@ -1058,6 +1058,69 @@ export const API_ENDPOINTS = [
     responseExample: { ok: true, status: { playwright: { running: true, port: 8931 } } },
     statusCodes: [{ code: 200, description: 'Playwright MCP restarted.' }],
   },
+  {
+    id: 'browser-profiles-get',
+    method: 'GET',
+    path: '/api/browser/profiles',
+    category: 'local-browser',
+    summary: 'List named browser profiles for the selected engine',
+    description:
+      'Lists confined per-engine browser profile directories under `~/.local-mcp/profiles/<engine>/` plus the default profile.',
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      activeProfile: 'default',
+      profiles: [{ name: 'default', path: '~/.local-mcp/chrome-profile', exists: true }],
+    },
+    statusCodes: [
+      { code: 200, description: 'Profiles listed.' },
+      { code: 501, description: 'Browser profile management is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-profiles-post',
+    method: 'POST',
+    path: '/api/browser/profiles',
+    category: 'local-browser',
+    summary: 'Create a named browser profile for an engine',
+    description:
+      'Creates a confined, owner-only (`0o700`) named browser profile directory for the specified Playwright engine.',
+    requestExample: { engine: 'chrome', name: 'work' },
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      name: 'work',
+      path: '~/.local-mcp/profiles/chrome/work',
+      profiles: [],
+    },
+    statusCodes: [
+      { code: 200, description: 'Profile created.' },
+      { code: 400, description: 'Invalid engine or profile name.' },
+      { code: 501, description: 'Browser profile management is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-launch-cdp-post',
+    method: 'POST',
+    path: '/api/browser/launch-cdp',
+    category: 'local-browser',
+    summary: 'Launch local Chrome/Edge detached for CDP attachment',
+    description:
+      'Loopback-only helper that launches installed Chrome/Edge with `--remote-debugging-port` and a dedicated Chrome 136+-compatible `--user-data-dir`.',
+    requestExample: { port: 9222 },
+    responseExample: {
+      ok: true,
+      launched: true,
+      pid: 12345,
+      endpoint: 'http://127.0.0.1:9222',
+    },
+    statusCodes: [
+      { code: 200, description: 'Launcher executed.' },
+      { code: 400, description: 'Invalid CDP port.' },
+      { code: 403, description: 'Restricted to loopback requests.' },
+      { code: 501, description: 'CDP launcher is not enabled.' },
+    ],
+  },
 
   // 8. Local Folder
   {
