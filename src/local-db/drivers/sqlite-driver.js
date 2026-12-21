@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isSensitiveFilePath } from '../../local-folder/secret-guard.js';
+import { checkSecretGuard } from '../../local-folder/secret-guard.js';
 import { quoteSqliteIdent } from '../../shared/sql-guard.js';
 
 /**
@@ -22,7 +22,7 @@ export function resolveSafeSqlitePath(filePath) {
   if (!st.isFile()) {
     throw new Error(`SQLite path "${path.basename(canonical)}" is not a regular file.`);
   }
-  if (isSensitiveFilePath(canonical)) {
+  if (checkSecretGuard(canonical).blocked) {
     throw new Error(`Access denied: "${path.basename(canonical)}" is blocked by SecretGuard.`);
   }
   return canonical;

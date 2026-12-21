@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { isSensitiveFilePath } from '../local-folder/secret-guard.js';
+import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
   describeDbTable,
@@ -404,7 +404,7 @@ export function createDbTools(deps) {
           onMetric('writeBlocked');
           throw new Error('Multi-statement SQL batches are not permitted in db_execute.');
         }
-        if (info.kind === 'empty') {
+        if (!info.firstKeyword) {
           throw new Error('SQL statement is empty.');
         }
         const isDestructiveDdl =
@@ -516,19 +516,22 @@ export function createDbTools(deps) {
           throw new Error(check.reason || 'db_export only supports single-statement read-only SELECT / WITH queries.');
         }
 
-        const resolved = await mounts.resolvePath(String(args.mount), String(args.path), {
+        const resolved = await mounts.resolvePath({
+          mount: String(args.mount),
+          path: String(args.path),
           mustExist: false,
-          requireWritable: true,
         });
-        if (isSensitiveFilePath(resolved.absolutePath)) {
-          throw new Error(`Export refused: "${resolved.relativePath}" is protected by SecretGuard.`);
+        if (resolved.mount.readOnly) {
+          onMetric('writeBlocked');
+          throw new Error(`Mount "${resolved.mount.name}" is read-only.`);
+        }
+        if (checkSecretGuard(resolved.relPath, { isWrite: true }).blocked) {
+          throw new Error(`Export refused: "${resolved.relPath}" is protected by SecretGuard.`);
         }
         if (!args.overwrite) {
           try {
-            await fs.access(resolved.absolutePath);
-            throw new Error(
-              `Output file "${resolved.relativePath}" already exists. Pass overwrite: true to replace it.`
-            );
+            await fs.access(resolved.absPath);
+            throw new Error(`Output file "${resolved.relPath}" already exists. Pass overwrite: true to replace it.`);
           } catch (err) {
             if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
           }
@@ -555,11 +558,11 @@ export function createDbTools(deps) {
           throw new Error(`Exported payload (${byteLen} bytes) exceeds the 5 MiB safety cap.`);
         }
 
-        await fs.mkdir(path.dirname(resolved.absolutePath), { recursive: true });
-        const tmpPath = `${resolved.absolutePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+        await fs.mkdir(path.dirname(resolved.absPath), { recursive: true });
+        const tmpPath = `${resolved.absPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
         try {
           await fs.writeFile(tmpPath, payload, 'utf8');
-          await fs.rename(tmpPath, resolved.absolutePath);
+          await fs.rename(tmpPath, resolved.absPath);
         } catch (err) {
           await fs.rm(tmpPath, { force: true }).catch(() => {});
           throw err;
@@ -571,7 +574,7 @@ export function createDbTools(deps) {
           connectionId: conn.id,
           format,
           mount: resolved.mount.name,
-          path: resolved.relativePath,
+          path: resolved.relPath,
           rowCount: result.rows.length,
           bytesWritten: byteLen,
           truncated: result.truncated,

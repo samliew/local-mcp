@@ -1,6 +1,6 @@
 // @ts-check
 import path from 'node:path';
-import { isSensitiveFilePath } from '../local-folder/secret-guard.js';
+import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { DEFAULT_DB_SETTINGS, mergeDbSecrets, toPublicDbConnection } from '../shared/settings-store.js';
 
 export const DB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -61,7 +61,7 @@ export function validateSqliteFilePath(rawPath) {
     throw new Error('In-memory ":memory:" SQLite paths are not allowed as persistent connections.');
   }
   const resolved = path.resolve(trimmed);
-  if (isSensitiveFilePath(resolved)) {
+  if (checkSecretGuard(resolved).blocked) {
     throw new Error(`Refusing to register sensitive file path "${path.basename(resolved)}" as a database.`);
   }
   return resolved;

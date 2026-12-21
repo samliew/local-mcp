@@ -219,35 +219,47 @@ export function renderDbDashboardView(data) {
   const effectiveReadOnly = Boolean(dbCfg.readOnly || globalReadOnly);
   const collapsed = settings.dashboardCollapsedSections || {};
   const setupDismissed = resolvePageSetupDismissed(settings, 'db');
+  const setupStepStates = settings.dashboardSetupSteps || {};
+  const tel = /** @type {Record<string, any>} */ (status.telemetry || {});
+  const tools = /** @type {Array<{ name: string, category?: string, readOnlyAllowed?: boolean, active?: boolean }>} */ (
+    Array.isArray(data.tools) ? data.tools : []
+  );
+  const disabledTools = Array.isArray(dbCfg.disabledTools) ? dbCfg.disabledTools : [];
+  const auditEntries = /** @type {Array<Record<string, unknown>>} */ (Array.isArray(data.audit) ? data.audit : []);
+
+  const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'db');
 
   const setupHtml = renderSetupSection({
     pageId: 'db',
-    title: 'Setup Guide',
-    dismissed: setupDismissed,
+    setupDismissed,
+    setupSteps: setupStepStates,
+    subtitle:
+      'Inspect SQLite, PostgreSQL, and MySQL schemas, run bounded read-only queries, and gate writes via ApprovalQueue.',
     steps: [
       {
         id: 'db-enable',
-        label: 'Enable Local DB',
-        done: Boolean(dbCfg.enabled),
-        detail: 'Turn on the Local DB service in Overview or the sidebar.',
+        title: '1. Enable Local DB',
+        descriptionHtml: 'Turn on the Local DB service in Overview or the sidebar.',
+        autoDone: Boolean(dbCfg.enabled),
       },
       {
         id: 'db-add-conn',
-        label: 'Add a database connection',
-        done: connections.length > 0,
-        detail: 'Register a local SQLite file, PostgreSQL, or MySQL connection (read-only by default).',
+        title: '2. Add a database connection',
+        descriptionHtml: 'Register a local SQLite file, PostgreSQL, or MySQL connection (read-only by default).',
+        links: [{ href: '#sec-db-connections', label: 'Connections' }],
+        autoDone: connections.length > 0,
       },
       {
         id: 'db-test-conn',
-        label: 'Verify connectivity',
-        done: connections.some((c) => c.health?.lastTestOk === true),
-        detail: 'Click Test on any connection to verify read-only access.',
+        title: '3. Verify connectivity',
+        descriptionHtml: 'Click Test on any connection to verify read-only access.',
+        autoDone: connections.some((c) => c.health?.lastTestOk === true),
       },
     ],
   });
 
   const overviewHtml = `
-    <details id="sec-db-overview" class="section" ${sectionOpenAttr(collapsed, 'sec-db-overview', true)}>
+    <details id="sec-db-overview" class="section"${sectionOpenAttr(collapsed, 'sec-db-overview')}>
       <summary class="section-summary"><h2>Overview &amp; Security Posture</h2></summary>
       <div class="section-body">
         <div class="kpi-grid">
@@ -277,14 +289,13 @@ export function renderDbDashboardView(data) {
             <input type="checkbox" data-autosave-key="services.db.readOnly" ${effectiveReadOnly ? 'checked' : ''} ${globalReadOnly ? 'disabled title="Controlled by Global Read-Only Mode"' : ''} />
             <span>Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
           </label>
-          ${renderOpenApiToggleHtml('db', Boolean(dbCfg.enableOpenApi))}
-          ${renderReopenSetupButton('db', setupDismissed)}
+          ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi: Boolean(dbCfg.enableOpenApi), openApiUrl: null })}
         </div>
       </div>
     </details>`;
 
   const connectionsHtml = `
-    <details id="sec-db-connections" class="section" ${sectionOpenAttr(collapsed, 'sec-db-connections', true)}>
+    <details id="sec-db-connections" class="section"${sectionOpenAttr(collapsed, 'sec-db-connections')}>
       <summary class="section-summary"><h2>Database Connections (${connections.length})</h2></summary>
       <div class="section-body">
         <div class="table-wrap">
@@ -385,43 +396,70 @@ export function renderDbDashboardView(data) {
     </details>`;
 
   const toolsHtml = `
-    <details id="sec-db-tools" class="section" ${sectionOpenAttr(collapsed, 'sec-db-tools', false)}>
+    <details id="sec-db-tools" class="section"${sectionOpenAttr(collapsed, 'sec-db-tools')}>
       <summary class="section-summary"><h2>MCP Tools</h2></summary>
       <div class="section-body">
-        ${renderToolTogglesHtml('db', data.tools || [], dbCfg.disabledTools || [], effectiveReadOnly)}
+        ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
       </div>
     </details>`;
 
   const telemetryHtml = renderTelemetrySection({
     sectionId: 'sec-db-telemetry',
-    collapsed,
-    serviceId: 'db',
-    telemetry: status.telemetry || {},
+    collapsedMap: collapsed,
+    totalRequests: tel.totalRequests ?? 0,
+    sampleCount: tel.sampleCount ?? 0,
+    p50Ms: tel.p50Ms ?? 0,
+    p95Ms: tel.p95Ms ?? 0,
+    metrics: [
+      { label: 'Queries', value: tel.queries ?? 0 },
+      { label: 'Writes', value: tel.writes ?? 0 },
+      { label: 'Exports', value: tel.exports ?? 0 },
+      { label: 'Writes Blocked', value: tel.writesBlocked ?? 0 },
+    ],
+    topTools: tel.topTools,
   });
 
   const auditHtml = renderAuditSection({
+    serviceId: 'db',
     sectionId: 'sec-db-audit',
-    collapsed,
-    entries: data.audit || [],
-    emptyText: 'No Local DB tool calls recorded yet.',
+    collapsedMap: collapsed,
+    auditEntries,
+    clearBtnId: 'btn-clear-db-audit',
   });
 
-  const body = `
+  const bodyHtml = `
     ${setupHtml}
     ${overviewHtml}
     ${connectionsHtml}
     ${toolsHtml}
     ${telemetryHtml}
     ${auditHtml}
-    ${renderServiceClientScript({ serviceId: 'db', settingsEndpoint: '/api/db/settings' })}
-    ${renderDbClientScript()}
   `;
 
+  const scriptHtml = renderServiceClientScript({
+    serviceId: 'db',
+    serviceLabel: 'Local DB',
+    snippetServerName: 'local-db',
+    settingsEndpoint: '/api/db/settings',
+    disabledTools,
+    auditEntries,
+    refreshSectionIds: [
+      'sec-setup',
+      'sec-db-overview',
+      'sec-db-connections',
+      'sec-db-tools',
+      'sec-db-telemetry',
+      'sec-db-audit',
+    ],
+  });
+
   return renderDashboardShell({
-    title: 'Local DB — Local MCP',
-    activePath: '/db',
-    navItems: buildServiceNavItems(data.services || []),
-    pendingApprovals: data.pendingApprovals || [],
-    body,
+    title: 'Local DB',
+    activeId: 'db',
+    navItems: buildServiceNavItems(/** @type {any[]} */ (data.services ?? []), false),
+    topbarActionsHtml,
+    bodyHtml,
+    scriptHtml: `${scriptHtml}\n${renderDbClientScript()}`,
+    paused: false,
   });
 }

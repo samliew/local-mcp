@@ -76,24 +76,30 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     await rm(tmpDir, { recursive: true, force: true });
   });
 
+  /**
+   * @param {string} name
+   * @param {Record<string, unknown>} args
+   */
+  const callTool = (name, args) => service.callTool(name, args, { method: 'token', scopes: ['db:read', 'db:write'] });
+
   it('runs read tools (list, test, schemas, describe, query, explain) and panel tools', async () => {
-    const listRes = /** @type {any} */ (await service.executeTool('db_list_connections', {}));
+    const listRes = /** @type {any} */ (await callTool('db_list_connections', {}));
     assert.equal(listRes.count, 1);
     assert.equal(listRes.connections[0].id, 'orders');
 
-    const testRes = /** @type {any} */ (await service.executeTool('db_test_connection', { connectionId: 'orders' }));
+    const testRes = /** @type {any} */ (await callTool('db_test_connection', { connectionId: 'orders' }));
     assert.equal(testRes.ok, true);
 
-    const schemasRes = /** @type {any} */ (await service.executeTool('db_list_schemas', { connectionId: 'orders' }));
+    const schemasRes = /** @type {any} */ (await callTool('db_list_schemas', { connectionId: 'orders' }));
     assert.equal(schemasRes.objects[0].name, 'orders');
 
     const descRes = /** @type {any} */ (
-      await service.executeTool('db_describe_table', { connectionId: 'orders', table: 'orders' })
+      await callTool('db_describe_table', { connectionId: 'orders', table: 'orders' })
     );
     assert.equal(descRes.columns.length, 4);
 
     const qRes = /** @type {any} */ (
-      await service.executeTool('db_query', {
+      await callTool('db_query', {
         connectionId: 'orders',
         sql: 'SELECT customer, total, card_last4 FROM orders ORDER BY id',
       })
@@ -102,7 +108,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     assert.equal(qRes.rows[0].card_last4, '[REDACTED]');
 
     const expRes = /** @type {any} */ (
-      await service.executeTool('db_explain', {
+      await callTool('db_explain', {
         connectionId: 'orders',
         sql: 'SELECT * FROM orders WHERE id = ?',
         params: [1],
@@ -110,7 +116,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     );
     assert.ok(Array.isArray(expRes.plan) && expRes.plan.length > 0);
 
-    const panelRes = /** @type {any} */ (await service.executeTool('db_open_panel', { tab: 'safety' }));
+    const panelRes = /** @type {any} */ (await callTool('db_open_panel', { tab: 'safety' }));
     assert.equal(panelRes.activeTab, 'safety');
     assert.equal(panelRes.connections.length, 1);
   });
@@ -131,7 +137,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     try {
       // Destructive DDL -> grantable: false and denied
       await assert.rejects(
-        () => service.executeTool('db_execute', { connectionId: 'orders', sql: 'DROP TABLE orders' }),
+        () => callTool('db_execute', { connectionId: 'orders', sql: 'DROP TABLE orders' }),
         /Operator denied db_execute: No DDL/
       );
       assert.equal(captured[0].grantable, false);
@@ -139,7 +145,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
       // Regular INSERT -> grantable: true and approved
       const ins = /** @type {any} */ (
-        await service.executeTool('db_execute', {
+        await callTool('db_execute', {
           connectionId: 'orders',
           sql: 'INSERT INTO orders (customer, total, card_last4) VALUES (?, ?, ?)',
           params: ['Gamma', 50, '9999'],
@@ -154,7 +160,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
   it('exports query results to a Local Folder mount in CSV and JSON', async () => {
     const csvRes = /** @type {any} */ (
-      await service.executeTool('db_export', {
+      await callTool('db_export', {
         connectionId: 'orders',
         sql: 'SELECT customer, total, card_last4 FROM orders ORDER BY id',
         format: 'csv',
@@ -169,7 +175,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     assert.match(csvText, /\[REDACTED\]/);
 
     const jsonRes = /** @type {any} */ (
-      await service.executeTool('db_export', {
+      await callTool('db_export', {
         connectionId: 'orders',
         sql: 'SELECT customer, total FROM orders ORDER BY id',
         format: 'json',

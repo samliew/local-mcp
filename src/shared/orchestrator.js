@@ -1522,8 +1522,8 @@ export class LocalBrowserMcpOrchestrator {
             tools: this.dbService.listRegisteredTools(),
             audit: this.auditLog
               .getRecent(80)
-              .filter((e) => String(e.transport) === 'db' || String(e.tool || '').startsWith('db_')),
-            pendingApprovals: this.approvalQueue.listPending(),
+              .filter((e) => String(e.transport) === 'db' || String(e.toolName || '').startsWith('db_')),
+            pendingApprovals: this.approvalQueue.getPending(),
           };
         },
         updateDbSettings: async (patch) => {

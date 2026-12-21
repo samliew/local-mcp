@@ -170,13 +170,13 @@ $('btn-refresh')?.addEventListener('click', () => {
 
 connectApp({
   name: 'Local DB',
+  version: '1.4.0',
   onToolResult: (result) => {
     if (result && typeof result === 'object') {
       render(/** @type {DbPanelState} */ (result));
     }
   },
-  onConnected: (caller) => {
-    callServerTool = caller;
-    void refreshState();
-  },
+}).then((ctx) => {
+  callServerTool = ctx.callTool;
+  void refreshState();
 });

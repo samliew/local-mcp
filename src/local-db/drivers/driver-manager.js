@@ -39,13 +39,19 @@ export function assertNoBlockedTablesInSql(sql, blockedTables) {
   if (!Array.isArray(blockedTables) || blockedTables.length === 0) return;
   const blocked = new Set(blockedTables.map((t) => t.trim().toLowerCase()).filter(Boolean));
   if (blocked.size === 0) return;
-  const tokens = lexSql(sql);
+  const { tokens } = lexSql(sql);
   for (const tok of tokens) {
-    if (tok.type === 'word' || tok.type === 'quoted') {
-      const normalized = tok.value.replace(/^["'`[]|["'`\]]$/g, '').toLowerCase();
-      if (blocked.has(normalized)) {
-        throw new Error(`Access denied: table "${normalized}" is in blockedTables for this connection.`);
-      }
+    const normalized = tok.toLowerCase();
+    if (blocked.has(normalized)) {
+      throw new Error(`Access denied: table "${normalized}" is in blockedTables for this connection.`);
+    }
+  }
+  const quotedRe = /"([^"]+)"|`([^`]+)`|\[([^\]]+)\]/g;
+  let m;
+  while ((m = quotedRe.exec(sql)) !== null) {
+    const ident = (m[1] || m[2] || m[3] || '').trim().toLowerCase();
+    if (ident && blocked.has(ident)) {
+      throw new Error(`Access denied: table "${ident}" is in blockedTables for this connection.`);
     }
   }
 }
@@ -222,7 +228,7 @@ export async function executeDbWrite(conn, sql, params = []) {
   if (info.multiStatement) {
     throw new Error('Multi-statement SQL batches are not permitted.');
   }
-  if (info.kind === 'empty') {
+  if (!info.firstKeyword) {
     throw new Error('SQL statement is empty.');
   }
   assertNoBlockedTablesInSql(sql, conn.blockedTables);

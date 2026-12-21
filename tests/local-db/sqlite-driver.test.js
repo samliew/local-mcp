@@ -88,7 +88,7 @@ describe('local-db SQLite driver & driver-manager', () => {
     assert.equal(desc.table, 'users');
     assert.equal(desc.columns.length, 4);
     assert.equal(desc.columns[0].primaryKey, true);
-    assert.ok(desc.indexes.some((i) => i.name === 'idx_users_email'));
+    assert.ok(desc.indexes.some((/** @type {{ name: string }} */ i) => i.name === 'idx_users_email'));
 
     await assert.rejects(() => describeDbTable(conn, 'secrets_internal'), /blockedTables/i);
   });

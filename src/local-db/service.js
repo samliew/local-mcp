@@ -261,42 +261,62 @@ export class LocalDbService extends McpServiceBase {
   }
 
   async stop() {
-    this.closeAllSessions();
-    this.state = 'stopped';
+    await super.stop();
     this._onStatusChanged();
   }
 
   /**
    * @override
-   * @param {string} toolName
-   * @param {Record<string, unknown>} args
-   * @param {Record<string, unknown>} [ctx]
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} _tool
+   * @param {unknown} _result
    */
-  async executeTool(toolName, args, ctx = {}) {
+  _onToolExecuted(_tool, _result) {
     this._telemetry.totalRequests += 1;
-    const enrichedCtx = {
-      ...ctx,
+  }
+
+  /**
+   * Wires `ApprovalQueue` with SQL preview support for `db_execute`.
+   *
+   * @override
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string, clientIp?: string }} runtime
+   * @returns {Record<string, unknown>}
+   */
+  _buildToolContext(runtime) {
+    const base = super._buildToolContext(runtime);
+    const approvalQueue = this._approvalQueue;
+    return {
+      ...base,
       requestApproval: (
         /** @type {string} */ tName,
         /** @type {string | null} */ argsSummary,
         /** @type {{ scopeKey?: string, grantable?: boolean, preview?: import('../shared/approval-queue.js').ApprovalPreview | null }} */ opts = {}
       ) => {
-        if (!this._approvalQueue) {
+        if (!approvalQueue) {
           return Promise.resolve({ approved: false, reason: 'Approval queue unavailable' });
         }
-        return this._approvalQueue.requestApproval({
+        return approvalQueue.requestApproval({
           toolName: tName,
           argsSummary,
-          clientIp: typeof ctx.clientIp === 'string' ? ctx.clientIp : '127.0.0.1',
+          clientIp: runtime.clientIp ?? '127.0.0.1',
           timeoutMs: this.approvalTimeoutMs,
-          signal: /** @type {AbortSignal | undefined} */ (ctx.signal),
+          signal: runtime.signal,
           scopeKey: opts.scopeKey,
           grantable: opts.grantable,
           preview: opts.preview ?? null,
         });
       },
     };
-    return super.executeTool(toolName, args, enrichedCtx);
+  }
+
+  getTelemetry() {
+    const snap = this._telemetryTracker.getSnapshot();
+    return {
+      ...this._telemetry,
+      sampleCount: snap.sampleCount,
+      p50Ms: snap.p50Ms,
+      p95Ms: snap.p95Ms,
+      topTools: snap.topTools,
+    };
   }
 
   /**
@@ -315,7 +335,7 @@ export class LocalDbService extends McpServiceBase {
       enabledConnectionCount: connections.filter((c) => c.enabled).length,
       writableConnectionCount: connections.filter((c) => c.enabled && c.allowWrites).length,
       connections,
-      telemetry: { ...this._telemetry },
+      telemetry: this.getTelemetry(),
     };
   }
 }
