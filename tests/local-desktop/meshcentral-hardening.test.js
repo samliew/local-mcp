@@ -104,8 +104,8 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
       manager,
       execFileFn: async () => ({ stdout: '', stderr: '' }),
     });
-    await assert.rejects(() => client.sendMessage({ message: '--loginkeyfile=/etc/passwd' }), /cannot start with "-"/i);
-    await assert.rejects(() => client.sendMessage({ message: 'hello', title: '--evil' }), /cannot start with "-"/i);
+    await assert.rejects(() => client.sendMessage({ message: '--loginkeyfile=/etc/passwd' }), /leading dashes/i);
+    await assert.rejects(() => client.sendMessage({ message: 'hello', title: '--evil' }), /leading dashes/i);
   });
 
   it('rejects conflicting fileSharing=false with type containing files in createShare', async () => {
@@ -116,7 +116,7 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
     });
     await assert.rejects(
       () => client.createShare({ nodeId: 'node//local1', fileSharing: false, type: 'desktop,files' }),
-      /Conflicting share options/i
+      /Conflicting options/i
     );
   });
 
