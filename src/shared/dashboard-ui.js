@@ -1406,7 +1406,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (!(input instanceof HTMLInputElement) || !input.files || !input.files[0]) return;
         const file = input.files[0];
         const defaultName = String(file.name || 'session')
-          .replace(/\.json$/i, '')
+          .replace(/\\.json$/i, '')
           .toLowerCase()
           .replace(/[^a-z0-9_-]+/g, '-')
           .replace(/^-+|-+$/g, '')

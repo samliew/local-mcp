@@ -8,10 +8,13 @@ const execFileAsync = promisify(execFile);
  * Opens the native OS folder selection dialog and returns the selected directory path,
  * or `null` if the user cancelled.
  *
+ * @param {{ platform?: NodeJS.Platform, execFileFn?: (file: string, args: string[], opts: Record<string, unknown>) => Promise<{ stdout: string }> }} [opts]
  * @returns {Promise<string | null>}
  */
-export async function pickFolderNative() {
-  if (process.platform === 'win32') {
+export async function pickFolderNative(opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const runExec = opts.execFileFn ?? execFileAsync;
+  if (platform === 'win32') {
     const script = [
       'Add-Type -AssemblyName System.Windows.Forms',
       'Add-Type -AssemblyName System.Drawing',
@@ -30,7 +33,7 @@ export async function pickFolderNative() {
       'try { if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath } } finally { $owner.Close(); $owner.Dispose() }',
     ].join('; ');
     try {
-      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+      const { stdout } = await runExec('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
         timeout: 120_000,
         windowsHide: true,
       });
@@ -41,9 +44,9 @@ export async function pickFolderNative() {
     }
   }
 
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await runExec(
         'osascript',
         ['-e', 'POSIX path of (choose folder with prompt "Select a folder to mount in Local Folder MCP")'],
         { timeout: 120_000 }
@@ -55,7 +58,7 @@ export async function pickFolderNative() {
   }
 
   try {
-    const { stdout } = await execFileAsync('zenity', ['--file-selection', '--directory', '--title=Select Folder'], {
+    const { stdout } = await runExec('zenity', ['--file-selection', '--directory', '--title=Select Folder'], {
       timeout: 120_000,
     });
     return stdout.trim() || null;

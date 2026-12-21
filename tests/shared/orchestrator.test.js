@@ -15,6 +15,11 @@ import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 describe('LocalBrowserMcpOrchestrator end-to-end', () => {
   it('orchestrates child MCP process, auth proxy, dashboard, state.json, and idle Funnel auto-off', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-'));
+    const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([
+      getFreePort(),
+      getFreePort(),
+      getFreePort(),
+    ]);
     const mockServerScript = path.join(tmpDir, 'mock-playwright-mcp.mjs');
 
     // Minimal loopback mock MCP HTTP server accepting --port <n> --host 127.0.0.1
@@ -48,7 +53,7 @@ server.listen(port, '127.0.0.1', () => {
         const handlers = funnelOn
           ? {
               '/': { Proxy: 'http://127.0.0.1:9494' },
-              '/browser': { Proxy: 'http://127.0.0.1:18932' },
+              '/browser': { Proxy: `http://127.0.0.1:${proxyPort}` },
             }
           : {
               '/': { Proxy: 'http://127.0.0.1:9494' },
@@ -78,11 +83,11 @@ server.listen(port, '127.0.0.1', () => {
         '--no-tray',
         '--no-notify',
         '--playwright-port',
-        '18931',
+        String(playwrightPort),
         '--proxy-port',
-        '18932',
+        String(proxyPort),
         '--dashboard-port',
-        '18933',
+        String(dashboardPort),
         '--data-dir',
         tmpDir,
         '--playwright-cmd',
@@ -94,7 +99,7 @@ server.listen(port, '127.0.0.1', () => {
     const tsMgr = new TailscaleManager({
       httpsPort: 443,
       funnelPath: '/browser',
-      proxyPort: 18932,
+      proxyPort,
       execFileFn: fakeTailscaleExec,
     });
 
@@ -118,13 +123,13 @@ server.listen(port, '127.0.0.1', () => {
       assert.equal(existsSync(config.stateFile), true);
 
       // Unknown routes fail closed with 404; unauthenticated /mcp returns 401 + OAuth WWW-Authenticate
-      const unknown = await fetch('http://127.0.0.1:18932/unknown/mcp');
+      const unknown = await fetch(`http://127.0.0.1:${proxyPort}/unknown/mcp`);
       assert.equal(unknown.status, 404);
-      const unauthUnified = await fetch('http://127.0.0.1:18932/mcp');
+      const unauthUnified = await fetch(`http://127.0.0.1:${proxyPort}/mcp`);
       assert.equal(unauthUnified.status, 401);
 
       // Removed per-service /browser/mcp returns 404
-      const removedBrowser = await fetch('http://127.0.0.1:18932/browser/mcp');
+      const removedBrowser = await fetch(`http://127.0.0.1:${proxyPort}/browser/mcp`);
       assert.equal(removedBrowser.status, 404);
 
       // Authenticated unified /mcp request lists tools from both Local Browser and Local Folder
@@ -147,22 +152,22 @@ server.listen(port, '127.0.0.1', () => {
       assert.ok(toolsJson.result.tools.some((t) => t.name === 'list_mounts'));
 
       // Unified Dashboard routes (/, /browser, /folder, /assets/common.css, /api/status) all respond 200
-      const dashRes = await fetch('http://127.0.0.1:18933/api/status');
+      const dashRes = await fetch(`http://127.0.0.1:${dashboardPort}/api/status`);
       assert.equal(dashRes.status, 200);
-      const sharedHtml = await (await fetch('http://127.0.0.1:18933/')).text();
+      const sharedHtml = await (await fetch(`http://127.0.0.1:${dashboardPort}/`)).text();
       assert.match(sharedHtml, /brand-switcher-btn/);
       assert.match(sharedHtml, /id="sec-setup"/);
       assert.match(sharedHtml, /id="sec-overview"/);
       assert.match(sharedHtml, /id="sec-shared-connector"/);
       assert.match(sharedHtml, /id="sec-settings-io"/);
-      const browserHtml = await (await fetch('http://127.0.0.1:18933/browser')).text();
+      const browserHtml = await (await fetch(`http://127.0.0.1:${dashboardPort}/browser`)).text();
       assert.match(browserHtml, /brand-switcher-btn/);
       assert.doesNotMatch(browserHtml, /id="sec-connector"/);
-      const folderHtml = await (await fetch('http://127.0.0.1:18933/folder')).text();
+      const folderHtml = await (await fetch(`http://127.0.0.1:${dashboardPort}/folder`)).text();
       assert.match(folderHtml, /Mounted Folders/);
       assert.match(folderHtml, /id="sec-telemetry"/);
       assert.doesNotMatch(folderHtml, /id="sec-connector"/);
-      const cssRes = await fetch('http://127.0.0.1:18933/assets/common.css');
+      const cssRes = await fetch(`http://127.0.0.1:${dashboardPort}/assets/common.css`);
       assert.equal(cssRes.status, 200);
 
       const stillAlive = await fetch(urls.sharedLocalMcp, {
