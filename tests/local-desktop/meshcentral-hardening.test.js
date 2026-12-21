@@ -126,7 +126,6 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
     const manager = createFakeManager(path.join(os.tmpdir(), 'mc-hardening-devices'));
     const client = new MeshCtrlClient({
       manager,
-      hostnameFn: () => 'test-host',
       execFileFn: async () => {
         calls += 1;
         await new Promise((r) => setTimeout(r, 20));
