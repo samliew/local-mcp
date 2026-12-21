@@ -427,6 +427,9 @@ describe('Dashboard UI markup and inline script contract', () => {
       /** @type {Map<string, Array<(ev: any) => void>>} */
       const windowListeners = new Map();
       const context = vm.createContext({
+        HTMLElement: Object,
+        HTMLInputElement: Object,
+        HTMLSelectElement: Object,
         window: {
           addEventListener(/** @type {string} */ type, /** @type {(ev: any) => void} */ fn) {
             const list = windowListeners.get(type) ?? [];
