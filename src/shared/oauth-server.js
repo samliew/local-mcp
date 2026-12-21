@@ -872,7 +872,10 @@ export class OAuthServer {
       }
       if (originHeader) {
         const expectedHost = String(req.headers.host || '').toLowerCase();
-        const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+        const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+          .split(',')[0]
+          .trim()
+          .toLowerCase();
         let originMatches = false;
         try {
           const parsedOrigin = new URL(originHeader);
@@ -1205,8 +1208,10 @@ export class OAuthServer {
     if (pendingClient) {
       this.pendingClients.delete(clientId);
       const { expiresAt: _expiresAt, ...promoted } = pendingClient;
+      if (!this.clients.has(clientId) && this.clients.size >= MAX_CLIENTS) {
+        capMap(this.clients, MAX_CLIENTS - 1);
+      }
       this.clients.set(clientId, promoted);
-      capMap(this.clients, MAX_CLIENTS);
     }
     this._touchClientLastUsed(clientId, true);
     this._lastUsedPersistAt = now;

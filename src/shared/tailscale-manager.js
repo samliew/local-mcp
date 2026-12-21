@@ -85,7 +85,7 @@ function normalizeLoopbackTarget(target) {
   return target
     .trim()
     .replace(/\/+$/, '')
-    .replace(/^http:\/\/localhost:/i, 'http://127.0.0.1:');
+    .replace(/^http:\/\/(?:localhost|\[::1\]):/i, 'http://127.0.0.1:');
 }
 
 /**
@@ -191,9 +191,7 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
   let conflict = null;
 
   for (const mount of existingMounts) {
-    const sameHostPort = expectedHostPort
-      ? mount.hostPort === expectedHostPort
-      : mount.hostPort.endsWith(`:${httpsPort}`);
+    const sameHostPort = expectedHostPort ? mount.hostPort === expectedHostPort : false;
     if (!sameHostPort || mount.mountPath !== expectedMountKey) {
       continue;
     }

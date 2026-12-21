@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import { formatAuditArgs } from './audit-log.js';
 import { PayloadTooLargeError, readBoundedBody, sendJson } from './http-utils.js';
 import { generateOpenApiSpec } from './openapi-generator.js';

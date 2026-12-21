@@ -270,13 +270,12 @@ export class TunnelManager extends EventEmitter {
     } catch {
       // Best-effort cleanup.
     }
-    try {
-      const tsSnap = await this.tailscale.getStatus();
-      if (this.provider === 'tailscale' || tsSnap.active) {
+    if (this.provider === 'tailscale') {
+      try {
         await this.tailscale.disable();
+      } catch {
+        // Best-effort cleanup.
       }
-    } catch {
-      // Best-effort cleanup.
     }
     this.provider = 'none';
   }

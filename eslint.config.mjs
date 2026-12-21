@@ -43,14 +43,7 @@ export default [
     },
   },
   {
-    files: [
-      'bin/**/*.js',
-      'src/**/*.js',
-      'scripts/**/*.mjs',
-      '.agents/**/*.mjs',
-      'tests/**/*.js',
-      'eslint.config.mjs',
-    ],
+    files: ['bin/**/*.js', 'src/**/*.js', 'scripts/**/*.mjs', '.agents/**/*.mjs', 'tests/**/*.js', 'eslint.config.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',
