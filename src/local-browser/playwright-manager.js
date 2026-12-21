@@ -249,13 +249,6 @@ export function resolveNpxCliScript(execPath = process.execPath) {
 }
 
 /**
- * Builds validated CLI arguments for `@playwright/mcp`.
- * Always binds strictly to `127.0.0.1` and blocks unsafe host/allowed-hosts overrides.
- *
- * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'browserEngine' | 'cdpEndpoint' | 'allowRemoteCdp' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
- * @returns {string[]}
- */
-/**
  * Supported Playwright browser engines for `@playwright/mcp --browser`.
  */
 const VALID_ENGINES = new Set(['chrome', 'chromium', 'msedge', 'firefox', 'webkit']);
@@ -337,6 +330,13 @@ export function getChrome136CdpLaunchHint(dataDir) {
   return `google-chrome --remote-debugging-port=9222 --user-data-dir="${cdpDir}"`;
 }
 
+/**
+ * Builds validated CLI arguments for `@playwright/mcp`.
+ * Always binds strictly to `127.0.0.1` and blocks unsafe host/allowed-hosts overrides.
+ *
+ * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'browserEngine' | 'cdpEndpoint' | 'allowRemoteCdp' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
+ * @returns {string[]}
+ */
 export function buildPlaywrightArgs(options) {
   /** @type {string[]} */
   const args = ['--port', String(options.port), '--host', '127.0.0.1'];

@@ -176,13 +176,15 @@ describe('browser_pdf_save capability gating', () => {
       disabledTools: [],
       rpcMethod: 'tools/list',
       toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
       supportsPdf: false,
     });
     assert.equal(res.modified, true);
     assert.equal(res.toolsFiltered, 1);
     const parsed = JSON.parse(res.text);
     assert.deepEqual(
-      parsed.result.tools.map((t) => t.name),
+      parsed.result.tools.map((/** @type {any} */ t) => t.name),
       ['browser_navigate']
     );
   });

@@ -851,7 +851,7 @@ export class AuthProxyServer {
    * Consolidates the legacy SSE, buffered-POST SSE, and buffered-POST JSON transformation paths.
    *
    * @param {http.IncomingMessage} req
-   * @param {{ readOnlyMode: boolean, disabledTools: string[] }} policy
+   * @param {{ readOnlyMode: boolean, disabledTools?: string[] }} policy
    * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean }} meta
    * @returns {Promise<import('./mcp-transform.js').TransformMcpContext>}
    */
