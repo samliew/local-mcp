@@ -918,10 +918,17 @@ export function renderFallbackOrderListsHtml(opts = {}) {
  * @param {{
  *   serviceId: string,
  *   sectionId?: string,
+ *   idPrefix?: string,
+ *   localListId?: string,
+ *   cloudListId?: string,
  *   title?: string,
  *   enabledLabel: string,
  *   enabledDesc: string,
+ *   visionDesc?: string,
  *   showVisionToggle?: boolean,
+ *   showStatusRow?: boolean,
+ *   noAutoSave?: boolean,
+ *   extraFieldsHtml?: string,
  *   taskAgent?: import('./settings-store.js').TaskAgentSettings,
  *   agentProbe?: import('./llm-providers.js').ProviderProbeSummary | null,
  *   collapsed?: Record<string, boolean>,
@@ -930,7 +937,18 @@ export function renderFallbackOrderListsHtml(opts = {}) {
  */
 export function renderTaskAgentSectionHtml(opts) {
   const sid = escapeHtml(opts.serviceId);
+  const prefix = opts.idPrefix !== undefined ? escapeHtml(opts.idPrefix) : `${sid}-`;
   const secId = escapeHtml(opts.sectionId || `sec-${opts.serviceId}-agent`);
+  const localListId = opts.localListId || `${sid}-local-fallback-order`;
+  const cloudListId = opts.cloudListId || `${sid}-cloud-fallback-order`;
+  const noAutoSave = opts.noAutoSave !== false;
+  const showStatusRow = opts.showStatusRow !== false;
+  const fieldAttrs = (field, scale) => {
+    if (!noAutoSave) return '';
+    return ` data-no-autosave="true" data-task-agent-field="${field}"${scale ? ` data-task-agent-scale="${scale}"` : ''}`;
+  };
+  const visionDesc =
+    opts.visionDesc || 'Allows vision-capable AI providers to inspect compressed screenshots.';
   const ta = opts.taskAgent ?? {
     enabled: true,
     fallbackEnabled: true,
@@ -953,13 +971,22 @@ export function renderTaskAgentSectionHtml(opts) {
       ? `Model: ${probe.activeModel || 'default'} • Online local: ${(probe.localRunners || []).filter((r) => r.online && r.enabled).length}`
       : 'No enabled local or cloud AI provider found (tools hidden)';
 
+  const statusRowHtml = showStatusRow
+    ? `<div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div>
+              <span class="pill ${!ta.enabled ? '' : probe?.available ? 'ok' : 'warn'}" id="${prefix}agent-status">${escapeHtml(statusLabel)}</span>
+              <span class="muted" id="${prefix}agent-meta" style="margin-left:8px;">${escapeHtml(statusDetail)}</span>
+            </div>
+          </div>`
+    : '';
+
   const visionHtml = opts.showVisionToggle
     ? `<div class="toggle-field">
-                  <label class="toggle-row" for="set-${sid}-agent-vision">
+                  <label class="toggle-row" for="set-${prefix}agent-vision">
                     <span class="toggle-title">Vision Fallback</span>
-                    <span class="switch"><input id="set-${sid}-agent-vision" type="checkbox" data-no-autosave="true" data-task-agent-field="visionFallback"${ta.visionFallback ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-${prefix}agent-vision" type="checkbox"${fieldAttrs('visionFallback')}${ta.visionFallback ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Allows vision-capable AI providers to inspect compressed screenshots.</div>
+                  <div class="field-desc">${escapeHtml(visionDesc)}</div>
                 </div>`
     : '';
 
@@ -969,26 +996,21 @@ export function renderTaskAgentSectionHtml(opts) {
           <span class="summary-left"><span class="chevron">▾</span>${escapeHtml(opts.title || 'Task Agent')}</span>
         </summary>
         <div class="sec-body">
-          <div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-            <div>
-              <span class="pill ${!ta.enabled ? '' : probe?.available ? 'ok' : 'warn'}" id="${sid}-agent-status">${escapeHtml(statusLabel)}</span>
-              <span class="muted" id="${sid}-agent-meta" style="margin-left:8px;">${escapeHtml(statusDetail)}</span>
-            </div>
-          </div>
+          ${statusRowHtml}
           <div class="settings-grid">
             <div class="field">
               <div class="toggle-list">
                 <div class="toggle-field">
-                  <label class="toggle-row" for="set-${sid}-agent-enabled">
+                  <label class="toggle-row" for="set-${prefix}agent-enabled">
                     <span class="toggle-title">${escapeHtml(opts.enabledLabel)}</span>
-                    <span class="switch"><input id="set-${sid}-agent-enabled" type="checkbox" data-no-autosave="true" data-task-agent-field="enabled"${ta.enabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-${prefix}agent-enabled" type="checkbox"${fieldAttrs('enabled')}${ta.enabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">${escapeHtml(opts.enabledDesc)}</div>
                 </div>
                 <div class="toggle-field">
-                  <label class="toggle-row" for="set-${sid}-agent-fallback">
+                  <label class="toggle-row" for="set-${prefix}agent-fallback">
                     <span class="toggle-title">Fallback to Cloud AI</span>
-                    <span class="switch"><input id="set-${sid}-agent-fallback" type="checkbox" data-no-autosave="true" data-task-agent-field="fallbackEnabled"${ta.fallbackEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-${prefix}agent-fallback" type="checkbox"${fieldAttrs('fallbackEnabled')}${ta.fallbackEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Automatically switches to enabled cloud AI providers if local AI is offline or returns an error.</div>
                 </div>
@@ -998,21 +1020,22 @@ export function renderTaskAgentSectionHtml(opts) {
             <div class="field">
               <div class="grid-3col">
                 <div>
-                  <label for="set-${sid}-agent-steps">Max Steps</label>
-                  <input id="set-${sid}-agent-steps" type="number" min="1" max="30" data-no-autosave="true" data-task-agent-field="maxSteps" value="${escapeHtml(String(ta.maxSteps || 15))}" />
+                  <label for="set-${prefix}agent-steps">Max Steps</label>
+                  <input id="set-${prefix}agent-steps" type="number" min="1" max="30"${fieldAttrs('maxSteps')} value="${escapeHtml(String(ta.maxSteps || 15))}" />
                 </div>
                 <div>
-                  <label for="set-${sid}-agent-timeout">Task Timeout (s)</label>
-                  <input id="set-${sid}-agent-timeout" type="number" min="10" max="600" data-no-autosave="true" data-task-agent-field="timeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.timeoutMs || 120_000) / 1000)))}" />
+                  <label for="set-${prefix}agent-timeout">Task Timeout (s)</label>
+                  <input id="set-${prefix}agent-timeout" type="number" min="10" max="600"${fieldAttrs('timeoutMs', '1000')} value="${escapeHtml(String(Math.round((ta.timeoutMs || 120_000) / 1000)))}" />
                 </div>
                 <div>
-                  <label for="set-${sid}-agent-llm-timeout">LLM Timeout (s)</label>
-                  <input id="set-${sid}-agent-llm-timeout" type="number" min="3" max="120" data-no-autosave="true" data-task-agent-field="llmTimeoutMs" data-task-agent-scale="1000" value="${escapeHtml(String(Math.round((ta.llmTimeoutMs || 30_000) / 1000)))}" />
+                  <label for="set-${prefix}agent-llm-timeout">LLM Timeout (s)</label>
+                  <input id="set-${prefix}agent-llm-timeout" type="number" min="3" max="120"${fieldAttrs('llmTimeoutMs', '1000')} value="${escapeHtml(String(Math.round((ta.llmTimeoutMs || 30_000) / 1000)))}" />
                 </div>
               </div>
+              ${opts.extraFieldsHtml || ''}
             </div>
           </div>
-          ${renderFallbackOrderListsHtml({ localListId: `${sid}-local-fallback-order`, cloudListId: `${sid}-cloud-fallback-order` })}
+          ${renderFallbackOrderListsHtml({ localListId, cloudListId })}
           <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>
         </div>
       </details>

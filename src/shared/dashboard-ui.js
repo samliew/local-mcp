@@ -2,11 +2,11 @@
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import {
   renderAuditSection,
-  renderFallbackOrderListsHtml,
   renderReopenSetupButton,
   renderScreenshotGalleryClientScript,
   renderScreenshotGallerySectionHtml,
   renderSetupSection,
+  renderTaskAgentSectionHtml,
   renderToolTogglesHtml,
   TASK_AGENT_FALLBACK_CLIENT_JS,
 } from './service-dashboard-helpers.js';
@@ -331,54 +331,19 @@ export function renderDashboardHtml(navItems, opts = {}) {
       </details>
     </div>
 
-    <div id="sec-agent" class="card section">
-      <details class="sec-details" data-section-id="sec-agent" open>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Task Agent</span>
-        </summary>
-        <div class="sec-body">
-          <div class="settings-grid">
-            <div class="field">
-              <div class="toggle-list">
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-agent-enabled">
-                    <span class="toggle-title">Enable Browser Task Agent</span>
-                    <span class="switch"><input id="set-agent-enabled" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">Allows AI services to run multi-step browser tasks automatically.</div>
-                </div>
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-agent-fallback">
-                    <span class="toggle-title">Fallback to Cloud AI</span>
-                    <span class="switch"><input id="set-agent-fallback" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">Automatically switches to enabled cloud AI providers if local AI is offline or returns an error.</div>
-                </div>
-                <div class="toggle-field">
-                  <label class="toggle-row" for="set-agent-vision">
-                    <span class="toggle-title">Vision Fallback</span>
-                    <span class="switch"><input id="set-agent-vision" type="checkbox" /><span class="slider"></span></span>
-                  </label>
-                  <div class="field-desc">Sends a compressed screenshot to the AI when a page has limited readable text.</div>
-                </div>
-              </div>
-            </div>
-            <div class="field">
-              <div class="grid-3col">
-                <div>
-                  <label for="set-agent-steps">Max Steps</label>
-                  <input id="set-agent-steps" type="number" min="1" max="30" />
-                </div>
-                <div>
-                  <label for="set-agent-timeout">Task Timeout (s)</label>
-                  <input id="set-agent-timeout" type="number" min="10" max="600" />
-                </div>
-                <div>
-                  <label for="set-agent-llm-timeout">LLM Timeout (s)</label>
-                  <input id="set-agent-llm-timeout" type="number" min="3" max="120" />
-                </div>
-              </div>
-              <div style="margin-top:8px;">
+    ${renderTaskAgentSectionHtml({
+      serviceId: 'browser',
+      sectionId: 'sec-agent',
+      idPrefix: '',
+      localListId: 'local-fallback-order',
+      cloudListId: 'cloud-fallback-order',
+      enabledLabel: 'Enable Browser Task Agent',
+      enabledDesc: 'Allows AI services to run multi-step browser tasks automatically.',
+      visionDesc: 'Sends a compressed screenshot to the AI when a page has limited readable text.',
+      showVisionToggle: true,
+      showStatusRow: false,
+      noAutoSave: false,
+      extraFieldsHtml: `<div style="margin-top:8px;">
                 <label for="set-humanize-mode">Behavioral Humanize Mode</label>
                 <select id="set-humanize-mode">
                   <option value="careful">Careful (Slower + Typo Simulation + Notch Scroll)</option>
@@ -386,15 +351,8 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <option value="off">Off (Fastest, No Delays)</option>
                 </select>
                 <div class="field-desc">Applies human-like typing cadence, click aim delays, and notch-based wheel scrolling to browser_run_task, browser_batch_steps, and browser_scroll_capture.</div>
-              </div>
-            </div>
-          </div>
-
-          ${renderFallbackOrderListsHtml()}
-          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>
-        </div>
-      </details>
-    </div>
+              </div>`,
+    })}
 
     ${renderAuditSection({
       serviceId: 'browser',
