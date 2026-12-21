@@ -104,10 +104,7 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
       manager,
       execFileFn: async () => ({ stdout: '', stderr: '' }),
     });
-    await assert.rejects(
-      () => client.sendMessage({ message: '--loginkeyfile=/etc/passwd' }),
-      /cannot start with "-"/i
-    );
+    await assert.rejects(() => client.sendMessage({ message: '--loginkeyfile=/etc/passwd' }), /cannot start with "-"/i);
     await assert.rejects(() => client.sendMessage({ message: 'hello', title: '--evil' }), /cannot start with "-"/i);
   });
 
