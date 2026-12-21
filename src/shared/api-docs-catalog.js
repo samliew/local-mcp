@@ -1066,6 +1066,7 @@ export const API_ENDPOINTS = [
     summary: 'List named browser profiles for the selected engine',
     description:
       'Lists confined per-engine browser profile directories under `~/.local-mcp/profiles/<engine>/` plus the default profile.',
+    requestExample: null,
     responseExample: {
       ok: true,
       engine: 'chrome',
