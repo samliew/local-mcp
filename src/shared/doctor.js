@@ -8,7 +8,11 @@ import {
   resolveMeshCentralEntry,
   resolveMeshCentralPaths,
 } from '../../scripts/setup-meshcentral.mjs';
-import { resolveLocalPlaywrightMcpBin } from '../local-browser/playwright-manager.js';
+import {
+  getChrome136CdpLaunchHint,
+  resolveLocalPlaywrightMcpBin,
+  validateCdpEndpoint,
+} from '../local-browser/playwright-manager.js';
 import { findLocalMeshAgentBinary } from '../local-desktop/meshagent-installer.js';
 import { resolveMdmBinaries, runMdmSelfCheck } from '../local-download/mdm-installer.js';
 import path from 'node:path';
