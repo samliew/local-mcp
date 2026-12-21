@@ -675,10 +675,7 @@ export function createFsTools() {
 
         const needle = rawPattern.toLowerCase();
         if (typeof ctx.getIndexedFiles === 'function') {
-          const indexed = await ctx.getIndexedFiles(mount.name, {
-            reportProgress: ctx.reportProgress,
-            signal: ctx.signal,
-          });
+          const indexed = await ctx.getIndexedFiles(mount.name, { signal: ctx.signal });
           if (indexed !== null) {
             const basePrefix = baseRel ? `${baseRel}/` : '';
             let scanned = 0;

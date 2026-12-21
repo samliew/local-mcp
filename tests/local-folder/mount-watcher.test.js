@@ -463,3 +463,32 @@ test('LocalFolderService find_files indexed fast path throws Request cancelled o
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('LocalFolderService find_files emits strictly monotonic progress on cold index', async () => {
+  const dir = makeTempDir('lmcp-mw-find-progress-');
+  const mountName = path.basename(dir);
+  for (let i = 0; i < 1100; i += 1) {
+    writeFileSync(path.join(dir, `f${i}.txt`), 'x');
+  }
+  const mock = createMockWatcher();
+  const svc = new LocalFolderService({
+    enabled: true,
+    initialMounts: [{ name: mountName, rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+    watcherModule: mock.module,
+  });
+  try {
+    await svc.start();
+    /** @type {number[]} */
+    const seen = [];
+    await svc.callTool(
+      'find_files',
+      { mount: mountName, pattern: 'zzz-no-match' },
+      { scopes: ['folder:read'] },
+      { progress: (p) => seen.push(p) }
+    );
+    assert.deepEqual(seen, [500, 1000]);
+  } finally {
+    await svc.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
