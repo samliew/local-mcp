@@ -101,6 +101,9 @@ export class LocalBrowserMcpOrchestrator {
       services: this.config.services,
       browserMode: this.config.browserMode,
       browserEngine: this.config.browserEngine ?? 'chrome',
+      browserProfileName: this.config.browserProfileName ?? 'default',
+      stealthPreset: this.config.stealthPreset ?? 'standard',
+      storageStateName: this.config.storageStateName ?? null,
       cdpEndpoint: this.config.cdpEndpoint ?? null,
       allowRemoteCdp: Boolean(this.config.allowRemoteCdp),
       headless: this.config.headless,
@@ -271,6 +274,7 @@ export class LocalBrowserMcpOrchestrator {
         browserEngine: this.config.browserEngine,
         cdpEndpoint: this.config.cdpEndpoint,
         allowRemoteCdp: this.config.allowRemoteCdp,
+        stealthPreset: this.config.stealthPreset,
         profileDir: this.config.profileDir,
         headless: this.config.headless,
         sharedBrowserContext: this.config.sharedBrowserContext,
@@ -2631,6 +2635,7 @@ export class LocalBrowserMcpOrchestrator {
       (this.playwright.options.browserEngine ?? 'chrome') !== updated.browserEngine ||
       (this.playwright.options.cdpEndpoint ?? null) !== updated.cdpEndpoint ||
       Boolean(this.playwright.options.allowRemoteCdp) !== updated.allowRemoteCdp ||
+      (this.playwright.options.stealthPreset ?? 'standard') !== updated.stealthPreset ||
       this.playwright.options.headless !== updated.headless ||
       this.playwright.options.sharedBrowserContext !== updated.sharedBrowserContext ||
       this.playwright.options.playwrightIgnoreRoots !== updated.playwrightIgnoreRoots ||
@@ -2651,6 +2656,7 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.browserEngine = updated.browserEngine;
       this.playwright.options.cdpEndpoint = updated.cdpEndpoint;
       this.playwright.options.allowRemoteCdp = updated.allowRemoteCdp;
+      this.playwright.options.stealthPreset = updated.stealthPreset;
       this.playwright.options.headless = updated.headless;
       this.playwright.options.sharedBrowserContext = updated.sharedBrowserContext;
       this.playwright.options.playwrightIgnoreRoots = updated.playwrightIgnoreRoots;

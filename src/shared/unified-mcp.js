@@ -342,6 +342,9 @@ const ALLOWED_GLOBAL_SETTING_KEYS = new Set([
   'browserEngine',
   'cdpEndpoint',
   'allowRemoteCdp',
+  'browserProfileName',
+  'stealthPreset',
+  'storageStateName',
   'sharedBrowserContext',
 ]);
 

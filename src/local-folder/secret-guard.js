@@ -28,6 +28,16 @@ const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
  * @returns {{ blocked: boolean, reason?: string }}
  */
 export function checkSecretGuard(relPath, options = {}) {
+  const normLower = String(relPath || '')
+    .replace(/\\/g, '/')
+    .toLowerCase();
+  if (/(?:^|\/)profiles\/(?:chrome|chromium|msedge|firefox|webkit)\/states\/[^/]+\.json$/.test(normLower)) {
+    return {
+      blocked: true,
+      reason: 'Browser storageState.json session file is protected by Secret Guard.',
+      matchedPattern: 'profiles/*/states/*.json',
+    };
+  }
   if (options.enabled === false) return { blocked: false };
   const norm = String(relPath || '')
     .replace(/\\/g, '/')

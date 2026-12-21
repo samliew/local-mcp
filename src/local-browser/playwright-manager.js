@@ -36,6 +36,8 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {import('../shared/config.js').BrowserEngine} [browserEngine]
  * @property {string | null} [cdpEndpoint]
  * @property {boolean} [allowRemoteCdp]
+ * @property {'standard' | 'reduced-fingerprint'} [stealthPreset]
+ * @property {string | null} [storageStatePath]
  * @property {string} profileDir
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
@@ -334,10 +336,94 @@ export function getChrome136CdpLaunchHint(dataDir) {
 }
 
 /**
+ * Launches a local installed Chrome/Edge browser detached with `--remote-debugging-port`
+ * and a dedicated Chrome 136+-compatible `--user-data-dir` (`~/.local-mcp/chrome-cdp-profile`).
+ * Loopback-only: never kills or registers the external browser PID in `processRegistry`.
+ *
+ * @param {{ dataDir?: string, port?: number, binaryPath?: string, spawnFn?: typeof spawn }} [options]
+ * @returns {{ launched: boolean, pid: number | null, endpoint: string, command: string, userDataDir: string, warning?: string }}
+ */
+export function launchLocalChromeForCdp(options = {}) {
+  const port = options.port ?? 9222;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid CDP port "${port}". Must be an integer between 1 and 65535.`);
+  }
+  const baseDir = options.dataDir || path.join(os.homedir(), '.local-mcp');
+  const userDataDir = path.join(baseDir, 'chrome-cdp-profile');
+  const endpoint = `http://127.0.0.1:${port}`;
+  const candidates = options.binaryPath
+    ? [options.binaryPath]
+    : process.platform === 'win32'
+      ? [
+          path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(
+            process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)',
+            'Google',
+            'Chrome',
+            'Application',
+            'chrome.exe'
+          ),
+          path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(
+            process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)',
+            'Microsoft',
+            'Edge',
+            'Application',
+            'msedge.exe'
+          ),
+        ]
+      : process.platform === 'darwin'
+        ? [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+          ]
+        : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
+
+  const found = candidates.find((c) => Boolean(c) && existsSync(c)) ?? null;
+  const launchArgs = [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+  ];
+  const command = found
+    ? `"${found}" ${launchArgs.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`
+    : getChrome136CdpLaunchHint(baseDir);
+
+  if (!found && !options.spawnFn) {
+    return {
+      launched: false,
+      pid: null,
+      endpoint,
+      command,
+      userDataDir,
+      warning: 'No local Chrome/Edge binary found; launch manually using the command above.',
+    };
+  }
+
+  const doSpawn = options.spawnFn ?? spawn;
+  const child = doSpawn(found || 'google-chrome', launchArgs, {
+    detached: true,
+    stdio: 'ignore',
+  });
+  if (typeof child.unref === 'function') {
+    child.unref();
+  }
+  return {
+    launched: true,
+    pid: child.pid ?? null,
+    endpoint,
+    command,
+    userDataDir,
+  };
+}
+
+/**
  * Builds validated CLI arguments for `@playwright/mcp`.
  * Always binds strictly to `127.0.0.1` and blocks unsafe host/allowed-hosts overrides.
  *
- * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'browserEngine' | 'cdpEndpoint' | 'allowRemoteCdp' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
+ * @param {Pick<PlaywrightManagerOptions, 'port' | 'browserMode' | 'browserEngine' | 'cdpEndpoint' | 'allowRemoteCdp' | 'stealthPreset' | 'storageStatePath' | 'profileDir' | 'headless' | 'sharedBrowserContext' | 'playwrightExtraArgs' | 'playwrightIgnoreRoots' | 'playwrightNavigationTimeoutMs' | 'playwrightActionTimeoutMs' | 'playwrightSettleTimeoutMs' | 'playwrightCaps' | 'playwrightViewportSize' | 'playwrightConsoleLevel' | 'playwrightRedactUrlParams' | 'playwrightBlockServiceWorkers' | 'playwrightBackground' | 'playwrightNoTabGroup' | 'playwrightOutputDir'>} options
  * @returns {string[]}
  */
 export function buildPlaywrightArgs(options) {
@@ -378,6 +464,17 @@ export function buildPlaywrightArgs(options) {
     }
     if (options.sharedBrowserContext || options.browserMode === 'profile') {
       args.push('--shared-browser-context');
+    }
+    if (options.storageStatePath && !extraSet.has('--storage-state')) {
+      args.push('--storage-state', options.storageStatePath);
+    }
+    const isChromiumEngine = engine === 'chrome' || engine === 'chromium' || engine === 'msedge';
+    if (
+      options.stealthPreset === 'reduced-fingerprint' &&
+      isChromiumEngine &&
+      !extraSet.has('--disable-blink-features')
+    ) {
+      args.push('--disable-blink-features=AutomationControlled');
     }
   }
   if (options.playwrightIgnoreRoots && !extraSet.has('--ignore-roots')) {

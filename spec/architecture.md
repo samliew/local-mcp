@@ -191,6 +191,7 @@
 - `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
 - `chrome-profile/`: Managed Chromium user data directory when Browser runs in `profile` mode.
+- `profiles/<engine>/<name>/` & `profiles/<engine>/states/<name>.json` (`0o600`): Named per-engine browser profiles and Secret-Guard-protected `storageState` files (default Chrome profile remains `chrome-profile/`; `cdp` mode attaches externally via loopback-only CDP without killing the user browser, and `stealthPreset: "reduced-fingerprint"` adds Chromium automation-signal reduction).
 - `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, `meshcentral-files/`, and `meshcentral-backups/`).
 - `bin/mdm/`: Managed portable Mister Download Manager binaries (`misterdownloadmanager[.exe]`, `misterdownloadmanager-cli[.exe]`, `version.json`).
 - `download/data/`: Isolated Mister Download Manager runtime state (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers).

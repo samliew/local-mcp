@@ -38,6 +38,9 @@ import {
  * @property {import('./settings-store.js').ServicesSettings} services
  * @property {BrowserMode} browserMode
  * @property {BrowserEngine} browserEngine
+ * @property {string} browserProfileName
+ * @property {'standard' | 'reduced-fingerprint'} stealthPreset
+ * @property {string | null} storageStateName
  * @property {string | null} cdpEndpoint
  * @property {boolean} allowRemoteCdp
  * @property {string} profileDir
@@ -293,6 +296,17 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     }
     browserMode = /** @type {BrowserMode} */ (rawMode);
   }
+
+  const browserProfileName =
+    typeof persisted.browserProfileName === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(persisted.browserProfileName)
+      ? persisted.browserProfileName
+      : 'default';
+  /** @type {'standard' | 'reduced-fingerprint'} */
+  const stealthPreset = persisted.stealthPreset === 'reduced-fingerprint' ? 'reduced-fingerprint' : 'standard';
+  const storageStateName =
+    typeof persisted.storageStateName === 'string' && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(persisted.storageStateName)
+      ? persisted.storageStateName
+      : null;
 
   const rawCdpEnv = env.LOCAL_MCP_CDP_ENDPOINT ?? env.LBM_CDP_ENDPOINT;
   /** @type {string | null} */
@@ -821,6 +835,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     },
     browserMode,
     browserEngine,
+    browserProfileName,
+    stealthPreset,
+    storageStateName,
     cdpEndpoint,
     allowRemoteCdp,
     profileDir,

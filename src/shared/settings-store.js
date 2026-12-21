@@ -397,6 +397,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {ServicesSettings} services
  * @property {'extension' | 'isolated' | 'profile' | 'cdp'} browserMode
  * @property {'chrome' | 'chromium' | 'msedge' | 'firefox' | 'webkit'} browserEngine
+ * @property {string} browserProfileName
+ * @property {'standard' | 'reduced-fingerprint'} stealthPreset
+ * @property {string | null} storageStateName
  * @property {string | null} cdpEndpoint
  * @property {boolean} allowRemoteCdp
  * @property {boolean} headless
@@ -711,6 +714,9 @@ export const DEFAULT_USER_SETTINGS = {
   },
   browserMode: 'extension',
   browserEngine: 'chrome',
+  browserProfileName: 'default',
+  stealthPreset: 'standard',
+  storageStateName: null,
   cdpEndpoint: null,
   allowRemoteCdp: false,
   headless: false,
@@ -832,6 +838,8 @@ const VALID_MESHCENTRAL_CONSENT_MODES = new Set(['notify', 'prompt']);
 const VALID_TUNNEL_PROVIDERS = new Set(['tailscale', 'cloudflare-quick', 'cloudflare-named', 'none']);
 const VALID_BROWSER_MODES = new Set(['extension', 'isolated', 'profile', 'cdp']);
 const VALID_BROWSER_ENGINES = new Set(['chrome', 'chromium', 'msedge', 'firefox', 'webkit']);
+const VALID_STEALTH_PRESETS = new Set(['standard', 'reduced-fingerprint']);
+const VALID_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const VALID_SCREENSHOT_FORMATS = new Set(['jpeg', 'webp', 'png']);
 const VALID_CONSOLE_LEVELS = new Set(['error', 'warning', 'info', 'debug']);
 const VALID_PW_CAPS = new Set(['vision', 'pdf', 'devtools']);
@@ -2074,6 +2082,25 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.allowRemoteCdp === 'boolean') {
     next.allowRemoteCdp = patch.allowRemoteCdp;
+  }
+  if (typeof patch.browserProfileName === 'string') {
+    const pn = patch.browserProfileName.trim().toLowerCase();
+    if (VALID_PROFILE_NAME_RE.test(pn)) {
+      next.browserProfileName = pn;
+    }
+  }
+  if (typeof patch.stealthPreset === 'string' && VALID_STEALTH_PRESETS.has(patch.stealthPreset)) {
+    next.stealthPreset = /** @type {'standard' | 'reduced-fingerprint'} */ (patch.stealthPreset);
+  }
+  if (patch.storageStateName === null) {
+    next.storageStateName = null;
+  } else if (typeof patch.storageStateName === 'string') {
+    const sn = patch.storageStateName.trim().toLowerCase();
+    if (!sn) {
+      next.storageStateName = null;
+    } else if (VALID_PROFILE_NAME_RE.test(sn)) {
+      next.storageStateName = sn;
+    }
   }
   if (typeof patch.headless === 'boolean') next.headless = patch.headless;
   if (typeof patch.sharedBrowserContext === 'boolean') next.sharedBrowserContext = patch.sharedBrowserContext;
