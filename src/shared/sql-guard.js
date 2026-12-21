@@ -1,0 +1,276 @@
+// @ts-check
+
+/**
+ * Lexer-based SQL classifier and read-only guard shared by `local-folder` (`data_query`)
+ * and `local-db`. Strips SQL comments and string/identifier literals so embedded semicolons
+ * or keywords inside strings cannot cause false positives or hide malicious statements.
+ */
+
+const FORBIDDEN_READ_KEYWORDS = new Set([
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'DROP',
+  'ALTER',
+  'CREATE',
+  'REPLACE',
+  'TRUNCATE',
+  'ATTACH',
+  'DETACH',
+  'PRAGMA',
+  'VACUUM',
+  'REINDEX',
+  'COPY',
+  'LOAD',
+  'INSTALL',
+  'EXPORT',
+  'IMPORT',
+  'CALL',
+  'EXEC',
+  'EXECUTE',
+  'MERGE',
+  'GRANT',
+  'REVOKE',
+  'BEGIN',
+  'COMMIT',
+  'ROLLBACK',
+  'SAVEPOINT',
+  'RELEASE',
+  'SET',
+  'USE',
+  'LOCK',
+  'UNLOCK',
+]);
+
+const DESTRUCTIVE_DDL_KEYWORDS = new Set(['DROP', 'TRUNCATE', 'ALTER', 'ATTACH', 'DETACH', 'GRANT', 'REVOKE']);
+
+const WRITE_DML_KEYWORDS = new Set(['INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'MERGE', 'CREATE', 'VACUUM', 'REINDEX']);
+
+const FORBIDDEN_READ_FUNCTIONS = new Set([
+  'READ_CSV',
+  'READ_CSV_AUTO',
+  'READ_PARQUET',
+  'READ_JSON',
+  'READ_JSON_AUTO',
+  'READ_NDJSON',
+  'READ_TEXT',
+  'READ_BLOB',
+  'GLOB',
+  'SNIFF_CSV',
+  'LOAD_EXTENSION',
+  'PG_READ_FILE',
+  'PG_READ_BINARY_FILE',
+  'PG_LS_DIR',
+  'LOAD_FILE',
+]);
+
+/**
+ * @typedef {{
+ *   tokens: string[],
+ *   hasMultipleStatements: boolean,
+ *   strippedSql: string,
+ * }} SqlLexResult
+ */
+
+/**
+ * Tokenises SQL while ignoring `--` line comments, `/* ... *\/` block comments,
+ * and quoted string/identifier literals.
+ *
+ * @param {string} sql
+ * @returns {SqlLexResult}
+ */
+export function lexSql(sql) {
+  const src = String(sql ?? '');
+  /** @type {string[]} */
+  const tokens = [];
+  let i = 0;
+  let statementCount = 0;
+  let currentStmtHasTokens = false;
+
+  while (i < src.length) {
+    const ch = src[i];
+
+    // Whitespace
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+
+    // Line comment: -- ...
+    if (ch === '-' && src[i + 1] === '-') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+
+    // Block comment: /* ... */
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i = Math.min(src.length, i + 2);
+      continue;
+    }
+
+    // Single-quoted string literal
+    if (ch === "'") {
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === "'" && src[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      currentStmtHasTokens = true;
+      continue;
+    }
+
+    // Double-quoted or backtick-quoted identifier
+    if (ch === '"' || ch === '`') {
+      const quote = ch;
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === quote && src[i + 1] === quote) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      currentStmtHasTokens = true;
+      continue;
+    }
+
+    // Semicolon statement separator
+    if (ch === ';') {
+      if (currentStmtHasTokens) {
+        statementCount += 1;
+        currentStmtHasTokens = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    // Word / identifier / keyword
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < src.length && /[A-Za-z0-9_$]/.test(src[i])) i += 1;
+      tokens.push(src.slice(start, i).toUpperCase());
+      currentStmtHasTokens = true;
+      continue;
+    }
+
+    // Other punctuation / numbers / operators
+    currentStmtHasTokens = true;
+    i += 1;
+  }
+
+  if (currentStmtHasTokens) {
+    statementCount += 1;
+  }
+
+  const strippedSql = src.trim().replace(/;+\s*$/, '');
+  return {
+    tokens,
+    hasMultipleStatements: statementCount > 1,
+    strippedSql,
+  };
+}
+
+/**
+ * Classifies a SQL statement for read/write routing and approval policy.
+ *
+ * @param {string} sql
+ * @returns {{
+ *   kind: 'read' | 'write' | 'ddl' | 'explain' | 'other',
+ *   firstKeyword: string,
+ *   grantable: boolean,
+ *   multiStatement: boolean,
+ * }}
+ */
+export function classifySql(sql) {
+  const { tokens, hasMultipleStatements } = lexSql(sql);
+  const firstKeyword = tokens[0] ?? '';
+
+  if (hasMultipleStatements) {
+    return { kind: 'other', firstKeyword, grantable: false, multiStatement: true };
+  }
+  if (!firstKeyword) {
+    return { kind: 'other', firstKeyword: '', grantable: false, multiStatement: false };
+  }
+  if (firstKeyword === 'EXPLAIN') {
+    const hasWrite = tokens.slice(1).some((t) => FORBIDDEN_READ_KEYWORDS.has(t));
+    return { kind: hasWrite ? 'write' : 'explain', firstKeyword, grantable: !hasWrite, multiStatement: false };
+  }
+  if (firstKeyword === 'SELECT' || firstKeyword === 'WITH' || firstKeyword === 'VALUES') {
+    const hasForbidden = tokens.some((t) => FORBIDDEN_READ_KEYWORDS.has(t));
+    if (hasForbidden) {
+      const isDdl = tokens.some((t) => DESTRUCTIVE_DDL_KEYWORDS.has(t));
+      return { kind: isDdl ? 'ddl' : 'write', firstKeyword, grantable: !isDdl, multiStatement: false };
+    }
+    return { kind: 'read', firstKeyword, grantable: true, multiStatement: false };
+  }
+  if (DESTRUCTIVE_DDL_KEYWORDS.has(firstKeyword) || tokens.some((t) => DESTRUCTIVE_DDL_KEYWORDS.has(t))) {
+    return { kind: 'ddl', firstKeyword, grantable: false, multiStatement: false };
+  }
+  if (WRITE_DML_KEYWORDS.has(firstKeyword)) {
+    return { kind: 'write', firstKeyword, grantable: true, multiStatement: false };
+  }
+  return { kind: 'other', firstKeyword, grantable: false, multiStatement: false };
+}
+
+/**
+ * Validates that a SQL string is a single read-only query (`SELECT` / `WITH`, optionally `EXPLAIN`)
+ * without write/DDL keywords or filesystem-escape table functions.
+ *
+ * @param {string} sql
+ * @param {{ allowExplain?: boolean }} [options]
+ * @returns {{ ok: true, sql: string } | { ok: false, reason: string }}
+ */
+export function validateReadOnlySql(sql, options = {}) {
+  const { tokens, hasMultipleStatements, strippedSql } = lexSql(sql);
+  if (!strippedSql || tokens.length === 0) {
+    return { ok: false, reason: 'SQL query must not be empty.' };
+  }
+  if (hasMultipleStatements) {
+    return { ok: false, reason: 'Multiple SQL statements are not permitted in read-only queries.' };
+  }
+
+  const first = tokens[0];
+  const allowedStarts = options.allowExplain ? ['SELECT', 'WITH', 'EXPLAIN'] : ['SELECT', 'WITH'];
+  if (!allowedStarts.includes(first)) {
+    return {
+      ok: false,
+      reason: `Only ${allowedStarts.join(' / ')} statements are permitted (got "${first}").`,
+    };
+  }
+
+  for (const tok of tokens) {
+    if (FORBIDDEN_READ_KEYWORDS.has(tok)) {
+      return { ok: false, reason: `Keyword "${tok}" is not permitted in read-only SQL queries.` };
+    }
+    if (FORBIDDEN_READ_FUNCTIONS.has(tok)) {
+      return { ok: false, reason: `Function "${tok}" is blocked in read-only SQL queries.` };
+    }
+  }
+
+  return { ok: true, sql: strippedSql };
+}
+
+/**
+ * Quotes a SQLite table or column identifier safely using double quotes.
+ *
+ * @param {string} ident
+ * @returns {string}
+ */
+export function quoteSqliteIdent(ident) {
+  return `"${String(ident).replace(/"/g, '""')}"`;
+}

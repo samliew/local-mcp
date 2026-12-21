@@ -74,6 +74,7 @@
 |   |   |-- service-plugin.js       # Service registry & health status contract
 |   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
 |   |   |-- shared-dashboard-view.js# Shared Settings, Local/Cloud LLM Providers & Multi-Service Overview (`/`)
+|   |   |-- sql-guard.js            # Lexer-based read-only SQL classifier & identifier quoting
 |   |   |-- ssrf-guard.js           # Shared IPv4/IPv6/DNS SSRF guard, `pinnedFetch` & `pinnedProbe`
 |   |   |-- startup-installer.js    # Windows Startup autostart installer
 |   |   |-- tailscale-manager.js    # Tailscale Funnel inspection, conflict guard & surgical `off`
@@ -87,7 +88,7 @@
 |   |   |-- unified-mcp.js          # Root `/mcp` aggregator across all enabled & authorized services
 |   |   |-- webhook-notifier.js     # Opt-in Alert Webhooks (`ntfy`, Discord, Telegram, HMAC-SHA256 generic) with SSRF & cooldown guards
 |   |   |-- worker-pool.js          # `piscina` CPU worker pool with zero-copy `transferList` support
-|   |   `-- workers/cpu-worker.js   # Offloaded PDF/Office extraction, ZIP extraction, and bulk `@ast-grep/napi` scans
+|   |   `-- workers/                # `cpu-worker.js`, `data-worker-tasks.js`, `pdf-worker-tasks.js` (offloaded PDF/Office/tabular/ZIP/AST tasks)
 |   |-- local-browser/
 |   |   |-- aria-resolver.js        # ARIA tree parser, semantic matcher & zero-LLM fast-path compiler
 |   |   |-- browser-agent.js        # `browser_run_task` & `browser_batch_steps`
@@ -111,7 +112,7 @@
 |   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
 |   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
 |   |   |-- task-agent.js           # `folder_run_task` & `folder_review_diff`
-|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js` (+ `git_inspect`), `code-intel.js` (`file_outline`, `read_symbol`, `ast_search`, `ast_replace`), `doc-tools.js` (`read_document` PDF/Office), `batch-tools.js` (`batch_edit`, `batch_search`, parallel `read_slices`, `batch_stat`, `list_directories`, `batch_file_ops`), `preset-shell-tools.js` (`folder_run_preset`, `folder_create_preset`, `folder_run_checks`, shell/jobs), `web-tools.js`, `output-schemas.js`
+|   |   `-- tools/                  # `fs-tools.js`, `git-tools.js` (+ `git_inspect`), `code-intel.js` (`file_outline`, `read_symbol`, `ast_search`, `ast_replace`), `doc-tools.js` (`read_document` PDF/Office), `data-tools.js` (`data_inspect`, `data_query`), `pdf-tools.js` (`pdf_inspect_form`, `pdf_fill_form`, `pdf_merge`, `pdf_stamp`), `batch-tools.js` (`batch_edit`, `batch_search`, parallel `read_slices`, `batch_stat`, `list_directories`, `batch_file_ops`), `preset-shell-tools.js` (`folder_run_preset`, `folder_create_preset`, `folder_run_checks`, shell/jobs), `web-tools.js`, `output-schemas.js`
 |   |-- local-terminal/
 |   |   |-- dashboard-view.js       # `/terminal` dashboard view (incl. `#sec-terminal-presets` Command Presets card)
 |   |   |-- mcp-app/                # Local Terminal MCP App (`app.js`, `template.html`, `panel.html`; `hideFloatingComposer`)

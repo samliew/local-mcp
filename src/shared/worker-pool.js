@@ -6,7 +6,17 @@ import { Piscina } from 'piscina';
 const WORKER_FILENAME = fileURLToPath(new URL('./workers/cpu-worker.js', import.meta.url));
 
 /**
- * @typedef {'sharpOptimize' | 'computeDiff' | 'extractDocument' | 'extractZip' | 'astScanFiles'} CpuWorkerTaskName
+ * @typedef {'sharpOptimize'
+ *   | 'computeDiff'
+ *   | 'extractDocument'
+ *   | 'extractZip'
+ *   | 'astScanFiles'
+ *   | 'dataInspect'
+ *   | 'dataQuery'
+ *   | 'pdfInspectForm'
+ *   | 'pdfFillForm'
+ *   | 'pdfMerge'
+ *   | 'pdfStamp'} CpuWorkerTaskName
  */
 
 /** @type {Piscina | null} */

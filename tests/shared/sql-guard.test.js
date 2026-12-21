@@ -1,0 +1,77 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { classifySql, lexSql, quoteSqliteIdent, validateReadOnlySql } from '../../src/shared/sql-guard.js';
+
+describe('sql-guard', () => {
+  it('tokenises SQL while ignoring comments and string literals', () => {
+    const res = lexSql(`
+      -- DROP TABLE users;
+      /* DELETE FROM secrets; */
+      SELECT 'DROP TABLE; INSERT INTO' AS note, "select" FROM data WHERE name = 'O''Reilly';
+    `);
+    assert.equal(res.hasMultipleStatements, false);
+    assert.equal(res.tokens[0], 'SELECT');
+    assert.ok(!res.tokens.includes('DROP'));
+    assert.ok(!res.tokens.includes('DELETE'));
+    assert.ok(!res.tokens.includes('INSERT'));
+  });
+
+  it('allows single SELECT and WITH CTE queries', () => {
+    const s1 = validateReadOnlySql('SELECT id, total FROM orders WHERE total > 10 LIMIT 5;');
+    assert.equal(s1.ok, true);
+    if (s1.ok) assert.equal(s1.sql, 'SELECT id, total FROM orders WHERE total > 10 LIMIT 5');
+
+    const s2 = validateReadOnlySql('WITH top AS (SELECT * FROM data) SELECT COUNT(*) AS n FROM top');
+    assert.equal(s2.ok, true);
+  });
+
+  it('rejects empty queries, multi-statement batches, and write/DDL statements', () => {
+    assert.equal(validateReadOnlySql('   ').ok, false);
+    assert.equal(validateReadOnlySql('SELECT 1; DROP TABLE data').ok, false);
+    assert.equal(validateReadOnlySql('INSERT INTO data VALUES (1)').ok, false);
+    assert.equal(validateReadOnlySql('UPDATE data SET x = 1').ok, false);
+    assert.equal(validateReadOnlySql('DELETE FROM data').ok, false);
+    assert.equal(validateReadOnlySql('PRAGMA table_info(data)').ok, false);
+    assert.equal(validateReadOnlySql("ATTACH DATABASE '/tmp/x.db' AS x").ok, false);
+  });
+
+  it('rejects filesystem-escape functions and enforces allowExplain option', () => {
+    assert.equal(validateReadOnlySql("SELECT * FROM read_csv('/etc/passwd')").ok, false);
+    assert.equal(validateReadOnlySql("SELECT load_extension('/tmp/evil.so')").ok, false);
+    assert.equal(validateReadOnlySql('EXPLAIN SELECT 1').ok, false);
+    assert.equal(validateReadOnlySql('EXPLAIN SELECT 1', { allowExplain: true }).ok, true);
+  });
+
+  it('classifies read, write, ddl, explain, and multi-statement queries', () => {
+    assert.deepEqual(classifySql('SELECT 1'), {
+      kind: 'read',
+      firstKeyword: 'SELECT',
+      grantable: true,
+      multiStatement: false,
+    });
+    assert.deepEqual(classifySql('INSERT INTO t VALUES (1)'), {
+      kind: 'write',
+      firstKeyword: 'INSERT',
+      grantable: true,
+      multiStatement: false,
+    });
+    assert.deepEqual(classifySql('DROP TABLE t'), {
+      kind: 'ddl',
+      firstKeyword: 'DROP',
+      grantable: false,
+      multiStatement: false,
+    });
+    assert.deepEqual(classifySql('EXPLAIN QUERY PLAN SELECT * FROM t'), {
+      kind: 'explain',
+      firstKeyword: 'EXPLAIN',
+      grantable: true,
+      multiStatement: false,
+    });
+    assert.equal(classifySql('SELECT 1; SELECT 2').multiStatement, true);
+  });
+
+  it('escapes double quotes in SQLite identifiers', () => {
+    assert.equal(quoteSqliteIdent('my"col'), '"my""col"');
+  });
+});

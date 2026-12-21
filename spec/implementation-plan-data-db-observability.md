@@ -1,6 +1,6 @@
 # Combined Implementation Plan: Structured Data Tooling, `local-db` Service & Dashboard Observability
 
-> **Status:** Active (`Phase 1` in progress)
+> **Status:** Active (`Phase 1` & `Phase 2` implemented; `Phase 3` next)
 > **Scope:** Three complementary enhancements to `@samliew/local-mcp`:
 > 1. **Dashboard Observability, Approval Diff Previews & Live SSE Log Filtering** (`src/shared/`, `src/local-desktop/`, `src/local-folder/`)
 > 2. **Structured Data & PDF Document Tooling** (`src/local-folder/`, `src/shared/workers/cpu-worker.js`)
@@ -23,7 +23,7 @@ Inspecting `local-mcp` (`v1.4.0`, Node `>=22.13.0` ESM) reveals substantial exis
 
 | Capability | Recommended Approach | Avoid | Rationale |
 | :--- | :--- | :--- | :--- |
-| Excel (`.xlsx`) | `exceljs` (MIT) | npm `xlsx` (`0.18.5`) | Public npm `xlsx` is frozen with unpatched Prototype Pollution & ReDoS CVEs (fails `npm audit --audit-level=high`). `exceljs` is maintained on npm and supports streaming reads. |
+| Excel (`.xlsx`) | `read-excel-file@^9.3.31` (MIT) | npm `xlsx` (`0.18.5`), `exceljs` (`4.4.0`) | Public npm `xlsx` has unpatched Prototype Pollution/ReDoS CVEs, and `exceljs@4.4.0` pulls in `unzipper <=0.12.4` (2 high-severity Zip Slip CVEs failing `npm audit --audit-level=high`). `read-excel-file` is pure JS, native ESM (`read-excel-file/node`), and passes with 0 CVEs. |
 | Tabular SQL (`.csv`, `.parquet`, `.xlsx`) | `papaparse` + `hyparquet` + built-in `node:sqlite` (`:memory:`), with optional `@duckdb/node-api` | Mandatory native `duckdb` | `@duckdb/node-api` adds ~30 MB of native binaries per OS/arch. Lazy-loading it as an `optionalDependency` with a pure-JS fallback guarantees clean cross-platform installs while enabling DuckDB speed when installed. |
 | PDF Fill / Merge / Stamp | `pdf-lib` (MIT) | `pdfkit` / native `qpdf` | Pure JS, zero native dependencies, runs cleanly inside `Piscina` (`cpu-worker.js`) for AcroForm inspection/filling, merging, and stamping. |
 | Database Drivers | Built-in `node:sqlite` + lazy-loaded `pg` & `mysql2` (MIT) | `better-sqlite3` | `node:sqlite` requires zero dependencies on Node `>=22.13`; `pg` and `mysql2` are pure JS and only loaded when Postgres/MySQL connections are configured. |
@@ -34,7 +34,7 @@ Inspecting `local-mcp` (`v1.4.0`, Node `>=22.13.0` ESM) reveals substantial exis
 
 ## 3. Phased Implementation Plan
 
-### Phase 1 — Dashboard Observability, Approval Diff Modal & Live SSE Filtering
+### Phase 1 — Dashboard Observability, Approval Diff Modal & Live SSE Filtering (Completed)
 
 1. **Structured Approval Previews (`src/shared/approval-queue.js`, `src/shared/mcp-service-base.js`, `src/local-folder/tools/fs-tools.js`, `src/local-folder/tools/batch-tools.js`):**
    - Extend `PendingApprovalSnapshot` and `requestApproval()` with optional `preview?: { kind: 'diff' | 'sql' | 'structured', title?: string, filePath?: string, unifiedDiff?: string, language?: string, fields?: Record<string, string>, truncated?: boolean }`.
@@ -57,11 +57,11 @@ Inspecting `local-mcp` (`v1.4.0`, Node `>=22.13.0` ESM) reveals substantial exis
    - Update `src/local-desktop/dashboard-view.js` to listen for `lmcp:meshcentral-status`, `lmcp:remote-devices`, and `lmcp:remote-shares` SSE events instead of re-fetching on every `lmcp:view-refreshed`.
    - Upgrade the Audit Log panel on `/` with live client-side + FTS5 filtering (service, tool, outcome, text search, Pause/Resume live stream toggle, unread counter) merging `GET /api/audit` history with live `lmcp:entry` SSE events.
 
-### Phase 2 — Structured Data & PDF Document Tooling (`local-folder`)
+### Phase 2 — Structured Data & PDF Document Tooling (`local-folder`) (Implemented)
 
 1. **Worker-Isolated Tabular Engine (`src/shared/workers/cpu-worker.js`, `src/local-folder/tools/data-tools.js`):**
    - `data_inspect` (`folder:read`, `readOnlyHint: true`): Returns schema, inferred column types, sheet names (`.xlsx`), row counts, and bounded sample rows for `.csv`, `.tsv`, `.xlsx`, `.parquet`, and `.jsonl` files inside mounted roots.
-   - `data_query` (`folder:read`, `readOnlyHint: true`): Executes read-only SQL (`SELECT` / `WITH` only, single statement, default 200 / max 1,000 rows, 15 s timeout, 64 KB output cap) over mount-validated files using optional `@duckdb/node-api` (hardened with `SET enable_external_access = false` after binding views) or `papaparse` / `exceljs` / `hyparquet` loaded into an ephemeral `:memory:` `node:sqlite` instance.
+   - `data_query` (`folder:read`, `readOnlyHint: true`): Executes read-only SQL (`SELECT` / `WITH` only, single statement, default 200 / max 1,000 rows, 15 s timeout, 64 KB output cap) over mount-validated files using optional `@duckdb/node-api` (hardened with `SET enable_external_access = false` after binding views) or `papaparse` / `read-excel-file` / `hyparquet` loaded into an ephemeral `:memory:` `node:sqlite` instance.
    - `pdf_inspect_form` (`folder:read`, `readOnlyHint: true`): Uses `pdf-lib` in `cpu-worker.js` to return page count, dimensions, and AcroForm fields.
 2. **Approval-Gated PDF Write Tools (`src/local-folder/tools/pdf-tools.js`):**
    - `pdf_fill_form`, `pdf_merge`, `pdf_stamp` (`folder:write`, `readOnlyHint: false`): Enforce `local-folder` Read-Only mode, `mount-manager` confinement, `SecretGuard`, `snapshot-store` undo snapshots, atomic writes, and `ApprovalQueue` with `preview: { kind: 'structured', ... }`.

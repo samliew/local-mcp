@@ -68,6 +68,7 @@ Cross-cutting:
 | --- | --- |
 | Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `list_directories`, `get_file_info`, `batch_stat` |
 | Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search` |
+| Structured data & PDF | `data_inspect`, `data_query` (SQL over CSV/TSV/JSONL/XLSX/Parquet), `pdf_inspect_form`, `pdf_fill_form`, `pdf_merge`, `pdf_stamp` |
 | Code intelligence | `file_outline`, `read_symbol`, `ast_search`, `ast_replace` |
 | Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `batch_file_ops`, `create_directory`, `move_file`, `delete_file` |
 | Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`, `git_inspect` |

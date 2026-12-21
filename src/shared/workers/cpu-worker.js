@@ -2,6 +2,8 @@
 import { readFile } from 'node:fs/promises';
 import { createPatch } from 'diff';
 import sharp from 'sharp';
+import { dataInspect, dataQuery } from './data-worker-tasks.js';
+import { pdfFillForm, pdfInspectForm, pdfMerge, pdfStamp } from './pdf-worker-tasks.js';
 
 /**
  * Resizes and compresses an image buffer using `sharp` inside a worker thread.
@@ -266,6 +268,18 @@ export default async function runWorkerTask(input) {
       return await extractZip(/** @type {Parameters<typeof extractZip>[0]} */ (input.payload));
     case 'astScanFiles':
       return await astScanFiles(/** @type {Parameters<typeof astScanFiles>[0]} */ (input.payload));
+    case 'dataInspect':
+      return await dataInspect(/** @type {Parameters<typeof dataInspect>[0]} */ (input.payload));
+    case 'dataQuery':
+      return await dataQuery(/** @type {Parameters<typeof dataQuery>[0]} */ (input.payload));
+    case 'pdfInspectForm':
+      return await pdfInspectForm(/** @type {Parameters<typeof pdfInspectForm>[0]} */ (input.payload));
+    case 'pdfFillForm':
+      return await pdfFillForm(/** @type {Parameters<typeof pdfFillForm>[0]} */ (input.payload));
+    case 'pdfMerge':
+      return await pdfMerge(/** @type {Parameters<typeof pdfMerge>[0]} */ (input.payload));
+    case 'pdfStamp':
+      return await pdfStamp(/** @type {Parameters<typeof pdfStamp>[0]} */ (input.payload));
     default:
       throw new Error(`Unknown CPU worker task: ${String(input.task)}`);
   }

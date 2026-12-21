@@ -16,9 +16,11 @@ import { createFolderTaskAgentTools } from './task-agent.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { createBatchTools } from './tools/batch-tools.js';
 import { createAstTools } from './tools/code-intel.js';
+import { createDataTools } from './tools/data-tools.js';
 import { createDocTools } from './tools/doc-tools.js';
 import { createFsTools } from './tools/fs-tools.js';
 import { createGitTools } from './tools/git-tools.js';
+import { createPdfTools } from './tools/pdf-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { createWebTools } from './tools/web-tools.js';
@@ -186,6 +188,8 @@ export class LocalFolderService extends McpServiceBase {
       ...createBatchTools(),
       ...createAstTools(),
       ...createDocTools(),
+      ...createDataTools(),
+      ...createPdfTools(),
       ...createFolderTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
