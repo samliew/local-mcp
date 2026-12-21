@@ -548,11 +548,13 @@ export function createDesktopTaskAgentTools(deps) {
         }
 
         let toastSent = false;
+        const rawToastMsg = `${summary}${suggestedAction ? ` — ${suggestedAction}` : ''}`.slice(0, 500);
+        const safeToastMsg = rawToastMsg.replace(/^-+\s*/, '') || 'Human intervention requested on desktop.';
         await client
           .sendToast({
             nodeId: localNode.nodeId,
             title: 'Guided Handoff Requested',
-            message: `${summary}${suggestedAction ? ` — ${suggestedAction}` : ''}`.slice(0, 500),
+            message: safeToastMsg,
             signal: ctx?.signal,
           })
           .then(() => {

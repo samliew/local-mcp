@@ -49,6 +49,7 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @property {string | null} issuer
  * @property {string | null} validTo
  * @property {number | null} daysRemaining
+ * @property {string[]} [altNames]
  */
 
 /**
@@ -226,6 +227,7 @@ export function inspectMeshCentralWebCert(paths) {
       issuer,
       validTo,
       daysRemaining,
+      altNames,
     };
   } catch {
     return { ...empty, exists: true };
@@ -498,6 +500,27 @@ export async function resolveTailscaleDnsName(options = {}) {
  * }} [options]
  * @returns {Promise<TailscaleCertProvisionResult>}
  */
+/**
+ * Redacts CLI secrets (`--pass`, `--loginkey`, `--loginpass`, `--loginkeyfile`, Bearer tokens,
+ * long hex keys, and explicit extra secrets) from setup error messages.
+ *
+ * @param {string} rawText
+ * @param {string[]} [extraSecrets]
+ * @returns {string}
+ */
+export function redactSetupMessage(rawText, extraSecrets = []) {
+  let out = String(rawText ?? '');
+  for (const secret of extraSecrets) {
+    if (secret && secret.length >= 4) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  out = out.replace(/(--(?:pass|loginkey|loginpass|loginkeyfile)(?:=|\s+))(?:"[^"]*"|'[^']*'|\S+)/gi, '$1[REDACTED]');
+  out = out.replace(/(Authorization:\s*Bearer\s+)\S+/gi, '$1[REDACTED]');
+  out = out.replace(/[0-9a-f]{64,}/gi, '[REDACTED_HEX]');
+  return out;
+}
+
 export async function provisionTailscaleMeshCentralCert(options = {}) {
   const settings = mergeMeshCentralSettings(options.settings, DEFAULT_MESHCENTRAL_SETTINGS);
   const paths =
@@ -550,10 +573,12 @@ export async function provisionTailscaleMeshCentralCert(options = {}) {
   }
 
   const existingInfo = inspectMeshCentralWebCert(paths);
+  const existingMatchesDns =
+    existingInfo.commonName?.toLowerCase() === dnsName || Boolean(existingInfo.altNames?.includes(dnsName));
   if (
     !options.force &&
     existingInfo.isTailscale &&
-    existingInfo.commonName?.toLowerCase() === dnsName &&
+    existingMatchesDns &&
     typeof existingInfo.daysRemaining === 'number' &&
     existingInfo.daysRemaining > 30
   ) {
@@ -604,8 +629,8 @@ export async function provisionTailscaleMeshCentralCert(options = {}) {
 
     await chmod(tmpCert, 0o600).catch(() => {});
     await chmod(tmpKey, 0o600).catch(() => {});
-    const backupCert = `${paths.webCertFile}.bak-${process.pid}`;
-    const backupKey = `${paths.webKeyFile}.bak-${process.pid}`;
+    const backupCert = `${paths.webCertFile}.bak-${suffix}`;
+    const backupKey = `${paths.webKeyFile}.bak-${suffix}`;
     const hadPrevCert = existsSync(paths.webCertFile);
     const hadPrevKey = existsSync(paths.webKeyFile);
     if (hadPrevCert) await rename(paths.webCertFile, backupCert);
@@ -642,7 +667,9 @@ export async function provisionTailscaleMeshCentralCert(options = {}) {
       updated: false,
       skipped: true,
       dnsName,
-      reason: `tailscale_cert_failed: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `tailscale_cert_failed: ${redactSetupMessage(err instanceof Error ? err.message : String(err), [
+        paths.loginKeyFile,
+      ])}`,
       certInfo: inspectMeshCentralWebCert(paths),
     };
   }
@@ -726,21 +753,27 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
   if (!existsSync(paths.dbFile)) {
     assertNotAborted();
     const randomPass = crypto.randomBytes(32).toString('hex');
-    await runExec(
-      nodeExec,
-      [
-        entry,
-        '--datapath',
-        paths.dataDir,
-        '--filespath',
-        paths.filesDir,
-        '--createaccount',
-        settings.loginUser,
-        '--pass',
-        randomPass,
-      ],
-      execOpts
-    );
+    try {
+      await runExec(
+        nodeExec,
+        [
+          entry,
+          '--datapath',
+          paths.dataDir,
+          '--filespath',
+          paths.filesDir,
+          '--createaccount',
+          settings.loginUser,
+          '--pass',
+          randomPass,
+        ],
+        execOpts
+      );
+    } catch (err) {
+      throw new Error(
+        redactSetupMessage(err instanceof Error ? err.message : String(err), [randomPass, paths.loginKeyFile])
+      );
+    }
     assertNotAborted();
     await runExec(
       nodeExec,
@@ -766,11 +799,17 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
   let createdLoginKey = false;
   if (!hasValidLoginKey) {
     assertNotAborted();
-    const { stdout } = await runExec(
-      nodeExec,
-      [entry, '--datapath', paths.dataDir, '--filespath', paths.filesDir, '--logintokenkey'],
-      execOpts
-    );
+    let stdout = '';
+    try {
+      const res = await runExec(
+        nodeExec,
+        [entry, '--datapath', paths.dataDir, '--filespath', paths.filesDir, '--logintokenkey'],
+        execOpts
+      );
+      stdout = res.stdout;
+    } catch (err) {
+      throw new Error(redactSetupMessage(err instanceof Error ? err.message : String(err), [paths.loginKeyFile]));
+    }
     assertNotAborted();
     const key = extractLoginTokenKey(stdout);
     await writeSecretFileAtomic(paths.loginKeyFile, `${key}\n`);
@@ -871,20 +910,28 @@ export async function ensureDefaultDeviceGroup(options = {}) {
     return null;
   };
 
-  const listRes = await runExec(nodeExec, [meshctrl, 'ListDeviceGroups', '--json', ...authArgs], execOpts);
-  const existingId = findGroupId(listRes.stdout);
-  if (existingId) {
-    return { created: false, groupName, meshId: existingId };
+  try {
+    const listRes = await runExec(nodeExec, [meshctrl, 'ListDeviceGroups', '--json', ...authArgs], execOpts);
+    const existingId = findGroupId(listRes.stdout);
+    if (existingId) {
+      return { created: false, groupName, meshId: existingId };
+    }
+
+    await runExec(
+      nodeExec,
+      [meshctrl, 'AddDeviceGroup', '--name', groupName, '--desc', groupDesc, '--consent', String(consent), ...authArgs],
+      execOpts
+    );
+
+    const afterRes = await runExec(nodeExec, [meshctrl, 'ListDeviceGroups', '--json', ...authArgs], execOpts);
+    const createdId = findGroupId(afterRes.stdout);
+    if (!createdId) {
+      throw new Error(`Device group "${groupName}" was not found after AddDeviceGroup.`);
+    }
+    return { created: true, groupName, meshId: createdId };
+  } catch (err) {
+    throw new Error(redactSetupMessage(err instanceof Error ? err.message : String(err), [paths.loginKeyFile]));
   }
-
-  await runExec(
-    nodeExec,
-    [meshctrl, 'AddDeviceGroup', '--name', groupName, '--desc', groupDesc, '--consent', String(consent), ...authArgs],
-    execOpts
-  );
-
-  const afterRes = await runExec(nodeExec, [meshctrl, 'ListDeviceGroups', '--json', ...authArgs], execOpts);
-  return { created: true, groupName, meshId: findGroupId(afterRes.stdout) };
 }
 
 /**
@@ -915,7 +962,7 @@ async function main() {
     const summary = actions.length > 0 ? actions.join(', ') : 'already initialized';
     console.log(`[meshcentral-setup] Ready at ${result.dataDir} (${summary}).`);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = redactSetupMessage(err instanceof Error ? err.message : String(err));
     console.error(`[meshcentral-setup] Failed: ${message}`);
     process.exitCode = 1;
   }

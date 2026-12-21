@@ -1,7 +1,7 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +45,7 @@ function assertSafeCliArg(label, value) {
 function isAllowedRequestHostname(hostname) {
   const raw = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
   const lower = raw.toLowerCase();
+  if (lower === '0.0.0.0' || lower === '::' || lower === '::0') return false;
   if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1') return true;
   if (net.isIPv4(raw)) {
     const [a, b] = raw.split('.').map(Number);
@@ -163,35 +164,40 @@ export function isLocalHostDevice(deviceName, deviceHost, localHostname) {
  *
  * @returns {string | null}
  */
+const VIRTUAL_IFACE_RE = /^(?:docker|veth|br-|virbr|vboxnet|vmnet|wsl|vethernet|hyper-v|default switch)/i;
+
 export function getFirstLanIpv4() {
   /** @type {string[]} */
-  const rfc1918 = [];
+  const phys192 = [];
+  /** @type {string[]} */
+  const physOtherRfc = [];
+  /** @type {string[]} */
+  const virtRfc = [];
   /** @type {string[]} */
   const other = [];
   const ifaces = os.networkInterfaces();
-  for (const list of Object.values(ifaces)) {
+  for (const [ifaceName, list] of Object.entries(ifaces)) {
     if (!list) continue;
+    const isVirtual = VIRTUAL_IFACE_RE.test(ifaceName);
     for (const info of list) {
       if (!info.internal && info.family === 'IPv4' && info.address) {
-        if (
-          info.address.startsWith('192.168.') ||
-          info.address.startsWith('10.') ||
-          /^172\.(?:1[6-9]|2\d|3[01])\./.test(info.address)
-        ) {
-          rfc1918.push(info.address);
+        const is192 = info.address.startsWith('192.168.');
+        const isRfc1918 = is192 || info.address.startsWith('10.') || /^172\.(?:1[6-9]|2\d|3[01])\./.test(info.address);
+        if (isRfc1918) {
+          if (isVirtual) virtRfc.push(info.address);
+          else if (is192) phys192.push(info.address);
+          else physOtherRfc.push(info.address);
         } else {
           other.push(info.address);
         }
       }
     }
   }
-  if (rfc1918.length > 0) {
-    rfc1918.sort();
-    return rfc1918[0];
-  }
-  if (other.length > 0) {
-    other.sort();
-    return other[0];
+  for (const bucket of [phys192, physOtherRfc, virtRfc, other]) {
+    if (bucket.length > 0) {
+      bucket.sort();
+      return bucket[0];
+    }
   }
   return null;
 }
@@ -505,6 +511,8 @@ export class MeshCtrlClient {
     this._getFirstLanIpv4 = options.getFirstLanIpv4 ?? getFirstLanIpv4;
     /** @type {{ at: number, devices: MeshCtrlDevice[] } | null} */
     this._devicesCache = null;
+    /** @type {Promise<MeshCtrlDevice[]> | null} */
+    this._listDevicesInFlight = null;
     this._execFile = options.execFileFn ?? defaultExecFile;
     this._hasCustomExecFile = Boolean(options.execFileFn);
   }
@@ -607,9 +615,33 @@ export class MeshCtrlClient {
    * @returns {Promise<MeshCtrlDevice[]>}
    */
   async listDevices(opts = {}) {
+    if (!opts.forceRefresh && this._listDevicesInFlight) {
+      const shared = await this._listDevicesInFlight;
+      return shared.map((d) => ({ ...d }));
+    }
+    const fetchPromise = this._listDevicesUncached(opts);
+    if (!opts.forceRefresh) {
+      this._listDevicesInFlight = fetchPromise;
+    }
+    try {
+      const devices = await fetchPromise;
+      return devices.map((d) => ({ ...d }));
+    } finally {
+      if (this._listDevicesInFlight === fetchPromise) {
+        this._listDevicesInFlight = null;
+      }
+    }
+  }
+
+  /**
+   * @param {{ signal?: AbortSignal, forceRefresh?: boolean }} [opts]
+   * @returns {Promise<MeshCtrlDevice[]>}
+   */
+  async _listDevicesUncached(opts = {}) {
     const { stdout } = await this.run('ListDevices', ['--json'], opts);
     const trimmed = stdout.trim();
     if (!trimmed || /^none$/i.test(trimmed)) {
+      this._devicesCache = null;
       this._manager?.setLocalNodeInfo({ localNodeId: null, agentEnrolled: false, agentOnline: false });
       return [];
     }
@@ -618,9 +650,13 @@ export class MeshCtrlClient {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
+      this._devicesCache = null;
       throw new Error(`Unable to parse ListDevices output: ${redactMeshCentralLog(trimmed).slice(0, 200)}`);
     }
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) {
+      this._devicesCache = null;
+      return [];
+    }
 
     const localHostname = this._getHostname();
     /** @type {MeshCtrlDevice[]} */
@@ -761,6 +797,14 @@ export class MeshCtrlClient {
         `Invalid share type "${rawType}". Only "desktop" and "desktop,files" are allowed (shell/terminal/http/https are disabled).`
       );
     }
+    if (options.type !== undefined && options.fileSharing !== undefined) {
+      const expectsFiles = rawType === 'desktop,files';
+      if (Boolean(options.fileSharing) !== expectsFiles) {
+        throw new Error(
+          `Conflicting options: fileSharing=${Boolean(options.fileSharing)} does not match type="${rawType}".`
+        );
+      }
+    }
     const shareType = /** @type {'desktop' | 'desktop,files'} */ (rawType);
 
     const rawConsent =
@@ -866,10 +910,17 @@ export class MeshCtrlClient {
   async revokeAllShares(opts = {}) {
     const { nodeId, shares } = await this.listShares(opts);
     let revoked = 0;
-    for (const share of shares) {
-      await this.run('DeviceSharing', ['--id', nodeId, '--remove', share.shareId], { signal: opts.signal });
-      revoked += 1;
-    }
+    const concurrency = Math.min(3, Math.max(1, shares.length));
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < shares.length) {
+        if (opts.signal?.aborted) break;
+        const share = shares[cursor++];
+        await this.run('DeviceSharing', ['--id', nodeId, '--remove', share.shareId], { signal: opts.signal });
+        revoked += 1;
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     return { ok: true, nodeId, revoked };
   }
 
@@ -1006,7 +1057,10 @@ export class MeshCtrlClient {
       throw new Error('timeoutMs must be an integer between 5000 and 300000.');
     }
 
+    assertSafeCliArg('message', message);
+    assertSafeCliArg('title', title);
     const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    assertSafeCliArg('nodeId', localNode.nodeId);
     await this.run(
       'DeviceMessage',
       ['--id', localNode.nodeId, '--msg', message, '--title', title, '--timeout', String(rawTimeout)],
@@ -1041,6 +1095,7 @@ export class MeshCtrlClient {
     }
 
     const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    assertSafeCliArg('nodeId', localNode.nodeId);
     await this.run('DeviceOpenUrl', ['--id', localNode.nodeId, '--openurl', parsed.toString()], {
       signal: options.signal,
     });
@@ -1063,6 +1118,7 @@ export class MeshCtrlClient {
     const safeAction = /** @type {'sleep' | 'reset' | 'off'} */ (action);
     const flagMap = { sleep: '--sleep', reset: '--reset', off: '--off' };
     const localNode = await this.resolveLocalHostNode({ requireOnline: true, signal: options.signal });
+    assertSafeCliArg('nodeId', localNode.nodeId);
     await this.run('DevicePower', ['--id', localNode.nodeId, flagMap[safeAction]], {
       signal: options.signal,
     });
@@ -1178,7 +1234,16 @@ export class MeshCtrlClient {
       );
     }
     const fileName = path.basename(match[2]);
+    if (!/^meshagent/i.test(fileName) || /[\r\n\0]/.test(fileName)) {
+      throw new Error(`AgentDownload produced an unexpected filename: "${fileName}".`);
+    }
     const filePath = path.join(installersDir, fileName);
+    if (!this._hasCustomExecFile || existsSync(filePath)) {
+      const st = await lstat(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error('Downloaded MeshAgent binary is not a regular file.');
+      }
+    }
     return { filePath, fileName, groupId, agentType };
   }
 }

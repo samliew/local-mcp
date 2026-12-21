@@ -154,8 +154,15 @@ export class LocalDesktopService extends McpServiceBase {
       let shares = [];
       if (mcSnap?.state === 'running' && mcSnap.localNodeId && this.meshctrl) {
         try {
-          const list = await this.meshctrl.listShares({ nodeId: mcSnap.localNodeId });
-          if (Array.isArray(list)) shares = list;
+          const listRes = await this.meshctrl.listShares({
+            nodeId: mcSnap.localNodeId,
+            signal: /** @type {AbortSignal | undefined} */ (ctx.signal),
+          });
+          if (Array.isArray(listRes)) {
+            shares = listRes;
+          } else if (listRes && Array.isArray(listRes.shares)) {
+            shares = listRes.shares;
+          }
         } catch {
           // Ignore transient MeshCtrl errors in panel state query.
         }

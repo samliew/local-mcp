@@ -431,6 +431,16 @@ export function createRemoteDesktopTools(deps) {
         const interactive = typeof args.interactive === 'boolean' ? args.interactive : settings.interactiveControl;
         const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : settings.allowFileSharing;
         const shareType = typeof args.type === 'string' ? args.type : fileSharing ? 'desktop,files' : 'desktop';
+        if (
+          typeof args.fileSharing === 'boolean' &&
+          typeof args.type === 'string' &&
+          args.fileSharing === false &&
+          args.type.includes('files')
+        ) {
+          throw new Error(
+            'Conflicting share options: fileSharing is false, but type includes "files". Omit fileSharing or set it to true.'
+          );
+        }
         const consent = typeof args.consent === 'string' ? args.consent : settings.consentMode;
         const guestName = typeof args.guestName === 'string' ? args.guestName : 'Local MCP User';
 
@@ -1016,6 +1026,11 @@ export function createRemoteDesktopTools(deps) {
           throw new Error('Tool "remote_desktop_open_url" is blocked: Read-Only mode was enabled.');
         }
         assertMeshCentralRunning(deps.getManager());
+
+        const postApprovalSsrf = await checkOutboundUrl(parsed.toString());
+        if (!postApprovalSsrf.ok) {
+          throw new Error(postApprovalSsrf.reason);
+        }
 
         return client.openUrl({ url: parsed.toString(), signal: ctx.signal });
       },

@@ -1085,9 +1085,12 @@ export class LocalBrowserMcpOrchestrator {
           let warning;
           if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
             const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
-            await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral).catch(
-              () => {}
-            );
+            try {
+              await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral);
+            } catch (syncErr) {
+              const syncMsg = syncErr instanceof Error ? syncErr.message : String(syncErr);
+              warning = `Failed to sync MeshCentral config.json: ${syncMsg}`;
+            }
             if (
               this.desktopService.getStatus().state === 'running' &&
               (serverSettingsChanged || patch.restartMeshCentral === true)
@@ -1095,13 +1098,17 @@ export class LocalBrowserMcpOrchestrator {
               if (!updated.services.desktop.meshcentral.enabled) {
                 await this.meshcentral.stop().catch(() => {});
               } else {
+                if (this._desktopOpPromise) {
+                  await this._desktopOpPromise.catch(() => {});
+                }
                 this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
                 const op = this.meshcentral.restart();
                 this._desktopOpPromise = op;
                 try {
                   await op;
                 } catch (err) {
-                  warning = err instanceof Error ? err.message : String(err);
+                  const restartMsg = err instanceof Error ? err.message : String(err);
+                  warning = warning ? `${warning}; ${restartMsg}` : restartMsg;
                 } finally {
                   if (this._desktopOpPromise === op) this._desktopOpPromise = null;
                 }
@@ -1174,7 +1181,9 @@ export class LocalBrowserMcpOrchestrator {
               nodeId: created.nodeId,
             };
           } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
+            const message = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
+              this.meshcentral.getPaths().loginKeyFile,
+            ]);
             return {
               ok: false,
               statusCode: 503,
@@ -1213,7 +1222,9 @@ export class LocalBrowserMcpOrchestrator {
               agentEnrolled: snap.agentEnrolled,
               agentOnline: snap.agentOnline,
               meshcentralState: snap.state,
-              error: err instanceof Error ? err.message : String(err),
+              error: redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
+                this.meshcentral.getPaths().loginKeyFile,
+              ]),
             };
           }
         },
@@ -1388,10 +1399,12 @@ export class LocalBrowserMcpOrchestrator {
             } catch {
               const fallback = await this.meshcentral.revokeAllActiveShares();
               revoked = fallback.revoked;
+              nodeId = this.meshcentral.getSnapshot().localNodeId;
             }
           } else {
             const fallback = await this.meshcentral.revokeAllActiveShares();
             revoked = fallback.revoked;
+            nodeId = this.meshcentral.getSnapshot().localNodeId;
           }
           this.auditLog.record(
             {

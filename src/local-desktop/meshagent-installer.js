@@ -1,7 +1,7 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { provisionTailscaleMeshCentralCert } from '../../scripts/setup-meshcentral.mjs';
@@ -91,6 +91,7 @@ export function buildManualAgentCommand(opts) {
  *   platform?: NodeJS.Platform,
  *   existsSyncFn?: (p: string) => boolean,
  *   readdirFn?: (p: string) => Promise<string[]>,
+ *   lstatFn?: (p: string) => Promise<{ isSymbolicLink: () => boolean, isFile: () => boolean }>,
  * }} opts
  * @returns {Promise<string | null>}
  */
@@ -98,6 +99,8 @@ export async function findLocalMeshAgentBinary(opts) {
   const platform = opts.platform ?? process.platform;
   const checkExists = opts.existsSyncFn ?? existsSync;
   const readDir = opts.readdirFn ?? readdir;
+  const shouldStat = Boolean(opts.lstatFn) || (!opts.existsSyncFn && !opts.readdirFn);
+  const statFile = opts.lstatFn ?? lstat;
 
   if (platform === 'win32' && checkExists(WINDOWS_DEFAULT_AGENT_EXE)) {
     return WINDOWS_DEFAULT_AGENT_EXE;
@@ -105,12 +108,20 @@ export async function findLocalMeshAgentBinary(opts) {
 
   if (checkExists(opts.installersDir)) {
     try {
-      const files = await readDir(opts.installersDir);
-      const match = files.find((name) =>
-        platform === 'win32' ? /^meshagent.*\.exe$/i.test(name) : /^meshagent/i.test(name)
-      );
-      if (match) {
-        return path.join(opts.installersDir, match);
+      const files = [...(await readDir(opts.installersDir))].sort();
+      for (const name of files) {
+        const matches = platform === 'win32' ? /^meshagent.*\.exe$/i.test(name) : /^meshagent/i.test(name);
+        if (!matches) continue;
+        const candidate = path.join(opts.installersDir, name);
+        if (shouldStat) {
+          try {
+            const st = await statFile(candidate);
+            if (st.isSymbolicLink() || !st.isFile()) continue;
+          } catch {
+            continue;
+          }
+        }
+        return candidate;
       }
     } catch {
       // Ignore directory read failure.
@@ -148,7 +159,7 @@ async function pollLocalAgentState(client, predicate, maxAttempts, intervalMs) {
   const attempts = Math.max(1, maxAttempts);
   for (let i = 0; i < attempts; i++) {
     try {
-      const devices = await client.listDevices();
+      const devices = await client.listDevices({ forceRefresh: true });
       const localDevices = devices.filter((d) => d.isLocalHost);
       const onlineLocal = localDevices.find((d) => d.online);
       latest = {
@@ -278,6 +289,12 @@ export async function installLocalMeshAgent(opts) {
   }
 
   try {
+    const postCertSnap = manager.getSnapshot();
+    if (postCertSnap.state !== 'running') {
+      throw new Error(
+        `MeshCentral did not return to running state after TLS certificate reload (state: ${postCertSnap.state}).`
+      );
+    }
     const group = await client.ensureLocalMcpGroup();
     const downloaded = await client.downloadAgent({ groupId: group.groupId });
     manualCmd = buildManualAgentCommand({
@@ -299,6 +316,7 @@ export async function installLocalMeshAgent(opts) {
           '2. Run the command below in a terminal on this host to install the MeshAgent service:',
         ],
         manualCommand: manualCmd,
+        ...(tlsCert ? { tlsCert } : {}),
       };
     }
 

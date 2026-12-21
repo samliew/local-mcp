@@ -968,7 +968,14 @@ export function mergeMeshCentralSettings(patch, base = DEFAULT_MESHCENTRAL_SETTI
       .trim()
       .replace(/^https?:\/\//i, '')
       .replace(/\/+$/, '');
-    if (!/[\s\r\n\0]/.test(host)) {
+    if (
+      host === '' ||
+      (!/[\s\r\n\0@/?#\\]/.test(host) &&
+        !host.includes('..') &&
+        (/^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(host) ||
+          /^\[[0-9A-Fa-f:]+\](?::\d{1,5})?$/.test(host) ||
+          /^[0-9A-Fa-f:]+$/.test(host)))
+    ) {
       next.externalHost = host.slice(0, 253);
     }
   }

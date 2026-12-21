@@ -130,7 +130,10 @@ function renderDesktopWidgetsScript(opts) {
           .join('');
       }
 
+      let loadingShares = false;
       async function loadRemoteShares() {
+        if (loadingShares) return;
+        loadingShares = true;
         try {
           const r = await fetch('/api/desktop/remote/shares', { cache: 'no-store' });
           const data = await r.json().catch(() => null);
@@ -155,6 +158,8 @@ function renderDesktopWidgetsScript(opts) {
           if (typeof window.showToast === 'function') {
             window.showToast('Failed to load remote sessions: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
           }
+        } finally {
+          loadingShares = false;
         }
       }
 
@@ -171,7 +176,7 @@ function renderDesktopWidgetsScript(opts) {
         sel.innerHTML = '';
         const autoOpt = document.createElement('option');
         autoOpt.value = '';
-        autoOpt.textContent = 'Auto-match this host (recommended)';
+        autoOpt.textContent = 'Auto-match this computer (recommended)';
         sel.appendChild(autoOpt);
 
         let foundSelected = selectedVal === '';
@@ -193,7 +198,10 @@ function renderDesktopWidgetsScript(opts) {
         sel.setAttribute('data-hydrated', '1');
       }
 
+      let loadingDevices = false;
       async function loadRemoteDevices() {
+        if (loadingDevices) return;
+        loadingDevices = true;
         syncMcMetaFromDom();
         try {
           const r = await fetch('/api/desktop/remote/devices', { cache: 'no-store' });
@@ -211,6 +219,8 @@ function renderDesktopWidgetsScript(opts) {
           if (typeof window.showToast === 'function') {
             window.showToast('Failed to load remote devices: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
           }
+        } finally {
+          loadingDevices = false;
         }
       }
 

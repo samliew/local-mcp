@@ -96,7 +96,8 @@ export function redactMeshCentralLog(rawText, extraSecrets = []) {
       out = out.split(secret).join('[REDACTED]');
     }
   }
-  out = out.replace(/(--loginkeyfile(?:=|\s+))(?:"[^"]+"|'[^']+'|\S+)/gi, '$1[REDACTED]');
+  out = out.replace(/(--(?:loginkeyfile|loginkey|loginpass|pass)(?:=|\s+))(?:"[^"]+"|'[^']+'|\S+)/gi, '$1[REDACTED]');
+  out = out.replace(/(Authorization\s*:\s*Bearer\s+)\S+/gi, '$1[REDACTED]');
   out = out.replace(/([?&](?:share|login|token|key|pass|c)=)[^&\s"'<>]+/gi, '$1[REDACTED]');
   out = out.replace(/\b[0-9a-f]{64,}\b/gi, '[REDACTED_HEX]');
   return out;
@@ -700,7 +701,7 @@ export class MeshCentralManager extends EventEmitter {
       } catch {
         // Fall back to last known live node ID if ListDevices failed/timed out.
       }
-      if (!nodeId) return { revoked: 0 };
+      if (ac.signal.aborted || !nodeId) return { revoked: 0 };
 
       const sharesRes = await this._execFile(
         this._nodeExecPath,
@@ -781,6 +782,10 @@ export class MeshCentralManager extends EventEmitter {
     this._setState('restarting', `Auto-restarting in ${Math.max(1, Math.round(delayMs / 1000))}s...`);
     this.emit('restarting', { attempt, delayMs, reason: crashReason });
 
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = null;
+    }
     this._restartTimer = setTimeout(() => {
       this._restartTimer = null;
       if (this._stopping || !this._settings.enabled) return;
@@ -844,6 +849,7 @@ export class MeshCentralManager extends EventEmitter {
       this._restartTimer = null;
     }
 
+    const startGen = this._stopGeneration;
     const ac = new AbortController();
     this._startAbortController = ac;
     this._stopping = false;
@@ -999,7 +1005,7 @@ export class MeshCentralManager extends EventEmitter {
               `Reloading MeshCentral to activate Tailscale TLS certificate (${tsCertRes.dnsName || 'ts.net'})...`
             );
             await this._stopUnlocked(null, true, false);
-            if (this._startAbortRequested || ac.signal.aborted) {
+            if (this._stopGeneration !== startGen || this._startAbortRequested || ac.signal.aborted) {
               throw new Error('MeshCentral startup aborted due to stop request.');
             }
             this._startAbortRequested = false;
