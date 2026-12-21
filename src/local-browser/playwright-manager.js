@@ -282,6 +282,9 @@ export function validateCdpEndpoint(rawUrl, options = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     throw new Error('CDP mode requires a non-empty cdpEndpoint URL (e.g. http://127.0.0.1:9222).');
   }
+  if (/[\s\x00-\x1f\x7f]/.test(rawUrl)) {
+    throw new Error('Invalid cdpEndpoint: must not contain whitespace or control characters.');
+  }
   const trimmed = rawUrl.trim();
   if (/[\s\x00-\x1f\x7f]/.test(trimmed)) {
     throw new Error('Invalid cdpEndpoint: must not contain whitespace or control characters.');
@@ -359,7 +362,9 @@ export function buildPlaywrightArgs(options) {
     });
     args.push('--cdp-endpoint', validatedCdp);
   } else {
-    args.push('--browser', engine);
+    if (engine !== 'chrome' && !extraSet.has('--browser')) {
+      args.push('--browser', engine);
+    }
     if (options.browserMode === 'extension') {
       args.push('--extension');
     } else if (options.browserMode === 'isolated') {
