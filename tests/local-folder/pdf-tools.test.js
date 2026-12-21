@@ -151,10 +151,10 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
     );
 
     const queue = new ApprovalQueue();
-    /** @type {import('../../src/shared/approval-queue.js').ApprovalPreview | null | undefined} */
-    let capturedPreview = null;
+    /** @type {Array<import('../../src/shared/approval-queue.js').PendingApprovalSnapshot>} */
+    const captured = [];
     queue.on('requested', (item) => {
-      capturedPreview = item.preview;
+      captured.push(item);
       queue.decide(item.id, false, 'Denied in test');
     });
 
@@ -181,7 +181,8 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
         stamp.handler({ mount: 'work', path: 'form.pdf', outputPath: 'denied.pdf', text: 'DRAFT' }, ctxWithApproval),
       /Operator denied pdf_stamp/i
     );
-    assert.equal(capturedPreview?.kind, 'structured');
-    assert.equal(capturedPreview?.fields?.Text, 'DRAFT');
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].preview?.kind, 'structured');
+    assert.equal(captured[0].preview?.fields?.Text, 'DRAFT');
   });
 });
