@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -89,6 +89,30 @@ describe('storageState confinement & Secret Guard', () => {
       assert.equal(checkSecretGuard('profiles/chrome/states/auth-demo.json').blocked, true);
       assert.equal(await deleteStorageState(tmp, 'chrome', 'auth-demo'), true);
       assert.equal(await deleteStorageState(tmp, 'chrome', 'auth-demo'), false);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symbolic links in storageState read/write and profile deletion', async () => {
+    if (process.platform === 'win32') return;
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-sym-'));
+    try {
+      const outsideFile = path.join(tmp, 'outside.json');
+      await writeFile(outsideFile, JSON.stringify({ secret: true }), 'utf8');
+      const statePath = resolveStorageStatePath(tmp, 'chrome', 'sym-state');
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(path.dirname(statePath), { recursive: true });
+      await symlink(outsideFile, statePath);
+      await assert.rejects(() => readStorageState(tmp, 'chrome', 'sym-state'), /symbolic link/);
+      await assert.rejects(() => writeStorageState(tmp, 'chrome', 'sym-state', { cookies: [] }), /symbolic link/);
+
+      const outsideDir = path.join(tmp, 'outside-dir');
+      await mkdir(outsideDir, { recursive: true });
+      const profilePath = resolveNamedProfileDir(tmp, 'chrome', 'sym-prof');
+      await mkdir(path.dirname(profilePath), { recursive: true });
+      await symlink(outsideDir, profilePath);
+      await assert.rejects(() => deleteNamedProfile(tmp, 'chrome', 'sym-prof'), /symbolic link/);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

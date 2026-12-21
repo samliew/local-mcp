@@ -1,5 +1,5 @@
 // @ts-check
-import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defaultProfileDirForEngine, VALID_BROWSER_ENGINES } from '../shared/config.js';
 
@@ -109,6 +109,28 @@ export function isStorageStateProtectedPath(filePath) {
 }
 
 /**
+ * Refuses operations on symbolic links to prevent escaping confined profile directories.
+ *
+ * @param {string} targetPath
+ * @param {string} label
+ * @returns {Promise<boolean>} True if the path exists and is not a symlink; false if ENOENT.
+ */
+async function assertNotSymlink(targetPath, label) {
+  try {
+    const info = await lstat(targetPath);
+    if (info.isSymbolicLink()) {
+      throw new Error(`Refusing ${label}: target must not be a symbolic link.`);
+    }
+    return true;
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
  * Lists named profiles available for the given engine (always includes `'default'`).
  *
  * @param {string} dataDir
@@ -169,9 +191,8 @@ export async function deleteNamedProfile(dataDir, engine, name) {
     throw new Error('Cannot delete the default browser profile.');
   }
   const dir = resolveNamedProfileDir(dataDir, engine, profileName);
-  try {
-    await stat(dir);
-  } catch {
+  const exists = await assertNotSymlink(dir, 'profile deletion');
+  if (!exists) {
     return false;
   }
   await rm(dir, { recursive: true, force: true });
@@ -194,7 +215,11 @@ export async function writeStorageState(dataDir, engine, name, stateObj) {
   const filePath = resolveStorageStatePath(dataDir, engine, name);
   await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  await assertNotSymlink(filePath, 'storageState write');
   await writeFile(tmpPath, JSON.stringify(stateObj, null, 2), { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    await chmod(tmpPath, 0o600);
+  }
   await rename(tmpPath, filePath);
   return filePath;
 }
@@ -209,6 +234,7 @@ export async function writeStorageState(dataDir, engine, name, stateObj) {
  */
 export async function readStorageState(dataDir, engine, name) {
   const filePath = resolveStorageStatePath(dataDir, engine, name);
+  await assertNotSymlink(filePath, 'storageState read');
   const raw = await readFile(filePath, 'utf8');
   const parsed = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {

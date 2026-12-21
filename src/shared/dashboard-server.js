@@ -523,6 +523,26 @@ async function readJsonBody(req) {
  * @param {number} statusCode
  * @param {unknown} data
  */
+/**
+ * Sends a UTF-8 HTML response with strict dashboard CSP and anti-clickjacking headers.
+ *
+ * @param {http.ServerResponse} res
+ * @param {number} statusCode
+ * @param {string} html
+ */
+function sendHtml(res, statusCode, html) {
+  res.writeHead(statusCode, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': String(Buffer.byteLength(html)),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'content-security-policy': DASHBOARD_HTML_CSP,
+  });
+  res.end(html);
+}
+
 function sendJson(res, statusCode, data) {
   sendHttpJson(res, statusCode, data);
 }
@@ -916,16 +936,7 @@ export class DashboardServer {
               )
             )
           : renderDashboardHtml(this._buildNavItems());
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -933,16 +944,7 @@ export class DashboardServer {
         const snap = await this._controller.getStatusSnapshot();
         const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
         const html = renderDashboardHtml(this._buildNavItems(), { paused: Boolean(proxyInfo?.paused) });
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -956,16 +958,7 @@ export class DashboardServer {
             await this._controller.getFolderDashboardState()
           )
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -979,16 +972,7 @@ export class DashboardServer {
             await this._controller.getTerminalDashboardState()
           )
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -1002,16 +986,7 @@ export class DashboardServer {
             await this._controller.getDesktopDashboardState()
           )
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -1025,16 +1000,7 @@ export class DashboardServer {
             await this._controller.getDownloadDashboardState()
           )
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -1048,16 +1014,7 @@ export class DashboardServer {
             await this._controller.getConnectorDashboardState()
           )
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -1069,16 +1026,7 @@ export class DashboardServer {
         const html = renderDbDashboardView(
           /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (await this._controller.getDbDashboardState())
         );
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -1105,16 +1053,7 @@ export class DashboardServer {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const html = `<!doctype html><meta charset="utf-8"><title>OAuth Error</title><p>${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
-          res.writeHead(400, {
-            'content-type': 'text/html; charset=utf-8',
-            'content-length': String(Buffer.byteLength(html)),
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-            'x-frame-options': 'DENY',
-            'referrer-policy': 'no-referrer',
-            'content-security-policy': DASHBOARD_HTML_CSP,
-          });
-          res.end(html);
+          sendHtml(res, 400, html);
         }
         return;
       }
@@ -1150,15 +1089,7 @@ export class DashboardServer {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const html = `<!doctype html><meta charset="utf-8"><title>OAuth Sign-In Failed</title><p>OAuth sign-in failed: ${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
-          res.writeHead(400, {
-            'content-type': 'text/html; charset=utf-8',
-            'content-length': String(Buffer.byteLength(html)),
-            'cache-control': 'no-store',
-            'referrer-policy': 'no-referrer',
-            'x-content-type-options': 'nosniff',
-            'content-security-policy': DASHBOARD_HTML_CSP,
-          });
-          res.end(html);
+          sendHtml(res, 400, html);
         }
         return;
       }
@@ -1191,16 +1122,7 @@ export class DashboardServer {
           },
           proxy: proxyObj,
         });
-        res.writeHead(200, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-length': String(Buffer.byteLength(html)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': DASHBOARD_HTML_CSP,
-        });
-        res.end(html);
+        sendHtml(res, 200, html);
         return;
       }
 
@@ -1842,6 +1764,23 @@ export class DashboardServer {
             engine: typeof body.engine === 'string' ? body.engine : undefined,
             name: typeof body.name === 'string' ? body.name : undefined,
           });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/browser/profiles/delete') {
+        if (!this._controller.deleteBrowserProfile) {
+          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const engine = typeof body.engine === 'string' ? body.engine : undefined;
+        const name = typeof body.name === 'string' ? body.name : '';
+        try {
+          const result = await this._controller.deleteBrowserProfile({ engine, name });
           sendJson(res, 200, result);
         } catch (err) {
           sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

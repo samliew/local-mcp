@@ -562,7 +562,13 @@ export function renderFolderDashboardView(state) {
             target.checked = !value;
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
-        })();
+        
+      window.addEventListener('lmcp:view-refreshed', () => {
+        if (typeof window.lmcpLocalizeTimestamps === 'function') {
+          window.lmcpLocalizeTimestamps(document);
+        }
+      });
+    })();
         return;
       }
     `,

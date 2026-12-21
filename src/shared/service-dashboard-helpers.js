@@ -440,7 +440,9 @@ export function renderScreenshotGalleryClientScript(opts) {
           try {
             const parsed = JSON.parse(dataEl.textContent);
             if (Array.isArray(parsed)) screenshots = parsed;
-          } catch {}
+          } catch (err) {
+            console.warn('[local-mcp] Failed to parse screenshots payload:', err);
+          }
         }
         renderScreenshots();
       });
@@ -1522,7 +1524,9 @@ export function renderServiceClientScript(opts) {
               if (auditDataEl && auditDataEl.textContent) {
                 try {
                   auditEntries = JSON.parse(auditDataEl.textContent);
-                } catch {}
+                } catch (err) {
+                  console.warn('[local-mcp] Failed to parse audit entries payload:', err);
+                }
               }
               if (id === 'sec-' + SERVICE_ID + '-audit' || id === 'sec-' + SERVICE_ID + '-agent') {
                 continue;
@@ -1582,7 +1586,9 @@ export function renderServiceClientScript(opts) {
                     localMcp: nextUrls.localMcp || '',
                   };
                   activeConnectUrl = nextUrls.activeConnectUrl || '';
-                } catch {}
+                } catch (err) {
+                  console.warn('[local-mcp] Failed to parse connect URLs payload:', err);
+                }
               }
             }
           }

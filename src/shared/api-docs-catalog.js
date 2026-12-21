@@ -1101,6 +1101,28 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'browser-profiles-delete-post',
+    method: 'POST',
+    path: '/api/browser/profiles/delete',
+    category: 'local-browser',
+    summary: 'Delete a non-default named browser profile',
+    description:
+      'Deletes a confined non-default named browser profile directory for the specified engine and resets active profile to `default` if it was in use.',
+    requestExample: { engine: 'chrome', name: 'work' },
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      name: 'work',
+      deleted: true,
+      profiles: [{ name: 'default', path: '~/.local-mcp/chrome-profile', exists: true }],
+    },
+    statusCodes: [
+      { code: 200, description: 'Profile deleted.' },
+      { code: 400, description: 'Invalid engine or attempt to delete default profile.' },
+      { code: 501, description: 'Browser profile management is not enabled.' },
+    ],
+  },
+  {
     id: 'browser-launch-cdp-post',
     method: 'POST',
     path: '/api/browser/launch-cdp',

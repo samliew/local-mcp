@@ -89,12 +89,26 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" style="width:120px;" aria-label="New profile name" />
                 <button type="button" id="btn-pw-profile-create" class="btn" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
                 <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled data-tooltip="Delete the selected non-default browser profile.">Delete</button>
-                <select id="pw-stealth-select" aria-label="Stealth Preset" style="min-width:140px;">
+                <select id="pw-mode-select" aria-label="Browser Mode">
+                  <option value="extension">Extension</option>
+                  <option value="profile">Managed Profile</option>
+                  <option value="isolated">Isolated</option>
+                  <option value="cdp">CDP Attach</option>
+                </select>
+                <select id="pw-stealth-select" aria-label="Stealth Preset">
                   <option value="standard">Standard</option>
                   <option value="reduced-fingerprint">Reduced Fingerprint</option>
                 </select>
               </div>
-              <div class="field-desc" id="pw-cdp-hint" style="margin-top:4px;display:none;"></div>
+              <div id="pw-cdp-row" class="controls" hidden>
+                <input id="pw-cdp-endpoint" type="text" placeholder="http://127.0.0.1:9222" aria-label="CDP Endpoint URL" data-no-autosave="true" />
+                <button type="button" id="btn-pw-cdp-save" class="btn">Save CDP</button>
+                <label class="inline-check">
+                  <input id="pw-allow-remote-cdp" type="checkbox" data-no-autosave="true" />
+                  <span>Allow remote CDP</span>
+                </label>
+              </div>
+              <div class="field-desc" id="pw-cdp-hint" hidden></div>
             </div>
             <div class="card overview-card">
               <h2>Extra Tools</h2>
@@ -842,23 +856,21 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const activeProfile = (state.settings && state.settings.browserProfileName) || 'default';
         const delProfBtn = $('btn-pw-profile-delete');
         if (delProfBtn) delProfBtn.disabled = activeProfile === 'default';
-        if (profSel && profSel.getAttribute('data-engine') !== activeEngine) {
-          profSel.setAttribute('data-engine', activeEngine);
-          fetch('/api/browser/profiles?engine=' + encodeURIComponent(activeEngine), { credentials: 'same-origin' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((data) => {
-              if (!data || !Array.isArray(data.profiles)) return;
-              profSel.innerHTML = '';
-              data.profiles.forEach((p) => {
-                const opt = document.createElement('option');
-                opt.value = p.name;
-                opt.textContent = p.name;
-                profSel.appendChild(opt);
-              });
-              profSel.value = data.activeProfile || activeProfile;
-              if (delProfBtn) delProfBtn.disabled = profSel.value === 'default';
-            })
-            .catch(() => {});
+        const modeSel = $('pw-mode-select');
+        const activeMode = (state.settings && state.settings.browserMode) || pw.browserMode || 'extension';
+        if (modeSel && document.activeElement !== modeSel) modeSel.value = activeMode;
+        const cdpRow = $('pw-cdp-row');
+        if (cdpRow) cdpRow.hidden = activeMode !== 'cdp';
+        const cdpInput = $('pw-cdp-endpoint');
+        if (cdpInput instanceof HTMLInputElement && document.activeElement !== cdpInput) {
+          cdpInput.value = (state.settings && state.settings.cdpEndpoint) || pw.cdpEndpoint || '';
+        }
+        const remoteCdpChk = $('pw-allow-remote-cdp');
+        if (remoteCdpChk instanceof HTMLInputElement && document.activeElement !== remoteCdpChk && state.settings) {
+          remoteCdpChk.checked = Boolean(state.settings.allowRemoteCdp);
+        }
+        if (profSel && (profSel.getAttribute('data-engine') !== activeEngine || profSel.children.length === 0)) {
+          void refreshProfiles(activeEngine);
         } else if (profSel && document.activeElement !== profSel) {
           profSel.value = activeProfile;
         }
@@ -1168,7 +1180,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const data = await r.json();
           if (!Array.isArray(data.profiles)) return;
           profSel.setAttribute('data-engine', engine);
-          profSel.innerHTML = '';
+          profSel.replaceChildren();
           data.profiles.forEach((p) => {
             const opt = document.createElement('option');
             opt.value = p.name;
@@ -1183,8 +1195,49 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('pw-engine-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
+        const prev = (state && state.settings && state.settings.browserEngine) || 'chrome';
+        if (sel.value === prev) return;
+        const pwRunning = state && state.playwright && state.playwright.status === 'running';
+        if (pwRunning) {
+          const okConfirm = await window.lmcpConfirm({
+            title: 'Switch Browser Engine',
+            message: 'Switching to "' + sel.value + '" will restart the active browser engine and reset the profile selector to "default". Continue?',
+            confirmLabel: 'Switch & Restart',
+            cancelLabel: 'Cancel',
+          });
+          if (!okConfirm) { sel.value = prev; return; }
+        }
         const ok = await saveSettingPatch({ browserEngine: sel.value, browserProfileName: 'default' }, 'Switched browser engine to ' + sel.value);
         if (ok) await refreshProfiles(sel.value);
+        else sel.value = prev;
+      });
+      $('pw-mode-select')?.addEventListener('change', async (ev) => {
+        const sel = ev.target;
+        if (!(sel instanceof HTMLSelectElement)) return;
+        const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
+        const cdpRow = $('pw-cdp-row');
+        if (cdpRow && ok) cdpRow.hidden = sel.value !== 'cdp';
+      });
+      $('btn-pw-cdp-save')?.addEventListener('click', async () => {
+        const input = $('pw-cdp-endpoint');
+        const val = input instanceof HTMLInputElement ? input.value.trim() : '';
+        await saveSettingPatch({ cdpEndpoint: val || null }, val ? 'Saved CDP endpoint' : 'Cleared CDP endpoint');
+      });
+      $('pw-allow-remote-cdp')?.addEventListener('change', async (ev) => {
+        const chk = ev.target;
+        if (!(chk instanceof HTMLInputElement)) return;
+        if (chk.checked) {
+          const confirmed = await window.lmcpConfirm({
+            title: 'Allow Remote CDP?',
+            message: 'Connecting to a non-loopback CDP endpoint grants remote browser control over the network. Only enable this for trusted hosts.',
+            confirmLabel: 'Enable Remote CDP',
+            cancelLabel: 'Cancel',
+            danger: true,
+          });
+          if (!confirmed) { chk.checked = false; return; }
+        }
+        const ok = await saveSettingPatch({ allowRemoteCdp: chk.checked }, chk.checked ? 'Remote CDP enabled' : 'Remote CDP disabled');
+        if (!ok) chk.checked = !chk.checked;
       });
       $('pw-stealth-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
@@ -1194,10 +1247,26 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('pw-profile-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
+        const prev = (state && state.settings && state.settings.browserProfileName) || 'default';
         const name = sel.value || 'default';
+        if (name === prev) return;
+        const pwRunning = state && state.playwright && state.playwright.status === 'running';
+        if (pwRunning) {
+          const okConfirm = await window.lmcpConfirm({
+            title: 'Switch Browser Profile',
+            message: 'Switching to profile "' + name + '" will restart the active browser process. Continue?',
+            confirmLabel: 'Switch & Restart',
+            cancelLabel: 'Cancel',
+          });
+          if (!okConfirm) { sel.value = prev; return; }
+        }
         const delBtn = $('btn-pw-profile-delete');
         if (delBtn) delBtn.disabled = name === 'default';
-        await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
+        const ok = await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
+        if (!ok) {
+          sel.value = prev;
+          if (delBtn) delBtn.disabled = prev === 'default';
+        }
       });
       $('btn-pw-profile-create')?.addEventListener('click', async () => {
         const input = $('pw-profile-new-name');
@@ -1231,13 +1300,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (!confirmed) return;
         try {
           const engine = engSel ? engSel.value : 'chrome';
-          const r = await fetch('/api/browser/profiles/' + encodeURIComponent(name) + '?engine=' + encodeURIComponent(engine), {
-            method: 'DELETE',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-          });
-          const data = await r.json();
-          if (!r.ok) throw new Error(data.error || 'Delete failed');
+          await apiPost('/api/browser/profiles/delete', { engine, name });
           showToast('Deleted profile "' + name + '"', { type: 'success' });
           await refreshProfiles(engine);
         } catch (err) {
@@ -1251,7 +1314,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         try {
           const data = await apiPost('/api/browser/launch-cdp', { port: 9222 });
           if (hint) {
-            hint.style.display = '';
+            hint.hidden = false;
             hint.textContent = data.launched
               ? 'Launched CDP browser at ' + data.endpoint + ' (PID ' + (data.pid || '—') + ').'
               : (data.warning || '') + ' ' + (data.command || '');
@@ -1275,6 +1338,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         } finally {
           if (btn) btn.disabled = false;
         }
+      });
+
+      window.addEventListener('lmcp:view-refreshed', () => {
+        if (state) renderState();
       });
 
       loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
