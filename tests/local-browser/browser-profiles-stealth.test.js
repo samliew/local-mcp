@@ -43,7 +43,7 @@ describe('named per-engine profiles', () => {
   });
 
   it('preserves chrome-profile for default Chrome and isolates named profiles per engine', () => {
-    const base = '/tmp/lmcp';
+    const base = path.resolve('/tmp/lmcp');
     assert.equal(resolveNamedProfileDir(base, 'chrome', 'default'), path.join(base, 'chrome-profile'));
     assert.equal(resolveNamedProfileDir(base, 'msedge', 'default'), path.join(base, 'msedge-profile'));
     assert.equal(resolveNamedProfileDir(base, 'firefox', 'default'), path.join(base, 'firefox-profile'));
