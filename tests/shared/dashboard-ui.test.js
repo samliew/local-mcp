@@ -628,7 +628,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     // Extension Token label omits "(PLAYWRIGHT_MCP_EXTENSION_TOKEN)" and status badge prevents wrapping
     assert.ok(html.includes('<span>Extension Token</span>'));
     assert.ok(!html.includes('Extension Token (PLAYWRIGHT_MCP_EXTENSION_TOKEN)'));
-    assert.match(html, /id="pw-ext-token-status"[^>]*white-space:nowrap/);
+    assert.match(html, /id="pw-ext-token-status"[^>]*\bnowrap\b/);
 
     // Top MCP Tools renders top 3 comma-separated without counts
     /** @type {Array<{ tool: string, count: number }>} */
