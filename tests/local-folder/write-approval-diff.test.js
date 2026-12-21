@@ -118,12 +118,7 @@ describe('Local Folder write approval diff previews', () => {
 
     const patchTool = tools.get('apply_patch');
     assert.ok(patchTool);
-    const patch = createTwoFilesPatch(
-      'app.js',
-      'app.js',
-      'export const version = 2;\n',
-      'export const version = 3;\n'
-    );
+    const patch = createTwoFilesPatch('app.js', 'app.js', 'export const version = 2;\n', 'export const version = 3;\n');
     const patchRes = await patchTool.handler({ mount: 'ws', path: 'app.js', patch }, makeCtx(queue, true));
     assert.equal(patchRes.ok, true);
     assert.equal(await readFile(filePath, 'utf8'), 'export const version = 3;\n');
@@ -142,10 +137,7 @@ describe('Local Folder write approval diff previews', () => {
 
     const writeTool = tools.get('write_file');
     assert.ok(writeTool);
-    const res = await writeTool.handler(
-      { mount: 'ws', path: 'direct.txt', content: 'ok\n' },
-      makeCtx(queue, false)
-    );
+    const res = await writeTool.handler({ mount: 'ws', path: 'direct.txt', content: 'ok\n' }, makeCtx(queue, false));
     assert.equal(res.ok, true);
     assert.equal(requestedCount, 0);
     assert.equal(await readFile(path.join(tmpDir, 'direct.txt'), 'utf8'), 'ok\n');

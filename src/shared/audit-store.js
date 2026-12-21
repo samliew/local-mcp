@@ -435,7 +435,7 @@ export class AuditStore {
     const service = options.service && options.service !== 'all' ? String(options.service) : undefined;
     const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
 
-    const clauses = ["timestamp >= ?", "tool_name IS NOT NULL", "tool_name != ''"];
+    const clauses = ['timestamp >= ?', 'tool_name IS NOT NULL', "tool_name != ''"];
     /** @type {Array<string | number>} */
     const params = [cutoff];
     if (service) {

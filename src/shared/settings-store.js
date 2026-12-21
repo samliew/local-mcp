@@ -1676,7 +1676,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof fp.readOnly === 'boolean') next.services.folder.readOnly = fp.readOnly;
       if (typeof fp.enableOpenApi === 'boolean') next.services.folder.enableOpenApi = fp.enableOpenApi;
       if (typeof fp.secretGuardEnabled === 'boolean') next.services.folder.secretGuardEnabled = fp.secretGuardEnabled;
-      if (typeof fp.requireWriteApproval === 'boolean') next.services.folder.requireWriteApproval = fp.requireWriteApproval;
+      if (typeof fp.requireWriteApproval === 'boolean') {
+        next.services.folder.requireWriteApproval = fp.requireWriteApproval;
+      }
       if (typeof fp.shellEnabled === 'boolean') next.services.folder.shellEnabled = fp.shellEnabled;
       if (Array.isArray(fp.mounts)) {
         /** @type {FolderMountSetting[]} */
