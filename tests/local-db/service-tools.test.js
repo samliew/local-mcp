@@ -80,7 +80,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
    * @param {string} name
    * @param {Record<string, unknown>} args
    */
-  const callTool = (name, args) => service.callTool(name, args, { method: 'token', scopes: ['db:read', 'db:write'] });
+  const callTool = (name, args) => service.callTool(name, args, { scopes: ['db:read', 'db:write'] });
 
   it('runs read tools (list, test, schemas, describe, query, explain) and panel tools', async () => {
     const listRes = /** @type {any} */ (await callTool('db_list_connections', {}));
