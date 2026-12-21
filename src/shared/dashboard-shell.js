@@ -1253,7 +1253,7 @@ ${getAuditClientScript()}
       let activeDiffMode = 'split';
 
       const KW_RE =
-        /\b(const|let|var|function|return|async|await|import|export|from|class|extends|if|else|for|while|switch|case|try|catch|finally|throw|new|typeof|instanceof|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|OFFSET|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|WITH|AS|AND|OR|NOT|IN|IS|EXPLAIN|PRAGMA|BEGIN|COMMIT|ROLLBACK|def|elif|pass|lambda|None|True|False)\b/g;
+        /\\b(const|let|var|function|return|async|await|import|export|from|class|extends|if|else|for|while|switch|case|try|catch|finally|throw|new|typeof|instanceof|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|OFFSET|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|WITH|AS|AND|OR|NOT|IN|IS|EXPLAIN|PRAGMA|BEGIN|COMMIT|ROLLBACK|def|elif|pass|lambda|None|True|False)\\b/g;
 
       function highlightCodeLine(raw) {
         const escaped = window.escapeHtml(raw || '');
@@ -1265,15 +1265,15 @@ ${getAuditClientScript()}
         return escaped
           .replace(/(&quot;(?:\\\\.|[^&])*?&quot;|&#39;(?:\\\\.|[^&])*?&#39;|\`[^\`]*?\`)/g, '<span class="tok-str">$1</span>')
           .replace(KW_RE, '<span class="tok-kw">$1</span>')
-          .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
+          .replace(/\\b(\\d+(?:\\.\\d+)?)\\b/g, '<span class="tok-num">$1</span>');
       }
 
       function parseUnifiedDiffRows(unifiedDiff) {
-        const lines = String(unifiedDiff || '').replace(/\r\n/g, '\n').split('\n');
+        const lines = String(unifiedDiff || '').replace(/\\r\\n/g, '\\n').split('\\n');
         const rows = [];
         let oldLn = 0;
         let newLn = 0;
-        const hunkRe = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+        const hunkRe = /^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@/;
         for (let i = 0; i < lines.length; i += 1) {
           const line = lines[i];
           if (line.startsWith('===') || line.startsWith('Index:') || line.startsWith('--- ') || line.startsWith('+++ ')) {
@@ -1404,10 +1404,10 @@ ${getAuditClientScript()}
           bodyEl.innerHTML = renderDiffTableHtml(p.unifiedDiff, activeDiffMode);
         } else if (p.kind === 'sql' && p.sql) {
           if (toggleEl) toggleEl.style.display = 'none';
-          const lines = String(p.sql).replace(/\r\n/g, '\n').split('\n');
+          const lines = String(p.sql).replace(/\\r\\n/g, '\\n').split('\\n');
           bodyEl.innerHTML =
             '<pre class="lmcp-sql-preview mono">' +
-            lines.map((ln) => highlightCodeLine(ln)).join('\n') +
+            lines.map((ln) => highlightCodeLine(ln)).join('\\n') +
             '</pre>';
         } else {
           if (toggleEl) toggleEl.style.display = 'none';
