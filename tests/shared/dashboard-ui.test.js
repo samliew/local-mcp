@@ -242,6 +242,9 @@ describe('Dashboard UI markup and inline script contract', () => {
      * @property {() => void} click
      * @property {() => void} focus
      * @property {() => void} remove
+     * @property {(...nodes: MockElement[]) => void} replaceChildren
+     * @property {(...nodes: MockElement[]) => void} append
+     * @property {(node: MockElement) => MockElement} appendChild
      */
 
     /**
@@ -371,6 +374,16 @@ describe('Dashboard UI markup and inline script contract', () => {
           click() {},
           focus() {},
           remove() {},
+          replaceChildren(...nodes) {
+            el.children = [...nodes];
+          },
+          append(...nodes) {
+            el.children.push(...nodes);
+          },
+          appendChild(node) {
+            el.children.push(node);
+            return node;
+          },
         };
         elements.set(id, el);
         return el;
@@ -627,7 +640,7 @@ describe('Dashboard UI markup and inline script contract', () => {
       telemetry: { ...baseStatus.telemetry, topTools: sampleTopTools },
     };
     vmRun.emitWindow('lmcp:state', toolsStatus);
-    assert.equal(vmRun.getEl('tel-tools').innerHTML, 'browser_navigate, browser_click, browser_snapshot');
+    assert.equal(vmRun.getEl('tel-tools').textContent, 'browser_navigate, browser_click, browser_snapshot');
     assert.equal(renderTopToolsHtml(sampleTopTools), 'browser_navigate, browser_click, browser_snapshot');
 
     // Per-page Setup Guide dismissal & conservative autoDone on Browser
@@ -678,7 +691,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(browserHtml, /<h2>Extra Tools<\/h2>/);
     assert.doesNotMatch(browserHtml, /synthetic-tools-count/);
     assert.doesNotMatch(browserHtml, /synthetic-tools-meta/);
-    assert.match(browserHtml, /<table class="synthetic-tools-table">/);
+    assert.match(browserHtml, /synthetic-tools-table/);
     assert.match(browserHtml, /cat !== 'app' && cat !== 'operator'/);
     assert.doesNotMatch(browserHtml, /' \+ items\.length \+ ' Injected'/);
     assert.doesNotMatch(browserHtml, /const label = t\.injected \? 'Injected'/);
