@@ -793,9 +793,25 @@ export const API_ENDPOINTS = [
         description: 'Maximum number of tools to return (1–100, default 15).',
       },
     ],
-    requestExample: 'GET /api/telemetry/tools?hours=24&limit=15',
-    responseExample:
-      '{"hours":24,"totalCalls":42,"totalErrors":1,"tools":[{"service":"folder","toolName":"read_files","calls":18,"errors":0,"errorRate":0,"avgMs":12.4,"p95Ms":28.1,"maxMs":35.0,"avgPayloadBytes":64}]}',
+    requestExample: null,
+    responseExample: {
+      hours: 24,
+      totalCalls: 42,
+      totalErrors: 1,
+      tools: [
+        {
+          service: 'folder',
+          toolName: 'read_files',
+          calls: 18,
+          errors: 0,
+          errorRate: 0,
+          avgMs: 12.4,
+          p95Ms: 28.1,
+          maxMs: 35,
+          avgPayloadBytes: 64,
+        },
+      ],
+    },
     statusCodes: [{ code: 200, description: 'Per-tool telemetry rollups returned.' }],
   },
   {
