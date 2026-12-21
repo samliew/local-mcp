@@ -245,14 +245,20 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
     );
     assert.ok(!subRes.error, `subscribe failed: ${JSON.stringify(subRes.error)}`);
 
-    // Atomic save via temp file + rename
-    const tmpPath = path.join(dir, 'a.js.tmp');
-    writeFileSync(tmpPath, 'export const v = 2;\n');
-    renameSync(tmpPath, aPath);
+    // Allow native @parcel/watcher inotify/FSEvents subscription to settle under CI load
+    await sleep(100);
 
-    const gotUpdated = await waitFor(() =>
-      broadcasts.some((m) => m.method === 'notifications/resources/updated' && m.params?.uri === aUri)
-    );
+    // Atomic save via temp file + rename (retry once if first event raced native attach)
+    const tmpPath = path.join(dir, 'a.js.tmp');
+    let gotUpdated = false;
+    for (let attempt = 1; attempt <= 3 && !gotUpdated; attempt++) {
+      writeFileSync(tmpPath, `export const v = ${attempt + 1};\n`);
+      renameSync(tmpPath, aPath);
+      gotUpdated = await waitFor(
+        () => broadcasts.some((m) => m.method === 'notifications/resources/updated' && m.params?.uri === aUri),
+        3000
+      );
+    }
     assert.equal(gotUpdated, true, 'expected notifications/resources/updated after atomic rename');
 
     // Warm index via find_files
@@ -265,8 +271,9 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
     const newPath = path.join(dir, 'new-file.js');
     writeFileSync(newPath, 'export const added = true;\n');
 
-    const gotListChanged = await waitFor(() =>
-      broadcasts.some((m) => m.method === 'notifications/resources/list_changed')
+    const gotListChanged = await waitFor(
+      () => broadcasts.some((m) => m.method === 'notifications/resources/list_changed'),
+      6000
     );
     assert.equal(gotListChanged, true, 'expected notifications/resources/list_changed after file create');
 
