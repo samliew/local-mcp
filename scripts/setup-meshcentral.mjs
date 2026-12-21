@@ -799,7 +799,8 @@ export async function ensureMeshCentralBootstrapped(options = {}) {
   let createdLoginKey = false;
   if (!hasValidLoginKey) {
     assertNotAborted();
-    let stdout = '';
+    /** @type {string} */
+    let stdout;
     try {
       const res = await runExec(
         nodeExec,

@@ -1390,7 +1390,7 @@ export class LocalBrowserMcpOrchestrator {
           /** @type {number} */
           let revoked;
           /** @type {string | null} */
-          let nodeId = snap.localNodeId;
+          let nodeId;
           if (this.desktopService.meshctrl) {
             try {
               const res = await this.desktopService.meshctrl.revokeAllShares();
