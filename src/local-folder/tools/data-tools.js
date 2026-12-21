@@ -259,19 +259,20 @@ export function createDataTools() {
         }
 
         /** @type {Array<{ name: string, mount?: string, path: string, sheet?: string, delimiter?: string }>} */
-        const specs = Array.isArray(args.tables) && args.tables.length > 0
-          ? args.tables
-          : typeof args.path === 'string' && args.path.trim()
-            ? [
-                {
-                  name: 'data',
-                  mount: typeof args.mount === 'string' ? args.mount : undefined,
-                  path: args.path,
-                  sheet: typeof args.sheet === 'string' ? args.sheet : undefined,
-                  delimiter: typeof args.delimiter === 'string' ? args.delimiter : undefined,
-                },
-              ]
-            : [];
+        const specs =
+          Array.isArray(args.tables) && args.tables.length > 0
+            ? args.tables
+            : typeof args.path === 'string' && args.path.trim()
+              ? [
+                  {
+                    name: 'data',
+                    mount: typeof args.mount === 'string' ? args.mount : undefined,
+                    path: args.path,
+                    sheet: typeof args.sheet === 'string' ? args.sheet : undefined,
+                    delimiter: typeof args.delimiter === 'string' ? args.delimiter : undefined,
+                  },
+                ]
+              : [];
 
         if (specs.length === 0) {
           throw new Error('Provide either "path" (bound as table "data") or a non-empty "tables" array.');

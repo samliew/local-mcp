@@ -265,7 +265,9 @@ export async function parseTabularBuffer(opts) {
         truncated: false,
       };
     }
-    const headerRow = grid[0].map((cell, idx) => (cell === null || cell === undefined ? `col_${idx + 1}` : String(cell)));
+    const headerRow = grid[0].map((cell, idx) =>
+      cell === null || cell === undefined ? `col_${idx + 1}` : String(cell)
+    );
     const columns = deduplicateColumns(headerRow);
     const dataRows = grid.slice(1);
     const truncated = dataRows.length > rowCap;
@@ -294,10 +296,12 @@ export async function parseTabularBuffer(opts) {
     const meta = parquetMetadata(ab);
     const totalRows = Number(meta.num_rows ?? 0);
     const readEnd = Math.min(totalRows, rowCap);
-    const rawObjects =
-      readEnd > 0 ? await parquetReadObjects({ file: ab, rowStart: 0, rowEnd: readEnd }) : [];
+    const rawObjects = readEnd > 0 ? await parquetReadObjects({ file: ab, rowStart: 0, rowEnd: readEnd }) : [];
     const schemaCols = Array.isArray(meta.schema)
-      ? meta.schema.slice(1).filter((el) => el.name && !el.num_children).map((el) => el.name)
+      ? meta.schema
+          .slice(1)
+          .filter((el) => el.name && !el.num_children)
+          .map((el) => el.name)
       : [];
     const rawCols = schemaCols.length > 0 ? schemaCols : rawObjects[0] ? Object.keys(rawObjects[0]) : [];
     const columns = deduplicateColumns(rawCols);

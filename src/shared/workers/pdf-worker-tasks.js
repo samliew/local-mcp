@@ -269,8 +269,7 @@ export async function pdfStamp(payload) {
   const position = payload.position ?? 'center';
   const fontSize = Math.min(72, Math.max(8, Number(payload.fontSize ?? (position === 'center' ? 36 : 12))));
   const opacity = Math.min(1, Math.max(0.05, Number(payload.opacity ?? (position === 'center' ? 0.25 : 0.7))));
-  const rotationDeg =
-    payload.rotation !== undefined ? Number(payload.rotation) : position === 'center' ? 45 : 0;
+  const rotationDeg = payload.rotation !== undefined ? Number(payload.rotation) : position === 'center' ? 45 : 0;
 
   const allPages = doc.getPages();
   const targetSet =

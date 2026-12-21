@@ -284,14 +284,15 @@ export function createPdfTools() {
         );
 
         const u8 = toTransferableUint8Array(loaded.buffer);
-        const result = /** @type {{ buffer: Uint8Array, filledFields: string[], skippedFields: string[], flattened: boolean }} */ (
-          await runPdfWorker(
-            'pdfFillForm',
-            { buffer: u8, fields, flatten },
-            [/** @type {ArrayBuffer} */ (u8.buffer)],
-            ctx?.signal
-          )
-        );
+        const result =
+          /** @type {{ buffer: Uint8Array, filledFields: string[], skippedFields: string[], flattened: boolean }} */ (
+            await runPdfWorker(
+              'pdfFillForm',
+              { buffer: u8, fields, flatten },
+              [/** @type {ArrayBuffer} */ (u8.buffer)],
+              ctx?.signal
+            )
+          );
 
         await writeBytesAtomically(dest.absPath, result.buffer);
         return {

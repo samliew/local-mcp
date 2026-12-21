@@ -51,7 +51,9 @@ describe('local-folder data-tools (data_inspect & data_query)', () => {
     const inspect = tools.get('data_inspect');
     assert.ok(inspect);
 
-    const csv = /** @type {any} */ (await inspect.handler({ mount: 'work', path: 'sales.csv', sampleRows: 2 }, makeCtx()));
+    const csv = /** @type {any} */ (
+      await inspect.handler({ mount: 'work', path: 'sales.csv', sampleRows: 2 }, makeCtx())
+    );
     assert.equal(csv.format, 'csv');
     assert.equal(csv.rowCount, 3);
     assert.equal(csv.sampleRows.length, 2);
@@ -109,10 +111,7 @@ describe('local-folder data-tools (data_inspect & data_query)', () => {
       () => query.handler({ mount: 'work', path: 'sales.csv', sql: 'DELETE FROM data' }, makeCtx()),
       /Only SELECT \/ WITH/i
     );
-    await assert.rejects(
-      () => inspect.handler({ mount: 'work', path: '.env' }, makeCtx()),
-      /Secret Guard/i
-    );
+    await assert.rejects(() => inspect.handler({ mount: 'work', path: '.env' }, makeCtx()), /Secret Guard/i);
     await assert.rejects(
       () => inspect.handler({ mount: 'work', path: 'notes.txt' }, makeCtx()),
       /Unsupported data file extension/i

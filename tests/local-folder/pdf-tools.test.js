@@ -169,10 +169,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
 
     await assert.rejects(
       () =>
-        stamp.handler(
-          { mount: 'work', path: 'form.pdf', outputPath: 'denied.pdf', text: 'DRAFT' },
-          ctxWithApproval
-        ),
+        stamp.handler({ mount: 'work', path: 'form.pdf', outputPath: 'denied.pdf', text: 'DRAFT' }, ctxWithApproval),
       /Operator denied pdf_stamp/i
     );
     assert.equal(capturedPreview?.kind, 'structured');
