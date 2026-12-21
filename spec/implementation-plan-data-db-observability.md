@@ -1,6 +1,6 @@
 # Combined Implementation Plan: Structured Data Tooling, `local-db` Service & Dashboard Observability
 
-> **Status:** Active (`Phase 1` & `Phase 2` implemented; `Phase 3` next)
+> **Status:** Completed (`Phase 1`, `Phase 2`, and `Phase 3` implemented & verified)
 > **Scope:** Three complementary enhancements to `@samliew/local-mcp`:
 > 1. **Dashboard Observability, Approval Diff Previews & Live SSE Log Filtering** (`src/shared/`, `src/local-desktop/`, `src/local-folder/`)
 > 2. **Structured Data & PDF Document Tooling** (`src/local-folder/`, `src/shared/workers/cpu-worker.js`)
@@ -66,7 +66,7 @@ Inspecting `local-mcp` (`v1.4.0`, Node `>=22.13.0` ESM) reveals substantial exis
 2. **Approval-Gated PDF Write Tools (`src/local-folder/tools/pdf-tools.js`):**
    - `pdf_fill_form`, `pdf_merge`, `pdf_stamp` (`folder:write`, `readOnlyHint: false`): Enforce `local-folder` Read-Only mode, `mount-manager` confinement, `SecretGuard`, `snapshot-store` undo snapshots, atomic writes, and `ApprovalQueue` with `preview: { kind: 'structured', ... }`.
 
-### Phase 3 — Pluggable Local Database Inspector Service (`local-db`)
+### Phase 3 — Pluggable Local Database Inspector Service (`local-db`) (Implemented)
 
 1. **Service Plugin & Encrypted Vault (`src/local-db/`):**
    - Register `local-db` (`id: 'db'`, `routePrefix: '/db'`, `dashboardPath: '/db'`, scopes `['db:read', 'db:write']`) in `orchestrator.js`, `settings-store.js`, `audit-store.js`, `unified-mcp.js`, and `api-docs-catalog.js`.

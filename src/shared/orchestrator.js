@@ -33,6 +33,7 @@ import {
   validateDownloadUrl,
 } from '../local-download/policy.js';
 import { LocalConnectorService } from '../local-connector/service.js';
+import { LocalDbService } from '../local-db/service.js';
 import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
@@ -596,7 +597,28 @@ export class LocalBrowserMcpOrchestrator {
     this.registry.register(this.terminalService);
     this.registry.register(this.desktopService);
     this.registry.register(this.downloadService);
+    /** @type {LocalDbService} */
+    this.dbService = new LocalDbService({
+      enabled: initialSettings.services.db.enabled,
+      trayEnabled: initialSettings.services.db.trayEnabled,
+      readOnly: initialSettings.services.db.readOnly,
+      disabledTools: initialSettings.services.db.disabledTools,
+      auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
+      settingsStore: this.settingsStore,
+      getDbSettings: () => this.settingsStore.get().services.db,
+      getFolderMounts: () => this.folderService.mounts,
+      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.get().readOnlyMode,
+      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      onStatusChanged: () => {
+        if (!this._stopping) {
+          this.dashboard?.broadcastEvent('db_status', this.dbService.getStatus());
+        }
+      },
+    });
     this.registry.register(this.connectorService);
+    this.registry.register(this.dbService);
 
     /** @type {GatewayServer} */
     this.gateway = new GatewayServer({
@@ -1492,6 +1514,37 @@ export class LocalBrowserMcpOrchestrator {
           const saved = await this.connectorService.getConnectionStore().setSecrets(id, secrets);
           return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
         },
+        getDbDashboardState: async () => {
+          const s = this.settingsStore.get();
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            status: this.dbService.getStatus(),
+            settings: this.settingsStore.getPublic(),
+            tools: this.dbService.listRegisteredTools(),
+            audit: this.auditLog
+              .getRecent(80)
+              .filter((e) => String(e.transport) === 'db' || String(e.tool || '').startsWith('db_')),
+            pendingApprovals: this.approvalQueue.listPending(),
+          };
+        },
+        updateDbSettings: async (patch) => {
+          await this.applySettings({ services: { db: patch } });
+          return { ok: true, settings: this.settingsStore.getPublic().services.db };
+        },
+        dbUpsert: async (connInput) => {
+          const connection = await this.dbService.getConnectionStore().upsert(connInput);
+          return { connection };
+        },
+        dbSetSecrets: async (id, secrets) => {
+          const connection = await this.dbService.getConnectionStore().setSecrets(id, secrets);
+          return { connection };
+        },
+        dbDelete: async (id) => this.dbService.getConnectionStore().delete(id),
+        dbToggle: async (id, enabled) => {
+          const connection = await this.dbService.getConnectionStore().toggle(id, enabled);
+          return { connection };
+        },
+        dbTest: async (id) => this.dbService.testConnection(id),
         connectorDelete: async (id) => {
           await this.connectorService.getConnectionStore().delete(id);
           return { deleted: true, id };
@@ -2010,6 +2063,7 @@ export class LocalBrowserMcpOrchestrator {
             if (serviceId === 'desktop') cur.desktop.enabled = enabled;
             if (serviceId === 'download') cur.download.enabled = enabled;
             if (serviceId === 'connector') cur.connector.enabled = enabled;
+            if (serviceId === 'db') cur.db.enabled = enabled;
           });
           if (serviceId === 'download') {
             this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -2033,6 +2087,7 @@ export class LocalBrowserMcpOrchestrator {
               if (serviceId === 'desktop') cur.desktop.enabled = prevEnabled;
               if (serviceId === 'download') cur.download.enabled = prevEnabled;
               if (serviceId === 'connector') cur.connector.enabled = prevEnabled;
+              if (serviceId === 'db') cur.db.enabled = prevEnabled;
             }).catch(() => null);
             if (serviceId === 'download') {
               this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -2773,6 +2828,18 @@ export class LocalBrowserMcpOrchestrator {
         await this.connectorService.stop().catch(() => {});
       }
       this.connectorService.notifyToolsListChanged();
+
+      this.dbService.enabled = updated.services.db.enabled;
+      this.dbService.trayEnabled = updated.services.db.trayEnabled;
+      this.dbService.readOnly = updated.services.db.readOnly;
+      this.dbService.disabledTools = new Set(updated.services.db.disabledTools);
+      const dbWasRunning = this.dbService.state !== 'stopped';
+      if (updated.services.db.enabled && !dbWasRunning) {
+        await this.dbService.start().catch(() => {});
+      } else if (!updated.services.db.enabled && dbWasRunning) {
+        await this.dbService.stop().catch(() => {});
+      }
+      this.dbService.notifyToolsListChanged();
       this.gateway.getUnifiedMcp().clearBridgeSessions();
     }
 
@@ -3091,7 +3158,9 @@ export class LocalBrowserMcpOrchestrator {
                 ? this.downloadService.readOnly
                 : svcId === 'connector'
                   ? this.connectorService.readOnly
-                  : Boolean(s.services?.browser?.readOnly),
+                  : svcId === 'db'
+                    ? this.dbService.readOnly
+                    : Boolean(s.services?.browser?.readOnly),
       serviceState: this.registry.get(svcId)?.getStatus().state,
       funnelActive: tunnelActive,
     }));

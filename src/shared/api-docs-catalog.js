@@ -117,6 +117,12 @@ export const API_DOC_CATEGORIES = [
     description:
       'Authenticated REST/GraphQL API connections, write-only credentials, Saved Actions, OAuth 2.0 disconnect, and outbound webhooks.',
   },
+  {
+    id: 'local-db',
+    title: 'Local DB',
+    description:
+      'Read-first SQLite, PostgreSQL, and MySQL inspector connections, write-only credentials, and connectivity testing.',
+  },
 ];
 
 /** @type {readonly ApiEndpointDoc[]} */
@@ -1866,6 +1872,115 @@ export const API_ENDPOINTS = [
       { code: 200, description: 'OAuth disconnected.' },
       { code: 400, description: 'Unknown connection ID.' },
       { code: 501, description: 'Local Connector service is not enabled.' },
+    ],
+  },
+  // 13. Local DB
+  {
+    id: 'db-state-get',
+    method: 'GET',
+    path: '/api/db/state',
+    category: 'local-db',
+    summary: 'Get Local DB dashboard state',
+    description: 'Returns redacted database connections, health badges, telemetry, settings, and active tool metadata.',
+    requestExample: null,
+    responseExample: { ok: true, enabled: false, connections: [] },
+    statusCodes: [
+      { code: 200, description: 'Local DB state returned.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+    ],
+  },
+  {
+    id: 'db-settings-post',
+    method: 'POST',
+    path: '/api/db/settings',
+    category: 'local-db',
+    summary: 'Update Local DB service settings',
+    description:
+      'Updates service-level Local DB settings (enabled, readOnly, defaultMaxRows, defaultTimeoutMs, disabledTools, enableOpenApi).',
+    requestExample: { readOnly: true, defaultMaxRows: 200 },
+    responseExample: { ok: true, result: { ok: true } },
+    statusCodes: [
+      { code: 200, description: 'Local DB settings updated.' },
+      { code: 400, description: 'Invalid settings payload.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+    ],
+  },
+  {
+    id: 'db-connections-post',
+    method: 'POST',
+    path: '/api/db/connections',
+    category: 'local-db',
+    summary: 'Create or update a Local DB connection',
+    description: 'Upserts a SQLite, PostgreSQL, or MySQL connection configuration while preserving any stored secrets.',
+    requestExample: { id: 'analytics', name: 'Analytics SQLite', driver: 'sqlite', filePath: '/data/analytics.db' },
+    responseExample: { ok: true, connection: { id: 'analytics', driver: 'sqlite' } },
+    statusCodes: [
+      { code: 200, description: 'Database connection saved.' },
+      { code: 400, description: 'Invalid connection configuration.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+    ],
+  },
+  {
+    id: 'db-secrets-post',
+    method: 'POST',
+    path: '/api/db/secrets',
+    category: 'local-db',
+    summary: 'Set or replace write-only credentials for a database connection',
+    description: 'Updates write-only password or connectionString secrets for a named PostgreSQL or MySQL connection.',
+    requestExample: { id: 'pg-main', secrets: { password: 'example-password' } },
+    responseExample: {
+      ok: true,
+      connection: { id: 'pg-main', secretsConfigured: { password: true, connectionString: false } },
+    },
+    statusCodes: [
+      { code: 200, description: 'Database secrets updated.' },
+      { code: 400, description: 'Invalid connection ID or secret payload.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+    ],
+  },
+  {
+    id: 'db-delete-post',
+    method: 'POST',
+    path: '/api/db/delete',
+    category: 'local-db',
+    summary: 'Delete a Local DB connection',
+    description: 'Removes a configured database connection and its stored secrets.',
+    requestExample: { id: 'analytics' },
+    responseExample: { ok: true, deleted: true, id: 'analytics' },
+    statusCodes: [
+      { code: 200, description: 'Database connection deleted.' },
+      { code: 400, description: 'Invalid request.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+    ],
+  },
+  {
+    id: 'db-toggle-post',
+    method: 'POST',
+    path: '/api/db/toggle',
+    category: 'local-db',
+    summary: 'Enable or disable a Local DB connection',
+    description: 'Toggles whether agents may query a named database connection.',
+    requestExample: { id: 'analytics', enabled: true },
+    responseExample: { ok: true, connection: { id: 'analytics', enabled: true } },
+    statusCodes: [
+      { code: 200, description: 'Database connection toggled.' },
+      { code: 400, description: 'Connection not found.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+    ],
+  },
+  {
+    id: 'db-test-post',
+    method: 'POST',
+    path: '/api/db/test',
+    category: 'local-db',
+    summary: 'Test connectivity for a Local DB connection',
+    description: 'Runs a read-only connectivity check and returns server version and latency.',
+    requestExample: { id: 'analytics' },
+    responseExample: { ok: true, connectionId: 'analytics', driver: 'sqlite', version: 'SQLite 3.49.0', latencyMs: 2 },
+    statusCodes: [
+      { code: 200, description: 'Database connection succeeded.' },
+      { code: 501, description: 'Local DB service is not enabled.' },
+      { code: 503, description: 'Database connection test failed.' },
     ],
   },
 ];

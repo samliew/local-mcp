@@ -217,7 +217,7 @@ export async function runDoctor(config, deps = {}) {
     }
     const probe = await router.probeAll({ force: true, serviceId: 'browser' });
     const serviceProbes = await Promise.all(
-      ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector'].map((id) =>
+      ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db'].map((id) =>
         router.probeAll({ force: false, serviceId: id })
       )
     );

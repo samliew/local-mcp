@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
 import { renderSVG } from 'uqr';
 import { renderConnectorDashboardView } from '../local-connector/dashboard-view.js';
+import { renderDbDashboardView } from '../local-db/dashboard-view.js';
 import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
@@ -123,6 +124,13 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(id: string, redirectUri: string) => Promise<{ authorizeUrl: string }>} [connectorOauthStart]
  * @property {(params: { state?: string, code?: string, error?: string, errorDescription?: string }) => Promise<{ connectionId: string }>} [connectorOauthCallback]
  * @property {(id: string) => Promise<Record<string, unknown>>} [connectorOauthDisconnect]
+ * @property {() => Promise<Record<string, unknown>>} [getDbDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDbSettings]
+ * @property {(connInput: Record<string, unknown>) => Promise<Record<string, unknown>>} [dbUpsert]
+ * @property {(id: string, secrets: Record<string, unknown>) => Promise<Record<string, unknown>>} [dbSetSecrets]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [dbDelete]
+ * @property {(id: string, enabled: boolean) => Promise<Record<string, unknown>>} [dbToggle]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [dbTest]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
@@ -1035,6 +1043,27 @@ export class DashboardServer {
           /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ (
             await this._controller.getConnectorDashboardState()
           )
+        );
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': String(Buffer.byteLength(html)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+          'referrer-policy': 'no-referrer',
+          'content-security-policy': DASHBOARD_HTML_CSP,
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/db') {
+        if (!this._controller.getDbDashboardState) {
+          sendJson(res, 501, { error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const html = renderDbDashboardView(
+          /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (await this._controller.getDbDashboardState())
         );
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
@@ -2583,6 +2612,120 @@ export class DashboardServer {
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
           sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/db/state') {
+        if (!this._controller.getDbDashboardState) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const state = await this._controller.getDbDashboardState();
+        sendJson(res, 200, { ok: true, ...state });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/db/settings') {
+        if (!this._controller.updateDbSettings) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.updateDbSettings(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/db/connections') {
+        if (!this._controller.dbUpsert) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.dbUpsert(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/db/secrets') {
+        if (!this._controller.dbSetSecrets) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const id = typeof body.id === 'string' ? body.id : '';
+          const secrets =
+            body.secrets && typeof body.secrets === 'object' && !Array.isArray(body.secrets)
+              ? /** @type {Record<string, unknown>} */ (body.secrets)
+              : {};
+          const result = await this._controller.dbSetSecrets(id, secrets);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/db/delete') {
+        if (!this._controller.dbDelete) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.dbDelete(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/db/toggle') {
+        if (!this._controller.dbToggle) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.dbToggle(
+            typeof body.id === 'string' ? body.id : '',
+            Boolean(body.enabled)
+          );
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/db/test') {
+        if (!this._controller.dbTest) {
+          sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.dbTest(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, result.ok === false ? 503 : 200, result);
+        } catch (err) {
+          sendJson(res, 503, { ok: false, error: err instanceof Error ? err.message : String(err) });
         }
         return;
       }

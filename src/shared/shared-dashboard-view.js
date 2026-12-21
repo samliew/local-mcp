@@ -1596,6 +1596,7 @@ export function renderSharedDashboardView(state) {
         if (t.startsWith('desktop_') || t.startsWith('clipboard_') || t.startsWith('screen_') || t.startsWith('window_') || t.startsWith('remote_desktop_')) return 'desktop';
         if (t.startsWith('download_')) return 'download';
         if (t.startsWith('connection_') || t.startsWith('connections_') || t.startsWith('connector_')) return 'connector';
+        if (t.startsWith('db_')) return 'db';
         if (t.startsWith('browser_')) return 'browser';
         const p = String((e && e.path) || '');
         if (p.includes('/folder')) return 'folder';
@@ -1603,6 +1604,7 @@ export function renderSharedDashboardView(state) {
         if (p.includes('/desktop')) return 'desktop';
         if (p.includes('/download')) return 'download';
         if (p.includes('/connector')) return 'connector';
+        if (p.includes('/db')) return 'db';
         return 'gateway';
       }
 

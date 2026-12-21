@@ -1238,6 +1238,10 @@ ${getAuditClientScript()}
           const detail = safeParse(ev.data);
           if (detail) window.dispatchEvent(new CustomEvent('lmcp:meshcentral-status', { detail }));
         });
+        es.addEventListener('db_status', (ev) => {
+          const detail = safeParse(ev.data);
+          if (detail) window.dispatchEvent(new CustomEvent('lmcp:db-status', { detail }));
+        });
         es.addEventListener('remote_shares_changed', (ev) => {
           const detail = safeParse(ev.data) || {};
           window.dispatchEvent(new CustomEvent('lmcp:remote-shares-changed', { detail }));

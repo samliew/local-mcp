@@ -152,6 +152,13 @@
 |       |-- service.js              # `LocalConnectorService` (`extends McpServiceBase`, disabled by default)
 |       |-- task-agent.js           # Autonomous `connector_run_task` LLM sub-agent
 |       `-- tools.js                # 18 Zod-validated MCP tools (`connections_list`, `connection_call_api`, `connection_graphql`, `connection_paginate`, `connection_batch_call`, `connection_webhook_send`, Saved Actions & OAuth)
+|   `-- local-db/
+|       |-- connection-store.js     # Named SQLite/PostgreSQL/MySQL profiles, `blockedTables`, `redactedColumns` & write-only secrets
+|       |-- dashboard-view.js       # `/db` dashboard view (Connections, Safety Limits, Tools, Telemetry, Audit)
+|       |-- drivers/                # `driver-manager.js`, `sqlite-driver.js` (`node:sqlite`), lazy `postgres-driver.js` (`pg`) & `mysql-driver.js` (`mysql2`)
+|       |-- mcp-app/                # Local DB MCP App (`app.js`, `template.html`, `panel.html`)
+|       |-- service.js              # `LocalDbService` (`extends McpServiceBase`, disabled by default)
+|       `-- tools.js                # 8 Zod-validated MCP tools (`db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain`, `db_execute`, `db_export`)
 `-- tests/
     |-- helpers/                    # Shared test utilities (`test-utils.js`)
     |-- shared/                     # 62 shared gateway, auth, UI, TUI, tunnel, preset & orchestrator suites
@@ -161,6 +168,7 @@
     |-- local-desktop/              # 7 desktop, MeshCentral setup/manager/dashboard, synthetic tools & E2E suites
     |-- local-download/             # 5 suites (`mdm-installer`, `mdm-client`, `mdm-manager`, `download-tools`, `download-dashboard`)
     |-- local-connector/            # 5 suites (`connection-store`, `policy`, `http-client`, `oauth`, `connector-tools`)
+    |-- local-db/                   # 3 suites (`connection-store`, `sqlite-driver`, `service-tools`)
     |-- security/                   # 3 suites (`adversarial.test.js`, `code-review-fixes.test.js`, `code-review-regressions.test.js`)
     `-- integration/                # 2 suites (`playwright-mcp.test.js`, `local-download.test.js` via `npm run test:integration`)
 ```

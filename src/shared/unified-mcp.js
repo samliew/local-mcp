@@ -125,7 +125,7 @@ function setBoundedRouteCache(cache, key, value) {
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} setServiceEnabled
  */
 
-const VALID_SERVICE_IDS = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector'];
+const VALID_SERVICE_IDS = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db'];
 
 const LOCALHOST_OPERATOR_TOOLS = [
   {
@@ -946,7 +946,13 @@ export class UnifiedMcpGateway extends McpServiceBase {
       return pluginId === 'browser' || pluginId === 'download' || originalName === 'fetch_web_page';
     }
     if (profile === 'ops') {
-      return pluginId === 'terminal' || pluginId === 'desktop' || pluginId === 'download' || pluginId === 'connector';
+      return (
+        pluginId === 'terminal' ||
+        pluginId === 'desktop' ||
+        pluginId === 'download' ||
+        pluginId === 'connector' ||
+        pluginId === 'db'
+      );
     }
     if (profile === 'minimal') {
       return CORE_MINIMAL_TOOLS.has(originalName) || CORE_MINIMAL_TOOLS.has(exposedName);

@@ -1,0 +1,583 @@
+// @ts-check
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { isSensitiveFilePath } from '../local-folder/secret-guard.js';
+import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
+import {
+  describeDbTable,
+  executeDbWrite,
+  explainDb,
+  listDbSchemas,
+  MAX_EXPORT_ROWS,
+  MAX_QUERY_ROWS,
+  queryDb,
+  testDbConnection,
+} from './drivers/driver-manager.js';
+
+const MAX_EXPORT_BYTES = 5 * 1024 * 1024; // 5 MiB
+
+/**
+ * Escapes a single CSV cell per RFC 4180.
+ *
+ * @param {unknown} val
+ * @returns {string}
+ */
+function csvCell(val) {
+  if (val === null || val === undefined) return '';
+  const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Serialises rows to CSV text.
+ *
+ * @param {string[]} columns
+ * @param {Array<Record<string, unknown>>} rows
+ * @returns {string}
+ */
+function rowsToCsv(columns, rows) {
+  const header = columns.map(csvCell).join(',');
+  const lines = [header];
+  for (const row of rows) {
+    lines.push(columns.map((c) => csvCell(row[c])).join(','));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Resolves an enabled `DbConnection` by ID, throwing a clean error if missing or disabled.
+ *
+ * @param {import('./connection-store.js').DbConnectionStore} store
+ * @param {string} connectionId
+ * @returns {import('../shared/settings-store.js').DbConnection}
+ */
+function requireEnabledConnection(store, connectionId) {
+  const conn = store.getFull(connectionId);
+  if (!conn) {
+    throw new Error(`Database connection "${connectionId}" not found. Use db_list_connections to see available IDs.`);
+  }
+  if (!conn.enabled) {
+    throw new Error(`Database connection "${conn.id}" is currently disabled.`);
+  }
+  return conn;
+}
+
+/**
+ * Creates all 8 MCP tools for `Local DB`.
+ *
+ * @param {{
+ *   getStore: () => import('./connection-store.js').DbConnectionStore,
+ *   getReadOnly: () => boolean,
+ *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
+ *   getFolderReadOnly?: () => boolean,
+ *   onMetric?: (kind: 'query' | 'write' | 'writeBlocked' | 'approvalRequested' | 'export') => void,
+ * }} deps
+ * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
+ */
+export function createDbTools(deps) {
+  const { getStore, getReadOnly, getFolderMounts, getFolderReadOnly, onMetric = () => {} } = deps;
+
+  return [
+    {
+      name: 'db_list_connections',
+      title: 'List Database Connections',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'List all configured Local DB connections with driver type, safety limits, and health status (credentials are never returned).',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      zodSchema: z.object({}),
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      handler: async () => {
+        const connections = getStore().listPublic();
+        return {
+          count: connections.length,
+          readOnly: getReadOnly(),
+          connections,
+        };
+      },
+    },
+
+    {
+      name: 'db_test_connection',
+      title: 'Test Database Connection',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'Run a read-only connectivity check against a named database connection and return server version and latency.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID (from db_list_connections).' },
+        },
+        required: ['connectionId'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        try {
+          const res = await testDbConnection(conn);
+          store.recordTestResult(conn.id, true, null, res.version);
+          return { connectionId: conn.id, driver: conn.driver, ...res };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          store.recordTestResult(conn.id, false, msg);
+          throw new Error(`Connection test failed for "${conn.id}": ${msg}`);
+        }
+      },
+    },
+
+    {
+      name: 'db_list_schemas',
+      title: 'List Database Tables & Views',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description: 'List tables and views in a named database connection (excluding any configured blockedTables).',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID.' },
+        },
+        required: ['connectionId'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const objects = await listDbSchemas(conn);
+        store.recordUse(conn.id);
+        onMetric('query');
+        return {
+          connectionId: conn.id,
+          driver: conn.driver,
+          count: objects.length,
+          objects,
+        };
+      },
+    },
+
+    {
+      name: 'db_describe_table',
+      title: 'Describe Database Table',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description: 'Inspect columns, data types, nullability, primary keys, and indexes for a table or view.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        table: z.string().min(1).max(128),
+        schema: z.string().min(1).max(128).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          table: { type: 'string', description: 'Table or view name.' },
+          schema: {
+            type: 'string',
+            description: 'Optional schema name (defaults to public on Postgres, main on SQLite).',
+          },
+        },
+        required: ['connectionId', 'table'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const info = await describeDbTable(
+          conn,
+          String(args.table),
+          typeof args.schema === 'string' ? args.schema : undefined
+        );
+        store.recordUse(conn.id);
+        onMetric('query');
+        return { connectionId: conn.id, driver: conn.driver, ...info };
+      },
+    },
+
+    {
+      name: 'db_query',
+      title: 'Run Read-Only SQL Query',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'Execute a single read-only SELECT / WITH SQL query against a named connection. Enforces sql-guard, read-only transactions, blockedTables, redactedColumns, row caps (max 1,000), and a 64 KiB output cap.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        sql: z.string().min(1).max(32_768),
+        params: z
+          .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+          .max(100)
+          .optional(),
+        maxRows: z.number().int().min(1).max(MAX_QUERY_ROWS).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          sql: { type: 'string', description: 'Single-statement read-only SELECT or WITH SQL query.' },
+          params: {
+            type: 'array',
+            items: { type: ['string', 'number', 'boolean', 'null'] },
+            description: 'Optional positional query parameters.',
+          },
+          maxRows: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_QUERY_ROWS,
+            description: 'Maximum rows to return (default connection maxRows, cap 1,000).',
+          },
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const res = await queryDb(conn, String(args.sql), {
+          params: Array.isArray(args.params) ? args.params : [],
+          maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
+        });
+        store.recordUse(conn.id);
+        onMetric('query');
+        return {
+          connectionId: conn.id,
+          driver: conn.driver,
+          rowCount: res.rows.length,
+          ...res,
+        };
+      },
+    },
+
+    {
+      name: 'db_explain',
+      title: 'Explain SQL Query Plan',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'Return the query execution plan (EXPLAIN / EXPLAIN QUERY PLAN) for a validated read-only SQL query.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        sql: z.string().min(1).max(32_768),
+        params: z
+          .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+          .max(100)
+          .optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          sql: { type: 'string', description: 'Single-statement read-only SELECT or WITH SQL query to explain.' },
+          params: {
+            type: 'array',
+            items: { type: ['string', 'number', 'boolean', 'null'] },
+            description: 'Optional positional query parameters.',
+          },
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const plan = await explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : []);
+        store.recordUse(conn.id);
+        onMetric('query');
+        return {
+          connectionId: conn.id,
+          driver: conn.driver,
+          plan,
+        };
+      },
+    },
+
+    {
+      name: 'db_execute',
+      title: 'Execute Approved SQL Write',
+      category: 'write',
+      requiredScope: 'db:write',
+      readOnlyAllowed: false,
+      description:
+        'Execute a single write or DDL SQL statement against a connection that has allowWrites enabled. Always requires explicit operator approval via ApprovalQueue with an SQL preview; destructive DDL (DROP, TRUNCATE, ALTER) cannot be session-granted.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        sql: z.string().min(1).max(32_768),
+        params: z
+          .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+          .max(100)
+          .optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID (must have allowWrites enabled).' },
+          sql: { type: 'string', description: 'Single SQL write statement (INSERT, UPDATE, DELETE, CREATE, etc.).' },
+          params: {
+            type: 'array',
+            items: { type: ['string', 'number', 'boolean', 'null'] },
+            description: 'Optional positional parameters.',
+          },
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        if (getReadOnly()) {
+          onMetric('writeBlocked');
+          throw new Error('Local DB is currently in Read-Only mode. Disable Read-Only mode to execute SQL writes.');
+        }
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        if (!conn.allowWrites) {
+          onMetric('writeBlocked');
+          throw new Error(
+            `Connection "${conn.id}" is read-only. Enable "Allow Writes" for this connection in the Local DB dashboard first.`
+          );
+        }
+
+        const sql = String(args.sql);
+        const info = classifySql(sql);
+        if (info.multiStatement) {
+          onMetric('writeBlocked');
+          throw new Error('Multi-statement SQL batches are not permitted in db_execute.');
+        }
+        if (info.kind === 'empty') {
+          throw new Error('SQL statement is empty.');
+        }
+        const isDestructiveDdl =
+          info.kind === 'ddl' || ['DROP', 'TRUNCATE', 'ALTER'].includes(String(info.firstKeyword || '').toUpperCase());
+
+        if (typeof ctx?.requestApproval !== 'function') {
+          onMetric('writeBlocked');
+          throw new Error('Operator approval queue is unavailable; refusing unapproved SQL write.');
+        }
+
+        onMetric('approvalRequested');
+        const decision = await ctx.requestApproval('db_execute', `${conn.id} (${info.firstKeyword || info.kind})`, {
+          scopeKey: isDestructiveDdl ? undefined : `db:${conn.id}:write`,
+          grantable: !isDestructiveDdl,
+          preview: {
+            kind: 'sql',
+            title: `SQL ${info.kind.toUpperCase()} on ${conn.name} (${conn.id})`,
+            language: 'sql',
+            fields: {
+              Connection: `${conn.name} (${conn.id})`,
+              Driver: conn.driver,
+              Statement: info.firstKeyword || info.kind,
+              DestructiveDDL: isDestructiveDdl ? 'Yes (always requires explicit approval)' : 'No',
+              SQL: sql.length > 4000 ? `${sql.slice(0, 4000)}…` : sql,
+            },
+          },
+        });
+        if (!decision?.approved) {
+          onMetric('writeBlocked');
+          const reason = decision?.reason ? `: ${decision.reason}` : '';
+          throw new Error(`Operator denied db_execute${reason}`);
+        }
+
+        const res = await executeDbWrite(conn, sql, Array.isArray(args.params) ? args.params : []);
+        store.recordUse(conn.id);
+        onMetric('write');
+        return {
+          connectionId: conn.id,
+          driver: conn.driver,
+          classification: info.kind,
+          ...res,
+        };
+      },
+    },
+
+    {
+      name: 'db_export',
+      title: 'Export Query Results to Local Folder',
+      category: 'write',
+      requiredScope: 'db:write',
+      readOnlyAllowed: false,
+      description:
+        'Run a validated read-only SQL query and export bounded CSV or JSON results (up to 10,000 rows / 5 MiB) to a validated Local Folder mount.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        sql: z.string().min(1).max(32_768),
+        params: z
+          .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+          .max(100)
+          .optional(),
+        format: z.enum(['csv', 'json']).optional(),
+        mount: z.string().min(1).max(128),
+        path: z.string().min(1).max(1024),
+        maxRows: z.number().int().min(1).max(MAX_EXPORT_ROWS).optional(),
+        overwrite: z.boolean().optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          sql: { type: 'string', description: 'Single-statement read-only SELECT or WITH SQL query.' },
+          params: {
+            type: 'array',
+            items: { type: ['string', 'number', 'boolean', 'null'] },
+            description: 'Optional positional parameters.',
+          },
+          format: { type: 'string', enum: ['csv', 'json'], description: 'Export format (default: csv).' },
+          mount: { type: 'string', description: 'Target Local Folder mount name.' },
+          path: { type: 'string', description: 'Relative output path inside the mount (e.g. "exports/report.csv").' },
+          maxRows: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_EXPORT_ROWS,
+            description: 'Maximum rows to export (default 2,000, cap 10,000).',
+          },
+          overwrite: { type: 'boolean', description: 'Overwrite destination file if it exists (default: false).' },
+        },
+        required: ['connectionId', 'sql', 'mount', 'path'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        if (getReadOnly() || (getFolderReadOnly && getFolderReadOnly())) {
+          onMetric('writeBlocked');
+          throw new Error('Export blocked because Local DB or Local Folder is in Read-Only mode.');
+        }
+        const mounts = getFolderMounts ? getFolderMounts() : null;
+        if (!mounts) {
+          throw new Error('Local Folder mounts are unavailable; enable Local Folder with at least one writable mount.');
+        }
+        const sql = String(args.sql);
+        const check = validateReadOnlySql(sql, { allowExplain: false });
+        if (!check.ok) {
+          throw new Error(check.reason || 'db_export only supports single-statement read-only SELECT / WITH queries.');
+        }
+
+        const resolved = await mounts.resolvePath(String(args.mount), String(args.path), {
+          mustExist: false,
+          requireWritable: true,
+        });
+        if (isSensitiveFilePath(resolved.absolutePath)) {
+          throw new Error(`Export refused: "${resolved.relativePath}" is protected by SecretGuard.`);
+        }
+        if (!args.overwrite) {
+          try {
+            await fs.access(resolved.absolutePath);
+            throw new Error(
+              `Output file "${resolved.relativePath}" already exists. Pass overwrite: true to replace it.`
+            );
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
+          }
+        }
+
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const maxRows = typeof args.maxRows === 'number' ? Math.min(MAX_EXPORT_ROWS, args.maxRows) : 2000;
+        const format = args.format === 'json' ? 'json' : 'csv';
+
+        const result = await queryDb(conn, sql, {
+          params: Array.isArray(args.params) ? args.params : [],
+          maxRows,
+          maxOutputBytes: MAX_EXPORT_BYTES,
+        });
+
+        const payload =
+          format === 'json'
+            ? `${JSON.stringify({ columns: result.columns, rows: result.rows, truncated: result.truncated }, null, 2)}\n`
+            : rowsToCsv(result.columns, result.rows);
+
+        const byteLen = Buffer.byteLength(payload, 'utf8');
+        if (byteLen > MAX_EXPORT_BYTES) {
+          throw new Error(`Exported payload (${byteLen} bytes) exceeds the 5 MiB safety cap.`);
+        }
+
+        await fs.mkdir(path.dirname(resolved.absolutePath), { recursive: true });
+        const tmpPath = `${resolved.absolutePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+        try {
+          await fs.writeFile(tmpPath, payload, 'utf8');
+          await fs.rename(tmpPath, resolved.absolutePath);
+        } catch (err) {
+          await fs.rm(tmpPath, { force: true }).catch(() => {});
+          throw err;
+        }
+
+        store.recordUse(conn.id);
+        onMetric('export');
+        return {
+          connectionId: conn.id,
+          format,
+          mount: resolved.mount.name,
+          path: resolved.relativePath,
+          rowCount: result.rows.length,
+          bytesWritten: byteLen,
+          truncated: result.truncated,
+          redactedColumns: result.redactedColumns,
+        };
+      },
+    },
+  ];
+}

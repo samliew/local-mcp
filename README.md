@@ -114,6 +114,14 @@ Cross-cutting:
 | MCP App Panel | `connector_open_panel`, `connector_app_get_state` |
 | 🤖 Task agent | `connector_run_task` (`ApprovalQueue` gated) |
 
+### Local DB
+
+| Group | Tools |
+| --- | --- |
+| Read & inspect | `db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain` |
+| Write & export | `db_execute` (`allowWrites` + `ApprovalQueue` SQL preview), `db_export` (CSV/JSON to `local-folder` mount) |
+| MCP App Panel | `db_open_panel`, `db_app_get_state` |
+
 ## Configuring LLMs for Task Agents
 
 Task-agent tools (🤖 above) use an LLM to plan and act. Each service owns its own **Task Agent** settings (enable, fallback behaviour, provider order), while **providers, models, and API keys are shared** and configured once on the dashboard Overview (`/`, **Shared → LLM Providers**).

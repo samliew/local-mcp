@@ -327,6 +327,63 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {DesktopServiceSettings} desktop
  * @property {DownloadServiceSettings} download
  * @property {ConnectorServiceSettings} connector
+ * @property {DbServiceSettings} db
+ */
+
+/**
+ * @typedef {'sqlite' | 'postgres' | 'mysql'} DbDriverKind
+ */
+
+/**
+ * @typedef {Object} DbSecrets
+ * @property {string} [password]
+ * @property {string} [connectionString]
+ */
+
+/**
+ * @typedef {Object} DbConnection
+ * @property {string} id
+ * @property {string} name
+ * @property {DbDriverKind} driver
+ * @property {boolean} enabled
+ * @property {string} filePath
+ * @property {string} host
+ * @property {number} port
+ * @property {string} database
+ * @property {string} username
+ * @property {boolean} ssl
+ * @property {boolean} allowWrites
+ * @property {number} maxRows
+ * @property {number} timeoutMs
+ * @property {string[]} blockedTables
+ * @property {string[]} redactedColumns
+ * @property {DbSecrets} secrets
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ */
+
+/**
+ * @typedef {Omit<DbConnection, 'secrets'> & {
+ *   secretsConfigured: { password: boolean, connectionString: boolean },
+ * }} PublicDbConnection
+ */
+
+/**
+ * @typedef {Object} DbServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
+ * @property {string[]} disabledTools
+ * @property {boolean} enableOpenApi
+ * @property {number} defaultMaxRows
+ * @property {number} defaultTimeoutMs
+ * @property {DbConnection[]} connections
+ */
+
+/**
+ * @typedef {Omit<DbServiceSettings, 'connections'> & {
+ *   connections: PublicDbConnection[],
+ * }} PublicDbServiceSettings
  */
 
 /**
@@ -536,6 +593,18 @@ export const DEFAULT_CONNECTOR_SETTINGS = {
   connections: [],
 };
 
+/** @type {DbServiceSettings} */
+export const DEFAULT_DB_SETTINGS = {
+  enabled: false,
+  trayEnabled: false,
+  readOnly: false,
+  disabledTools: [],
+  enableOpenApi: false,
+  defaultMaxRows: 200,
+  defaultTimeoutMs: 10_000,
+  connections: [],
+};
+
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
@@ -631,6 +700,11 @@ export const DEFAULT_USER_SETTINGS = {
       },
       connections: [],
     },
+    db: {
+      ...DEFAULT_DB_SETTINGS,
+      disabledTools: [...DEFAULT_DB_SETTINGS.disabledTools],
+      connections: [],
+    },
   },
   browserMode: 'extension',
   headless: false,
@@ -719,7 +793,16 @@ export const DEFAULT_USER_SETTINGS = {
 };
 
 /** @type {readonly string[]} */
-export const VALID_SETUP_PAGE_IDS = ['shared', 'browser', 'folder', 'terminal', 'desktop', 'download', 'connector'];
+export const VALID_SETUP_PAGE_IDS = [
+  'shared',
+  'browser',
+  'folder',
+  'terminal',
+  'desktop',
+  'download',
+  'connector',
+  'db',
+];
 const VALID_SETUP_PAGE_SET = new Set(VALID_SETUP_PAGE_IDS);
 
 /**
@@ -1505,6 +1588,166 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
   return next;
 }
 
+const DB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const VALID_DB_DRIVERS = new Set(['sqlite', 'postgres', 'mysql']);
+
+/**
+ * Strips raw credentials from a `DbConnection` for safe public / agent display.
+ *
+ * @param {DbConnection} conn
+ * @returns {PublicDbConnection}
+ */
+export function toPublicDbConnection(conn) {
+  const { secrets, ...pub } = conn;
+  return {
+    ...pub,
+    blockedTables: Array.isArray(pub.blockedTables) ? [...pub.blockedTables] : [],
+    redactedColumns: Array.isArray(pub.redactedColumns) ? [...pub.redactedColumns] : [],
+    secretsConfigured: {
+      password: Boolean(secrets?.password),
+      connectionString: Boolean(secrets?.connectionString),
+    },
+  };
+}
+
+/**
+ * Merges a partial `DbSecrets` patch over existing secrets.
+ * Empty string clears a field; `undefined` preserves the existing value.
+ *
+ * @param {unknown} rawPatch
+ * @param {DbSecrets | undefined} existing
+ * @returns {DbSecrets}
+ */
+export function mergeDbSecrets(rawPatch, existing) {
+  /** @type {DbSecrets} */
+  const out = {};
+  if (existing?.password) out.password = existing.password;
+  if (existing?.connectionString) out.connectionString = existing.connectionString;
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) return out;
+  const p = /** @type {Record<string, unknown>} */ (rawPatch);
+  if (p.password !== undefined) {
+    const val = typeof p.password === 'string' ? p.password : '';
+    if (val) out.password = val.slice(0, 4096);
+    else delete out.password;
+  }
+  if (p.connectionString !== undefined) {
+    const val = typeof p.connectionString === 'string' ? p.connectionString.trim() : '';
+    if (val) out.connectionString = val.slice(0, 4096);
+    else delete out.connectionString;
+  }
+  return out;
+}
+
+/**
+ * Merges a partial `DbServiceSettings` patch over a base config.
+ *
+ * @param {unknown} patch
+ * @param {DbServiceSettings} base
+ * @returns {DbServiceSettings}
+ */
+export function mergeDbSettings(patch, base) {
+  const baseConns = Array.isArray(base?.connections) ? base.connections : [];
+  /** @type {DbServiceSettings} */
+  const next = {
+    enabled: typeof base?.enabled === 'boolean' ? base.enabled : DEFAULT_DB_SETTINGS.enabled,
+    trayEnabled: typeof base?.trayEnabled === 'boolean' ? base.trayEnabled : DEFAULT_DB_SETTINGS.trayEnabled,
+    readOnly: typeof base?.readOnly === 'boolean' ? base.readOnly : DEFAULT_DB_SETTINGS.readOnly,
+    disabledTools: Array.isArray(base?.disabledTools) ? [...base.disabledTools] : [],
+    enableOpenApi: typeof base?.enableOpenApi === 'boolean' ? base.enableOpenApi : DEFAULT_DB_SETTINGS.enableOpenApi,
+    defaultMaxRows:
+      typeof base?.defaultMaxRows === 'number' && Number.isFinite(base.defaultMaxRows)
+        ? Math.min(1000, Math.max(1, Math.round(base.defaultMaxRows)))
+        : DEFAULT_DB_SETTINGS.defaultMaxRows,
+    defaultTimeoutMs:
+      typeof base?.defaultTimeoutMs === 'number' && Number.isFinite(base.defaultTimeoutMs)
+        ? Math.min(30_000, Math.max(1000, Math.round(base.defaultTimeoutMs)))
+        : DEFAULT_DB_SETTINGS.defaultTimeoutMs,
+    connections: baseConns.map((c) => ({
+      ...c,
+      blockedTables: Array.isArray(c.blockedTables) ? [...c.blockedTables] : [],
+      redactedColumns: Array.isArray(c.redactedColumns) ? [...c.redactedColumns] : [],
+      secrets: { ...(c.secrets ?? {}) },
+    })),
+  };
+
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return next;
+  const p = /** @type {Record<string, unknown>} */ (patch);
+  if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
+  if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
+  if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
+  if (p.disabledTools !== undefined) {
+    next.disabledTools = normalizeStringList(p.disabledTools, next.disabledTools);
+  }
+  if (typeof p.defaultMaxRows === 'number' && Number.isFinite(p.defaultMaxRows)) {
+    next.defaultMaxRows = Math.min(1000, Math.max(1, Math.round(p.defaultMaxRows)));
+  }
+  if (typeof p.defaultTimeoutMs === 'number' && Number.isFinite(p.defaultTimeoutMs)) {
+    next.defaultTimeoutMs = Math.min(30_000, Math.max(1000, Math.round(p.defaultTimeoutMs)));
+  }
+
+  if (Array.isArray(p.connections)) {
+    const existingById = new Map(baseConns.map((c) => [c.id, c]));
+    /** @type {DbConnection[]} */
+    const normalized = [];
+    const seenIds = new Set();
+    for (const rawConn of p.connections) {
+      if (normalized.length >= 100) break;
+      if (!rawConn || typeof rawConn !== 'object' || Array.isArray(rawConn)) continue;
+      const rc = /** @type {Record<string, unknown>} */ (rawConn);
+      const id = typeof rc.id === 'string' ? rc.id.trim().toLowerCase() : '';
+      if (!DB_SLUG_RE.test(id) || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const existing = existingById.get(id);
+      const driver = /** @type {DbDriverKind} */ (
+        typeof rc.driver === 'string' && VALID_DB_DRIVERS.has(rc.driver) ? rc.driver : (existing?.driver ?? 'sqlite')
+      );
+      const defaultPort = driver === 'postgres' ? 5432 : driver === 'mysql' ? 3306 : 0;
+      const nowIso = new Date().toISOString();
+      /** @type {DbConnection} */
+      const mergedConn = {
+        id,
+        name: typeof rc.name === 'string' && rc.name.trim() ? rc.name.trim().slice(0, 120) : (existing?.name ?? id),
+        driver,
+        enabled: typeof rc.enabled === 'boolean' ? rc.enabled : (existing?.enabled ?? true),
+        filePath: typeof rc.filePath === 'string' ? rc.filePath.trim().slice(0, 2048) : (existing?.filePath ?? ''),
+        host: typeof rc.host === 'string' ? rc.host.trim().slice(0, 255) : (existing?.host ?? ''),
+        port:
+          typeof rc.port === 'number' && Number.isFinite(rc.port) && rc.port >= 0 && rc.port <= 65535
+            ? Math.round(rc.port)
+            : (existing?.port ?? defaultPort),
+        database: typeof rc.database === 'string' ? rc.database.trim().slice(0, 255) : (existing?.database ?? ''),
+        username: typeof rc.username === 'string' ? rc.username.trim().slice(0, 255) : (existing?.username ?? ''),
+        ssl: typeof rc.ssl === 'boolean' ? rc.ssl : (existing?.ssl ?? false),
+        allowWrites: typeof rc.allowWrites === 'boolean' ? rc.allowWrites : (existing?.allowWrites ?? false),
+        maxRows:
+          typeof rc.maxRows === 'number' && Number.isFinite(rc.maxRows)
+            ? Math.min(1000, Math.max(1, Math.round(rc.maxRows)))
+            : (existing?.maxRows ?? next.defaultMaxRows),
+        timeoutMs:
+          typeof rc.timeoutMs === 'number' && Number.isFinite(rc.timeoutMs)
+            ? Math.min(30_000, Math.max(1000, Math.round(rc.timeoutMs)))
+            : (existing?.timeoutMs ?? next.defaultTimeoutMs),
+        blockedTables:
+          rc.blockedTables !== undefined
+            ? normalizeStringList(rc.blockedTables, existing?.blockedTables ?? [])
+            : [...(existing?.blockedTables ?? [])],
+        redactedColumns:
+          rc.redactedColumns !== undefined
+            ? normalizeStringList(rc.redactedColumns, existing?.redactedColumns ?? [])
+            : [...(existing?.redactedColumns ?? [])],
+        secrets: mergeDbSecrets(rc.secrets, existing?.secrets),
+        createdAt: typeof rc.createdAt === 'string' && rc.createdAt ? rc.createdAt : (existing?.createdAt ?? nowIso),
+        updatedAt: typeof rc.updatedAt === 'string' && rc.updatedAt ? rc.updatedAt : nowIso,
+      };
+      normalized.push(mergedConn);
+    }
+    next.connections = normalized;
+  }
+
+  return next;
+}
+
 /**
  * Resolves the effective `TaskAgentSettings` for a sub-service, falling back
  * to `services.browser.taskAgent` or top-level defaults if needed.
@@ -1590,6 +1833,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       },
       download: mergeDownloadSettings(base.services?.download, DEFAULT_DOWNLOAD_SETTINGS),
       connector: mergeConnectorSettings(base.services?.connector, DEFAULT_CONNECTOR_SETTINGS),
+      db: mergeDbSettings(base.services?.db, DEFAULT_DB_SETTINGS),
     },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
@@ -1801,6 +2045,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     }
     if (svcPatch.connector && typeof svcPatch.connector === 'object' && !Array.isArray(svcPatch.connector)) {
       next.services.connector = mergeConnectorSettings(svcPatch.connector, next.services.connector);
+    }
+    if (svcPatch.db && typeof svcPatch.db === 'object' && !Array.isArray(svcPatch.db)) {
+      next.services.db = mergeDbSettings(svcPatch.db, next.services.db);
     }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {
@@ -2305,7 +2552,7 @@ export class SettingsStore {
    * safe for `/api/status` and SSE broadcasts.
    *
    * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken' | 'webhooks' | 'services'> & {
-   *   services: Omit<ServicesSettings, 'connector'> & { connector: PublicConnectorServiceSettings },
+   *   services: Omit<ServicesSettings, 'connector' | 'db'> & { connector: PublicConnectorServiceSettings, db: PublicDbServiceSettings },
    *   webhooks: PublicWebhookSettings,
    *   playwrightExtensionTokenConfigured: boolean,
    * }}
@@ -2343,11 +2590,18 @@ export class SettingsStore {
         ? connectorSvc.connections.map((c) => toPublicConnectorConnection(c))
         : [],
     };
+    const dbSvc = services?.db ?? DEFAULT_DB_SETTINGS;
+    /** @type {PublicDbServiceSettings} */
+    const publicDb = {
+      ...dbSvc,
+      connections: Array.isArray(dbSvc.connections) ? dbSvc.connections.map((c) => toPublicDbConnection(c)) : [],
+    };
     return {
       ...rest,
       services: {
         ...services,
         connector: publicConnector,
+        db: publicDb,
       },
       webhooks: publicWebhooks,
       playwrightExtensionTokenConfigured: Boolean(_omittedPwExtToken),
@@ -2395,6 +2649,45 @@ export class SettingsStore {
         ...this._current.services,
         connector: {
           ...this._current.services.connector,
+          connections: nextConns,
+        },
+      },
+    };
+    await this.save();
+    return structuredClone(updated);
+  }
+
+  /**
+   * Atomically updates secrets for a single database connection without clobbering
+   * concurrent updates to other connections. Empty string clears a field; `undefined`
+   * leaves it unchanged.
+   *
+   * @param {string} connectionId
+   * @param {Partial<Record<keyof DbSecrets, string | null | undefined>>} secretPatch
+   * @returns {Promise<DbConnection>}
+   */
+  async setDbSecrets(connectionId, secretPatch) {
+    const id = String(connectionId || '')
+      .trim()
+      .toLowerCase();
+    const conns = this._current.services.db.connections;
+    const idx = conns.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      throw new Error(`Database connection "${id}" not found.`);
+    }
+    const updated = {
+      ...conns[idx],
+      secrets: mergeDbSecrets(secretPatch, conns[idx].secrets),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextConns = [...conns];
+    nextConns[idx] = updated;
+    this._current = {
+      ...this._current,
+      services: {
+        ...this._current.services,
+        db: {
+          ...this._current.services.db,
           connections: nextConns,
         },
       },
