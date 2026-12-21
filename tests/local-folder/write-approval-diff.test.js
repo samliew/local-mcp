@@ -22,9 +22,7 @@ describe('Local Folder write approval diff previews', () => {
 
   beforeEach(async () => {
     tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-diff-approval-')));
-    mounts = new MountManager([
-      { name: 'ws', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() },
-    ]);
+    mounts = new MountManager([{ name: 'ws', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }]);
     snapshots = new SnapshotStore({ dbPath: null });
     tools = new Map(createFsTools().map((t) => [t.name, t]));
   });
