@@ -184,6 +184,23 @@ async function maybeApprovePdfWrite(ctx, sec, toolName, mountName, relPath, titl
   if (!decision.approved) {
     throw new Error(`Operator denied ${toolName}: ${decision.reason}`);
   }
+  // Re-check live security policy after approval resolves (TOCTOU protection)
+  const liveSec = typeof ctx.getSecurity === 'function' ? ctx.getSecurity() : {};
+  if (liveSec.readOnly) {
+    throw new Error('Local Folder switched to Read-Only mode while awaiting approval; write aborted.');
+  }
+  const liveMount = ctx.mounts?.getMount?.(mountName);
+  if (!liveMount || liveMount.readOnly) {
+    throw new Error(`Mount "${mountName}" is read-only or no longer mounted; write aborted.`);
+  }
+  const liveGuard = checkSecretGuard(relPath, {
+    isWrite: true,
+    shellEnabled: liveSec.shellEnabled,
+    enabled: liveSec.secretGuardEnabled !== false,
+  });
+  if (liveGuard.blocked) {
+    throw new Error(liveGuard.reason || `Write blocked by Secret Guard after approval: ${relPath}`);
+  }
 }
 
 /**

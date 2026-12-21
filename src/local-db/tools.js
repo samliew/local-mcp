@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
   describeDbTable,
@@ -146,7 +147,10 @@ export function createDbTools(deps) {
           store.recordTestResult(conn.id, true, null, res.version);
           return { connectionId: conn.id, driver: conn.driver, ...res };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          let msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
+          for (const sec of store.getAllSecretValues()) {
+            if (sec && msg.includes(sec)) msg = msg.split(sec).join('[REDACTED]');
+          }
           store.recordTestResult(conn.id, false, msg);
           throw new Error(`Connection test failed for "${conn.id}": ${msg}`);
         }
@@ -423,12 +427,12 @@ export function createDbTools(deps) {
             kind: 'sql',
             title: `SQL ${info.kind.toUpperCase()} on ${conn.name} (${conn.id})`,
             language: 'sql',
+            sql,
             fields: {
               Connection: `${conn.name} (${conn.id})`,
               Driver: conn.driver,
               Statement: info.firstKeyword || info.kind,
               DestructiveDDL: isDestructiveDdl ? 'Yes (always requires explicit approval)' : 'No',
-              SQL: sql.length > 4000 ? `${sql.slice(0, 4000)}…` : sql,
             },
           },
         });
@@ -438,7 +442,18 @@ export function createDbTools(deps) {
           throw new Error(`Operator denied db_execute${reason}`);
         }
 
-        const res = await executeDbWrite(conn, sql, Array.isArray(args.params) ? args.params : []);
+        // Re-check live policy & connection flags after operator approval (prevents TOCTOU drift)
+        if (getReadOnly()) {
+          onMetric('writeBlocked');
+          throw new Error('Local DB switched to Read-Only mode while awaiting approval; write aborted.');
+        }
+        const liveConn = requireEnabledConnection(store, conn.id);
+        if (!liveConn.allowWrites) {
+          onMetric('writeBlocked');
+          throw new Error(`Writes were disabled on "${liveConn.id}" while awaiting approval; write aborted.`);
+        }
+
+        const res = await executeDbWrite(liveConn, sql, Array.isArray(args.params) ? args.params : []);
         store.recordUse(conn.id);
         onMetric('write');
         return {
@@ -559,9 +574,11 @@ export function createDbTools(deps) {
         }
 
         await fs.mkdir(path.dirname(resolved.absPath), { recursive: true });
+        await mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
         const tmpPath = `${resolved.absPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
         try {
           await fs.writeFile(tmpPath, payload, 'utf8');
+          await mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
           await fs.rename(tmpPath, resolved.absPath);
         } catch (err) {
           await fs.rm(tmpPath, { force: true }).catch(() => {});

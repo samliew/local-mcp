@@ -21,6 +21,36 @@ async function loadPg() {
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
+/** @type {Map<string, { key: string, pool: any }>} */
+const pgPools = new Map();
+
+/**
+ * Validates a PostgreSQL connection string for scheme safety and TLS enforcement.
+ *
+ * @param {string} dsn
+ * @param {boolean} requireSsl
+ */
+export function validatePostgresConnectionString(dsn, requireSsl) {
+  let parsed;
+  try {
+    parsed = new URL(dsn);
+  } catch {
+    throw new Error('PostgreSQL connectionString is not a valid URL.');
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error(`Unsupported PostgreSQL connectionString scheme "${parsed.protocol}".`);
+  }
+  if (requireSsl) {
+    const sslmode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+    if (sslmode === 'disable' || sslmode === 'allow' || sslmode === 'prefer') {
+      throw new Error(`connectionString sslmode="${sslmode}" conflicts with TLS enabled.`);
+    }
+  }
+  if (parsed.searchParams.has('options')) {
+    throw new Error('PostgreSQL connectionString query parameter "options" is not permitted.');
+  }
+}
+
 function buildPgConfig(conn) {
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   /** @type {Record<string, unknown>} */
@@ -32,6 +62,7 @@ function buildPgConfig(conn) {
     query_timeout: timeoutMs,
   };
   if (conn.secrets?.connectionString) {
+    validatePostgresConnectionString(conn.secrets.connectionString, Boolean(conn.ssl));
     cfg.connectionString = conn.secrets.connectionString;
   } else {
     cfg.host = conn.host || '127.0.0.1';
@@ -47,6 +78,36 @@ function buildPgConfig(conn) {
 }
 
 /**
+ * Returns a cached `pg.Pool` keyed by connection config, closing stale pools on config change.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ */
+async function getOrCreatePgPool(conn) {
+  const pg = await loadPg();
+  const cfg = buildPgConfig(conn);
+  const key = JSON.stringify(cfg);
+  const existing = pgPools.get(conn.id);
+  if (existing && existing.key === key) {
+    return existing.pool;
+  }
+  if (existing) {
+    await existing.pool.end().catch(() => {});
+  }
+  const pool = new pg.Pool(cfg);
+  pgPools.set(conn.id, { key, pool });
+  return pool;
+}
+
+/**
+ * Closes all cached PostgreSQL pools.
+ */
+export async function closePostgresPools() {
+  const entries = [...pgPools.values()];
+  pgPools.clear();
+  await Promise.all(entries.map((e) => e.pool.end().catch(() => {})));
+}
+
+/**
  * Runs a callback with a checked-out PostgreSQL client inside a read-only transaction.
  *
  * @template T
@@ -55,8 +116,7 @@ function buildPgConfig(conn) {
  * @returns {Promise<T>}
  */
 async function withReadOnlyPgClient(conn, fn) {
-  const pg = await loadPg();
-  const pool = new pg.Pool(buildPgConfig(conn));
+  const pool = await getOrCreatePgPool(conn);
   const client = await pool.connect();
   try {
     await client.query('BEGIN TRANSACTION READ ONLY');
@@ -67,7 +127,6 @@ async function withReadOnlyPgClient(conn, fn) {
     }
   } finally {
     client.release();
-    await pool.end().catch(() => {});
   }
 }
 
@@ -165,7 +224,9 @@ export async function describePostgresTable(conn, tableName, schemaName = 'publi
  */
 export async function queryPostgres(conn, sql, params, maxRows) {
   return withReadOnlyPgClient(conn, async (client) => {
-    const res = await client.query(sql, Array.isArray(params) ? params : []);
+    const cleanSql = sql.trim().replace(/;+\s*$/, '');
+    const boundedSql = `SELECT * FROM (${cleanSql}) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`;
+    const res = await client.query(boundedSql, Array.isArray(params) ? params : []);
     const allRows = Array.isArray(res.rows) ? res.rows : [];
     const truncated = allRows.length > maxRows;
     const rows = truncated ? allRows.slice(0, maxRows) : allRows;
@@ -198,8 +259,7 @@ export async function explainPostgres(conn, sql, params) {
  * @returns {Promise<{ changes: number, lastInsertRowid: number | string | null }>}
  */
 export async function executePostgresWrite(conn, sql, params) {
-  const pg = await loadPg();
-  const pool = new pg.Pool(buildPgConfig(conn));
+  const pool = await getOrCreatePgPool(conn);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -213,6 +273,5 @@ export async function executePostgresWrite(conn, sql, params) {
     }
   } finally {
     client.release();
-    await pool.end().catch(() => {});
   }
 }

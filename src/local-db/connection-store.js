@@ -229,6 +229,23 @@ export class DbConnectionStore {
   }
 
   /**
+   * Returns all active secret values (passwords and connection strings) for redaction.
+   *
+   * @returns {string[]}
+   */
+  getAllSecretValues() {
+    /** @type {Set<string>} */
+    const out = new Set();
+    for (const c of this.getSettings().connections ?? []) {
+      const pw = c.secrets?.password;
+      const dsn = c.secrets?.connectionString;
+      if (typeof pw === 'string' && pw.length >= 4) out.add(pw);
+      if (typeof dsn === 'string' && dsn.length >= 4) out.add(dsn);
+    }
+    return [...out];
+  }
+
+  /**
    * Lists all connections with secrets stripped and in-memory health attached.
    *
    * @returns {Array<import('../shared/settings-store.js').PublicDbConnection & { health: DbConnectionHealth }>}

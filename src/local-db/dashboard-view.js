@@ -143,10 +143,10 @@ function renderDbClientScript() {
       await window.lmcpPostJson('/api/db/connections', payload);
       form.reset();
       toggleDriverFields();
-      if (window.lmcpToast) window.lmcpToast('Saved database connection', 'ok');
+      if (window.showToast) window.showToast('Saved database connection', { type: 'success' });
       if (window.refreshView) window.refreshView();
     } catch (err) {
-      if (window.lmcpToast) window.lmcpToast('Save failed: ' + (err && err.message ? err.message : String(err)), 'err');
+      if (window.showToast) window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
     }
   });
 
@@ -160,29 +160,29 @@ function renderDbClientScript() {
       if (action === 'db-test') {
         btn.disabled = true;
         var res = await window.lmcpPostJson('/api/db/test', { id: id });
-        if (window.lmcpToast) window.lmcpToast('Connected: ' + (res.version || 'OK') + ' (' + (res.latencyMs || 0) + 'ms)', 'ok');
+        if (window.showToast) window.showToast('Connected: ' + (res.version || 'OK') + ' (' + (res.latencyMs || 0) + 'ms)', { type: 'success' });
         if (window.refreshView) window.refreshView();
       } else if (action === 'db-toggle') {
         var nextEnabled = btn.getAttribute('data-enabled') === 'true';
         await window.lmcpPostJson('/api/db/toggle', { id: id, enabled: nextEnabled });
-        if (window.lmcpToast) window.lmcpToast((nextEnabled ? 'Enabled ' : 'Disabled ') + id, 'ok');
+        if (window.showToast) window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + id, { type: 'success' });
         if (window.refreshView) window.refreshView();
       } else if (action === 'db-secret') {
         var pwVal = window.lmcpPrompt ? await window.lmcpPrompt('Enter new database password for ' + id + ' (leave blank to clear):', '') : null;
         if (pwVal === null) return;
         await window.lmcpPostJson('/api/db/secrets', { id: id, secrets: { password: pwVal } });
-        if (window.lmcpToast) window.lmcpToast('Updated secret for ' + id, 'ok');
+        if (window.showToast) window.showToast('Updated secret for ' + id, { type: 'success' });
         if (window.refreshView) window.refreshView();
       } else if (action === 'db-delete') {
         var label = btn.getAttribute('data-conn-name') || id;
-        var ok = window.lmcpConfirm ? await window.lmcpConfirm('Delete database connection "' + label + '"?') : false;
+        var ok = window.lmcpConfirm ? await window.lmcpConfirm({ title: 'Delete Connection', message: 'Permanently delete database connection "' + label + '"?', confirmLabel: 'Delete', danger: true }) : false;
         if (!ok) return;
         await window.lmcpPostJson('/api/db/delete', { id: id });
-        if (window.lmcpToast) window.lmcpToast('Deleted ' + id, 'ok');
+        if (window.showToast) window.showToast('Deleted ' + id, { type: 'success' });
         if (window.refreshView) window.refreshView();
       }
     } catch (err) {
-      if (window.lmcpToast) window.lmcpToast(err && err.message ? err.message : String(err), 'err');
+      if (window.showToast) window.showToast(err && err.message ? err.message : String(err), { type: 'error' });
     } finally {
       btn.disabled = false;
     }

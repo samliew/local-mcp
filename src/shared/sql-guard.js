@@ -111,6 +111,41 @@ export function lexSql(sql) {
       continue;
     }
 
+    // PostgreSQL dollar-quoted string literal: $$...$$ or $tag$...$tag$
+    if (ch === '$') {
+      const rest = src.slice(i);
+      const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(rest);
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const endIdx = src.indexOf(tag, i + tag.length);
+        i = endIdx === -1 ? src.length : endIdx + tag.length;
+        currentStmtHasTokens = true;
+        continue;
+      }
+    }
+
+    // PostgreSQL E'...' escape string literal
+    if ((ch === 'E' || ch === 'e') && src[i + 1] === "'") {
+      i += 2;
+      while (i < src.length) {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'" && src[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      currentStmtHasTokens = true;
+      continue;
+    }
+
     // Single-quoted string literal
     if (ch === "'") {
       i += 1;
@@ -273,4 +308,111 @@ export function validateReadOnlySql(sql, options = {}) {
  */
 export function quoteSqliteIdent(ident) {
   return `"${String(ident).replace(/"/g, '""')}"`;
+}
+
+/**
+ * Extracts all unquoted and quoted SQL identifiers (lowercased) while ignoring
+ * SQL comments (`--`, `/* ... *\/`) and string literals (`'...'`, `E'...'`, `$$...$$`).
+ *
+ * @param {string} sql
+ * @returns {string[]}
+ */
+export function extractSqlIdentifiers(sql) {
+  const src = String(sql ?? '');
+  /** @type {string[]} */
+  const idents = [];
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '-' && src[i + 1] === '-') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i = Math.min(src.length, i + 2);
+      continue;
+    }
+    if (ch === '$') {
+      const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const endIdx = src.indexOf(tag, i + tag.length);
+        i = endIdx === -1 ? src.length : endIdx + tag.length;
+        continue;
+      }
+    }
+    if ((ch === 'E' || ch === 'e') && src[i + 1] === "'") {
+      i += 2;
+      while (i < src.length) {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'" && src[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === "'" && src[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === '`' || ch === '[') {
+      const close = ch === '[' ? ']' : ch;
+      i += 1;
+      let val = '';
+      while (i < src.length) {
+        if (src[i] === close && src[i + 1] === close && close !== ']') {
+          val += close;
+          i += 2;
+          continue;
+        }
+        if (src[i] === close) {
+          i += 1;
+          break;
+        }
+        val += src[i];
+        i += 1;
+      }
+      const trimmed = val.trim().toLowerCase();
+      if (trimmed) idents.push(trimmed);
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < src.length && /[A-Za-z0-9_$]/.test(src[i])) i += 1;
+      idents.push(src.slice(start, i).toLowerCase());
+      continue;
+    }
+    i += 1;
+  }
+
+  return idents;
 }

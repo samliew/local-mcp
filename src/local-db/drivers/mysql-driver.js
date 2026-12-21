@@ -21,9 +21,37 @@ async function loadMysql() {
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
+/** @type {Map<string, { key: string, pool: any }>} */
+const mysqlPools = new Map();
+
+/**
+ * Validates a MySQL connection string for scheme safety and TLS consistency.
+ *
+ * @param {string} dsn
+ * @param {boolean} requireSsl
+ */
+export function validateMysqlConnectionString(dsn, requireSsl) {
+  let parsed;
+  try {
+    parsed = new URL(dsn);
+  } catch {
+    throw new Error('MySQL connectionString is not a valid URL.');
+  }
+  if (parsed.protocol !== 'mysql:') {
+    throw new Error(`Unsupported MySQL connectionString scheme "${parsed.protocol}".`);
+  }
+  if (requireSsl) {
+    const ssl = (parsed.searchParams.get('ssl') || parsed.searchParams.get('sslmode') || '').toLowerCase();
+    if (ssl === 'false' || ssl === 'disable' || ssl === 'disabled') {
+      throw new Error(`connectionString ssl="${ssl}" conflicts with TLS enabled.`);
+    }
+  }
+}
+
 function buildMysqlConfig(conn) {
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   if (conn.secrets?.connectionString) {
+    validateMysqlConnectionString(conn.secrets.connectionString, Boolean(conn.ssl));
     return {
       uri: conn.secrets.connectionString,
       connectionLimit: 4,
@@ -46,15 +74,44 @@ function buildMysqlConfig(conn) {
 }
 
 /**
+ * Returns a cached MySQL pool keyed by connection config, closing stale pools on config change.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ */
+async function getOrCreateMysqlPool(conn) {
+  const mysql = await loadMysql();
+  const cfg = buildMysqlConfig(conn);
+  const key = JSON.stringify(cfg);
+  const existing = mysqlPools.get(conn.id);
+  if (existing && existing.key === key) {
+    return existing.pool;
+  }
+  if (existing) {
+    await existing.pool.end().catch(() => {});
+  }
+  const pool = mysql.createPool(cfg);
+  mysqlPools.set(conn.id, { key, pool });
+  return pool;
+}
+
+/**
+ * Closes all cached MySQL pools.
+ */
+export async function closeMysqlPools() {
+  const entries = [...mysqlPools.values()];
+  mysqlPools.clear();
+  await Promise.all(entries.map((e) => e.pool.end().catch(() => {})));
+}
+
+/**
  * @template T
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  * @param {(connection: any, timeoutMs: number) => Promise<T>} fn
  * @returns {Promise<T>}
  */
 async function withReadOnlyMysqlClient(conn, fn) {
-  const mysql = await loadMysql();
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
-  const pool = mysql.createPool(buildMysqlConfig(conn));
+  const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
   try {
     await connection.query('SET TRANSACTION READ ONLY');
@@ -66,7 +123,6 @@ async function withReadOnlyMysqlClient(conn, fn) {
     }
   } finally {
     connection.release();
-    await pool.end().catch(() => {});
   }
 }
 
@@ -159,8 +215,10 @@ export async function describeMysqlTable(conn, tableName, schemaName) {
  */
 export async function queryMysql(conn, sql, params, maxRows) {
   return withReadOnlyMysqlClient(conn, async (connection, timeoutMs) => {
+    const cleanSql = sql.trim().replace(/;+\s*$/, '');
+    const boundedSql = `SELECT * FROM (${cleanSql}) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`;
     const [rawRows, fields] = await connection.query({
-      sql,
+      sql: boundedSql,
       values: Array.isArray(params) ? params : [],
       timeout: timeoutMs,
     });
@@ -200,9 +258,8 @@ export async function explainMysql(conn, sql, params) {
  * @returns {Promise<{ changes: number, lastInsertRowid: number | string | null }>}
  */
 export async function executeMysqlWrite(conn, sql, params) {
-  const mysql = await loadMysql();
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
-  const pool = mysql.createPool(buildMysqlConfig(conn));
+  const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -223,6 +280,5 @@ export async function executeMysqlWrite(conn, sql, params) {
     }
   } finally {
     connection.release();
-    await pool.end().catch(() => {});
   }
 }

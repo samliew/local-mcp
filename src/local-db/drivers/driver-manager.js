@@ -1,6 +1,7 @@
 // @ts-check
-import { classifySql, lexSql, validateReadOnlySql } from '../../shared/sql-guard.js';
+import { classifySql, extractSqlIdentifiers, validateReadOnlySql } from '../../shared/sql-guard.js';
 import {
+  closeMysqlPools,
   describeMysqlTable,
   executeMysqlWrite,
   explainMysql,
@@ -9,6 +10,7 @@ import {
   testMysqlConnection,
 } from './mysql-driver.js';
 import {
+  closePostgresPools,
   describePostgresTable,
   executePostgresWrite,
   explainPostgres,
@@ -30,6 +32,13 @@ export const MAX_QUERY_ROWS = 1000;
 export const MAX_EXPORT_ROWS = 10_000;
 
 /**
+ * Closes any cached PostgreSQL and MySQL pools cleanly on service shutdown.
+ */
+export async function closeAllDbPools() {
+  await Promise.all([closePostgresPools(), closeMysqlPools()]);
+}
+
+/**
  * Checks if any identifier token in a SQL query references a blocked table.
  *
  * @param {string} sql
@@ -39,18 +48,8 @@ export function assertNoBlockedTablesInSql(sql, blockedTables) {
   if (!Array.isArray(blockedTables) || blockedTables.length === 0) return;
   const blocked = new Set(blockedTables.map((t) => t.trim().toLowerCase()).filter(Boolean));
   if (blocked.size === 0) return;
-  const { tokens } = lexSql(sql);
-  for (const tok of tokens) {
-    const normalized = tok.toLowerCase();
-    if (blocked.has(normalized)) {
-      throw new Error(`Access denied: table "${normalized}" is in blockedTables for this connection.`);
-    }
-  }
-  const quotedRe = /"([^"]+)"|`([^`]+)`|\[([^\]]+)\]/g;
-  let m;
-  while ((m = quotedRe.exec(sql)) !== null) {
-    const ident = (m[1] || m[2] || m[3] || '').trim().toLowerCase();
-    if (ident && blocked.has(ident)) {
+  for (const ident of extractSqlIdentifiers(sql)) {
+    if (blocked.has(ident)) {
       throw new Error(`Access denied: table "${ident}" is in blockedTables for this connection.`);
     }
   }

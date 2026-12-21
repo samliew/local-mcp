@@ -10,10 +10,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_DB_SETTINGS } from '../shared/settings-store.js';
 import { DbConnectionStore } from './connection-store.js';
-import { testDbConnection } from './drivers/driver-manager.js';
+import { closeAllDbPools, testDbConnection } from './drivers/driver-manager.js';
 import { createDbTools } from './tools.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -260,7 +261,43 @@ export class LocalDbService extends McpServiceBase {
     this._onStatusChanged();
   }
 
+  /**
+   * Returns all active database secrets for gateway error and audit redaction.
+   *
+   * @returns {string[]}
+   */
+  getRedactSecrets() {
+    return this._connectionStore.getAllSecretValues();
+  }
+
+  /**
+   * Strips configured database secrets and inline credentials from audit payloads.
+   *
+   * @override
+   * @param {string} _toolName
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  _sanitizeAuditArgs(_toolName, args) {
+    const secrets = this.getRedactSecrets();
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(args ?? {})) {
+      if (typeof v === 'string') {
+        let s = redactInlineCredentials(v);
+        for (const sec of secrets) {
+          if (sec && s.includes(sec)) s = s.split(sec).join('[REDACTED]');
+        }
+        out[k] = s;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
   async stop() {
+    await closeAllDbPools();
     await super.stop();
     this._onStatusChanged();
   }

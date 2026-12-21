@@ -1,7 +1,13 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { classifySql, lexSql, quoteSqliteIdent, validateReadOnlySql } from '../../src/shared/sql-guard.js';
+import {
+  classifySql,
+  extractSqlIdentifiers,
+  lexSql,
+  quoteSqliteIdent,
+  validateReadOnlySql,
+} from '../../src/shared/sql-guard.js';
 
 describe('sql-guard', () => {
   it('tokenises SQL while ignoring comments and string literals', () => {
@@ -69,6 +75,18 @@ describe('sql-guard', () => {
       multiStatement: false,
     });
     assert.equal(classifySql('SELECT 1; SELECT 2').multiStatement, true);
+  });
+
+  it('ignores PostgreSQL dollar-quoted and E-escape strings and extracts identifiers without comments', () => {
+    const res = lexSql("SELECT $$DROP TABLE users;$$ AS a, $tag$DELETE FROM x$tag$ AS b, E'O\\'Reilly' AS c");
+    assert.equal(res.hasMultipleStatements, false);
+    assert.ok(!res.tokens.includes('DROP'));
+    assert.ok(!res.tokens.includes('DELETE'));
+
+    const idents = extractSqlIdentifiers('/* "secret_table" */ SELECT id FROM "public_table" -- blocked_table');
+    assert.ok(idents.includes('public_table'));
+    assert.ok(!idents.includes('secret_table'));
+    assert.ok(!idents.includes('blocked_table'));
   });
 
   it('escapes double quotes in SQLite identifiers', () => {

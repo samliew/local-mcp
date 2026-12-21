@@ -188,6 +188,44 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     assert.equal(parsed.rows.length, 3);
   });
 
+  it('preserves SQL > 2 KiB in preview.sql and blocks db_execute on TOCTOU policy flip', async () => {
+    const longSql = `INSERT INTO orders (customer, total, card_last4) VALUES ('${'A'.repeat(2400)}', 10, '0000')`;
+    /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot | null} */
+    let captured = null;
+    const onReq = (/** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot} */ snap) => {
+      captured = snap;
+      service.readOnly = true;
+      approvalQueue.decide(snap.id, true);
+    };
+    approvalQueue.on('requested', onReq);
+    try {
+      await assert.rejects(
+        () => callTool('db_execute', { connectionId: 'orders', sql: longSql }),
+        /Read-Only mode while awaiting approval/i
+      );
+      assert.ok(captured);
+      assert.equal(captured.preview?.kind, 'sql');
+      assert.equal(captured.preview?.sql, longSql);
+    } finally {
+      service.readOnly = false;
+      approvalQueue.off('requested', onReq);
+    }
+  });
+
+  it('refuses db_export to SecretGuard paths', async () => {
+    await assert.rejects(
+      () =>
+        callTool('db_export', {
+          connectionId: 'orders',
+          sql: 'SELECT customer FROM orders',
+          format: 'csv',
+          mount: 'out',
+          path: '.env',
+        }),
+      /SecretGuard/i
+    );
+  });
+
   it('renders /db dashboard view without inline styles or leaked secrets', () => {
     const html = renderDbDashboardView({
       status: service.getStatus(),
