@@ -224,7 +224,7 @@ describe('LocalConnector tools branch coverage', () => {
       },
       {}
     );
-    assert.equal(res.pagesFetched, 2);
+    assert.equal(res.pageCount, 2);
 
     // Unknown connection
     await assert.rejects(
