@@ -17,6 +17,15 @@ async function loadMysql() {
 }
 
 /**
+ * Overrides the lazy-loaded `mysql2/promise` module in unit tests (pass `null` to reset).
+ *
+ * @param {any} mod
+ */
+export function __setMysqlModuleForTest(mod) {
+  mysqlModulePromise = mod ? Promise.resolve(mod) : null;
+}
+
+/**
  * Builds a `mysql2` pool configuration from a `DbConnection`.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn

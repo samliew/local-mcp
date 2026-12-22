@@ -17,6 +17,15 @@ async function loadPg() {
 }
 
 /**
+ * Overrides the lazy-loaded `pg` module in unit tests (pass `null` to reset).
+ *
+ * @param {any} mod
+ */
+export function __setPgModuleForTest(mod) {
+  pgModulePromise = mod ? Promise.resolve(mod) : null;
+}
+
+/**
  * Builds `pg.PoolConfig` from a `DbConnection`.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
