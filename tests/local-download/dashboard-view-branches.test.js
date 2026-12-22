@@ -6,19 +6,38 @@ import { renderDownloadDashboardView } from '../../src/local-download/dashboard-
 /**
  * Minimal service health entry for the download dashboard view.
  *
- * @param {Partial<import('../../src/shared/service-plugin.js').ServiceHealthStatus>} [overrides]
+ * @param {Record<string, unknown>} [overrides]
  * @returns {import('../../src/shared/service-plugin.js').ServiceHealthStatus}
  */
 function makeSvc(overrides = {}) {
-  return {
+  return /** @type {import('../../src/shared/service-plugin.js').ServiceHealthStatus} */ ({
     id: 'download',
     name: 'Local Download',
     enabled: true,
     state: 'running',
-    readOnly: false,
     toolCount: 19,
     ...overrides,
-  };
+  });
+}
+
+/**
+ * Minimal MDM snapshot helper for SSR branch tests.
+ *
+ * @param {Record<string, unknown>} overrides
+ * @returns {import('../../src/local-download/mdm-manager.js').MdmSnapshot}
+ */
+function makeMdm(overrides) {
+  return /** @type {import('../../src/local-download/mdm-manager.js').MdmSnapshot} */ ({
+    enabled: true,
+    installed: true,
+    state: 'running',
+    version: null,
+    appBin: null,
+    cliBin: null,
+    pid: null,
+    lastError: null,
+    ...overrides,
+  });
 }
 
 describe('LocalDownload dashboard-view branch coverage', () => {
@@ -27,7 +46,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
       services: [makeSvc()],
       readOnly: false,
       downloads: [],
-      mdm: { installed: true, state: 'running', version: '2.0.0' },
+      mdm: makeMdm({ installed: true, state: 'running', version: '2.0.0' }),
     });
     assert.ok(runningHtml.includes('No downloads yet.'));
     assert.ok(runningHtml.includes('v2.0.0'));
@@ -36,7 +55,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
       services: [makeSvc()],
       readOnly: false,
       downloads: [],
-      mdm: { installed: false, state: 'not_installed' },
+      mdm: makeMdm({ installed: false, state: 'not_installed' }),
     });
     assert.ok(notInstalledHtml.includes('Downloader Plugin is not installed.'));
     assert.ok(notInstalledHtml.includes('Install Downloader Plugin'));
@@ -45,7 +64,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
       services: [makeSvc()],
       readOnly: false,
       downloads: [],
-      mdm: { installed: true, state: 'stopped' },
+      mdm: makeMdm({ installed: true, state: 'stopped' }),
     });
     assert.ok(stoppedHtml.includes('Downloader Plugin is not running.'));
 
@@ -56,7 +75,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
       proxy: { paused: true },
       downloadSettings: { enabled: false },
       downloads: [],
-      mdm: { installed: true, state: 'crashed' },
+      mdm: makeMdm({ installed: true, state: 'crashed' }),
     });
     assert.ok(disabledHtml.includes('DISABLED'));
     assert.ok(disabledHtml.includes('STOPPED'));
@@ -65,7 +84,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
       services: [makeSvc()],
       readOnly: false,
       downloads: [],
-      mdm: { installed: true, state: 'starting' },
+      mdm: makeMdm({ installed: true, state: 'starting' }),
     });
     assert.ok(startingHtml.includes('STARTING'));
 
@@ -73,7 +92,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
       services: [makeSvc()],
       readOnly: false,
       downloads: [],
-      mdm: { installed: true, state: 'crashed', lastError: 'boom' },
+      mdm: makeMdm({ installed: true, state: 'crashed', lastError: 'boom' }),
     });
     assert.ok(crashedHtml.includes('CRASHED'));
   });
@@ -136,7 +155,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
         { timestamp: '2026-12-22T01:00:00Z', stream: 'stdout', text: 'Started ok' },
         { timestamp: '2026-12-22T01:00:01Z', stream: 'stderr', text: 'Minor warning' },
       ],
-      mdm: { installed: true, state: 'running', version: '2.1.0' },
+      mdm: makeMdm({ installed: true, state: 'running', version: '2.1.0' }),
       telemetry: { totalRequests: 5, downloadsAdded: 2, downloadsPaused: 1 },
     });
 
@@ -162,7 +181,7 @@ describe('LocalDownload dashboard-view branch coverage', () => {
         { id: 10, name: 'locked.bin', status: 'Paused', size: 100, downloaded: 10, speed: 0 },
         { id: 11, name: 'active.bin', status: 'Downloading', size: 100, downloaded: 50, speed: 10 },
       ],
-      mdm: { installed: true, state: 'running' },
+      mdm: makeMdm({ installed: true, state: 'running' }),
     });
     assert.ok(roHtml.includes('disabled'));
   });
