@@ -1,7 +1,7 @@
 // @ts-check
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,7 +54,8 @@ export function isValidWorkerPipeName(pipeName, platform = process.platform) {
 export async function readAndUnlinkBootstrap(bootstrapPath, opts = {}) {
   const now = opts.now ?? (() => Date.now());
   const platform = opts.platform ?? process.platform;
-  let raw = '';
+  /** @type {string} */
+  let raw;
   try {
     raw = (await readFile(bootstrapPath, 'utf8')).replace(/^\uFEFF/, '').trim();
   } finally {
@@ -103,7 +104,7 @@ export function defaultIsParentAlive(pid) {
  * Verifies on Windows that a connected Named Pipe server matches `expectedPid` and `expectedNodePath`
  * using `koffi` (`GetNamedPipeServerProcessId` + `QueryFullProcessImageNameW`).
  *
- * @param {{ pipeHandle?: number | null, expectedPid: number, expectedNodePath: string, loadKoffiFn?: () => Promise<any>, platform?: NodeJS.Platform }} opts
+ * @param {{ pipeHandle?: number | null, pipeName?: string, expectedPid: number, expectedNodePath: string, loadKoffiFn?: () => Promise<any>, platform?: NodeJS.Platform }} opts
  * @returns {Promise<{ ok: boolean, reason?: string }>}
  */
 export async function verifyPipeServerPeer(opts) {
@@ -215,7 +216,7 @@ export function splitBoundedChunks(text, maxBytes = PTY_CHUNK_MAX_BYTES) {
  *   watchdogIntervalMs?: number,
  *   now?: () => number,
  *   isParentAliveFn?: (pid: number) => boolean,
- *   verifyPeerFn?: (opts: { pipeHandle?: number | null, expectedPid: number, expectedNodePath: string }) => Promise<{ ok: boolean, reason?: string }>,
+ *   verifyPeerFn?: (opts: { pipeHandle?: number | null, pipeName?: string, expectedPid: number, expectedNodePath: string }) => Promise<{ ok: boolean, reason?: string }>,
  *   killTreeFn?: (pid: number) => Promise<void>,
  *   handlers?: Record<string, (params: Record<string, unknown>) => Promise<unknown>>,
  *   onExit?: (reason: string) => void,
@@ -247,17 +248,6 @@ export async function createElevatedWorkerRuntime(options) {
     platform,
   });
 
-  if (scheduledTaskMode && expectedNodePath) {
-    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
-    const peerRes = await verifyFn({
-      expectedPid: bootstrap.parentPid,
-      expectedNodePath,
-    });
-    if (!peerRes.ok) {
-      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
-    }
-  }
-
   /** @type {Set<string>} */
   const activeCapabilities = new Set();
   /** @type {Promise<ReturnType<typeof import('../local-desktop/input-win32.js').createWin32InputBackend>> | null} */
@@ -286,6 +276,22 @@ export async function createElevatedWorkerRuntime(options) {
     conn.once('error', onErr);
     conn.once('connect', onConnect);
   });
+
+  if (scheduledTaskMode && expectedNodePath) {
+    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
+    const rawFd = /** @type {{ _handle?: { fd?: number } }} */ (/** @type {unknown} */ (socket))._handle?.fd;
+    const pipeHandle = typeof rawFd === 'number' && rawFd > 0 ? rawFd : null;
+    const peerRes = await verifyFn({
+      pipeHandle,
+      pipeName: bootstrap.pipeName,
+      expectedPid: bootstrap.parentPid,
+      expectedNodePath,
+    });
+    if (!peerRes.ok) {
+      socket.destroy();
+      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+    }
+  }
 
   /** @param {Record<string, unknown>} msg */
   const sendFrame = (msg) => {
@@ -323,6 +329,7 @@ export async function createElevatedWorkerRuntime(options) {
     }
     if (!sess.flushTimer) {
       sess.flushTimer = setTimeout(() => flushPtyOutput(id), PTY_COALESCE_MS);
+      sess.flushTimer.unref?.();
     }
   };
 
@@ -366,6 +373,21 @@ export async function createElevatedWorkerRuntime(options) {
       socket.destroy();
     }
     options.onExit?.(reason);
+  };
+
+  /**
+   * Resolves and verifies that a working directory exists and is a directory.
+   *
+   * @param {unknown} rawCwd
+   * @returns {Promise<string>}
+   */
+  const validateWorkingDir = async (rawCwd) => {
+    const resolved = path.resolve(typeof rawCwd === 'string' && rawCwd.trim() ? rawCwd.trim() : os.homedir());
+    const st = await stat(resolved);
+    if (!st.isDirectory()) {
+      throw new Error(`Working directory "${resolved}" is not a directory.`);
+    }
+    return resolved;
   };
 
   /**
@@ -414,10 +436,24 @@ export async function createElevatedWorkerRuntime(options) {
       }
       const command = String(params?.command ?? '').trim();
       if (!command) throw new Error('command is required.');
-      const cwd = typeof params?.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir();
+      const cwd = await validateWorkingDir(params?.cwd);
       const timeoutMs = Math.min(120_000, Math.max(500, Number(params?.timeoutMs) || 30_000));
-      const shellBin = platform === 'win32' ? process.env.COMSPEC || 'cmd.exe' : process.env.SHELL || '/bin/sh';
-      const shellArgs = platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+      const allowedShells = Array.isArray(params?.allowedShells)
+        ? params.allowedShells.filter((s) => typeof s === 'string' && s.trim()).map((s) => String(s).trim())
+        : [];
+      const defaultBin = platform === 'win32' ? process.env.COMSPEC || 'cmd.exe' : process.env.SHELL || '/bin/sh';
+      const requestedShell = typeof params?.shell === 'string' && params.shell.trim() ? params.shell.trim() : '';
+      const shellBin = requestedShell || (allowedShells.length > 0 ? (allowedShells.includes(defaultBin) ? defaultBin : allowedShells[0]) : defaultBin);
+      if (allowedShells.length > 0 && !allowedShells.includes(shellBin)) {
+        throw new Error(`Shell "${shellBin}" is not in the allowedShells list.`);
+      }
+      const lowerShell = path.basename(shellBin).toLowerCase();
+      const shellArgs =
+        platform === 'win32' && (lowerShell === 'cmd.exe' || lowerShell === 'cmd')
+          ? ['/d', '/s', '/c', command]
+          : lowerShell === 'powershell.exe' || lowerShell === 'pwsh.exe' || lowerShell === 'pwsh'
+            ? ['-NoProfile', '-Command', command]
+            : ['-c', command];
       return await new Promise((resolve, reject) => {
         const child = spawn(shellBin, shellArgs, {
           cwd,
@@ -475,8 +511,14 @@ export async function createElevatedWorkerRuntime(options) {
           : platform === 'win32'
             ? process.env.COMSPEC || 'cmd.exe'
             : process.env.SHELL || '/bin/sh';
+      const allowedShells = Array.isArray(params?.allowedShells)
+        ? params.allowedShells.filter((s) => typeof s === 'string' && s.trim()).map((s) => String(s).trim())
+        : [];
+      if (allowedShells.length > 0 && !allowedShells.includes(shell)) {
+        throw new Error(`Shell "${shell}" is not in the allowedShells list.`);
+      }
       const args = Array.isArray(params?.args) ? params.args.map(String) : [];
-      const cwd = typeof params?.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir();
+      const cwd = await validateWorkingDir(params?.cwd);
       const child = spawn(shell, args, {
         cwd,
         env: buildScrubbedEnv(),

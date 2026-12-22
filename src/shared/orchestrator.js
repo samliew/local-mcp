@@ -519,6 +519,22 @@ export class LocalBrowserMcpOrchestrator {
       },
     });
     this.elevatedHelper = new ElevatedHelper();
+    this.elevatedHelper.on('stopped', () => {
+      let changed = false;
+      if (this.desktopService?.allowElevated) {
+        this.desktopService.allowElevated = false;
+        void this.desktopService.inputAdapter?.abortAll?.().catch(() => {});
+        changed = true;
+      }
+      if (this.terminalService?.allowElevated) {
+        this.terminalService.allowElevated = false;
+        void this.terminalService.pty?.killElevatedSessions?.().catch(() => {});
+        changed = true;
+      }
+      if (changed) {
+        this._scheduleStateBroadcast();
+      }
+    });
     this.terminalService = new LocalTerminalService({
       enabled: initialSettings.services.terminal.enabled,
       trayEnabled: initialSettings.services.terminal.trayEnabled,
@@ -2381,6 +2397,12 @@ export class LocalBrowserMcpOrchestrator {
               installTask: Boolean(opts.persistTask),
               includeTerminalInPolicy: Boolean(opts.includeTerminal),
             });
+            if (!status.ok) {
+              const err = new Error(status.error || `Failed to enable Elevated Access for "${serviceId}".`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode =
+                status.errorKind === 'policy_blocked' || status.errorKind === 'cancelled' ? 409 : 500;
+              throw err;
+            }
             if (serviceId === 'desktop') {
               this.desktopService.allowElevated = true;
             } else {

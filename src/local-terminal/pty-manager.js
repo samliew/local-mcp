@@ -408,7 +408,14 @@ export class PtyManager {
       session.write = (data) => {
         if (!session.alive) return;
         session.lastActivityMs = Date.now();
-        void this._elevatedHelper?.request('terminal.pty.write', { sessionId: id, data }).catch(() => {});
+        void this._elevatedHelper?.request('terminal.pty.write', { sessionId: id, data }).catch((err) => {
+          if (!session.alive) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          appendOutput(`\n[elevated terminal write error] ${msg}\n`);
+          if (!this._elevatedHelper?.isActive || !this._elevatedHelper?.hasCapability('terminal.pty')) {
+            session.markExited?.(null);
+          }
+        });
       };
       session.resize = (c, r) => {
         session.cols = c;
@@ -661,10 +668,15 @@ export class PtyManager {
           'Elevated terminal exec capability is not active on the elevated worker. Enable Elevated Access for Local Terminal first.'
         );
       }
+      const st = await stat(cwd);
+      if (!st.isDirectory()) {
+        throw new Error(`Working directory "${cwd}" is not a directory.`);
+      }
+      const allowedShells = this._getAllowedShells?.() ?? [];
       const res = /** @type {{ exitCode?: number | null, stdout?: string, stderr?: string, timedOut?: boolean }} */ (
         await this._elevatedHelper.request(
           'terminal.exec',
-          { command, cwd, timeoutMs },
+          { command, cwd, timeoutMs, ...(allowedShells.length > 0 ? { allowedShells } : {}) },
           { signal: opts.signal, timeoutMs: timeoutMs + 5_000 }
         )
       );

@@ -1751,17 +1751,8 @@ export function renderServiceClientScript(opts) {
           return;
         }
         if (action === 'toggle-elevated') {
-          const sid = btn.getAttribute('data-service') || '';
-          const enabled = btn.getAttribute('data-enabled') === 'true';
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/elevated', { enabled });
-            window.showToast((enabled ? 'Enabled' : 'Disabled') + ' Elevated Access for ' + sid);
-            if (typeof refreshPage === 'function') await refreshPage();
-          } catch (err) {
-            window.showToast(err instanceof Error ? err.message : String(err), 'error');
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          if (typeof window.lmcpToggleElevated === 'function') {
+            await window.lmcpToggleElevated(btn, () => refreshView());
           }
           return;
         }

@@ -166,7 +166,7 @@ async function loadWin32Bindings(loadKoffiFn) {
     throw new Error('koffi is unavailable for Windows desktop input.');
   }
   const user32 = koffi.load('user32.dll');
-  const POINT = koffi.struct('LMCP_POINT', { x: 'long', y: 'long' });
+  koffi.struct('LMCP_POINT', { x: 'long', y: 'long' });
   const MOUSEINPUT = koffi.struct('LMCP_MOUSEINPUT', {
     dx: 'long',
     dy: 'long',
@@ -305,10 +305,18 @@ export function createWin32InputBackend(opts = {}) {
      * @param {'down' | 'up'} phase
      */
     async mouseButton(button, phase) {
-      let flag = MOUSEEVENTF_LEFTDOWN;
-      if (button === 'left') flag = phase === 'down' ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-      else if (button === 'right') flag = phase === 'down' ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
-      else flag = phase === 'down' ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+      const flag =
+        button === 'left'
+          ? phase === 'down'
+            ? MOUSEEVENTF_LEFTDOWN
+            : MOUSEEVENTF_LEFTUP
+          : button === 'right'
+            ? phase === 'down'
+              ? MOUSEEVENTF_RIGHTDOWN
+              : MOUSEEVENTF_RIGHTUP
+            : phase === 'down'
+              ? MOUSEEVENTF_MIDDLEDOWN
+              : MOUSEEVENTF_MIDDLEUP;
       await dispatchInputs([
         {
           type: INPUT_MOUSE,

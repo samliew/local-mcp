@@ -266,7 +266,8 @@ export async function getElevatedWorkerTaskStatus(options = {}) {
     };
   }
   const execFileFn = options.execFileFn ?? defaultExecFile;
-  let taskExists = false;
+  /** @type {boolean} */
+  let taskExists;
   try {
     await execFileFn('schtasks.exe', ['/Query', '/TN', taskName, '/FO', 'LIST'], {
       timeout: 10_000,

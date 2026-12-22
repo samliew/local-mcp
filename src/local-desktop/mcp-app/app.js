@@ -19,6 +19,10 @@ import {
  * @property {boolean} [readOnly]
  * @property {boolean} [allowScreenCapture]
  * @property {boolean} [allowClipboardWrite]
+ * @property {boolean} [allowDesktopInput]
+ * @property {boolean} [allowElevated]
+ * @property {string | null} [inputBackend]
+ * @property {boolean} [elevatedHelperActive]
  * @property {number} [maxImageWidth]
  * @property {number} [imageQuality]
  * @property {string} [dashboardUrl]
@@ -66,6 +70,12 @@ function render(st) {
   if (kpi) {
     clearEl(kpi);
     appendKv(kpi, 'Screen Capture', st.allowScreenCapture ? 'ON' : 'OFF');
+    appendKv(
+      kpi,
+      'Desktop Input',
+      st.allowDesktopInput ? `ON${st.inputBackend ? ` (${st.inputBackend})` : ''}` : 'OFF'
+    );
+    appendKv(kpi, 'Elevated Access', st.allowElevated ? 'ON' : 'OFF');
     appendKv(kpi, 'Clipboard Write', st.allowClipboardWrite ? 'ON' : 'OFF');
     appendKv(kpi, 'Max Width', `${st.maxImageWidth ?? 1280}px`);
     appendKv(kpi, 'JPEG Quality', `${st.imageQuality ?? 80}%`);
@@ -78,6 +88,8 @@ function render(st) {
     const rows = [
       ['Read-Only Mode', st.readOnly ? 'ON' : 'OFF'],
       ['Allow Screen Capture', st.allowScreenCapture ? 'ON' : 'OFF'],
+      ['Allow Desktop Input', st.allowDesktopInput ? 'ON' : 'OFF'],
+      ['Elevated Access (Admin)', st.allowElevated ? 'ON' : 'OFF'],
       ['Allow Clipboard Write', st.allowClipboardWrite ? 'ON' : 'OFF'],
     ];
     for (const [label, val] of rows) {

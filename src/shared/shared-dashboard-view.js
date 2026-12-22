@@ -163,13 +163,14 @@ export function renderSharedDashboardView(state) {
             s.id === 'desktop' || s.id === 'terminal'
               ? (() => {
                   const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
+                  const svcRo = Boolean(state.settings.readOnlyMode || (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly));
                   return `
-          <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only).">Elevated: ${elevOn ? 'ON' : 'OFF'}</button>`;
+          <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated"${svcRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ` data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only)."`}>Elevated: ${elevOn ? 'ON' : 'OFF'}</button>`;
                 })()
               : ''
           }
         </div>
-        <div class="row" style="margin-top:8px;">
+        <div class="row mt-8">
           <button type="button" class="btn${s.enabled ? ' danger' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" data-tooltip="Enable or disable this MCP service.">
             ${s.enabled ? 'Disable' : 'Enable'}
           </button>
@@ -1086,6 +1087,18 @@ export function renderSharedDashboardView(state) {
               toggleBtn.classList.toggle('danger', Boolean(s.enabled));
               toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
             }
+            const elevBtn = card.querySelector('[data-action="toggle-elevated"]');
+            if (elevBtn) {
+              const elevOn = Boolean(s.details && s.details.allowElevated);
+              const globalRo = Boolean(st.settings && st.settings.readOnlyMode);
+              const svcRo = globalRo || Boolean(s.details && s.details.readOnly);
+              elevBtn.textContent = 'Elevated: ' + (elevOn ? 'ON' : 'OFF');
+              elevBtn.classList.toggle('warn', elevOn);
+              elevBtn.setAttribute('data-enabled', elevOn ? 'false' : 'true');
+              if (elevBtn instanceof HTMLButtonElement) {
+                elevBtn.disabled = svcRo;
+              }
+            }
             const repairBtn = card.querySelector('[data-action="self-repair-service"]');
             if (repairBtn) {
               repairBtn.classList.toggle('warn', s.enabled !== false && s.state !== 'running');
@@ -1226,7 +1239,11 @@ export function renderSharedDashboardView(state) {
               sharedQrRevealUntil = 0;
               renderSharedConnector();
             }, 30000);
-          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-elevated' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
+          } else if (action === 'toggle-elevated') {
+            if (typeof window.lmcpToggleElevated === 'function') {
+              await window.lmcpToggleElevated(el, () => refreshSharedView());
+            }
+          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
             try {
               if (action === 'toggle-service') {
@@ -1259,11 +1276,7 @@ export function renderSharedDashboardView(state) {
                   }
                   throw err;
                 }
-              } else if (action === 'toggle-elevated') {
-                const id = el.getAttribute('data-service') || '';
-                const enabled = el.getAttribute('data-enabled') === 'true';
-                await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/elevated', { enabled });
-                window.showToast((enabled ? 'Enabled' : 'Disabled') + ' Elevated Access for ' + id);
+
               } else if (action === 'restart-service') {
                 const id = el.getAttribute('data-service') || '';
                 const mode = el.getAttribute('data-mode') || 'quick';

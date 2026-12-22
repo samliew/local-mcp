@@ -233,6 +233,21 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       assert.equal(execRes.exitCode, 0);
       assert.match(execRes.stdout, /hello-elevated/);
 
+      // Reject non-existent cwd and disallowed shells on elevated worker
+      await assert.rejects(
+        () => helper.request('terminal.exec', { command: 'echo hi', cwd: path.join(tmpDir, 'does-not-exist') }),
+        /ENOENT|not a directory/i
+      );
+      await assert.rejects(
+        () =>
+          helper.request('terminal.exec', {
+            command: 'echo hi',
+            shell: '/bin/evil',
+            allowedShells: ['/bin/sh'],
+          }),
+        /not in the allowedShells list/i
+      );
+
       // Oversized payload rejected client-side
       await assert.rejects(
         () => helper.request('ping', { blob: 'x'.repeat(70_000) }),
@@ -416,5 +431,39 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
         }),
       /worker-policy\.json/
     );
+  });
+
+  it('installs Scheduled Task when installTask=true on win32 and updates taskInstalled status', async () => {
+    let installed = false;
+    let installCalls = 0;
+    const helper = new ElevatedHelper({
+      platform: 'win32',
+      isElevatedFn: async () => false,
+      getTaskStatusFn: async () => ({
+        supported: true,
+        installed,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath: 'C:\\ProgramData\\local-mcp\\worker-policy.json',
+        maxCapabilities: installed ? ['desktop.input', 'desktop.window', 'desktop.meshagent'] : [],
+        allowElevatedTerminal: false,
+      }),
+      installTaskFn: async () => {
+        installCalls += 1;
+        installed = true;
+        return {
+          installed: true,
+          taskName: 'LocalMCP-ElevatedWorker',
+          policyPath: 'C:\\ProgramData\\local-mcp\\worker-policy.json',
+          maxCapabilities: ['desktop.input', 'desktop.window', 'desktop.meshagent'],
+          allowElevatedTerminal: false,
+        };
+      },
+      customLaunchFn: async () => ({ ok: false, errorKind: 'cancelled', stderr: 'simulated' }),
+    });
+
+    const res = await helper.enableForService('desktop', { installTask: true });
+    assert.equal(installCalls, 1);
+    assert.equal(helper.getStatus().taskInstalled, true);
+    assert.equal(res.ok, false);
   });
 });

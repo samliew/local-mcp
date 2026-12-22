@@ -18,10 +18,12 @@ import {
  * @property {string} [toolProfile]
  * @property {boolean} [readOnly]
  * @property {boolean} [approvalRequired]
+ * @property {boolean} [allowElevated]
+ * @property {boolean} [elevatedHelperActive]
  * @property {number} [maxSessions]
  * @property {string} [dashboardUrl]
  * @property {string} [activeTab]
- * @property {Array<{ id: string, shell: string, cwd: string, alive: boolean, exitCode?: number | null }>} [sessions]
+ * @property {Array<{ id: string, shell: string, cwd: string, alive: boolean, elevated?: boolean, exitCode?: number | null }>} [sessions]
  */
 
 /** @type {TerminalState | null} */
@@ -73,6 +75,7 @@ function render(st) {
     clearEl(kpi);
     appendKv(kpi, 'Active Sessions', `${aliveCount} / ${st.maxSessions ?? 8}`);
     appendKv(kpi, 'Approval Prompts', st.approvalRequired ? 'ON' : 'OFF');
+    appendKv(kpi, 'Elevated Access', st.allowElevated ? 'ON' : 'OFF');
     appendKv(kpi, 'Mode', st.readOnly ? 'Read-Only' : 'Read / Write');
   }
 
@@ -148,6 +151,7 @@ function render(st) {
               el('span', { className: s.alive ? 'badge ok' : 'badge' }, [
                 s.alive ? 'ALIVE' : `EXITED (${s.exitCode ?? 0})`,
               ]),
+              ...(s.elevated ? [el('span', { className: 'badge warn', style: 'margin-left:4px;' }, ['ADMIN'])] : []),
             ]),
             el('td', {}, [el('div', { className: 'actions' }, [viewBtn, killBtn])]),
           ])

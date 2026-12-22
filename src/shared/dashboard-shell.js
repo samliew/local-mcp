@@ -318,6 +318,57 @@ export function renderDashboardShell(options) {
         }
         return data;
       };
+
+      window.lmcpToggleElevated = async function (btn, onAfterSuccess) {
+        if (!(btn instanceof HTMLElement)) return;
+        const sid = btn.getAttribute('data-service') || '';
+        const enabled = btn.getAttribute('data-enabled') === 'true';
+        const persistTask = btn.getAttribute('data-persist-task') === 'true';
+        const labelPrefix = btn.getAttribute('data-label-prefix') || 'Elevated Access';
+        const prevText = btn.textContent || '';
+        const prevWarn = btn.classList.contains('warn');
+        const prevDataEnabled = btn.getAttribute('data-enabled') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        if (persistTask) {
+          btn.textContent = 'Installing Task…';
+        } else {
+          btn.textContent = labelPrefix + ': ' + (enabled ? 'ON' : 'OFF');
+          btn.classList.toggle('warn', enabled);
+          btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+        }
+        try {
+          const payload = { enabled };
+          if (enabled && persistTask) {
+            payload.persistTask = true;
+            if (sid === 'terminal') payload.includeTerminal = true;
+          }
+          const resp = await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/elevated', payload);
+          const actualEnabled = resp && typeof resp.allowElevated === 'boolean' ? resp.allowElevated : enabled;
+          if (!persistTask) {
+            btn.textContent = labelPrefix + ': ' + (actualEnabled ? 'ON' : 'OFF');
+            btn.classList.toggle('warn', actualEnabled);
+            btn.setAttribute('data-enabled', actualEnabled ? 'false' : 'true');
+          }
+          if (typeof window.showToast === 'function') {
+            const msg = persistTask
+              ? 'Installed Scheduled Task and enabled Elevated Access for ' + sid
+              : (actualEnabled ? 'Enabled' : 'Disabled') + ' Elevated Access for ' + sid;
+            window.showToast(msg, { type: 'success' });
+          }
+          if (typeof onAfterSuccess === 'function') {
+            await onAfterSuccess(resp);
+          }
+        } catch (err) {
+          btn.textContent = prevText;
+          btn.classList.toggle('warn', prevWarn);
+          btn.setAttribute('data-enabled', prevDataEnabled);
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+      };
 ${getClipboardClientScript()}
 ${getDateTimeClientScript()}
 

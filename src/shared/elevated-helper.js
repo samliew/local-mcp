@@ -13,6 +13,7 @@ import {
   ALL_WORKER_CAPABILITIES,
   ELEVATED_WORKER_TASK_NAME,
   getElevatedWorkerTaskStatus,
+  installElevatedWorkerTask,
 } from './startup-installer.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -101,6 +102,7 @@ export class ElevatedHelper extends EventEmitter {
    *   isInteractiveFn?: typeof isInteractiveSession,
    *   spawnDetachedFn?: typeof spawnElevatedDetached,
    *   getTaskStatusFn?: typeof getElevatedWorkerTaskStatus,
+   *   installTaskFn?: typeof installElevatedWorkerTask,
    *   execFileFn?: (file: string, args: string[], opts?: { timeout?: number }) => Promise<{ stdout?: string, stderr?: string }>,
    *   customLaunchFn?: (info: { pipeName: string, bootstrapPath: string, mode: 'scheduled-task' | 'runas' }) => Promise<{ ok: boolean, pid?: number | null, errorKind?: import('./elevation.js').ElevationErrorKind, stderr?: string }>,
    * }} [options]
@@ -120,6 +122,8 @@ export class ElevatedHelper extends EventEmitter {
     this._isInteractiveFn = options.isInteractiveFn ?? isInteractiveSession;
     this._spawnDetachedFn = options.spawnDetachedFn ?? spawnElevatedDetached;
     this._getTaskStatusFn = options.getTaskStatusFn ?? getElevatedWorkerTaskStatus;
+    this._installTaskFn = options.installTaskFn ?? installElevatedWorkerTask;
+    this._taskInstalled = false;
     this._execFileFn = options.execFileFn ?? defaultExecFile;
     this._customLaunchFn = options.customLaunchFn ?? null;
 
@@ -175,6 +179,7 @@ export class ElevatedHelper extends EventEmitter {
    *   pid: number | null,
    *   capabilities: string[],
    *   maxCapabilities: string[],
+   *   taskInstalled: boolean,
    *   services: { desktop: boolean, terminal: boolean },
    * }}
    */
@@ -185,6 +190,7 @@ export class ElevatedHelper extends EventEmitter {
       pid: this._workerPid,
       capabilities: [...this._activeCapabilities],
       maxCapabilities: [...this._maxCapabilities],
+      taskInstalled: this._taskInstalled,
       services: {
         desktop: this.isActive && this._enabledServices.has('desktop'),
         terminal: this.isActive && this._enabledServices.has('terminal'),
@@ -256,7 +262,7 @@ export class ElevatedHelper extends EventEmitter {
    * when possible or launching one via Scheduled Task / UAC.
    *
    * @param {ElevatedServiceId} serviceId
-   * @param {{ allowInteractiveUac?: boolean }} [opts]
+   * @param {{ allowInteractiveUac?: boolean, installTask?: boolean, includeTerminalInPolicy?: boolean }} [opts]
    * @returns {Promise<ElevatedEnableResult>}
    */
   async enableForService(serviceId, opts = {}) {
@@ -336,8 +342,23 @@ export class ElevatedHelper extends EventEmitter {
         await this.shutdown();
       }
 
-      // Determine whether Scheduled Task mode applies
-      const taskStatus = await this._getTaskStatusFn({ platform: this._platform });
+      // Determine whether Scheduled Task mode applies (and optionally install it on win32)
+      let taskStatus = await this._getTaskStatusFn({ platform: this._platform });
+      this._taskInstalled = Boolean(taskStatus.installed);
+      if (
+        opts.installTask &&
+        this._platform === 'win32' &&
+        (!taskStatus.installed || !desiredCaps.every((c) => taskStatus.maxCapabilities.includes(c)))
+      ) {
+        await this._installTaskFn({
+          includeTerminal: Boolean(opts.includeTerminalInPolicy || desiredServices.has('terminal')),
+          nodePath: this._nodeBin,
+          workerScriptPath: this._workerScriptPath,
+          platform: this._platform,
+        });
+        taskStatus = await this._getTaskStatusFn({ platform: this._platform });
+        this._taskInstalled = Boolean(taskStatus.installed);
+      }
       const canUseTask =
         taskStatus.installed && desiredCaps.every((c) => taskStatus.maxCapabilities.includes(c));
       /** @type {'scheduled-task' | 'runas'} */
@@ -467,7 +488,7 @@ export class ElevatedHelper extends EventEmitter {
           sock.removeListener('data', onData);
 
           /** @type {Record<string, unknown> | null} */
-          let msg = null;
+          let msg;
           try {
             msg = JSON.parse(rawLine);
           } catch {

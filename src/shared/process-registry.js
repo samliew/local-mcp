@@ -51,7 +51,6 @@ async function runGracefulStopHook(hook, timeoutMs) {
   } finally {
     if (timer) {
       clearTimeout(timer);
-      timer = null;
     }
   }
 }

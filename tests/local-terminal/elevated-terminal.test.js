@@ -137,4 +137,39 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
       /Elevated Terminal access was disabled while awaiting approval/i
     );
   });
+
+  it('surfaces elevated PTY write errors and marks session exited when helper disconnects', async () => {
+    const aq = new ApprovalQueue();
+    let failWrites = false;
+    const helper = createFakeElevatedHelper();
+    const origReq = helper.request.bind(helper);
+    helper.request = async (method, params) => {
+      if (method === 'terminal.pty.write' && failWrites) {
+        helper.isActive = false;
+        throw new Error('Elevated worker disconnected');
+      }
+      return origReq(method, params);
+    };
+    const svc = new LocalTerminalService({
+      approvalRequired: false,
+      allowElevated: true,
+      approvalQueue: aq,
+      elevatedHelper: helper,
+    });
+    aq.on('requested', (item) => aq.decide(item.id, true));
+
+    const sess = /** @type {Record<string, unknown>} */ (
+      await svc.callTool('terminal_create', { elevated: true }, { grantedScopes: ['terminal:write'] })
+    );
+    failWrites = true;
+    const res = /** @type {Record<string, unknown>} */ (
+      await svc.callTool(
+        'terminal_write',
+        { sessionId: String(sess.id), input: 'echo test\n', waitMs: 40 },
+        { grantedScopes: ['terminal:write'] }
+      )
+    );
+    assert.match(String(res.output), /elevated terminal write error/i);
+    assert.equal(res.alive, false);
+  });
 });
