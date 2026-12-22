@@ -53,7 +53,7 @@ describe('Local Folder batch-tools branch coverage', () => {
       await assert.rejects(
         () =>
           batchEdit.handler(
-            { files: [{ path: 'a.txt', oldText: 'hello', newText: 'hi' }] },
+            { files: [{ mount: 'work', path: 'a.txt', oldText: 'hello', newText: 'hi' }] },
             { ...ctx, signal: ac.signal }
           ),
         /cancelled/
@@ -65,8 +65,8 @@ describe('Local Folder batch-tools branch coverage', () => {
           {
             continueOnError: false,
             files: [
-              { path: 'missing.txt', oldText: 'x', newText: 'y' },
-              { path: 'a.txt', oldText: 'hello', newText: 'hi' },
+              { mount: 'work', path: 'missing.txt', oldText: 'x', newText: 'y' },
+              { mount: 'work', path: 'a.txt', oldText: 'hello', newText: 'hi' },
             ],
           },
           ctx
@@ -82,9 +82,9 @@ describe('Local Folder batch-tools branch coverage', () => {
           {
             continueOnError: true,
             files: [
-              { path: 'missing.txt', oldText: 'x', newText: 'y' },
-              { path: 'a.txt', oldText: 'hello', newText: 'hi' },
-              { path: 'b.txt', oldText: 'foo', newText: 'baz' },
+              { mount: 'work', path: 'missing.txt', oldText: 'x', newText: 'y' },
+              { mount: 'work', path: 'a.txt', oldText: 'hello', newText: 'hi' },
+              { mount: 'work', path: 'b.txt', oldText: 'foo', newText: 'baz' },
             ],
           },
           ctx
