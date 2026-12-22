@@ -153,13 +153,13 @@ describe('fs-tools branch coverage', () => {
         { mount: mount.name, path: 'src' },
         ctx
       );
-      assert.ok(dirRes.entries.length >= 2);
+      assert.ok(dirRes.items.length >= 2);
 
       const info = await /** @type {any} */ (byName.get('get_file_info')).handler(
         { mount: mount.name, path: 'src/app.js' },
         ctx
       );
-      assert.equal(info.isFile, true);
+      assert.equal(info.type, 'file');
 
       const readSlice = await /** @type {any} */ (byName.get('read_file')).handler(
         { mount: mount.name, path: 'src/app.js', startLine: 1, endLine: 2 },
@@ -175,7 +175,7 @@ describe('fs-tools branch coverage', () => {
         },
         ctx
       );
-      assert.equal(readBatch.results.length, 2);
+      assert.equal(readBatch.files.length, 2);
 
       const outline = await /** @type {any} */ (byName.get('file_outline')).handler(
         { mount: mount.name, path: 'src/app.js' },
@@ -194,14 +194,14 @@ describe('fs-tools branch coverage', () => {
         { mount: mount.name, pattern: '.js', maxResults: 1 },
         ctx
       );
-      assert.equal(findPage1.files.length, 1);
+      assert.equal(findPage1.matches.length, 1);
       assert.ok(findPage1.nextCursor);
 
       const findPage2 = await /** @type {any} */ (byName.get('find_files')).handler(
         { mount: mount.name, pattern: '.js', maxResults: 5, cursor: findPage1.nextCursor },
         ctx
       );
-      assert.ok(findPage2.files.length >= 1);
+      assert.ok(findPage2.matches.length >= 1);
 
       // Aborted find_files
       const ac = new AbortController();
