@@ -114,7 +114,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
               return true;
             };
           }
-          if (sig.includes('OpenProcess')) return { handle: 1 };
+          if (sig.includes('OpenProcess')) return () => ({ handle: 1 });
           if (sig.includes('CloseHandle')) return () => true;
           if (sig.includes('QueryFullProcessImageNameW')) {
             return (
@@ -357,7 +357,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
         version: 1,
         nodePath: process.execPath,
         workerScriptPath: path.join(tmpDir, 'elevated-worker.js'),
-        maxCapabilities: ['desktop.input', 'desktop.window'],
+        maxCapabilities: ['desktop.input', 'desktop.window', 'desktop.meshagent'],
         updatedAt: new Date().toISOString(),
       }),
       'utf8'
@@ -377,7 +377,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
         installed: true,
         taskName: 'LocalMCP-ElevatedWorker',
         policyPath,
-        maxCapabilities: ['desktop.input', 'desktop.window'],
+        maxCapabilities: ['desktop.input', 'desktop.window', 'desktop.meshagent'],
         allowElevatedTerminal: false,
       }),
       customLaunchFn: async ({ bootstrapPath, mode }) => {
