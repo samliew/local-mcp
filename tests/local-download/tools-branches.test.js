@@ -18,6 +18,8 @@ import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
  *   free?: number,
  *   addReturnsId?: boolean,
  *   probeResult?: Record<string, unknown> | null,
+ *   listThrows?: boolean,
+ *   actThrowsOn?: string,
  * }} [opts]
  */
 function makeHarness(opts = {}) {
@@ -27,6 +29,7 @@ function makeHarness(opts = {}) {
     allowTorrents: true,
     allowMediaInspect: true,
     allowMediaDownload: true,
+    allowArchiveExtract: true,
     blockInternalUrls: false,
     redactUrlsInAudit: true,
     minFreeDiskBytes: 0,
@@ -42,6 +45,7 @@ function makeHarness(opts = {}) {
   const ipcClient = /** @type {any} */ ({
     list: async () => {
       listCalls += 1;
+      if (opts.listThrows) throw new Error('IPC offline');
       return {
         downloads: downloads.map((d) => ({ ...d })),
         speed: 2048,
@@ -70,6 +74,9 @@ function makeHarness(opts = {}) {
       return opts.addReturnsId === false ? { ok: true } : { ok: true, id };
     },
     act: async (/** @type {string} */ action, /** @type {number[]} */ ids) => {
+      if (opts.actThrowsOn && action === opts.actThrowsOn) {
+        throw new Error(`act failed for ${action}`);
+      }
       actions.push({ action, ids });
       return { done: ids, skipped: [] };
     },
@@ -90,6 +97,17 @@ function makeHarness(opts = {}) {
       totalSize: 4096,
       files: [],
     }),
+    videoGet: async (
+      /** @type {string} */ url,
+      /** @type {Record<string, unknown>} */ _args,
+      /** @type {{ onProgress?: (ev: Record<string, unknown>) => void }} */ callOpts
+    ) => {
+      callOpts?.onProgress?.({ percent: 25, note: 'Fetching metadata' });
+      callOpts?.onProgress?.({ percent: 50, message: 'Downloading stream' });
+      callOpts?.onProgress?.({ percent: 75, event: 'muxing' });
+      callOpts?.onProgress?.({});
+      return { file: 'video.mp4', source: url };
+    },
   });
 
   const manager = /** @type {any} */ ({
@@ -325,5 +343,183 @@ describe('LocalDownload tools branch coverage', () => {
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('covers download_video guards, statfs fallback, approval, and progress events', async () => {
+    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-vid-'));
+    const tmpDir = await realpath(rawTmp);
+    try {
+      const hDisabled = makeHarness({ settingsOverrides: { allowMediaDownload: false } });
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (hDisabled.byName.get('download_video')).handler({ url: 'https://example.com/v.mp4' }, {}),
+        /disabled/i
+      );
+
+      const hApproval = makeHarness({
+        settingsOverrides: { allowedDownloadDirs: [tmpDir], requireApprovalForAdd: true },
+        listThrows: true,
+      });
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (hApproval.byName.get('download_video')).handler(
+            { url: 'https://example.com/v.mp4', dir: tmpDir },
+            {}
+          ),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (hApproval.byName.get('download_video')).handler(
+            { url: 'https://example.com/v.mp4', dir: tmpDir },
+            { requestApproval: async () => ({ approved: false, reason: 'nope' }) }
+          ),
+        /Approval denied.*nope/
+      );
+
+      /** @type {string[]} */
+      const notes = [];
+      const ok = await /** @type {any} */ (hApproval.byName.get('download_video')).handler(
+        {
+          url: 'https://example.com/v.mp4?token=secret',
+          dir: tmpDir,
+          quality: '720p',
+          format: 'best',
+          name: 'clip.mp4',
+          subs: 'en',
+          auto_subs: true,
+          embed_subs: true,
+          split_chapters: false,
+          container: 'mp4',
+        },
+        {
+          requestApproval: async () => ({ approved: true }),
+          reportProgress: (/** @type {number} */ _p, /** @type {number} */ _t, /** @type {string} */ m) =>
+            notes.push(m),
+        }
+      );
+      assert.equal(ok.ok, true);
+      assert.deepEqual(notes, ['Fetching metadata', 'Downloading stream', 'muxing', 'Downloading media...']);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers download_inspect_archive and download_extract_archive validation guards', async () => {
+    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-arc-'));
+    const tmpDir = await realpath(rawTmp);
+    const archivePath = path.join(tmpDir, 'pack.zip');
+    await writeFile(archivePath, Buffer.from('PK\x05\x06' + '\x00'.repeat(18), 'binary'));
+
+    try {
+      const h = makeHarness({
+        settingsOverrides: { allowedDownloadDirs: [tmpDir], allowArchiveExtract: true },
+        downloads: [
+          { id: 1, status: 'Downloading', path: archivePath, exists: true },
+          { id: 2, status: 'Complete', path: archivePath, exists: false },
+          { id: 3, status: 'Complete', path: archivePath, exists: true },
+        ],
+      });
+
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_inspect_archive')).handler({ id: 99 }, {}),
+        /not found/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_inspect_archive')).handler({ id: 1 }, {}),
+        /not complete/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_inspect_archive')).handler({ id: 2 }, {}),
+        /does not exist/i
+      );
+
+      const hNoExt = makeHarness({ settingsOverrides: { allowArchiveExtract: false } });
+      await assert.rejects(
+        () => /** @type {any} */ (hNoExt.byName.get('download_extract_archive')).handler({ id: 1 }, {}),
+        /disabled/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 99 }, {}),
+        /not found/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 1 }, {}),
+        /not complete/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 2 }, {}),
+        /does not exist/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 3 }, {}),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (h.byName.get('download_extract_archive')).handler(
+            { id: 3 },
+            { requestApproval: async () => ({ approved: false, reason: 'blocked' }) }
+          ),
+        /Approval denied.*blocked/
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers download_probe_batch and download_control_batch edge branches', async () => {
+    const h = makeHarness({
+      probeResult: {
+        finalUrl: 'https://example.com/a.bin',
+        status: 200,
+        contentDisposition: null,
+        contentType: 'application/octet-stream',
+        contentLength: null,
+        acceptRanges: 'none',
+        etag: null,
+        lastModified: null,
+      },
+      actThrowsOn: 'start',
+    });
+
+    const probeRes = await /** @type {any} */ (h.byName.get('download_probe_batch')).handler(
+      { urls: ['https://example.com/a.bin', 'not-a-valid-url'], concurrency: 2 },
+      {}
+    );
+    assert.equal(probeRes.okCount, 1);
+    assert.equal(probeRes.failedCount, 1);
+    assert.equal(probeRes.hasUnknownSize, true);
+
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (h.byName.get('download_control_batch')).handler(
+          { operations: [{ action: 'remove', ids: [1], delete_files: true }] },
+          {}
+        ),
+      /approval queue is required/i
+    );
+    await assert.rejects(
+      () =>
+        /** @type {any} */ (h.byName.get('download_control_batch')).handler(
+          { operations: [{ action: 'remove', ids: [1], delete_files: true }] },
+          { requestApproval: async () => ({ approved: false, reason: 'denied' }) }
+        ),
+      /Approval denied.*denied/
+    );
+
+    const batchRes = await /** @type {any} */ (h.byName.get('download_control_batch')).handler(
+      {
+        operations: [
+          { action: 'pause', ids: [1] },
+          { action: 'resume', ids: [2] },
+          { action: 'remove', ids: [3], pause_first: true, delete_files: true },
+        ],
+      },
+      { requestApproval: async () => ({ approved: true }) }
+    );
+    assert.equal(batchRes.succeeded, 2);
+    assert.equal(batchRes.failed, 1);
+    assert.equal(batchRes.results[2].deletedFiles, true);
   });
 });
