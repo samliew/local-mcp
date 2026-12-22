@@ -50,7 +50,9 @@ async function buildSampleFormPdf() {
 describe('pdf-worker-tasks and cpu-worker branch coverage', () => {
   it('covers pdfInspectForm and pdfFillForm across all field types, ArrayBuffer input, skipped fields, and flatten', async () => {
     const pdfBytes = await buildSampleFormPdf();
-    const ab = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
+    const ab = /** @type {ArrayBuffer} */ (
+      pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength)
+    );
 
     const inspected = await pdfInspectForm({ buffer: ab });
     assert.equal(inspected.pageCount, 2);
@@ -134,7 +136,9 @@ describe('pdf-worker-tasks and cpu-worker branch coverage', () => {
     })
       .png()
       .toBuffer();
-    const ab = rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength);
+    const ab = /** @type {ArrayBuffer} */ (
+      rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength)
+    );
 
     const jpg = /** @type {any} */ (
       await runWorkerTask({ task: 'sharpOptimize', payload: { buffer: ab, format: 'jpeg', maxWidth: 4, quality: 70 } })

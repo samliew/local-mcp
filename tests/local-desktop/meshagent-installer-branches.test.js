@@ -224,14 +224,16 @@ describe('meshagent-installer branch coverage', () => {
       client: /** @type {any} */ (makeClient()),
       isLoopback: true,
       platform: 'win32',
-      provisionTailscaleCertFn: async () => ({
-        provisioned: true,
-        updated: true,
-        dnsName: 'host.ts.net',
-        reason: 'updated',
-        certPath: null,
-        keyPath: null,
-      }),
+      provisionTailscaleCertFn: /** @type {any} */ (
+        async () => ({
+          provisioned: true,
+          updated: true,
+          dnsName: 'host.ts.net',
+          reason: 'updated',
+          certPath: null,
+          keyPath: null,
+        })
+      ),
       execFileFn: async () => ({ stdout: '', stderr: '' }),
     });
     assert.equal(postCertFail.statusCode, 500);
