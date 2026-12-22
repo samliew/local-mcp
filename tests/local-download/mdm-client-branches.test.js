@@ -86,7 +86,7 @@ describe('mdm-client branch coverage', () => {
   });
 
   it('covers MdmCliClient argument guards, JSON/NDJSON parsing, playlist, torrent, and updateHelpers', async () => {
-    const noBinClient = new MdmCliClient({ dataDir: '/tmp', cliBin: null });
+    const noBinClient = new MdmCliClient({ dataDir: '/tmp', cliBin: () => null });
     assert.throws(() => /** @type {any} */ (noBinClient)._resolveCliBin(), /not installed or unavailable/i);
     assert.equal(noBinClient.getActiveProcessCount(), 0);
 
