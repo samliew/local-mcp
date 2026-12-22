@@ -35,7 +35,9 @@ describe('Doctor diagnostics branch coverage', () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-br-'));
     try {
       // 1. Corrupt keyring + unavailable Tailscale + busy port + LLM error + invalid CDP + disabled MC/MDM
-      const cfg1 = makeDoctorConfig(tmpDir, ['--browser-mode', 'cdp', '--cdp-endpoint', 'http://evil.example:9222']);
+      const cfg1 = makeDoctorConfig(tmpDir);
+      cfg1.browserMode = 'cdp';
+      cfg1.cdpEndpoint = 'http://evil.example:9222';
       cfg1.funnelEnabled = true;
       cfg1.tunnelProvider = 'tailscale';
       cfg1.services = {
@@ -75,7 +77,8 @@ describe('Doctor diagnostics branch coverage', () => {
 
       // 2. Empty keyring + Tailscale conflict + runningLocally ports + LLM available + Firefox + missing MC entry
       await writeFile(cfg1.keysFile, JSON.stringify({ keys: [] }));
-      const cfg2 = makeDoctorConfig(tmpDir, ['--browser-engine', 'firefox']);
+      const cfg2 = makeDoctorConfig(tmpDir);
+      cfg2.browserEngine = 'firefox';
       cfg2.services = {
         ...cfg2.services,
         desktop: {
@@ -133,12 +136,9 @@ describe('Doctor diagnostics branch coverage', () => {
       }
 
       try {
-        const cfg3 = makeDoctorConfig(tmpDir, [
-          '--browser-mode',
-          'cdp',
-          '--cdp-endpoint',
-          `http://127.0.0.1:${cdpAddr.port}`,
-        ]);
+        const cfg3 = makeDoctorConfig(tmpDir);
+        cfg3.browserMode = 'cdp';
+        cfg3.cdpEndpoint = `http://127.0.0.1:${cdpAddr.port}`;
         cfg3.tunnelProvider = 'none';
         cfg3.services = {
           ...cfg3.services,
