@@ -28,18 +28,18 @@ Expose private local capabilities — **browser**, **files**, **terminal**, **de
 
 ## Features
 
-| Service | Endpoint | Highlights |
-| --- | --- | --- |
-| **Local Browser** | `/browser/mcp` | Pinned `@playwright/mcp`; Bridge extension auto-detect (`mmlmfjhmonkocbjadbfplnigmagldckm`) with managed Chrome fallback; Read-Only Mode; SSRF/domain guardrails; ApprovalQueue; `sharp` screenshot optimization; behavioral humanization; self-healing recipes; LLM-driven `browser_run_task`. |
-| **Local Folder** | `/folder/mcp` | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
-| **Local Terminal** | `/terminal/mcp` | Interactive PTY sessions (`node-pty`, `spawn` fallback); batch session reads & command execution; Command Presets; Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
-| **Local Desktop** | `/desktop/mcp` | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), warm-pooled `screen_ocr`, `active_window`, `window_*`, `desktop_snapshot`, `window_batch_manage`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
-| **Local Download** | `/download/mcp` | Headless **Mister Download Manager** sidecar (`npm run setup:mdm` or one-click loopback install); multi-connection HTTP(S)/FTP(S)/magnet downloads, SSRF + redirect pre-resolution, folder confinement, `yt-dlp`/`ffmpeg` media inspection & download, cross-platform safe `.zip`/`.tar.gz` inspection & extraction, `ApprovalQueue` gates, and `download_run_task`. |
-| **Local Connector** | `/connector/mcp` | *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 built-in presets, Saved Actions, origin lock, cloud-metadata/self-port SSRF guards, secret scrubbing, and `connector_run_task`. |
+| Service | Highlights |
+| --- | --- |
+| **Local Browser** | Pinned `@playwright/mcp`; Bridge extension auto-detect (`mmlmfjhmonkocbjadbfplnigmagldckm`) with managed Chrome fallback; Read-Only Mode; SSRF/domain guardrails; ApprovalQueue; `sharp` screenshot optimization; behavioral humanization; self-healing recipes; LLM-driven `browser_run_task`. |
+| **Local Folder** | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
+| **Local Terminal** | Interactive PTY sessions (`node-pty`, `spawn` fallback); batch session reads & command execution; Command Presets; Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
+| **Local Desktop** | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), warm-pooled `screen_ocr`, `active_window`, `window_*`, `desktop_snapshot`, `window_batch_manage`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
+| **Local Download** | Headless **Mister Download Manager** sidecar (`npm run setup:mdm` or one-click loopback install); multi-connection HTTP(S)/FTP(S)/magnet downloads, SSRF + redirect pre-resolution, folder confinement, `yt-dlp`/`ffmpeg` media inspection & download, cross-platform safe `.zip`/`.tar.gz` inspection & extraction, `ApprovalQueue` gates, and `download_run_task`. |
+| **Local Connector** | *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 built-in presets, Saved Actions, origin lock, cloud-metadata/self-port SSRF guards, secret scrubbing, and `connector_run_task`. |
 
 Cross-cutting:
 
-- **Gateway & tunnels**: one router on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
+- **Gateway & tunnels**: one shared MCP gateway (`/mcp`) on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
 - **Antigravity MCP App Panels**: 7 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, **Local Desktop & Remote Access**, and **Local Connector**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
 - **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
@@ -155,14 +155,14 @@ Disable the browser task agent with `--no-agent`, or any service's agent in the 
 ```mermaid
 flowchart LR
     Client["AI client<br/>(Claude, ChatGPT, Cursor, ...)"] -->|HTTPS| Tunnel["Tailscale Funnel /<br/>Cloudflare Tunnel"]
-    Tunnel --> Proxy["Auth gateway<br/>127.0.0.1:8932"]
-    Local["Local client"] --> Proxy
-    Proxy -->|/browser| B["Local Browser<br/>(Playwright :8931)"]
-    Proxy -->|/folder| F["Local Folder"]
-    Proxy -->|/terminal| T["Local Terminal"]
-    Proxy -->|/desktop| D["Local Desktop"]
-    Proxy -->|/download| DL["Local Download<br/>(MDM headless)"]
-    Proxy -->|/connector| CN["Local Connector<br/>(APIs & Webhooks)"]
+    Tunnel -->|/mcp| Proxy["Auth gateway<br/>127.0.0.1:8932"]
+    Local["Local client"] -->|/mcp| Proxy
+    Proxy --> B["Local Browser<br/>(Playwright :8931)"]
+    Proxy --> F["Local Folder"]
+    Proxy --> T["Local Terminal"]
+    Proxy --> D["Local Desktop"]
+    Proxy --> DL["Local Download<br/>(MDM headless)"]
+    Proxy --> CN["Local Connector<br/>(APIs & Webhooks)"]
     Dash["Dashboard<br/>127.0.0.1:8933<br/>(never tunneled)"] -.manages.- Proxy
 ```
 
@@ -217,15 +217,15 @@ Then open the dashboard at <http://127.0.0.1:8933> to copy your Connector URL, c
 ## Connecting AI Clients
 
 1. Start `local-mcp` with a tunnel enabled (omit `--no-funnel`), or use `start:local` for same-machine clients.
-2. In the dashboard, copy the **Connector URL** (masked by default; click to reveal, or scan the QR code, which hides again after 30s).
+2. In the dashboard, copy the shared **Connector URL** (masked by default; click to reveal, or scan the QR code, which hides again after 30s).
 3. Add it in your client as a remote MCP server:
 
 | Auth mode | URL shape | Use when |
 | --- | --- | --- |
-| **URL Only (OAuth 2.1)** | `https://<host>/<svc>/mcp` | Client supports OAuth discovery (`/.well-known/oauth-authorization-server`). |
-| **URL + Token** | `https://<host>/<svc>/mcp/<TOKEN>` | Client only accepts a URL. Tokens are `lmcp_…` keys scoped per service. |
+| **URL Only (OAuth 2.1)** | `https://<host>/mcp` | Client supports OAuth discovery (`/.well-known/oauth-authorization-server`). |
+| **URL + Token** | `https://<host>/mcp/<TOKEN>` | Client only accepts a URL. Tokens are scoped `lmcp_…` keys. |
 
-`<svc>` is `browser`, `folder`, `terminal`, `desktop`, `download`, or `connector` (or use the unified `/mcp` endpoint). Legacy SSE is available at `/<svc>/sse` and `/<svc>/messages`. Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
+All enabled services are exposed through the shared `/mcp` connector (with Legacy SSE available at `/sse` and `/messages`). Run `npm run token` to print the token and `npm run rotate-token` to rotate it (live-reloaded).
 
 ## CLI Reference
 
