@@ -34,7 +34,7 @@ Guide development, pre-push checks, documentation sync, and commit conventions f
 - **Node 22 timer `.unref()` trap:** Never call `.unref()` on short-lived, `finally`-cleared timers that back an awaited `Promise`. Node 22's `node:test` exits early with `Promise resolution is still pending but the event loop has already resolved`. Reserve `.unref()` strictly for long-lived background intervals and idle-eviction timers.
 - **Windows 8.3 temp paths:** Wrap `mkdtemp(path.join(os.tmpdir(), ...))` in `await realpath(...)` in symlink or `realpathSync` tests so `RUNNER~1` short paths match canonical paths on Windows CI.
 - **Scoped caching only:** Never cache security-sensitive discovery calls (`resolvePath`, `listDevices`) globally; scope short-TTL caches only to redundant within-operation verification.
-- **Coverage gates:** Keep overall coverage above the CI thresholds (`lines >= 87%`, `branches >= 73%`, `functions >= 76%`) by pairing every new tool or helper with targeted unit tests.
+- **Coverage gates:** Keep overall coverage above the CI thresholds (`lines >= 90%`, `branches >= 80%`, `functions >= 80%`) by pairing every new tool or helper with targeted unit tests.
 
 ## Bundled Scripts
 
