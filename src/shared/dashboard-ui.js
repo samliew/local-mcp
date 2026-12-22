@@ -1159,12 +1159,27 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('btn-browser-toggle').addEventListener('click', async () => {
         const btn = $('btn-browser-toggle');
         const enabled = btn.getAttribute('data-enabled') === 'true';
+        const svcStatusEl = $('browser-svc-status');
+        const prevStatusText = svcStatusEl ? svcStatusEl.textContent : null;
+        const prevBtnText = btn.textContent;
+        const prevDanger = btn.classList.contains('danger');
+        const prevDataEnabled = btn.getAttribute('data-enabled') || '';
         btn.disabled = true;
+        btn.textContent = enabled ? 'Disable' : 'Enable';
+        btn.classList.toggle('danger', enabled);
+        btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+        if (svcStatusEl && prevStatusText !== 'STOPPED') {
+          svcStatusEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
+        }
         try {
           await apiPost('/api/services/browser/enable', { enabled });
           await loadInitial();
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });
         } catch (err) {
+          btn.textContent = prevBtnText;
+          btn.classList.toggle('danger', prevDanger);
+          btn.setAttribute('data-enabled', prevDataEnabled);
+          if (svcStatusEl && prevStatusText !== null) svcStatusEl.textContent = prevStatusText;
           showToast('Error: ' + err.message, { type: 'error' });
         } finally {
           btn.disabled = false;

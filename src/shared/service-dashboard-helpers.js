@@ -1753,14 +1753,44 @@ export function renderServiceClientScript(opts) {
         if (action === 'toggle-service') {
           const sid = btn.getAttribute('data-service') || '';
           const enabled = btn.getAttribute('data-enabled') === 'true';
+          const card = btn.closest('.overview-card');
+          const metricEl = card ? card.querySelector('.metric') : null;
+          const prevMetricText = metricEl ? metricEl.textContent : null;
+          const prevBtnText = btn.textContent;
+          const prevDanger = btn.classList.contains('danger');
+          const prevDataEnabled = btn.getAttribute('data-enabled') || '';
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          btn.textContent = enabled ? 'Disable' : 'Enable';
+          btn.classList.toggle('danger', enabled);
+          btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+          if (metricEl && prevMetricText !== 'STOPPED') {
+            metricEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
+          }
           try {
-            await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/enable', { enabled });
+            const resp = await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/enable', { enabled });
+            const resObj = resp && resp.result ? resp.result : null;
+            const actualEnabled = resObj && typeof resObj.enabled === 'boolean' ? resObj.enabled : enabled;
+            btn.textContent = actualEnabled ? 'Disable' : 'Enable';
+            btn.classList.toggle('danger', actualEnabled);
+            btn.setAttribute('data-enabled', actualEnabled ? 'false' : 'true');
+            if (metricEl && prevMetricText !== 'STOPPED') {
+              const rawState =
+                resObj && resObj.status && typeof resObj.status.state === 'string'
+                  ? resObj.status.state.toUpperCase().replace(/_/g, ' ')
+                  : actualEnabled
+                    ? 'RUNNING'
+                    : 'DISABLED';
+              metricEl.textContent = actualEnabled ? rawState : 'DISABLED';
+            }
             if (typeof window.showToast === 'function') {
-              window.showToast((enabled ? 'Enabled ' : 'Disabled ') + sid, { type: 'success' });
+              window.showToast((actualEnabled ? 'Enabled ' : 'Disabled ') + sid, { type: 'success' });
             }
             await refreshView();
           } catch (err) {
+            btn.textContent = prevBtnText;
+            btn.classList.toggle('danger', prevDanger);
+            btn.setAttribute('data-enabled', prevDataEnabled);
+            if (metricEl && prevMetricText !== null) metricEl.textContent = prevMetricText;
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }

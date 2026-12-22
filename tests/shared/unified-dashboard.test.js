@@ -283,3 +283,68 @@ test('DesktopTray separates service-specific items from Global items and syncs p
   assert.equal(dt._readOnlyItem.checked, true);
   assert.equal(dt._funnelItem.checked, true);
 });
+
+test('Service Status Disable/Enable toggle updates status text and button immediately with rollback', async () => {
+  const { renderServiceClientScript } = await import('../../src/shared/service-dashboard-helpers.js');
+
+  const svcScript = renderServiceClientScript({
+    serviceId: 'terminal',
+    serviceLabel: 'Local Terminal',
+    snippetServerName: 'local-mcp',
+    settingsEndpoint: '/api/terminal/settings',
+    localUrl: 'http://127.0.0.1:8932/mcp',
+    disabledTools: [],
+    auditEntries: [],
+    refreshSectionIds: ['sec-overview'],
+  });
+  assert.match(svcScript, /metricEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
+  assert.match(svcScript, /btn\.textContent = enabled \? 'Disable' : 'Enable'/);
+  assert.match(svcScript, /if \(metricEl && prevMetricText !== null\) metricEl\.textContent = prevMetricText/);
+
+  const browserHtml = renderDashboardHtml({
+    services: [
+      {
+        id: 'browser',
+        name: 'Local Browser',
+        enabled: true,
+        state: /** @type {'running'} */ ('running'),
+        port: 8932,
+        routePrefix: '/browser',
+        dashboardPath: '/browser',
+        trayEnabled: true,
+      },
+    ],
+  });
+  assert.match(browserHtml, /svcStatusEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
+  assert.match(browserHtml, /btn\.textContent = enabled \? 'Disable' : 'Enable'/);
+  assert.match(browserHtml, /if \(svcStatusEl && prevStatusText !== null\) svcStatusEl\.textContent = prevStatusText/);
+
+  const sharedHtml = renderSharedDashboardView({
+    services: [
+      {
+        id: 'terminal',
+        name: 'Local Terminal',
+        enabled: true,
+        state: /** @type {'running'} */ ('running'),
+        port: null,
+        routePrefix: '/terminal',
+        dashboardPath: '/terminal',
+        trayEnabled: true,
+      },
+    ],
+    tunnel: {
+      provider: 'none',
+      active: false,
+      publicBaseUrl: null,
+      lastError: null,
+      details: {},
+    },
+    linkMode: 'local',
+    keys: [],
+    pendingOAuth: [],
+    oauthClients: [],
+  });
+  assert.match(sharedHtml, /pill\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
+  assert.match(sharedHtml, /el\.textContent = enabled \? 'Disable' : 'Enable'/);
+  assert.match(sharedHtml, /pill\.className = prevPillClass/);
+});

@@ -1224,8 +1224,33 @@ export function renderSharedDashboardView(state) {
               if (action === 'toggle-service') {
                 const id = el.getAttribute('data-service') || '';
                 const enabled = el.getAttribute('data-enabled') === 'true';
-                await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
-                window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
+                const card = el.closest('[data-service-card]');
+                const pill = card ? card.querySelector('h2 .pill') : null;
+                const prevPillText = pill ? pill.textContent : null;
+                const prevPillClass = pill ? pill.className : null;
+                const prevBtnText = el.textContent;
+                const prevDanger = el.classList.contains('danger');
+                const prevDataEnabled = el.getAttribute('data-enabled') || '';
+                el.textContent = enabled ? 'Disable' : 'Enable';
+                el.classList.toggle('danger', enabled);
+                el.setAttribute('data-enabled', enabled ? 'false' : 'true');
+                if (pill && prevPillText !== 'STOPPED') {
+                  pill.textContent = enabled ? 'RUNNING' : 'DISABLED';
+                  pill.className = 'pill ' + (enabled ? 'ok' : 'warn');
+                }
+                try {
+                  await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
+                  window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
+                } catch (err) {
+                  el.textContent = prevBtnText;
+                  el.classList.toggle('danger', prevDanger);
+                  el.setAttribute('data-enabled', prevDataEnabled);
+                  if (pill && prevPillText !== null && prevPillClass !== null) {
+                    pill.textContent = prevPillText;
+                    pill.className = prevPillClass;
+                  }
+                  throw err;
+                }
               } else if (action === 'restart-service') {
                 const id = el.getAttribute('data-service') || '';
                 const mode = el.getAttribute('data-mode') || 'quick';
