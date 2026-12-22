@@ -6,6 +6,11 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
+import {
+  formatPresetCommandLine,
+  parsePresetCommandLine,
+  renderPresetEditorClientJs,
+} from '../../src/shared/service-dashboard-helpers.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { TrayManager } from '../../src/shared/tray-manager.js';
 import { DesktopTray } from '../../src/shared/desktop-tray.js';
@@ -336,11 +341,7 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   assert.match(sharedHtml, /pill\.className = prevPillClass/);
 });
 
-test('Preset command line parser and formatter preserve quoted paths with spaces', async () => {
-  const { formatPresetCommandLine, parsePresetCommandLine, renderPresetEditorClientJs } = await import(
-    '../../src/shared/service-dashboard-helpers.js'
-  );
-
+test('Preset command line parser and formatter preserve quoted paths with spaces', () => {
   assert.deepEqual(parsePresetCommandLine('"C:\\Google Drive\\My App\\tool.exe" --flag "hello world"'), [
     'C:\\Google Drive\\My App\\tool.exe',
     '--flag',
@@ -353,11 +354,7 @@ test('Preset command line parser and formatter preserve quoted paths with spaces
 
   const formatted = formatPresetCommandLine('C:\\Google Drive\\My App\\tool.exe', ['--flag', 'hello world']);
   assert.equal(formatted, '"C:\\Google Drive\\My App\\tool.exe" --flag "hello world"');
-  assert.deepEqual(parsePresetCommandLine(formatted), [
-    'C:\\Google Drive\\My App\\tool.exe',
-    '--flag',
-    'hello world',
-  ]);
+  assert.deepEqual(parsePresetCommandLine(formatted), ['C:\\Google Drive\\My App\\tool.exe', '--flag', 'hello world']);
 
   const clientJs = renderPresetEditorClientJs({
     presetsDataElId: 'terminal-presets-data',
