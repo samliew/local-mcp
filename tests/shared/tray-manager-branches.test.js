@@ -85,6 +85,11 @@ describe('TrayManager branch coverage', () => {
   it('handles trays without updateState and stopAll during an in-flight start', async () => {
     let stopCalled = 0;
     /** @type {() => void} */
+    let markStartEntered = () => {};
+    const startEntered = new Promise((resolve) => {
+      markStartEntered = () => resolve(undefined);
+    });
+    /** @type {() => void} */
     let releaseStart = () => {};
     const startGate = new Promise((resolve) => {
       releaseStart = () => resolve(undefined);
@@ -95,6 +100,7 @@ describe('TrayManager branch coverage', () => {
         if (cfg.id === 'slow') {
           return {
             start: async () => {
+              markStartEntered();
               await startGate;
               return true;
             },
@@ -128,6 +134,7 @@ describe('TrayManager branch coverage', () => {
       dashboardUrl: 'http://127.0.0.1:8933/slow',
       enabled: true,
     });
+    await startEntered;
     const stopPromise = manager.stopAll();
     releaseStart();
     await Promise.all([slowPromise, stopPromise]);
