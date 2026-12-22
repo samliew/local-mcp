@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createFsTools, inspectSafeChild, loadGitignoreFilter } from '../../src/local-folder/tools/fs-tools.js';
-import { MountManager } from '../../src/local-folder/mounts.js';
-import { SnapshotStore } from '../../src/local-folder/snapshots.js';
+import { MountManager } from '../../src/local-folder/mount-manager.js';
+import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
 
 /**
  * Builds a minimal mock context for testing `createFsTools()` handlers directly.
