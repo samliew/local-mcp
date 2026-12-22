@@ -63,11 +63,7 @@ describe('OpenAPI generator branch coverage', () => {
     assert.equal(spec.servers[0].url, 'https://example.ts.net');
 
     const pathKeys = Object.keys(spec.paths);
-    assert.deepEqual(pathKeys, [
-      '/demo/call/explicit_allowed',
-      '/demo/call/web_tool',
-      '/demo/call/string_schema_tool',
-    ]);
+    assert.deepEqual(pathKeys, ['/demo/call/explicit_allowed', '/demo/call/web_tool', '/demo/call/string_schema_tool']);
 
     const explicitOp = spec.paths['/demo/call/explicit_allowed'].post;
     assert.equal(explicitOp.summary, 'explicit_allowed');

@@ -354,12 +354,7 @@ describe('MySQL driver (mocked mysql2/promise module)', () => {
         ];
       }
       if (typeof arg === 'object' && arg.sql.includes('information_schema.STATISTICS')) {
-        return [
-          [
-            { INDEX_NAME: 'PRIMARY', NON_UNIQUE: 0 },
-            { INDEX_NAME: 'idx_note', NON_UNIQUE: 1 },
-          ],
-        ];
+        return [[{ INDEX_NAME: 'PRIMARY', NON_UNIQUE: 0 }, { INDEX_NAME: 'idx_note', NON_UNIQUE: 1 }]];
       }
       return [[]];
     };
