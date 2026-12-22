@@ -173,8 +173,7 @@ async function pollLocalAgentState(client, predicate, maxAttempts, intervalMs) {
     }
     if (i < attempts - 1 && intervalMs > 0) {
       await new Promise((resolve) => {
-        const t = setTimeout(resolve, intervalMs);
-        t.unref?.();
+        setTimeout(resolve, intervalMs);
       });
     }
   }
