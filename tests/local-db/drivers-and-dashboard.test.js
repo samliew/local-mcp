@@ -354,7 +354,12 @@ describe('MySQL driver (mocked mysql2/promise module)', () => {
         ];
       }
       if (typeof arg === 'object' && arg.sql.includes('information_schema.STATISTICS')) {
-        return [[{ INDEX_NAME: 'PRIMARY', NON_UNIQUE: 0 }, { INDEX_NAME: 'idx_note', NON_UNIQUE: 1 }]];
+        return [
+          [
+            { INDEX_NAME: 'PRIMARY', NON_UNIQUE: 0 },
+            { INDEX_NAME: 'idx_note', NON_UNIQUE: 1 },
+          ],
+        ];
       }
       return [[]];
     };
@@ -448,7 +453,10 @@ describe('SQLite driver edge branches', () => {
       await assert.rejects(() => describeSqliteTable(conn, 'no_such_table'), /not found/);
       const desc = await describeSqliteTable(conn, 'items');
       assert.equal(desc.columns.length, 4);
-      assert.equal(desc.indexes.some((i) => i.name === 'idx_items_label' && i.unique), true);
+      assert.equal(
+        desc.indexes.some((i) => i.name === 'idx_items_label' && i.unique),
+        true
+      );
 
       // Truncated query + BLOB + NULL normalisation
       const q1 = await querySqlite(conn, 'SELECT id, label, payload, note FROM items ORDER BY id', [], 1);
