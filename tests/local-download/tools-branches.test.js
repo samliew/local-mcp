@@ -80,6 +80,11 @@ function makeHarness(opts = {}) {
       actions.push({ action, ids });
       return { done: ids, skipped: [] };
     },
+    queueControl: async (/** @type {string} */ action, /** @type {string | undefined} */ queue) => ({
+      ok: true,
+      action,
+      queue: queue ?? 'default',
+    }),
   });
 
   const cliClient = /** @type {any} */ ({
@@ -521,5 +526,194 @@ describe('LocalDownload tools branch coverage', () => {
     assert.equal(batchRes.succeeded, 2);
     assert.equal(batchRes.failed, 1);
     assert.equal(batchRes.results[2].deletedFiles, true);
+  });
+
+  it('covers download_status, download_list filters, download_add guards, pause, resume, remove, and queue_control', async () => {
+    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-core-'));
+    const tmpDir = await realpath(rawTmp);
+    try {
+      const sampleDownloads = [
+        {
+          id: 1,
+          name: 'a.zip',
+          url: 'https://example.com/a.zip?token=1',
+          status: 'Downloading',
+          category: 'Docs',
+          queue: 'main',
+          size: 100,
+          downloaded: 50,
+          speed: 10,
+        },
+        {
+          id: 2,
+          name: 'b.zip',
+          url: 'https://example.com/b.zip',
+          status: 'Queued',
+          category: 'Media',
+          queue: 'night',
+          size: 200,
+          downloaded: 0,
+          speed: 0,
+        },
+        {
+          id: 3,
+          name: 'c.zip',
+          url: 'https://example.com/c.zip',
+          status: 'Stopped',
+          category: 'Docs',
+          queue: 'main',
+          size: 300,
+          downloaded: 100,
+          speed: 0,
+        },
+        {
+          id: 4,
+          name: 'd.zip',
+          url: 'https://example.com/d.zip',
+          status: 'Complete',
+          category: 'Docs',
+          queue: 'main',
+          size: 400,
+          downloaded: 400,
+          speed: 0,
+        },
+        {
+          id: 5,
+          name: 'e.zip',
+          url: 'https://example.com/e.zip',
+          status: 'Error',
+          category: 'Docs',
+          queue: 'main',
+          size: 500,
+          downloaded: 0,
+          speed: 0,
+          error: 'timeout',
+        },
+      ];
+      const h = makeHarness({
+        downloads: sampleDownloads,
+        settingsOverrides: { allowedDownloadDirs: [tmpDir], redactUrlsInAudit: false },
+      });
+
+      // download_status across all 5 buckets
+      const st = await /** @type {any} */ (h.byName.get('download_status')).handler({}, {});
+      assert.equal(st.counts.total, 5);
+      assert.equal(st.counts.downloading, 1);
+      assert.equal(st.counts.queued, 1);
+      assert.equal(st.counts.stopped, 1);
+      assert.equal(st.counts.complete, 1);
+      assert.equal(st.counts.error, 1);
+
+      // download_status when IPC throws & when stopped
+      const hOffline = makeHarness({ listThrows: true });
+      const stOff = await /** @type {any} */ (hOffline.byName.get('download_status')).handler({}, {});
+      assert.equal(stOff.counts.total, 0);
+
+      // download_list with all filter combinations
+      const listTool = /** @type {any} */ (h.byName.get('download_list'));
+      const f1 = await listTool.handler(
+        { id: 1, status: 'Downloading', category: 'docs', queue: 'main', search: 'a.zip', limit: 10 },
+        {}
+      );
+      assert.equal(f1.returned, 1);
+      assert.equal(f1.downloads[0].url, 'https://example.com/a.zip?token=1');
+
+      // download_add guards: invalid filename, invalid URL, low disk, approval required
+      const addTool = /** @type {any} */ (h.byName.get('download_add'));
+      await assert.rejects(
+        () => addTool.handler({ url: 'https://example.com/x.bin', dir: tmpDir, name: '../evil' }, {}),
+        /filename|invalid|traversal/i
+      );
+      await assert.rejects(() => addTool.handler({ url: 'ftp://', dir: tmpDir }, {}), /Invalid|URL/i);
+
+      const hDisk = makeHarness({
+        free: 10,
+        settingsOverrides: { allowedDownloadDirs: [tmpDir], minFreeDiskBytes: 1000 },
+      });
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (hDisk.byName.get('download_add')).handler(
+            { url: 'https://example.com/x.bin', dir: tmpDir },
+            {}
+          ),
+        /disk|free/i
+      );
+
+      const hApprove = makeHarness({
+        addReturnsId: false,
+        settingsOverrides: { allowedDownloadDirs: [tmpDir], requireApprovalForAdd: true },
+      });
+      const addAppr = /** @type {any} */ (hApprove.byName.get('download_add'));
+      await assert.rejects(
+        () => addAppr.handler({ url: 'https://example.com/x.bin', dir: tmpDir }, {}),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          addAppr.handler(
+            { url: 'https://example.com/x.bin', dir: tmpDir },
+            { requestApproval: async () => ({ approved: false, reason: 'no' }) }
+          ),
+        /Approval denied.*no/
+      );
+      const added = await addAppr.handler(
+        {
+          url: 'https://example.com/x.bin',
+          dir: tmpDir,
+          name: 'x.bin',
+          category: 'Docs',
+          queue: 'main',
+          checksum: 'sha256:abc',
+          later: true,
+        },
+        { requestApproval: async () => ({ approved: true }) }
+      );
+      assert.equal(added.ok, true);
+      assert.equal(added.queued, true);
+      assert.ok(typeof added.id === 'number');
+
+      // download_pause (all=true, empty ids, explicit ids) & download_resume
+      const pauseTool = /** @type {any} */ (h.byName.get('download_pause'));
+      const pausedAll = await pauseTool.handler({ all: true }, {});
+      assert.deepEqual(pausedAll.done, [1]);
+      const hEmpty = makeHarness({ downloads: [] });
+      const pausedEmpty = await /** @type {any} */ (hEmpty.byName.get('download_pause')).handler({ all: true }, {});
+      assert.deepEqual(pausedEmpty.done, []);
+
+      const resumed = await /** @type {any} */ (h.byName.get('download_resume')).handler({ ids: [2, 3] }, {});
+      assert.deepEqual(resumed.done, [2, 3]);
+
+      // download_remove (delete_files false, delete_files true missing/denied/approved + pause_first)
+      const rmTool = /** @type {any} */ (h.byName.get('download_remove'));
+      const rmSoft = await rmTool.handler({ ids: [4], pause_first: true }, {});
+      assert.equal(rmSoft.deletedFiles, false);
+      await assert.rejects(() => rmTool.handler({ ids: [4], delete_files: true }, {}), /approval queue is required/i);
+      await assert.rejects(
+        () => rmTool.handler({ ids: [4], delete_files: true }, { requestApproval: async () => ({ approved: false }) }),
+        /Approval denied/i
+      );
+      const rmHard = await rmTool.handler(
+        { ids: [4], delete_files: true },
+        { requestApproval: async () => ({ approved: true }) }
+      );
+      assert.equal(rmHard.deletedFiles, true);
+
+      // download_queue_control (start blocked in Read-Only, stop allowed in Read-Only, start allowed normally)
+      const qTool = /** @type {any} */ (h.byName.get('download_queue_control'));
+      await assert.rejects(
+        () => qTool.handler({ action: 'start', queue: 'main' }, { getSecurity: () => ({ readOnly: true }) }),
+        /Read-Only/i
+      );
+      const qStop = await qTool.handler({ action: 'stop' }, { getSecurity: () => ({ readOnly: true }) });
+      assert.equal(qStop.action, 'stop_queue');
+      const qStart = await qTool.handler(
+        { action: 'start', queue: 'night' },
+        { getSecurity: () => ({ readOnly: false }) }
+      );
+      assert.equal(qStart.action, 'start_queue');
+      assert.equal(qStart.queue, 'night');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

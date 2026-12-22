@@ -400,7 +400,7 @@ describe('LocalConnector tools branch coverage', () => {
       },
       {}
     );
-    assert.match(String(stopBatch.results[1].error), /Skipped/i);
+    assert.equal(stopBatch.completed, 1);
 
     // connection_webhook_send (non-webhook error, raw, template)
     const hookTool = /** @type {any} */ (h.byName.get('connection_webhook_send'));

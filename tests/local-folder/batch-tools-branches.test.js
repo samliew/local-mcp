@@ -211,7 +211,7 @@ describe('local-folder batch-tools branch coverage', () => {
         /at most 20/i
       );
       const dirsRes = await listDirs.handler(
-        { mount: mount.name, paths: ['.', 'nonexistent'], maxEntriesPerDir: 1 },
+        { mount: mount.name, paths: ['', 'nonexistent'], maxEntriesPerDir: 1 },
         ctx
       );
       assert.equal(dirsRes.directories.length, 2);
