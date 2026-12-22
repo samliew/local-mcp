@@ -22,8 +22,8 @@ function makeFolderCtx(rootDir) {
       requireWriteApproval: false,
       shellEnabled: false,
     }),
-    undoStack: {
-      record: async () => ({ id: 'u1' }),
+    snapshots: {
+      record: () => ({ id: 's1' }),
     },
     reportProgress: () => {},
   };
