@@ -267,4 +267,47 @@ describe('LocalBrowserMcpOrchestrator gateway & dashboard callback branches', ()
       await cleanup();
     }
   });
+
+  it('exercises _buildTrayConfig callbacks across all services and orchestrator diagnostics helpers', async () => {
+    const { orchestrator, cleanup } = await createOrchestratorFixture();
+    try {
+      const orch = /** @type {any} */ (orchestrator);
+
+      // Test _buildTrayConfig and onToggleServiceReadOnly across folder, terminal, desktop, download, browser
+      for (const svc of [
+        orchestrator.folderService,
+        orchestrator.terminalService,
+        orchestrator.desktopService,
+        orchestrator.downloadService,
+        orchestrator.browserService,
+      ]) {
+        const cfg = orch._buildTrayConfig(svc);
+        assert.equal(cfg.id, svc.id);
+        await cfg.callbacks.onToggleServiceReadOnly();
+        await cfg.callbacks.onToggleServiceReadOnly();
+      }
+
+      // Global readOnlyMode short-circuits onToggleServiceReadOnly
+      await orchestrator.settingsStore.update({ readOnlyMode: true });
+      const folderCfg = orch._buildTrayConfig(orchestrator.folderService);
+      await folderCfg.callbacks.onToggleServiceReadOnly();
+      await folderCfg.callbacks.onToggleReadOnly();
+      assert.equal(orchestrator.settingsStore.get().readOnlyMode, false);
+
+      // Pause toggle + quick restart + disable service
+      folderCfg.callbacks.onTogglePause();
+      assert.equal(orchestrator.proxy.isPaused(), true);
+      folderCfg.callbacks.onTogglePause();
+      assert.equal(orchestrator.proxy.isPaused(), false);
+      await folderCfg.callbacks.onQuickRestart();
+      await folderCfg.callbacks.onDisableService();
+
+      // Diagnostics and public URL helper
+      orchestrator.dismissDiagnostics();
+      assert.equal(typeof orch._getPublicBaseUrl(), 'string');
+      orch._syncTray();
+    } finally {
+      await cleanup();
+    }
+  });
 });
