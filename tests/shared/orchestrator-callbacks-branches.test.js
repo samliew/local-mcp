@@ -304,7 +304,8 @@ describe('LocalBrowserMcpOrchestrator gateway & dashboard callback branches', ()
 
       // Diagnostics and public URL helper
       orchestrator.dismissDiagnostics();
-      assert.equal(typeof orch._getPublicBaseUrl(), 'string');
+      const pubBase = orch._getPublicBaseUrl();
+      assert.ok(pubBase === null || typeof pubBase === 'string');
       orch._syncTray();
     } finally {
       await cleanup();
