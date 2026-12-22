@@ -71,16 +71,19 @@ describe('audit-formatter and DesktopNotifier branch coverage', () => {
     ];
 
     for (const [toolName, payload, expected] of cases) {
-      const summary = summarizeAuditPayload({
+      const res = summarizeAuditPayload({
         toolName,
-        detail: JSON.stringify(payload),
+        argsPayload: JSON.stringify(payload),
       });
-      assert.match(summary, expected, `Failed for ${toolName}: got "${summary}"`);
+      assert.match(res.summary, expected, `Failed for ${toolName}: got "${res.summary}"`);
     }
 
     // Non-JSON detail & empty detail
-    assert.equal(summarizeAuditPayload({ toolName: 'x', detail: 'raw non-json text' }), 'raw non-json text');
-    assert.equal(summarizeAuditPayload({ toolName: 'x', detail: '' }), '');
+    assert.equal(
+      summarizeAuditPayload({ toolName: 'x', argsSummary: 'raw non-json text' }).summary,
+      'raw non-json text'
+    );
+    assert.equal(summarizeAuditPayload({ toolName: 'x', argsPayload: '' }).summary, '');
 
     // HTML rendering helpers & escapeHtml
     assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
@@ -92,7 +95,7 @@ describe('audit-formatter and DesktopNotifier branch coverage', () => {
         toolName: 'read_file',
         outcome: 'allowed',
         durationMs: 12,
-        detail: JSON.stringify({ path: 'src/index.js' }),
+        argsPayload: JSON.stringify({ path: 'src/index.js' }),
       },
       0
     );
