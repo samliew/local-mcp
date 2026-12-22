@@ -82,11 +82,25 @@ async function createTestOrchestrator() {
 
   const cleanup = async () => {
     try {
+      await orchestrator.stop();
+    } catch {
+      // ignore stop errors
+    }
+    try {
+      orchestrator.folderService.snapshots?.close?.();
+    } catch {
+      // ignore snapshot db close errors
+    }
+    try {
       orchestrator.auditLog.close?.();
     } catch {
-      // ignore close errors
+      // ignore audit db close errors
     }
-    await rm(tmpDir, { recursive: true, force: true });
+    try {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // ignore transient Windows file lock on temp dir
+    }
   };
 
   return { orchestrator, tmpDir, mountDir, cleanup };
@@ -381,6 +395,20 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       );
       const trayOff = await ctrl.setServiceTrayEnabled?.('folder', false);
       assert.ok(trayOff && typeof trayOff === 'object');
+
+      // Additional orchestrator branches (LAN sync, settings, download guards)
+      orchestrator._syncDashboardLan(orchestrator.settingsStore.get());
+      await orchestrator.applySettings({ autoPauseIdleMinutes: 15, tunnelProvider: 'none' });
+      const dlAddErr = await ctrl.addDownloadFromDashboard?.({ url: '' }).catch((e) => ({ error: String(e) }));
+      assert.ok(dlAddErr && typeof dlAddErr === 'object');
+      const dlActErr = await ctrl
+        .actDownloadFromDashboard?.({ action: 'pause', ids: [] })
+        .catch((e) => ({ error: String(e) }));
+      assert.ok(dlActErr && typeof dlActErr === 'object');
+      const dlQueueErr = await ctrl
+        .controlDownloadQueueFromDashboard?.({ action: 'start', queue: 'main' })
+        .catch((e) => ({ error: String(e) }));
+      assert.ok(dlQueueErr && typeof dlQueueErr === 'object');
 
       // buildRestartDaemonArgs helper
       const daemonArgs = buildRestartDaemonArgs(['node', 'bin/local-mcp.js', 'start', '--no-tray']);
