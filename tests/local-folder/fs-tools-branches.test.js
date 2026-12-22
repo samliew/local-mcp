@@ -129,4 +129,107 @@ describe('fs-tools branch coverage', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('covers find_files walk, gitignore, list_directory, read_file ranges, read_files, outline, and file mutations', async () => {
+    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fs-walk-'));
+    const tmpDir = await realpath(rawTmp);
+    const { byName, ctx, mount, snapshots } = makeFolderHarness(tmpDir);
+    try {
+      await mkdir(path.join(tmpDir, 'src', 'sub'), { recursive: true });
+      await mkdir(path.join(tmpDir, 'node_modules', 'pkg'), { recursive: true });
+      await writeFile(path.join(tmpDir, '.gitignore'), '*.tmp\n', 'utf8');
+      await writeFile(path.join(tmpDir, 'src', 'app.js'), 'export function hi() {\n  return 1;\n}\n', 'utf8');
+      await writeFile(path.join(tmpDir, 'src', 'sub', 'util.js'), 'export const u = 2;\n', 'utf8');
+      await writeFile(path.join(tmpDir, 'src', 'skip.tmp'), 'ignored', 'utf8');
+      await writeFile(path.join(tmpDir, 'node_modules', 'pkg', 'index.js'), 'ignored', 'utf8');
+
+      const mountsRes = await /** @type {any} */ (byName.get('list_mounts')).handler({}, ctx);
+      assert.equal(mountsRes.mounts.length, 1);
+
+      const summary = await /** @type {any} */ (byName.get('project_summary')).handler({ mount: mount.name }, ctx);
+      assert.ok(summary);
+
+      const dirRes = await /** @type {any} */ (byName.get('list_directory')).handler(
+        { mount: mount.name, path: 'src' },
+        ctx
+      );
+      assert.ok(dirRes.entries.length >= 2);
+
+      const info = await /** @type {any} */ (byName.get('get_file_info')).handler(
+        { mount: mount.name, path: 'src/app.js' },
+        ctx
+      );
+      assert.equal(info.isFile, true);
+
+      const readSlice = await /** @type {any} */ (byName.get('read_file')).handler(
+        { mount: mount.name, path: 'src/app.js', startLine: 1, endLine: 2 },
+        ctx
+      );
+      assert.match(readSlice.content, /export function hi/);
+
+      const readBatch = await /** @type {any} */ (byName.get('read_files')).handler(
+        {
+          mount: mount.name,
+          files: [{ path: 'src/app.js' }, { path: 'src/missing.js' }],
+          maxTotalChars: 2000,
+        },
+        ctx
+      );
+      assert.equal(readBatch.results.length, 2);
+
+      const outline = await /** @type {any} */ (byName.get('file_outline')).handler(
+        { mount: mount.name, path: 'src/app.js' },
+        ctx
+      );
+      assert.ok(Array.isArray(outline.symbols));
+
+      const sym = await /** @type {any} */ (byName.get('read_symbol')).handler(
+        { mount: mount.name, path: 'src/app.js', symbol: 'hi' },
+        ctx
+      );
+      assert.ok(sym);
+
+      // find_files walk with pattern & pagination
+      const findPage1 = await /** @type {any} */ (byName.get('find_files')).handler(
+        { mount: mount.name, pattern: '.js', maxResults: 1 },
+        ctx
+      );
+      assert.equal(findPage1.files.length, 1);
+      assert.ok(findPage1.nextCursor);
+
+      const findPage2 = await /** @type {any} */ (byName.get('find_files')).handler(
+        { mount: mount.name, pattern: '.js', maxResults: 5, cursor: findPage1.nextCursor },
+        ctx
+      );
+      assert.ok(findPage2.files.length >= 1);
+
+      // Aborted find_files
+      const ac = new AbortController();
+      ac.abort();
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (byName.get('find_files')).handler({ mount: mount.name }, { ...ctx, signal: ac.signal }),
+        /cancelled/i
+      );
+
+      // File mutations: create_directory, write_file, edit_file, move_file, delete_file
+      await /** @type {any} */ (byName.get('create_directory')).handler({ mount: mount.name, path: 'out' }, ctx);
+      await /** @type {any} */ (byName.get('write_file')).handler(
+        { mount: mount.name, path: 'out/a.txt', content: 'hello world\n' },
+        ctx
+      );
+      await /** @type {any} */ (byName.get('edit_file')).handler(
+        { mount: mount.name, path: 'out/a.txt', oldText: 'hello', newText: 'hi' },
+        ctx
+      );
+      await /** @type {any} */ (byName.get('move_file')).handler(
+        { mount: mount.name, from: 'out/a.txt', to: 'out/b.txt' },
+        ctx
+      );
+      await /** @type {any} */ (byName.get('delete_file')).handler({ mount: mount.name, path: 'out/b.txt' }, ctx);
+    } finally {
+      snapshots.close?.();
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => {});
+    }
+  });
 });
