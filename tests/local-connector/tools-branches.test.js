@@ -127,11 +127,11 @@ describe('LocalConnector tools branch coverage', () => {
     };
 
     const h = makeConnectorHarness({ connections: [writeConn] });
-    const reqTool = /** @type {any} */ (h.byName.get('connector_request'));
+    const reqTool = /** @type {any} */ (h.byName.get('connection_call_api'));
 
     // Missing approval queue
     await assert.rejects(
-      () => reqTool.handler({ connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } }, {}),
+      () => reqTool.handler({ connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } }, {}),
       /approval queue is unavailable/i
     );
 
@@ -139,7 +139,7 @@ describe('LocalConnector tools branch coverage', () => {
     await assert.rejects(
       () =>
         reqTool.handler(
-          { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+          { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
           { requestApproval: async () => ({ approved: false, reason: 'nope' }) }
         ),
       /Approval denied.*nope/
@@ -149,8 +149,8 @@ describe('LocalConnector tools branch coverage', () => {
     const hDis = makeConnectorHarness({ connections: [writeConn], disableOnGetCount: 2 });
     await assert.rejects(
       () =>
-        /** @type {any} */ (hDis.byName.get('connector_request')).handler(
-          { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+        /** @type {any} */ (hDis.byName.get('connection_call_api')).handler(
+          { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
           { requestApproval: async () => ({ approved: true }) }
         ),
       /disabled or removed while awaiting approval/i
@@ -158,14 +158,14 @@ describe('LocalConnector tools branch coverage', () => {
 
     // Approved write + second call hits rate limit
     const okRes = await reqTool.handler(
-      { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+      { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
       { requestApproval: async () => ({ approved: true }) }
     );
     assert.equal(okRes.status, 200);
     await assert.rejects(
       () =>
         reqTool.handler(
-          { connection_id: 'api', method: 'POST', path: '/items', body: { a: 2 } },
+          { connectionId: 'api', method: 'POST', path: '/items', body: { a: 2 } },
           { requestApproval: async () => ({ approved: true }) }
         ),
       /Rate limit exceeded/i
@@ -212,14 +212,15 @@ describe('LocalConnector tools branch coverage', () => {
       },
     });
 
-    const pagTool = /** @type {any} */ (h.byName.get('connector_paginate'));
+    const pagTool = /** @type {any} */ (h.byName.get('connection_paginate'));
     const res = await pagTool.handler(
       {
-        connection_id: 'gh',
+        connectionId: 'gh',
         path: '/items',
-        cursor_field: 'meta.next_cursor',
-        cursor_param: 'cursor',
-        max_pages: 3,
+        nextMode: 'json_cursor',
+        cursorField: 'meta.next_cursor',
+        cursorParam: 'cursor',
+        maxPages: 3,
       },
       {}
     );
@@ -227,7 +228,8 @@ describe('LocalConnector tools branch coverage', () => {
 
     // Unknown connection
     await assert.rejects(
-      () => /** @type {any} */ (h.byName.get('connector_request')).handler({ connection_id: 'missing', path: '/' }, {}),
+      () =>
+        /** @type {any} */ (h.byName.get('connection_call_api')).handler({ connectionId: 'missing', path: '/' }, {}),
       /not found/i
     );
   });

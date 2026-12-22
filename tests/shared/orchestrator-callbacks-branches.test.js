@@ -97,7 +97,7 @@ describe('LocalBrowserMcpOrchestrator gateway & dashboard callback branches', ()
     const { orchestrator, cleanup } = await createOrchestratorFixture();
     try {
       const gw = /** @type {any} */ (orchestrator.gateway);
-      assert.equal(typeof gw._isOpenApiEnabled('folder'), 'boolean');
+      assert.equal(typeof gw._restRouter._isOpenApiEnabled('folder'), 'boolean');
       gw._onRateLimitLockout('127.0.0.1', 30);
 
       const op = /** @type {any} */ (orchestrator.gateway.getUnifiedMcp())._operatorController;
