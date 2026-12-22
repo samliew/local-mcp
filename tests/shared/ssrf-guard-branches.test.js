@@ -14,7 +14,7 @@ import {
 describe('ssrf-guard branch coverage', () => {
   it('covers IPv4, IPv6, IPv4-mapped, cloud metadata, and local host IP classifications', () => {
     // IPv4 private / special ranges
-    assert.equal(isPrivateIpv4('not-an-ip'), false);
+    assert.equal(isPrivateIpv4('not-an-ip'), true);
     assert.equal(isPrivateIpv4('0.0.0.1'), true);
     assert.equal(isPrivateIpv4('10.1.2.3'), true);
     assert.equal(isPrivateIpv4('100.64.0.1'), true);

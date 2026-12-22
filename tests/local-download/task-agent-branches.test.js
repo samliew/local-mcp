@@ -149,7 +149,7 @@ describe('local-download task-agent branch coverage', () => {
         reportProgress: () => {},
       }
     );
-    assert.equal(res.answer, 'All done.');
+    assert.equal(res.summary, 'All done.');
     assert.ok(res.steps >= 1);
   });
 });
