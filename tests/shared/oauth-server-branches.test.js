@@ -113,7 +113,7 @@ describe('OAuthServer branch coverage', () => {
       assert.ok(reqIdMatch?.[1] && csrfMatch?.[1]);
 
       // POST /oauth/authorize expired/unknown request_id -> 400
-      const pMissing = await fetch(`${base}/oauth/authorize`, {
+      const pMissing = await fetch(`${base}/oauth/authorize/complete`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ request_id: 'missing-id', csrf_token: 'x', master_token: 'y' }),
@@ -121,7 +121,7 @@ describe('OAuthServer branch coverage', () => {
       assert.equal(pMissing.status, 400);
 
       // POST /oauth/authorize invalid CSRF -> 403
-      const pCsrf = await fetch(`${base}/oauth/authorize`, {
+      const pCsrf = await fetch(`${base}/oauth/authorize/complete`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ request_id: reqIdMatch[1], csrf_token: 'wrong-csrf', master_token: 'y' }),
@@ -129,7 +129,7 @@ describe('OAuthServer branch coverage', () => {
       assert.equal(pCsrf.status, 403);
 
       // POST /oauth/authorize invalid master token -> 403
-      const pBadKey = await fetch(`${base}/oauth/authorize`, {
+      const pBadKey = await fetch(`${base}/oauth/authorize/complete`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -141,7 +141,7 @@ describe('OAuthServer branch coverage', () => {
       assert.equal(pBadKey.status, 403);
 
       // POST /oauth/authorize valid key with non-overlapping scopes -> 403
-      const pNoScope = await fetch(`${base}/oauth/authorize`, {
+      const pNoScope = await fetch(`${base}/oauth/authorize/complete`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({

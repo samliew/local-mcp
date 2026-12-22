@@ -23,8 +23,12 @@ function makeFolderHarness(rootDir, opts = {}) {
   const ctx = {
     mounts,
     snapshots,
-    isSecretGuardEnabled: () => opts.secretGuardEnabled ?? true,
-    isReadOnly: () => opts.readOnly ?? false,
+    getSecurity: () => ({
+      readOnly: opts.readOnly ?? false,
+      secretGuardEnabled: opts.secretGuardEnabled ?? true,
+      requireWriteApproval: false,
+      shellEnabled: false,
+    }),
     approvalRequired: false,
     requestApproval: undefined,
     signal: undefined,
