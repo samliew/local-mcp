@@ -25,7 +25,7 @@ function makeDesktopCtx(opts = {}) {
       allowScreenshots: opts.allowScreenshots ?? true,
       allowClipboardWrite: opts.allowClipboardWrite ?? true,
     }),
-    recordScreenshot: (entry) => {
+    recordScreenshot: /** @param {Record<string, unknown>} entry */ (entry) => {
       recordedScreenshots.push(entry);
     },
     requestApproval:
