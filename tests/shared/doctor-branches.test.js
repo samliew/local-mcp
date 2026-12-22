@@ -78,7 +78,11 @@ describe('Doctor diagnostics branch coverage', () => {
       const cfg2 = makeDoctorConfig(tmpDir, ['--browser-engine', 'firefox']);
       cfg2.services = {
         ...cfg2.services,
-        desktop: { ...cfg2.services?.desktop, enabled: true, meshcentral: { enabled: true, port: 29104 } },
+        desktop: {
+          ...cfg2.services?.desktop,
+          enabled: true,
+          meshcentral: /** @type {any} */ ({ ...cfg2.services?.desktop?.meshcentral, enabled: true, port: 29104 }),
+        },
       };
 
       const res2 = await runDoctor(cfg2, {
@@ -138,7 +142,11 @@ describe('Doctor diagnostics branch coverage', () => {
         cfg3.tunnelProvider = 'none';
         cfg3.services = {
           ...cfg3.services,
-          desktop: { ...cfg3.services?.desktop, enabled: true, meshcentral: { enabled: true, port: 29104 } },
+          desktop: {
+            ...cfg3.services?.desktop,
+            enabled: true,
+            meshcentral: /** @type {any} */ ({ ...cfg2.services?.desktop?.meshcentral, enabled: true, port: 29104 }),
+          },
         };
 
         const res3 = await runDoctor(cfg3, {

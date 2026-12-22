@@ -57,6 +57,7 @@ function makeConn(overrides = {}) {
     timeoutMs: 5000,
     blockedTables: [],
     redactedColumns: [],
+    secrets: {},
     ...overrides,
   };
 }
@@ -232,6 +233,7 @@ describe('PostgreSQL driver (mocked pg module)', () => {
     assert.equal(wr.changes, 3);
     assert.equal(wr.lastInsertRowid, null);
 
+    /** @type {string[]} */
     const seenSql = [];
     queryHandler = async (sql) => {
       seenSql.push(sql);

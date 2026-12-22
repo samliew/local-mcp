@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { renderApiDocsView } from '../../src/shared/dashboard-api-docs.js';
 import { generateOpenApiSpec, sanitizeOperationId } from '../../src/shared/openapi-generator.js';
 
 describe('OpenAPI generator branch coverage', () => {
@@ -86,5 +87,13 @@ describe('OpenAPI generator branch coverage', () => {
     const strOp = spec.paths['/demo/call/string_schema_tool'].post;
     assert.equal(strOp.requestBody.content['application/json'].schema.type, 'string');
     assert.equal(strOp.requestBody.content['application/json'].schema.properties, undefined);
+  });
+});
+
+describe('Dashboard API Docs standalone view', () => {
+  it('renders standalone API docs page with dashboard shell', () => {
+    const html = renderApiDocsView({ services: [], proxy: { paused: true } });
+    assert.ok(html.includes('Dashboard API'));
+    assert.ok(html.includes('apidocs-search'));
   });
 });
