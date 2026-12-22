@@ -117,7 +117,12 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
           if (sig.includes('OpenProcess')) return { handle: 1 };
           if (sig.includes('CloseHandle')) return () => true;
           if (sig.includes('QueryFullProcessImageNameW')) {
-            return (/** @type {unknown} */ _h, /** @type {number} */ _f, /** @type {Uint16Array} */ buf, /** @type {number[]} */ sz) => {
+            return (
+              /** @type {unknown} */ _h,
+              /** @type {number} */ _f,
+              /** @type {Uint16Array} */ buf,
+              /** @type {number[]} */ sz
+            ) => {
               const encoded = Buffer.from(cfg.exePath, 'utf16le');
               new Uint8Array(buf.buffer).set(encoded);
               sz[0] = cfg.exePath.length;
@@ -249,10 +254,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       );
 
       // Oversized payload rejected client-side
-      await assert.rejects(
-        () => helper.request('ping', { blob: 'x'.repeat(70_000) }),
-        /exceeds 64 KB/
-      );
+      await assert.rejects(() => helper.request('ping', { blob: 'x'.repeat(70_000) }), /exceeds 64 KB/);
 
       // Aborted signal rejected immediately
       const ac = new AbortController();

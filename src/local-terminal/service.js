@@ -318,7 +318,9 @@ export class LocalTerminalService extends McpServiceBase {
           throw new Error(`Tool "${toolName}" is blocked: Local Terminal is now in Read-Only mode.`);
         }
         if (isElevated && !this.allowElevated) {
-          throw new Error(`Tool "${toolName}" is blocked: Elevated Terminal access was disabled while awaiting approval.`);
+          throw new Error(
+            `Tool "${toolName}" is blocked: Elevated Terminal access was disabled while awaiting approval.`
+          );
         }
       },
     };

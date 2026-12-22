@@ -38,8 +38,14 @@ export const SERVICE_CAPABILITIES = Object.freeze({
  * @returns {boolean}
  */
 function timingSafeSecretEqual(a, b) {
-  const ha = crypto.createHash('sha256').update(String(a ?? ''), 'utf8').digest();
-  const hb = crypto.createHash('sha256').update(String(b ?? ''), 'utf8').digest();
+  const ha = crypto
+    .createHash('sha256')
+    .update(String(a ?? ''), 'utf8')
+    .digest();
+  const hb = crypto
+    .createHash('sha256')
+    .update(String(b ?? ''), 'utf8')
+    .digest();
   return crypto.timingSafeEqual(ha, hb);
 }
 
@@ -359,8 +365,7 @@ export class ElevatedHelper extends EventEmitter {
         taskStatus = await this._getTaskStatusFn({ platform: this._platform });
         this._taskInstalled = Boolean(taskStatus.installed);
       }
-      const canUseTask =
-        taskStatus.installed && desiredCaps.every((c) => taskStatus.maxCapabilities.includes(c));
+      const canUseTask = taskStatus.installed && desiredCaps.every((c) => taskStatus.maxCapabilities.includes(c));
       /** @type {'scheduled-task' | 'runas'} */
       const mode = canUseTask ? 'scheduled-task' : 'runas';
 

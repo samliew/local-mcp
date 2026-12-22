@@ -902,7 +902,7 @@ export class LocalBrowserMcpOrchestrator {
               sharedLocalMcp: flatUrls.sharedLocalMcp ?? null,
             },
             startup: getWindowsStartupStatus(),
-      elevatedHelper: this.elevatedHelper.getStatus(),
+            elevatedHelper: this.elevatedHelper.getStatus(),
             dashboardLanUrls: s.dashboardLanEnabled ? getLanDashboardUrls(this.dashboard.getPort()) : [],
             proxy: this.proxy.getStats(),
             agent: await this.llmRouter.probeAll({ force: false }).catch(() => null),
@@ -2383,7 +2383,9 @@ export class LocalBrowserMcpOrchestrator {
         },
         setServiceElevated: async (serviceId, enabled, opts = {}) => {
           if (serviceId !== 'desktop' && serviceId !== 'terminal') {
-            const err = new Error(`Elevated access is only supported for "desktop" and "terminal" (got "${serviceId}").`);
+            const err = new Error(
+              `Elevated access is only supported for "desktop" and "terminal" (got "${serviceId}").`
+            );
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
             throw err;
           }
@@ -4293,7 +4295,10 @@ export class LocalBrowserMcpOrchestrator {
       }
       assertNotStopping();
 
-      if (!loadedSettings.readOnlyMode && (loadedSettings.services.desktop.allowElevated || loadedSettings.services.terminal.allowElevated)) {
+      if (
+        !loadedSettings.readOnlyMode &&
+        (loadedSettings.services.desktop.allowElevated || loadedSettings.services.terminal.allowElevated)
+      ) {
         void this.elevatedHelper
           .autoStartIfConfigured({
             desktop: loadedSettings.services.desktop.allowElevated,

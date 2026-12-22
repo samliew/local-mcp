@@ -48,7 +48,9 @@ export const X11_KEYSYM_MAP = Object.freeze({
  * @returns {number}
  */
 export function resolveX11Keysym(key) {
-  const norm = String(key ?? '').trim().toLowerCase();
+  const norm = String(key ?? '')
+    .trim()
+    .toLowerCase();
   if (!norm) throw new Error('Key name is required.');
   if (norm in X11_KEYSYM_MAP) return X11_KEYSYM_MAP[norm];
   if (norm.length === 1) {

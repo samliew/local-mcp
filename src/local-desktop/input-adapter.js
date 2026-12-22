@@ -19,7 +19,9 @@ export const DEFAULT_TYPE_DELAY_MS = 8;
  */
 export function isBlockedHotkey(modifiers, key) {
   const mods = new Set(modifiers.map((m) => String(m).trim().toLowerCase()));
-  const k = String(key ?? '').trim().toLowerCase();
+  const k = String(key ?? '')
+    .trim()
+    .toLowerCase();
   const hasMeta = mods.has('meta') || mods.has('win') || mods.has('super');
   const hasCtrl = mods.has('ctrl') || mods.has('control');
   const hasAlt = mods.has('alt');
@@ -333,7 +335,12 @@ export class DesktopInputAdapter {
         }
 
         if (params.action === 'drag') {
-          if (params.x === undefined || params.y === undefined || params.toX === undefined || params.toY === undefined) {
+          if (
+            params.x === undefined ||
+            params.y === undefined ||
+            params.toX === undefined ||
+            params.toY === undefined
+          ) {
             throw new Error('drag requires x, y, toX, and toY.');
           }
           const start = resolvePt(params.x, params.y);

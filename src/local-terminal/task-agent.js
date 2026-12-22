@@ -145,7 +145,9 @@ export function createTerminalTaskAgentTools(deps) {
                 typeof validated.sessionId === 'string' &&
                 ctx.pty?.isElevatedSession?.(validated.sessionId))
             ) {
-              throw new Error('Elevated terminal execution is not permitted inside autonomous terminal_run_task loops.');
+              throw new Error(
+                'Elevated terminal execution is not permitted inside autonomous terminal_run_task loops.'
+              );
             }
             const innerCtx = {
               ...deps.buildContext(signal),

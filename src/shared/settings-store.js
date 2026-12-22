@@ -2043,10 +2043,8 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof dp.allowScreenCapture === 'boolean') next.services.desktop.allowScreenCapture = dp.allowScreenCapture;
       if (typeof dp.allowClipboardWrite === 'boolean')
         next.services.desktop.allowClipboardWrite = dp.allowClipboardWrite;
-      if (typeof dp.allowDesktopInput === 'boolean')
-        next.services.desktop.allowDesktopInput = dp.allowDesktopInput;
-      if (typeof dp.allowElevated === 'boolean')
-        next.services.desktop.allowElevated = dp.allowElevated;
+      if (typeof dp.allowDesktopInput === 'boolean') next.services.desktop.allowDesktopInput = dp.allowDesktopInput;
+      if (typeof dp.allowElevated === 'boolean') next.services.desktop.allowElevated = dp.allowElevated;
       if (typeof dp.maxImageWidth === 'number' && Number.isFinite(dp.maxImageWidth)) {
         next.services.desktop.maxImageWidth = Math.min(3840, Math.max(320, Math.round(dp.maxImageWidth)));
       }

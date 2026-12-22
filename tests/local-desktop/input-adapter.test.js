@@ -250,10 +250,7 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     await adapter.keyboard({ action: 'hotkey', modifiers: ['ctrl'], key: 'c' });
     assert.ok(log.includes('key:ctrl:down'));
     assert.ok(log.includes('key:ctrl:up'));
-    await assert.rejects(
-      () => adapter.keyboard({ action: 'hotkey', modifiers: ['win'], key: 'l' }),
-      /blocked/i
-    );
+    await assert.rejects(() => adapter.keyboard({ action: 'hotkey', modifiers: ['win'], key: 'l' }), /blocked/i);
   });
 
   it('delegates to elevatedHelper RPC when active with desktop.input capability', async () => {

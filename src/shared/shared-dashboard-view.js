@@ -163,7 +163,10 @@ export function renderSharedDashboardView(state) {
             s.id === 'desktop' || s.id === 'terminal'
               ? (() => {
                   const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
-                  const svcRo = Boolean(state.settings.readOnlyMode || (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly));
+                  const svcRo = Boolean(
+                    state.settings.readOnlyMode ||
+                    (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
+                  );
                   return `
           <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated"${svcRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ` data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only)."`}>Elevated: ${elevOn ? 'ON' : 'OFF'}</button>`;
                 })()

@@ -787,7 +787,10 @@ export function quoteWindowsCommandLineArg(arg) {
   }
   if (str.length === 0) return '""';
   if (!/[\s"\\]/.test(str)) return str;
-  return `"${str.replace(/(\\+)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/(?<!\\)"/g, '\\"')}"`;
+  return `"${str
+    .replace(/(\\+)"/g, '$1$1\\"')
+    .replace(/(\\+)$/, '$1$1')
+    .replace(/(?<!\\)"/g, '\\"')}"`;
 }
 
 /**
@@ -835,12 +838,20 @@ async function tryKoffiShellExecute(params, loadKoffiFn) {
     const kernel32 = koffi.load('kernel32.dll');
     const ShellExecuteW = shell32.func('intptr __stdcall ShellExecuteW(void*, str16, str16, str16, str16, int)');
     const GetLastError = kernel32.func('uint32 __stdcall GetLastError()');
-    const ret = Number(ShellExecuteW(null, 'runas', params.file, params.argsString, params.cwd || null, params.showCmd));
+    const ret = Number(
+      ShellExecuteW(null, 'runas', params.file, params.argsString, params.cwd || null, params.showCmd)
+    );
     if (ret > 32) {
       return { ok: true, hInstance: ret, pid: null };
     }
     const lastErr = Number(GetLastError()) || ret;
-    return { ok: false, hInstance: ret, pid: null, errorCode: lastErr, error: `ShellExecuteW failed (code ${lastErr})` };
+    return {
+      ok: false,
+      hInstance: ret,
+      pid: null,
+      errorCode: lastErr,
+      error: `ShellExecuteW failed (code ${lastErr})`,
+    };
   } catch (err) {
     return {
       ok: false,

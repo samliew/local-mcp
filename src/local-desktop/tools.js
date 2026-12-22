@@ -591,7 +591,8 @@ export function createDesktopTools(providers = {}) {
           if (Array.isArray(displays) && displays.length > 0) {
             const matched =
               args.screen !== undefined
-                ? displays.find((d) => String(/** @type {any} */ (d)?.id ?? '') === String(args.screen)) ?? displays[0]
+                ? (displays.find((d) => String(/** @type {any} */ (d)?.id ?? '') === String(args.screen)) ??
+                  displays[0])
                 : displays[0];
             const m = /** @type {Record<string, unknown>} */ (matched || {});
             const dw = Number(m.width ?? 0);

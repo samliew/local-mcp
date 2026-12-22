@@ -73,7 +73,9 @@ export const WIN32_VK_MAP = Object.freeze({
  * @returns {number}
  */
 export function resolveWin32Vk(key) {
-  const norm = String(key ?? '').trim().toLowerCase();
+  const norm = String(key ?? '')
+    .trim()
+    .toLowerCase();
   if (!norm) throw new Error('Key name is required.');
   if (norm in WIN32_VK_MAP) return WIN32_VK_MAP[norm];
   if (norm.length === 1) {

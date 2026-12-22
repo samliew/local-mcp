@@ -102,18 +102,21 @@ export class PtyManager {
     /** @type {Set<Promise<void>>} */
     this._pendingKills = new Set();
     if (this._elevatedHelper && typeof this._elevatedHelper.on === 'function') {
-      this._elevatedHelper.on('notification', (/** @type {{ method?: string, params?: Record<string, unknown> }} */ ev) => {
-        const sid = typeof ev?.params?.sessionId === 'string' ? ev.params.sessionId : '';
-        if (!sid) return;
-        const sess = this._sessions.get(sid);
-        if (!sess || !sess.elevated) return;
-        if (ev.method === 'pty.data' && typeof ev.params?.data === 'string') {
-          sess.appendOutput?.(ev.params.data);
-        } else if (ev.method === 'pty.exit') {
-          const code = typeof ev.params?.exitCode === 'number' ? ev.params.exitCode : null;
-          sess.markExited?.(code);
+      this._elevatedHelper.on(
+        'notification',
+        (/** @type {{ method?: string, params?: Record<string, unknown> }} */ ev) => {
+          const sid = typeof ev?.params?.sessionId === 'string' ? ev.params.sessionId : '';
+          if (!sid) return;
+          const sess = this._sessions.get(sid);
+          if (!sess || !sess.elevated) return;
+          if (ev.method === 'pty.data' && typeof ev.params?.data === 'string') {
+            sess.appendOutput?.(ev.params.data);
+          } else if (ev.method === 'pty.exit') {
+            const code = typeof ev.params?.exitCode === 'number' ? ev.params.exitCode : null;
+            sess.markExited?.(code);
+          }
         }
-      });
+      );
     }
   }
 

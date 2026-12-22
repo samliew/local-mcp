@@ -40,7 +40,10 @@ const desktopKeyboardSchema = z.object({
   text: z.string().max(MAX_TYPE_CHARS).optional(),
   delayMs: z.number().int().min(0).max(MAX_TYPE_DELAY_MS).optional(),
   key: z.string().min(1).max(32).optional(),
-  modifiers: z.array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd'])).max(4).optional(),
+  modifiers: z
+    .array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd']))
+    .max(4)
+    .optional(),
 });
 
 const batchStepSchema = z.discriminatedUnion('kind', [
@@ -64,7 +67,10 @@ const batchStepSchema = z.discriminatedUnion('kind', [
     text: z.string().max(MAX_TYPE_CHARS).optional(),
     delayMs: z.number().int().min(0).max(MAX_TYPE_DELAY_MS).optional(),
     key: z.string().min(1).max(32).optional(),
-    modifiers: z.array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd'])).max(4).optional(),
+    modifiers: z
+      .array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd']))
+      .max(4)
+      .optional(),
   }),
   z.object({
     kind: z.literal('wait'),
@@ -131,7 +137,8 @@ export function createDesktopInputTools(options) {
       category: 'read',
       requiredScope: 'desktop:read',
       readOnlyAllowed: true,
-      description: 'Read the live OS cursor coordinates, virtual desktop bounds, active input backend, and elevation state.',
+      description:
+        'Read the live OS cursor coordinates, virtual desktop bounds, active input backend, and elevation state.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: desktopCursorPositionSchema,
       inputSchema: zodToToolInputSchema(desktopCursorPositionSchema),

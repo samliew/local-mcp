@@ -443,7 +443,9 @@ export async function createElevatedWorkerRuntime(options) {
         : [];
       const defaultBin = platform === 'win32' ? process.env.COMSPEC || 'cmd.exe' : process.env.SHELL || '/bin/sh';
       const requestedShell = typeof params?.shell === 'string' && params.shell.trim() ? params.shell.trim() : '';
-      const shellBin = requestedShell || (allowedShells.length > 0 ? (allowedShells.includes(defaultBin) ? defaultBin : allowedShells[0]) : defaultBin);
+      const shellBin =
+        requestedShell ||
+        (allowedShells.length > 0 ? (allowedShells.includes(defaultBin) ? defaultBin : allowedShells[0]) : defaultBin);
       if (allowedShells.length > 0 && !allowedShells.includes(shellBin)) {
         throw new Error(`Shell "${shellBin}" is not in the allowedShells list.`);
       }
@@ -722,8 +724,7 @@ export async function runElevatedWorkerCli(argv = process.argv.slice(2)) {
   });
 }
 
-const isMain =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   runElevatedWorkerCli().catch(() => {
     process.exit(1);

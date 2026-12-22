@@ -486,7 +486,11 @@ export class LocalDesktopService extends McpServiceBase {
     }
     if (toolName === 'desktop_input_batch' && Array.isArray(next.steps)) {
       next.steps = next.steps.map((step) => {
-        if (step && typeof step === 'object' && typeof (/** @type {Record<string, unknown>} */ (step).text) === 'string') {
+        if (
+          step &&
+          typeof step === 'object' &&
+          typeof (/** @type {Record<string, unknown>} */ (step).text) === 'string'
+        ) {
           const s = /** @type {Record<string, unknown>} */ (step);
           return { ...s, text: `[REDACTED_TYPED_TEXT (${String(s.text).length} chars)]` };
         }

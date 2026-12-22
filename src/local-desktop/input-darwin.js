@@ -83,7 +83,9 @@ export const DARWIN_KEYCODE_MAP = Object.freeze({
  * @returns {number}
  */
 export function resolveDarwinKeycode(key) {
-  const norm = String(key ?? '').trim().toLowerCase();
+  const norm = String(key ?? '')
+    .trim()
+    .toLowerCase();
   if (!norm || !(norm in DARWIN_KEYCODE_MAP)) {
     throw new Error(`Unsupported macOS key "${key}".`);
   }
