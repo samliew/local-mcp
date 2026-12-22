@@ -43,8 +43,7 @@ export const LAST_BUILD_ERROR_FILENAME = 'last-build-error.json';
 function delay(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
+    setTimeout(resolve, ms);
   });
 }
 
