@@ -41,7 +41,7 @@ import {
  * @returns {import('../../src/shared/settings-store.js').DbConnection}
  */
 function makeConn(overrides = {}) {
-  return {
+  return /** @type {import('../../src/shared/settings-store.js').DbConnection} */ ({
     id: 'conn-1',
     name: 'Primary DB',
     driver: 'postgres',
@@ -59,7 +59,7 @@ function makeConn(overrides = {}) {
     redactedColumns: [],
     secrets: {},
     ...overrides,
-  };
+  });
 }
 
 describe('PostgreSQL driver (mocked pg module)', () => {
