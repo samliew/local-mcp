@@ -1,6 +1,7 @@
 // @ts-check
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
+  formatPresetCommandLine,
   renderAuditSection,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
@@ -90,7 +91,7 @@ export function renderTerminalDashboardView(state) {
               .map(
                 (p, idx) => `<tr>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
-                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml([p.command, ...(p.args ?? [])].join(' '))}</button></td>
+                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
                   <td class="text-right nowrap"><button type="button" class="btn primary" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
                 </tr>`
               )

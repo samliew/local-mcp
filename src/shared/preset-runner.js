@@ -240,7 +240,7 @@ export function resolvePresetExecSpec(command, args, env) {
       return { bin: process.execPath, args: [npmCli, ...args] };
     }
 
-    for (const a of [command, ...args]) {
+    for (const a of args) {
       if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
         throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
       }
@@ -248,9 +248,11 @@ export function resolvePresetExecSpec(command, args, env) {
     if (/[\r\n\0"&|<>^%!]/.test(resolvedShim)) {
       throw new Error('Resolved preset path contains disallowed Windows cmd.exe metacharacters.');
     }
+    // Omit /s when resolvedShim contains spaces so cmd.exe preserves quotes around the executable path.
+    const cmdFlags = /\s/.test(resolvedShim) ? ['/d', '/c'] : ['/d', '/s', '/c'];
     return {
       bin: process.env.ComSpec || 'cmd.exe',
-      args: ['/d', '/s', '/c', resolvedShim, ...args],
+      args: [...cmdFlags, resolvedShim, ...args],
     };
   }
 

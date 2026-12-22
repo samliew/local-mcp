@@ -1907,6 +1907,74 @@ export function renderServiceClientScript(opts) {
 }
 
 /**
+ * Splits a preset command-line string into `[command, ...args]`, respecting single and double
+ * quotes while preserving Windows backslashes (only `\"` inside double quotes or `\'` inside
+ * single quotes is unescaped). Throws on unclosed quotes.
+ *
+ * @param {string} raw
+ * @returns {string[]}
+ */
+export function parsePresetCommandLine(raw) {
+  const input = String(raw || '').trim();
+  if (!input) return [];
+  /** @type {string[]} */
+  const tokens = [];
+  let current = '';
+  let quote = '';
+  let inToken = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < input.length && input[i + 1] === quote) {
+        current += quote;
+        i += 1;
+      } else if (ch === quote) {
+        quote = '';
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+    } else if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (quote) {
+    throw new Error('Unclosed quote in preset command');
+  }
+  if (inToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+/**
+ * Formats a preset's `command` and `args` back into an editable command-line string,
+ * quoting any token that contains whitespace or double quotes so round-tripping preserves spaces.
+ *
+ * @param {string} command
+ * @param {string[]} [args]
+ * @returns {string}
+ */
+export function formatPresetCommandLine(command, args = []) {
+  return [command, ...(Array.isArray(args) ? args : [])]
+    .filter((part) => part !== undefined && part !== null && String(part).length > 0)
+    .map((part) => {
+      const s = String(part);
+      return /[\s"]/.test(s) ? '"' + s.replace(/"/g, '\\"') + '"' : s;
+    })
+    .join(' ');
+}
+
+/**
  * Generates shared client-side JavaScript implementing `handlePresetAction(action, btn)` for
  * `add-preset`, `edit-preset`, `run-preset`, and `delete-preset` actions on `/folder` and `/terminal`.
  *
@@ -1927,6 +1995,53 @@ export function renderPresetEditorClientJs(opts) {
   const includeMount = Boolean(opts.includeMount);
 
   return `
+      function parsePresetCommandLine(raw) {
+        const input = String(raw || '').trim();
+        if (!input) return [];
+        const tokens = [];
+        let current = '';
+        let quote = '';
+        let inToken = false;
+        for (let i = 0; i < input.length; i += 1) {
+          const ch = input[i];
+          if (quote) {
+            if (ch === '\\\\' && i + 1 < input.length && input[i + 1] === quote) {
+              current += quote;
+              i += 1;
+            } else if (ch === quote) {
+              quote = '';
+            } else {
+              current += ch;
+            }
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+            inToken = true;
+          } else if (/\\s/.test(ch)) {
+            if (inToken) {
+              tokens.push(current);
+              current = '';
+              inToken = false;
+            }
+          } else {
+            current += ch;
+            inToken = true;
+          }
+        }
+        if (quote) throw new Error('Unclosed quote in preset command');
+        if (inToken) tokens.push(current);
+        return tokens;
+      }
+
+      function formatPresetCommandLine(command, args) {
+        return [command, ...(Array.isArray(args) ? args : [])]
+          .filter((part) => part !== undefined && part !== null && String(part).length > 0)
+          .map((part) => {
+            const s = String(part);
+            return /[\\s"]/.test(s) ? '"' + s.replace(/"/g, '\\\\"') + '"' : s;
+          })
+          .join(' ');
+      }
+
       function readCurrentPresets() {
         const dataEl = document.getElementById(${dataElId});
         if (!dataEl || !dataEl.textContent) return [];
@@ -1949,7 +2064,8 @@ export function renderPresetEditorClientJs(opts) {
             if (currentPresets.some((p) => String(p.name || '').trim().toLowerCase() === name.toLowerCase())) {
               throw new Error('Preset "' + name + '" already exists');
             }
-            const parts = rawCommand.split(/\\s+/).filter(Boolean);
+            const parts = parsePresetCommandLine(rawCommand);
+            if (!parts.length || !parts[0]) throw new Error('Preset name and command are required');
             const nextItem = {
               id: 'preset_' + Date.now().toString(36),
               name,
@@ -1978,7 +2094,7 @@ export function renderPresetEditorClientJs(opts) {
           if (!preset || (field !== 'name' && field !== 'command')) return true;
           const originalText = field === 'name'
             ? String(preset.name || '')
-            : [preset.command, ...(preset.args || [])].join(' ');
+            : formatPresetCommandLine(preset.command, preset.args || []);
           const input = document.createElement('input');
           input.type = 'text';
           input.value = originalText;
@@ -2012,11 +2128,23 @@ export function renderPresetEditorClientJs(opts) {
               restore();
               return;
             }
+            let parsedParts = null;
+            if (field === 'command') {
+              try {
+                parsedParts = parsePresetCommandLine(nextVal);
+                if (!parsedParts.length || !parsedParts[0]) {
+                  throw new Error('Preset command is required');
+                }
+              } catch (parseErr) {
+                if (typeof window.showToast === 'function') window.showToast('Error: ' + (parseErr && parseErr.message ? parseErr.message : String(parseErr)), { type: 'error' });
+                restore();
+                return;
+              }
+            }
             const updated = currentPresets.map((p, i) => {
               if (i !== idx) return p;
               if (field === 'name') return Object.assign({}, p, { name: nextVal });
-              const parts = nextVal.split(/\\s+/).filter(Boolean);
-              return Object.assign({}, p, { command: parts[0], args: parts.slice(1) });
+              return Object.assign({}, p, { command: parsedParts[0], args: parsedParts.slice(1) });
             });
             try {
               await window.lmcpPostJson(${presetsEndpoint}, { presets: updated });
@@ -2045,7 +2173,7 @@ export function renderPresetEditorClientJs(opts) {
           const preset = currentPresets[idx];
           if (!preset) return true;
           const presetName = preset.name || ('#' + (idx + 1));
-          const cmdLine = [preset.command, ...(preset.args || [])].join(' ');
+          const cmdLine = formatPresetCommandLine(preset.command, preset.args || []);
           const confirmed = await window.lmcpConfirm({
             title: 'Run Command Preset',
             message: 'Run command preset "' + presetName + '"?',

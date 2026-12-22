@@ -1,11 +1,15 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildScrubbedEnv,
   killChildProcessTree,
   resolvePresetExecSpec,
   runChecksBatch,
+  runPresetProcess,
   spawnWithTreeTimeout,
 } from '../../src/shared/preset-runner.js';
 
@@ -101,4 +105,25 @@ test('runChecksBatch preserves full stderr on failed checks in full outputMode',
   assert.ok(failed);
   assert.equal(failed.exitCode, 3);
   assert.match(String(failed.stderr || ''), /err-detail|exited with code 3/);
+});
+
+test('resolvePresetExecSpec and runPresetProcess support paths with spaces', async () => {
+  if (process.platform === 'win32') {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'preset dir '));
+    const batPath = path.join(dir, 'hello world.bat');
+    try {
+      await writeFile(batPath, '@echo off\r\necho spaced-bat-ok\r\n', 'utf8');
+      const spec = resolvePresetExecSpec(batPath, [], process.env);
+      assert.equal(spec.args.includes('/s'), false);
+      assert.equal(spec.args.includes(batPath), true);
+      const res = await runPresetProcess({ command: batPath, args: [] }, { cwd: dir, timeoutMs: 10_000 });
+      assert.match(res.stdout, /spaced-bat-ok/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  } else {
+    const spec = resolvePresetExecSpec('/tmp/Google Drive/my tool', ['--flag'], process.env);
+    assert.equal(spec.bin, '/tmp/Google Drive/my tool');
+    assert.deepEqual(spec.args, ['--flag']);
+  }
 });

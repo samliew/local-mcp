@@ -301,20 +301,7 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   assert.match(svcScript, /btn\.textContent = enabled \? 'Disable' : 'Enable'/);
   assert.match(svcScript, /if \(metricEl && prevMetricText !== null\) metricEl\.textContent = prevMetricText/);
 
-  const browserHtml = renderDashboardHtml({
-    services: [
-      {
-        id: 'browser',
-        name: 'Local Browser',
-        enabled: true,
-        state: /** @type {'running'} */ ('running'),
-        port: 8932,
-        routePrefix: '/browser',
-        dashboardPath: '/browser',
-        trayEnabled: true,
-      },
-    ],
-  });
+  const browserHtml = renderDashboardHtml();
   assert.match(browserHtml, /svcStatusEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(browserHtml, /btn\.textContent = enabled \? 'Disable' : 'Enable'/);
   assert.match(browserHtml, /if \(svcStatusEl && prevStatusText !== null\) svcStatusEl\.textContent = prevStatusText/);
@@ -339,7 +326,7 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
       lastError: null,
       details: {},
     },
-    linkMode: 'local',
+    linkMode: 'oauth',
     keys: [],
     pendingOAuth: [],
     oauthClients: [],
@@ -347,4 +334,50 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   assert.match(sharedHtml, /pill\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(sharedHtml, /el\.textContent = enabled \? 'Disable' : 'Enable'/);
   assert.match(sharedHtml, /pill\.className = prevPillClass/);
+});
+
+test('Preset command line parser and formatter preserve quoted paths with spaces', async () => {
+  const { formatPresetCommandLine, parsePresetCommandLine, renderPresetEditorClientJs } = await import(
+    '../../src/shared/service-dashboard-helpers.js'
+  );
+
+  assert.deepEqual(parsePresetCommandLine('"C:\\Google Drive\\My App\\tool.exe" --flag "hello world"'), [
+    'C:\\Google Drive\\My App\\tool.exe',
+    '--flag',
+    'hello world',
+  ]);
+  assert.deepEqual(parsePresetCommandLine("'C:\\Google Drive\\run.bat' /q"), ['C:\\Google Drive\\run.bat', '/q']);
+  assert.deepEqual(parsePresetCommandLine('npm run test'), ['npm', 'run', 'test']);
+  assert.deepEqual(parsePresetCommandLine('   '), []);
+  assert.throws(() => parsePresetCommandLine('"C:\\Google Drive\\unclosed.exe'), /Unclosed quote/);
+
+  const formatted = formatPresetCommandLine('C:\\Google Drive\\My App\\tool.exe', ['--flag', 'hello world']);
+  assert.equal(formatted, '"C:\\Google Drive\\My App\\tool.exe" --flag "hello world"');
+  assert.deepEqual(parsePresetCommandLine(formatted), [
+    'C:\\Google Drive\\My App\\tool.exe',
+    '--flag',
+    'hello world',
+  ]);
+
+  const clientJs = renderPresetEditorClientJs({
+    presetsDataElId: 'terminal-presets-data',
+    presetsEndpoint: '/api/terminal/presets',
+    runEndpoint: '/api/terminal/presets/run',
+    refreshFnName: 'refreshView',
+  });
+  const sandbox = /** @type {any} */ ({});
+  vm.runInNewContext(
+    clientJs + '; this.__parse = parsePresetCommandLine; this.__format = formatPresetCommandLine;',
+    sandbox
+  );
+  assert.deepEqual(Array.from(sandbox.__parse('"C:\\Google Drive\\My App\\tool.exe" --flag "a b"')), [
+    'C:\\Google Drive\\My App\\tool.exe',
+    '--flag',
+    'a b',
+  ]);
+  assert.equal(
+    sandbox.__format('C:\\Google Drive\\My App\\tool.exe', ['--flag', 'a b']),
+    '"C:\\Google Drive\\My App\\tool.exe" --flag "a b"'
+  );
+  assert.throws(() => sandbox.__parse('"C:\\Google Drive\\unclosed'), /Unclosed quote/);
 });
