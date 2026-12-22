@@ -168,8 +168,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       const revokedAll = await ctrl.revokeAllApprovalGrants?.('cleanup');
       assert.equal(typeof revokedAll?.revoked, 'number');
 
-      const oauthDec = await ctrl.decideOAuth?.('missing-req', false);
-      assert.ok(oauthDec && typeof oauthDec === 'object');
+      await assert.rejects(() => /** @type {any} */ (ctrl.decideOAuth)('missing-req', false), /not found/i);
       const oauthRev = await ctrl.revokeOAuthClient?.('missing-client');
       assert.ok(oauthRev && typeof oauthRev === 'object');
 
@@ -231,6 +230,8 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       assert.ok(Array.isArray(snaps));
 
       await assert.rejects(() => /** @type {any} */ (ctrl.revertFolderSnapshot)('missing-snap', false));
+      await assert.rejects(() => /** @type {any} */ (ctrl.stopFolderJob)('missing-job'), /Read-Only/i);
+      await ctrl.updateFolderSecurity?.({ readOnly: false });
       const stoppedJob = await ctrl.stopFolderJob?.('missing-job');
       assert.ok(stoppedJob && typeof stoppedJob === 'object');
 
@@ -375,7 +376,11 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       assert.ok(mdmLogs && typeof mdmLogs === 'object');
 
       // Tray toggle
-      const trayOff = await ctrl.setServiceTrayEnabled?.('local-folder', false);
+      await assert.rejects(
+        () => /** @type {any} */ (ctrl.setServiceTrayEnabled)('unknown-svc', false),
+        /Unknown service/i
+      );
+      const trayOff = await ctrl.setServiceTrayEnabled?.('folder', false);
       assert.ok(trayOff && typeof trayOff === 'object');
 
       // buildRestartDaemonArgs helper

@@ -16,7 +16,7 @@ describe('data-worker-tasks branch coverage', () => {
       maxRows: 2,
     });
     assert.equal(parsed.format, 'csv');
-    assert.deepEqual(parsed.columns, ['id', 'col_2', 'id_2', 'price']);
+    assert.deepEqual(parsed.columns, ['id', 'col_2', 'id_1', 'price']);
     assert.equal(parsed.rows.length, 2);
     assert.equal(parsed.totalRows, 3);
     assert.equal(parsed.truncated, true);

@@ -8,7 +8,8 @@ import { createDesktopTools, terminateOcrWorkers } from '../../src/local-desktop
  *
  * @param {{
  *   readOnly?: boolean,
- *   allowScreenshots?: boolean,
+ *   allowScreenCapture?: boolean,
+ *   allowWindowControl?: boolean,
  *   allowClipboardWrite?: boolean,
  *   approvalRequired?: boolean,
  *   approve?: boolean,
@@ -22,7 +23,8 @@ function makeDesktopCtx(opts = {}) {
     approvalRequired: opts.approvalRequired ?? false,
     getDesktopSecurity: () => ({
       readOnly: opts.readOnly ?? false,
-      allowScreenshots: opts.allowScreenshots ?? true,
+      allowScreenCapture: opts.allowScreenCapture ?? true,
+      allowWindowControl: opts.allowWindowControl ?? true,
       allowClipboardWrite: opts.allowClipboardWrite ?? true,
     }),
     recordScreenshot: /** @param {Record<string, unknown>} entry */ (entry) => {
@@ -89,19 +91,21 @@ describe('LocalDesktop tools branch coverage', () => {
 
     // Screenshots disabled guard
     await assert.rejects(
-      () => /** @type {any} */ (byName.get('screen_displays')).handler({}, makeDesktopCtx({ allowScreenshots: false })),
+      () =>
+        /** @type {any} */ (byName.get('screen_displays')).handler({}, makeDesktopCtx({ allowScreenCapture: false })),
       /screenshot|disabled/i
     );
     await assert.rejects(
-      () => /** @type {any} */ (byName.get('screen_capture')).handler({}, makeDesktopCtx({ allowScreenshots: false })),
+      () =>
+        /** @type {any} */ (byName.get('screen_capture')).handler({}, makeDesktopCtx({ allowScreenCapture: false })),
       /screenshot|disabled/i
     );
     await assert.rejects(
-      () => /** @type {any} */ (byName.get('screen_ocr')).handler({}, makeDesktopCtx({ allowScreenshots: false })),
+      () => /** @type {any} */ (byName.get('screen_ocr')).handler({}, makeDesktopCtx({ allowScreenCapture: false })),
       /screenshot|disabled/i
     );
 
-    const ctx = makeDesktopCtx({ allowScreenshots: true });
+    const ctx = makeDesktopCtx({ allowScreenCapture: true });
     const displays = await /** @type {any} */ (byName.get('screen_displays')).handler({}, ctx);
     assert.equal(displays.displays.length, 1);
 
@@ -182,7 +186,7 @@ describe('LocalDesktop tools branch coverage', () => {
       () =>
         /** @type {any} */ (byName.get('window_resize')).handler(
           { id: 'w1', x: 0, y: 0, width: 800, height: 600 },
-          makeDesktopCtx({ readOnly: true })
+          makeDesktopCtx({ readOnly: true, approvalRequired: true, approve: true })
         ),
       /read-only/i
     );
