@@ -83,7 +83,7 @@ describe('audit-formatter and DesktopNotifier branch coverage', () => {
       summarizeAuditPayload({ toolName: 'x', argsSummary: 'raw non-json text' }).summary,
       'raw non-json text'
     );
-    assert.equal(summarizeAuditPayload({ toolName: 'x', argsPayload: '' }).summary, '');
+    assert.equal(summarizeAuditPayload({ toolName: 'x', argsPayload: '' }).summary, '—');
 
     // HTML rendering helpers & escapeHtml
     assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
