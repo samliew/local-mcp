@@ -232,8 +232,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       await assert.rejects(() => /** @type {any} */ (ctrl.revertFolderSnapshot)('missing-snap', false));
       await assert.rejects(() => /** @type {any} */ (ctrl.stopFolderJob)('missing-job'), /Read-Only/i);
       await ctrl.updateFolderSecurity?.({ readOnly: false, shellEnabled: true });
-      const stoppedJob = await ctrl.stopFolderJob?.('missing-job');
-      assert.ok(stoppedJob && typeof stoppedJob === 'object');
+      await assert.rejects(() => /** @type {any} */ (ctrl.stopFolderJob)('missing-job'), /not found/i);
 
       const removed = await ctrl.removeFolderMount?.(mountName);
       assert.ok(removed?.removed);
@@ -263,7 +262,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       await ctrl.connectorActionMutate?.({
         connectionId: 'ci-conn',
         op: 'upsert',
-        action: { id: 'ping', name: 'Ping', method: 'GET', path: '/ping' },
+        action: { id: 'ping', name: 'Ping', method: 'GET', pathTemplate: '/ping' },
       });
       await ctrl.connectorActionMutate?.({
         connectionId: 'ci-conn',
@@ -279,7 +278,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       const dbSaved = await ctrl.dbUpsert?.({
         id: 'ci-db',
         name: 'CI SQLite',
-        engine: 'sqlite',
+        driver: 'sqlite',
         filePath: path.join(tmpDir, 'sample.db'),
         readOnly: true,
       });
