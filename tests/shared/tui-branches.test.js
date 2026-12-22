@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { describe, it } from 'node:test';
+import { fitLine, maskTunnelUrl, renderTopBar } from '../../src/shared/tui/ansi.js';
 import { runFolderPickerTui, runTui } from '../../src/shared/tui/index.js';
 
 /**
@@ -210,5 +211,28 @@ describe('TUI index branch coverage', () => {
       for (const s of sseClients) s.end();
       await new Promise((resolve) => server.close(() => resolve(undefined)));
     }
+  });
+
+  it('covers tui/ansi maskTunnelUrl, fitLine, and renderTopBar branches', () => {
+    assert.equal(maskTunnelUrl('', false), 'Local-only');
+    assert.equal(maskTunnelUrl('https://demo.ts.net', true), 'https://demo.ts.net');
+    assert.match(maskTunnelUrl('https://abcdef.example.com:8443', false), /abc\*\*\*f\.example\.com:8443/);
+    assert.match(maskTunnelUrl('https://ab.example.com', false), /\*\*\*\.example\.com/);
+    assert.equal(maskTunnelUrl('https://localhost', false), 'https://***');
+    assert.equal(maskTunnelUrl('not a url', false), '***');
+    assert.ok(fitLine('a'.repeat(50), 15).endsWith('…'));
+    const bar = renderTopBar({
+      activeTab: 'approvals',
+      tunnel: {
+        provider: 'cloudflare-quick',
+        publicBaseUrl: 'https://longsub.trycloudflare.com',
+        details: { health: { state: 'healthy' } },
+      },
+      proxy: { paused: true },
+      pendingApprovalsCount: 2,
+      statusNotice: 'Updated',
+      width: 80,
+    });
+    assert.ok(bar.length >= 4);
   });
 });

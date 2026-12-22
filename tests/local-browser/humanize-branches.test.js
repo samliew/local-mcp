@@ -39,7 +39,8 @@ describe('humanize branch coverage', () => {
 
     assert.equal(getNearbyKey('!'), '!');
     assert.notEqual(getNearbyKey('a'), '');
-    assert.equal(getNearbyKey('A').toUpperCase(), getNearbyKey('A'));
+    const nearbyUpper = getNearbyKey('A');
+    assert.equal(nearbyUpper, nearbyUpper.toUpperCase());
 
     // sleepHuman normal, zero, pre-aborted, and mid-sleep abort
     await sleepHuman(0);
