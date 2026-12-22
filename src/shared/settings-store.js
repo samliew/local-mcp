@@ -150,6 +150,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} readOnly
  * @property {boolean} [enableOpenApi]
  * @property {boolean} approvalRequired
+ * @property {boolean} allowElevated
  * @property {number} maxSessions
  * @property {number} idleTimeoutMs
  * @property {string[]} allowedShells
@@ -186,6 +187,8 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} [enableOpenApi]
  * @property {boolean} allowScreenCapture
  * @property {boolean} allowClipboardWrite
+ * @property {boolean} allowDesktopInput
+ * @property {boolean} allowElevated
  * @property {number} maxImageWidth
  * @property {number} imageQuality
  * @property {string[]} disabledTools
@@ -658,6 +661,7 @@ export const DEFAULT_USER_SETTINGS = {
       readOnly: false,
       enableOpenApi: false,
       approvalRequired: true,
+      allowElevated: false,
       maxSessions: 8,
       idleTimeoutMs: 15 * 60_000,
       allowedShells: [],
@@ -676,6 +680,8 @@ export const DEFAULT_USER_SETTINGS = {
       enableOpenApi: false,
       allowScreenCapture: true,
       allowClipboardWrite: false,
+      allowDesktopInput: false,
+      allowElevated: false,
       maxImageWidth: 1280,
       imageQuality: 80,
       disabledTools: [],
@@ -1990,6 +1996,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof tp.readOnly === 'boolean') next.services.terminal.readOnly = tp.readOnly;
       if (typeof tp.enableOpenApi === 'boolean') next.services.terminal.enableOpenApi = tp.enableOpenApi;
       if (typeof tp.approvalRequired === 'boolean') next.services.terminal.approvalRequired = tp.approvalRequired;
+      if (typeof tp.allowElevated === 'boolean') next.services.terminal.allowElevated = tp.allowElevated;
       if (typeof tp.maxSessions === 'number' && Number.isFinite(tp.maxSessions)) {
         next.services.terminal.maxSessions = Math.min(32, Math.max(1, Math.round(tp.maxSessions)));
       }
@@ -2036,6 +2043,10 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof dp.allowScreenCapture === 'boolean') next.services.desktop.allowScreenCapture = dp.allowScreenCapture;
       if (typeof dp.allowClipboardWrite === 'boolean')
         next.services.desktop.allowClipboardWrite = dp.allowClipboardWrite;
+      if (typeof dp.allowDesktopInput === 'boolean')
+        next.services.desktop.allowDesktopInput = dp.allowDesktopInput;
+      if (typeof dp.allowElevated === 'boolean')
+        next.services.desktop.allowElevated = dp.allowElevated;
       if (typeof dp.maxImageWidth === 'number' && Number.isFinite(dp.maxImageWidth)) {
         next.services.desktop.maxImageWidth = Math.min(3840, Math.max(320, Math.round(dp.maxImageWidth)));
       }

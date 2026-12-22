@@ -24,6 +24,7 @@ const terminalCreateSchema = z.object({
   cwd: z.string().optional(),
   cols: z.number().int().min(10).max(500).optional(),
   rows: z.number().int().min(4).max(200).optional(),
+  elevated: z.boolean().optional(),
 });
 const terminalWriteSchema = z.object({
   sessionId: z.string().min(1),
@@ -44,6 +45,7 @@ const terminalExecSchema = z.object({
   cwd: z.string().optional(),
   timeoutMs: z.number().int().min(500).max(120_000).optional(),
   stripAnsi: z.boolean().optional(),
+  elevated: z.boolean().optional(),
 });
 const terminalRunPresetSchema = z.object({
   presetId: z.string().min(1),
@@ -77,6 +79,7 @@ const terminalExecBatchSchema = z.object({
         cwd: z.string().optional(),
         timeoutMs: z.number().int().min(500).max(120_000).optional(),
         stripAnsi: z.boolean().optional(),
+        elevated: z.boolean().optional(),
       })
     )
     .min(1)
@@ -86,6 +89,7 @@ const terminalExecBatchSchema = z.object({
   concurrency: z.number().int().min(1).max(6).optional(),
   stopOnError: z.boolean().optional(),
   stripAnsi: z.boolean().optional(),
+  elevated: z.boolean().optional(),
 });
 const terminalRunChecksSchema = z.object({
   cwd: z.string().optional(),
@@ -186,6 +190,7 @@ export function createTerminalTools(options = {}) {
           cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
           cols: args.cols !== undefined ? Number(args.cols) : undefined,
           rows: args.rows !== undefined ? Number(args.rows) : undefined,
+          ...(args.elevated ? { elevated: true } : {}),
         });
       },
     },
@@ -276,6 +281,7 @@ export function createTerminalTools(options = {}) {
           cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
           timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : undefined,
           strip: args.stripAnsi !== false,
+          ...(args.elevated ? { elevated: true } : {}),
           signal: ctx.signal,
         });
       },
@@ -527,6 +533,7 @@ export function createTerminalTools(options = {}) {
               cwd: typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : defaultCwd,
               timeoutMs: item.timeoutMs !== undefined ? Number(item.timeoutMs) : defaultTimeout,
               strip: item.stripAnsi !== undefined ? item.stripAnsi !== false : defaultStrip,
+              ...(item.elevated === true || args.elevated === true ? { elevated: true } : {}),
               signal: ctx.signal,
             });
             const ok = res.exitCode === 0 && !res.timedOut;

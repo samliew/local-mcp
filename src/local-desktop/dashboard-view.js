@@ -400,6 +400,9 @@ function renderDesktopWidgetsScript(opts) {
  *   allowScreenCapture: boolean,
  *   enableOpenApi?: boolean,
  *   allowClipboardWrite: boolean,
+ *   allowDesktopInput?: boolean,
+ *   allowElevated?: boolean,
+ *   inputBackend?: string,
  *   maxImageWidth: number,
  *   imageQuality: number,
  *   disabledTools?: string[],
@@ -594,9 +597,10 @@ export function renderDesktopDashboardView(state) {
             <div class="card overview-card">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
-              <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
+              <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${escapeHtml(state.inputBackend)})` : ''} • Tools: ${availableCount}</div>
               <div class="controls">
-                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -638,6 +642,7 @@ export function renderDesktopDashboardView(state) {
       p95Ms: tel.p95Ms ?? 0,
       metrics: [
         { label: 'Clipboard Reads', value: tel.clipboardReads ?? 0 },
+        { label: 'Input Actions', value: tel.inputActions ?? 0 },
         { label: 'Clipboard Writes', value: tel.clipboardWrites ?? 0 },
         { label: 'Screenshots', value: tel.screenshotsCaptured ?? 0 },
         { label: 'Remote Sessions', value: tel.remoteSessionsCreated ?? 0 },
@@ -694,6 +699,17 @@ export function renderDesktopDashboardView(state) {
                 </div>
               </div>
             </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-input">
+                    <span class="toggle-title">Allow Desktop Input (Mouse &amp; Keyboard)</span>
+                    <span class="switch"><input id="set-desk-input" type="checkbox" data-autosave-key="allowDesktopInput" ${state.allowDesktopInput ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Enables native mouse, keyboard, and batched input tools${state.inputBackend ? ` via ${escapeHtml(state.inputBackend)}` : ''}.</div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="row mt-10">
             <div class="field">
@@ -718,6 +734,7 @@ export function renderDesktopDashboardView(state) {
               ? []
               : ['screen_capture', 'screen_displays', 'screen_ocr', 'desktop_analyze_screen', 'desktop_watch_screen']),
             ...(state.allowClipboardWrite ? [] : ['clipboard_write']),
+            ...(state.allowDesktopInput ? [] : ['desktop_mouse', 'desktop_keyboard', 'desktop_input_batch']),
           ])}
         </div>
       </details>

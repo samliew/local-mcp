@@ -58,3 +58,6 @@
 
 ## Milestone: Unified Per-Service & Shared Self-Repair — COMPLETED
 - [x] **`00387`**: Added `src/shared/elevation.js`, `src/local-desktop/remote-desktop-doctor.js`, `src/shared/service-self-repair.js`, TOCTOU-safe `resolvePortConflict()` in `src/shared/self-repair.js`, `POST /api/services/:id/self-repair`, upgraded `POST /api/self-repair` across all 7 services + tunnels + core checks, `window.lmcpRunSelfRepair` modal/follow-ups, `Self-Repair` buttons on all 7 service views & Shared Dashboard, code/UI/elevation audit fixes, and unit tests (`837/837` passing, `91.83%`/`80.63%`/`81.97%`); archived `spec/done/implementation-plan-unified-self-repair.md`.
+
+## Milestone: Desktop Input & Elevated Access — COMPLETED
+- [x] **`00396`**: Added shared `ElevatedHelper` + `elevated-worker.js` (with optional prompt-free Windows Scheduled Task + Admin-only `worker-policy.json` ceiling), cross-platform native input (`input-win32.js`, `input-darwin.js`, `input-x11.js`, `input-adapter.js`), 4 Desktop input MCP tools (`desktop_cursor_position`, `desktop_mouse`, `desktop_keyboard`, `desktop_input_batch`), elevated Terminal execution/PTYs with mandatory non-grantable `ADMINISTRATOR` approvals, `POST /api/services/:id/elevated`, and dashboard toggles.

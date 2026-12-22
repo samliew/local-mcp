@@ -147,6 +147,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
  * @property {(mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartAllServices]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceTrayEnabled]
+ * @property {(serviceId: string, enabled: boolean, opts?: { persistTask?: boolean, includeTerminal?: boolean }) => Promise<Record<string, unknown>>} [setServiceElevated]
  * @property {(provider: import('./tunnel-manager.js').TunnelProvider, opts?: { cloudflareToken?: string, clearCloudflareToken?: boolean, cloudflareHostname?: string }) => Promise<Record<string, unknown>>} [setTunnelProvider]
  * @property {() => Promise<Record<string, unknown>>} [regenerateTunnel]
  * @property {(requestId: string, approve: boolean, grantedScopes?: string[]) => Promise<Record<string, unknown>>} [decideOAuth]
@@ -2066,6 +2067,32 @@ export class DashboardServer {
           return;
         }
         const result = await this._controller.setServiceTrayEnabled(svcTrayMatch[1], body.enabled);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      const svcElevatedMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/elevated$/.exec(pathname) : null;
+      if (svcElevatedMatch) {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: toggling Elevated Access is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        if (!this._controller.setServiceElevated) {
+          sendJson(res, 501, { error: 'Elevated Access management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+          return;
+        }
+        const result = await this._controller.setServiceElevated(svcElevatedMatch[1], body.enabled, {
+          persistTask: Boolean(body.persistTask),
+          includeTerminal: Boolean(body.includeTerminal),
+        });
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

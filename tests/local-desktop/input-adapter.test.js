@@ -1,0 +1,297 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  DesktopInputAdapter,
+  isBlockedHotkey,
+  resolveInputCoordinates,
+} from '../../src/local-desktop/input-adapter.js';
+import { createDarwinInputBackend, resolveDarwinKeycode } from '../../src/local-desktop/input-darwin.js';
+import {
+  buildWin32TypeEvents,
+  createWin32InputBackend,
+  resolveWin32Vk,
+  toWin32AbsoluteCoords,
+} from '../../src/local-desktop/input-win32.js';
+import { createX11InputBackend, resolveX11Keysym } from '../../src/local-desktop/input-x11.js';
+
+describe('Desktop input backends & DesktopInputAdapter', () => {
+  it('resolves Win32 virtual-key codes, absolute coordinates, and Unicode type events', () => {
+    assert.equal(resolveWin32Vk('enter'), 0x0d);
+    assert.equal(resolveWin32Vk('a'), 0x41);
+    assert.equal(resolveWin32Vk('5'), 0x35);
+    assert.throws(() => resolveWin32Vk('nonexistent_key_xyz'), /Unsupported Win32 key/i);
+
+    const abs = toWin32AbsoluteCoords(960, 540, { left: 0, top: 0, width: 1920, height: 1080 });
+    assert.ok(abs.dx > 30_000 && abs.dx < 35_000);
+    assert.ok(abs.dy > 30_000 && abs.dy < 35_000);
+
+    const events = buildWin32TypeEvents('Hi\n\t');
+    assert.equal(events.length, 8);
+    assert.equal(events[0].ki.wScan, 'H'.charCodeAt(0));
+    assert.equal(events[1].ki.dwFlags & 0x0002, 0x0002);
+  });
+
+  it('exercises createWin32InputBackend with injected Win32 bindings and UIPI detection', async () => {
+    /** @type {Array<Record<string, unknown>>} */
+    const sent = [];
+    const backend = createWin32InputBackend({
+      bindings: {
+        ensureDpiAware: () => {},
+        getCursorPos: () => ({ x: 100, y: 200 }),
+        getVirtualBounds: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+        sendInput: (inputs) => {
+          sent.push(...inputs);
+          return inputs.length;
+        },
+      },
+    });
+
+    assert.equal(backend.name, 'Windows Win32 (koffi)');
+    const pos = await backend.getCursorPosition();
+    assert.equal(pos.x, 100);
+    assert.equal(pos.y, 200);
+    await backend.mouseMove(500, 300);
+    await backend.mouseButton('left', 'down');
+    await backend.mouseButton('left', 'up');
+    await backend.mouseButton('right', 'down');
+    await backend.mouseButton('middle', 'up');
+    await backend.mouseScroll(-3);
+    await backend.keyboardKey('enter', 'down');
+    await backend.keyboardKey('enter', 'up');
+    await backend.keyboardType('ab', 0);
+    assert.ok(sent.length >= 10);
+
+    const uipiBackend = createWin32InputBackend({
+      bindings: {
+        ensureDpiAware: () => {},
+        getCursorPos: () => ({ x: 0, y: 0 }),
+        getVirtualBounds: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+        sendInput: () => 0,
+      },
+    });
+    await assert.rejects(() => uipiBackend.mouseMove(10, 10), /UIPI_BLOCKED/);
+  });
+
+  it('exercises createDarwinInputBackend with injected CoreGraphics bindings', async () => {
+    assert.equal(resolveDarwinKeycode('return'), 0x24);
+    assert.equal(resolveDarwinKeycode('a'), 0x00);
+    assert.throws(() => resolveDarwinKeycode('unknown_darwin_key'), /Unsupported macOS key/i);
+
+    /** @type {string[]} */
+    const calls = [];
+    const backend = createDarwinInputBackend({
+      bindings: {
+        isAccessibilityTrusted: () => true,
+        hasScreenCaptureAccess: () => true,
+        isSecureEventInputEnabled: () => false,
+        getBackingScaleFactor: () => 2,
+        getCursorAndBounds: () => ({ x: 40, y: 50, width: 1440, height: 900 }),
+        postMouseMove: (x, y) => calls.push(`move:${x},${y}`),
+        postMouseButton: (b, p, x, y) => calls.push(`btn:${b}:${p}:${x},${y}`),
+        postScroll: (n) => calls.push(`scroll:${n}`),
+        postKey: (code, down) => calls.push(`key:${code}:${down}`),
+        postUnicodeString: (ch) => calls.push(`char:${ch}`),
+      },
+    });
+
+    assert.equal(backend.name, 'macOS CoreGraphics');
+    const perm = await backend.checkPermissions?.();
+    assert.equal(perm?.accessibilityTrusted, true);
+    const pos = await backend.getCursorPosition();
+    assert.equal(pos.x, 40);
+    await backend.mouseMove(120, 220);
+    await backend.mouseButton('left', 'down');
+    await backend.mouseButton('left', 'up');
+    await backend.mouseScroll(2);
+    await backend.keyboardKey('a', 'down');
+    await backend.keyboardKey('a', 'up');
+    await backend.keyboardType('xy', 0);
+    assert.ok(calls.some((c) => c.startsWith('move:60,110')));
+    assert.ok(calls.some((c) => c === 'char:x'));
+
+    const untrusted = createDarwinInputBackend({
+      bindings: {
+        isAccessibilityTrusted: () => false,
+        hasScreenCaptureAccess: () => true,
+        isSecureEventInputEnabled: () => false,
+        getBackingScaleFactor: () => 2,
+        getCursorAndBounds: () => ({ x: 0, y: 0, width: 1440, height: 900 }),
+        postMouseMove: () => {},
+        postMouseButton: () => {},
+        postScroll: () => {},
+        postKey: () => {},
+        postUnicodeString: () => {},
+      },
+    });
+    await assert.rejects(() => untrusted.mouseMove(1, 1), /MACOS_ACCESSIBILITY_REQUIRED/);
+  });
+
+  it('exercises createX11InputBackend with injected X11 bindings and blocks Wayland', async () => {
+    assert.equal(resolveX11Keysym('enter'), 0xff0d);
+    assert.equal(resolveX11Keysym('a'), 'a'.charCodeAt(0));
+
+    const waylandBackend = createX11InputBackend({
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+    });
+    await assert.rejects(() => waylandBackend.getCursorPosition(), /Wayland/i);
+
+    /** @type {string[]} */
+    const ops = [];
+    const x11 = createX11InputBackend({
+      bindings: {
+        queryPointer: () => ({ x: 320, y: 240, width: 1920, height: 1080 }),
+        fakeMotion: (x, y) => ops.push(`motion:${x},${y}`),
+        fakeButton: (btn, down) => ops.push(`btn:${btn}:${down}`),
+        fakeKeysym: (ks, down) => ops.push(`key:${ks}:${down}`),
+        flush: () => ops.push('flush'),
+      },
+    });
+
+    assert.equal(x11.name, 'Linux X11');
+    const pos = await x11.getCursorPosition();
+    assert.equal(pos.x, 320);
+    assert.equal(pos.y, 240);
+    await x11.mouseMove(10, 20);
+    await x11.mouseButton('right', 'down');
+    await x11.mouseButton('right', 'up');
+    await x11.mouseScroll(2);
+    await x11.mouseScroll(-1);
+    await x11.keyboardKey('enter', 'down');
+    await x11.keyboardKey('enter', 'up');
+    await x11.keyboardType('hi', 0);
+    assert.ok(ops.includes('motion:10,20'));
+    assert.ok(ops.includes('flush'));
+  });
+
+  it('normalises coordinates, rejects STALE_BOUNDS, and blocks Win+L / Ctrl+Alt+Del', () => {
+    const vb = { left: 0, top: 0, width: 1920, height: 1080 };
+    assert.deepEqual(resolveInputCoordinates({ x: 0.5, y: 0.5, coordinateSpace: 'normalized', virtualBounds: vb }), {
+      x: 960,
+      y: 540,
+    });
+    assert.deepEqual(
+      resolveInputCoordinates({
+        x: 10,
+        y: 20,
+        coordinateSpace: 'display',
+        virtualBounds: vb,
+        displayBounds: { left: 1920, top: 0, width: 1920, height: 1080 },
+      }),
+      { x: 1930, y: 20 }
+    );
+    assert.throws(
+      () => resolveInputCoordinates({ x: 1.2, y: 0.5, coordinateSpace: 'normalized', virtualBounds: vb }),
+      /Normalized coordinates/i
+    );
+    assert.throws(
+      () =>
+        resolveInputCoordinates({
+          x: 100,
+          y: 100,
+          coordinateSpace: 'screen',
+          virtualBounds: vb,
+          expectedBounds: { width: 1280, height: 720 },
+        }),
+      /STALE_BOUNDS/
+    );
+
+    assert.equal(isBlockedHotkey(['win'], 'l'), true);
+    assert.equal(isBlockedHotkey(['meta'], 'L'), true);
+    assert.equal(isBlockedHotkey(['ctrl', 'alt'], 'delete'), true);
+    assert.equal(isBlockedHotkey(['ctrl'], 'c'), false);
+  });
+
+  it('aborts drag on 24px physical takeover and releases held buttons in finally', async () => {
+    let curX = 100;
+    let curY = 100;
+    let moveCount = 0;
+    /** @type {string[]} */
+    const log = [];
+    const mockBackend = {
+      name: 'mock',
+      getCursorPosition: async () => ({
+        x: curX,
+        y: curY,
+        virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 },
+      }),
+      mouseMove: async (x, y) => {
+        moveCount += 1;
+        log.push(`move:${x},${y}`);
+        if (moveCount === 2) {
+          curX = x + 200;
+          curY = y + 200;
+        } else {
+          curX = x;
+          curY = y;
+        }
+      },
+      mouseButton: async (b, p) => {
+        log.push(`btn:${b}:${p}`);
+      },
+      mouseScroll: async (n) => {
+        log.push(`scroll:${n}`);
+      },
+      keyboardKey: async (k, p) => {
+        log.push(`key:${k}:${p}`);
+      },
+      keyboardType: async (t) => {
+        log.push(`type:${t}`);
+      },
+    };
+
+    const adapter = new DesktopInputAdapter({ backend: mockBackend, dragStepDelayMs: 0 });
+    await assert.rejects(
+      () => adapter.mouse({ action: 'drag', x: 100, y: 100, toX: 300, toY: 300, steps: 4 }),
+      /PHYSICAL_TAKEOVER/
+    );
+    assert.equal(log[log.length - 1], 'btn:left:up');
+
+    await adapter.keyboard({ action: 'hotkey', modifiers: ['ctrl'], key: 'c' });
+    assert.ok(log.includes('key:ctrl:down'));
+    assert.ok(log.includes('key:ctrl:up'));
+    await assert.rejects(
+      () => adapter.keyboard({ action: 'hotkey', modifiers: ['win'], key: 'l' }),
+      /blocked/i
+    );
+  });
+
+  it('delegates to elevatedHelper RPC when active with desktop.input capability', async () => {
+    /** @type {Array<{ method: string, params: Record<string, unknown> }>} */
+    const rpcCalls = [];
+    const fakeHelper = /** @type {any} */ ({
+      getStatus: () => ({ active: true, method: 'scheduled-task' }),
+      hasCapability: (/** @type {string} */ cap) => cap === 'desktop.input',
+      request: async (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params) => {
+        rpcCalls.push({ method, params });
+        return { ok: true };
+      },
+    });
+
+    const mockBackend = {
+      name: 'mock',
+      getCursorPosition: async () => ({
+        x: 50,
+        y: 50,
+        virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 },
+      }),
+      mouseMove: async () => {
+        throw new Error('Should not call local backend when elevated pipe is active');
+      },
+      mouseButton: async () => {
+        throw new Error('Should not call local backend when elevated pipe is active');
+      },
+      mouseScroll: async () => {},
+      keyboardKey: async () => {},
+      keyboardType: async () => {},
+    };
+
+    const adapter = new DesktopInputAdapter({ backend: mockBackend, elevatedHelper: fakeHelper });
+    assert.equal(adapter.isElevated, true);
+    await adapter.mouse({ action: 'click', x: 200, y: 300 });
+    await adapter.keyboard({ action: 'type', text: 'hi' });
+    assert.ok(rpcCalls.some((c) => c.method === 'desktop.input.mouseMove'));
+    assert.ok(rpcCalls.some((c) => c.method === 'desktop.input.mouseButton'));
+    assert.ok(rpcCalls.some((c) => c.method === 'desktop.input.keyboardType'));
+  });
+});

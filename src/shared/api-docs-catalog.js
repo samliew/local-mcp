@@ -789,6 +789,36 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'services-elevated-post',
+    method: 'POST',
+    path: '/api/services/:id/elevated',
+    category: 'services-tunnel',
+    summary: 'Toggle Elevated (Administrator) Access for Desktop or Terminal',
+    description:
+      'Enables or disables Elevated Access (`desktop.input` or `terminal.exec` + `terminal.pty`) via the shared `ElevatedHelper` worker. Strictly restricted to same-machine loopback requests.',
+    params: [
+      {
+        name: 'id',
+        in: 'path',
+        type: 'string',
+        required: true,
+        description: 'Service ID (`desktop` or `terminal`).',
+      },
+    ],
+    requestExample: { enabled: true, persistTask: false, includeTerminal: false },
+    responseExample: {
+      ok: true,
+      result: { id: 'desktop', allowElevated: true, elevatedHelper: { active: true, method: 'scheduled-task' } },
+    },
+    statusCodes: [
+      { code: 200, description: 'Elevated Access updated.' },
+      { code: 400, description: 'Unsupported service ID or missing boolean `enabled` field.' },
+      { code: 403, description: 'Forbidden: restricted to same-machine loopback access.' },
+      { code: 409, description: 'Cannot enable Elevated Access while Global Read-Only mode is active.' },
+      { code: 501, description: 'Elevated Access management is not enabled.' },
+    ],
+  },
+  {
     id: 'services-restart-all-post',
     method: 'POST',
     path: '/api/services/restart-all',

@@ -141,4 +141,44 @@ describe('ProcessRegistry', () => {
     assert.match(bat, /taskkill \/PID \$t\.pid \/T \/F/);
     assert.match(bat, /taskkill \/PID \$_\.OwningProcess \/T \/F/);
   });
+
+  it('killAll() invokes gracefulStop hook first and falls back to killFn only on failure/timeout', async () => {
+    /** @type {number[]} */
+    const forceKilled = [];
+    let gracefulCalls = 0;
+    const reg = new ProcessRegistry({
+      gracefulStopTimeoutMs: 40,
+      killFn: async (pid) => {
+        forceKilled.push(pid);
+      },
+    });
+
+    reg.registerPid(666601, {
+      name: 'node',
+      label: 'elevated-worker',
+      gracefulStop: async () => {
+        gracefulCalls += 1;
+      },
+    });
+    reg.registerPid(666602, {
+      name: 'node',
+      label: 'elevated-worker-fail',
+      gracefulStop: async () => {
+        throw new Error('pipe dead');
+      },
+    });
+    reg.registerPid(666603, {
+      name: 'node',
+      label: 'elevated-worker-slow',
+      gracefulStop: () => new Promise(() => {}),
+    });
+
+    // listActive() strips internal _gracefulStop
+    assert.equal('_gracefulStop' in reg.listActive()[0], false);
+
+    const targeted = await reg.killAll();
+    assert.equal(targeted.length, 3);
+    assert.equal(gracefulCalls, 1);
+    assert.deepEqual(forceKilled.sort(), [666602, 666603]);
+  });
 });

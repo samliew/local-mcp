@@ -168,6 +168,8 @@ export function sanitizeApprovalPreview(raw) {
  * @property {string} requestedAt
  * @property {number} expiresAt
  * @property {number} remainingMs
+ * @property {boolean} [elevated]
+ * @property {string} [badge]
  * @property {ApprovalPreview | null} [preview]
  */
 
@@ -206,6 +208,8 @@ export function sanitizeApprovalPreview(raw) {
  * @property {boolean} grantable
  * @property {string} requestedAt
  * @property {number} expiresAt
+ * @property {boolean} elevated
+ * @property {string | undefined} badge
  * @property {ApprovalPreview | null} preview
  * @property {ReturnType<typeof setTimeout>} timer
  * @property {() => void} cleanupAbort
@@ -254,6 +258,8 @@ export class ApprovalQueue extends EventEmitter {
    *   signal?: AbortSignal,
    *   scopeKey?: string,
    *   grantable?: boolean,
+   *   elevated?: boolean,
+   *   badge?: string,
    *   preview?: ApprovalPreview | null,
    * }} request
    * @returns {Promise<ApprovalResult>}
@@ -300,6 +306,9 @@ export class ApprovalQueue extends EventEmitter {
     const timeoutMs = Math.max(50, request.timeoutMs);
     const expiresAt = now + timeoutMs;
     const requestedAt = new Date(now).toISOString();
+    const elevated = Boolean(request.elevated);
+    const badge =
+      typeof request.badge === 'string' && request.badge.trim() ? request.badge.trim().slice(0, 40) : undefined;
     const preview = sanitizeApprovalPreview(request.preview);
 
     return new Promise((resolve) => {
@@ -322,6 +331,8 @@ export class ApprovalQueue extends EventEmitter {
         grantable,
         requestedAt,
         expiresAt,
+        elevated,
+        badge,
         preview,
         timer,
         cleanupAbort: () => {
@@ -524,6 +535,8 @@ export class ApprovalQueue extends EventEmitter {
       requestedAt: item.requestedAt,
       expiresAt: item.expiresAt,
       remainingMs: Math.max(0, item.expiresAt - this._now()),
+      ...(item.elevated ? { elevated: true } : {}),
+      ...(item.badge ? { badge: item.badge } : {}),
       ...(item.preview ? { preview: item.preview } : {}),
     };
   }

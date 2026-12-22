@@ -11,6 +11,7 @@ import { AuditLog } from './audit-log.js';
 import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
 import { CloudflareManager } from './cloudflare-manager.js';
 import { DashboardServer, getLanDashboardUrls } from './dashboard-server.js';
+import { ElevatedHelper } from './elevated-helper.js';
 import { GatewayServer } from './gateway-server.js';
 import { forceKillPort } from './force-stop.js';
 import { KeyringStore } from './keyring-store.js';
@@ -517,11 +518,14 @@ export class LocalBrowserMcpOrchestrator {
         this._scheduleStateBroadcast();
       },
     });
+    this.elevatedHelper = new ElevatedHelper();
     this.terminalService = new LocalTerminalService({
       enabled: initialSettings.services.terminal.enabled,
       trayEnabled: initialSettings.services.terminal.trayEnabled,
       readOnly: initialSettings.services.terminal.readOnly,
       approvalRequired: initialSettings.services.terminal.approvalRequired,
+      allowElevated: initialSettings.services.terminal.allowElevated,
+      elevatedHelper: this.elevatedHelper,
       maxSessions: initialSettings.services.terminal.maxSessions,
       idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
       allowedShells: initialSettings.services.terminal.allowedShells,
@@ -568,6 +572,9 @@ export class LocalBrowserMcpOrchestrator {
       readOnly: initialSettings.services.desktop.readOnly,
       allowScreenCapture: initialSettings.services.desktop.allowScreenCapture,
       allowClipboardWrite: initialSettings.services.desktop.allowClipboardWrite,
+      allowDesktopInput: initialSettings.services.desktop.allowDesktopInput,
+      allowElevated: initialSettings.services.desktop.allowElevated,
+      elevatedHelper: this.elevatedHelper,
       maxImageWidth: initialSettings.services.desktop.maxImageWidth,
       imageQuality: initialSettings.services.desktop.imageQuality,
       disabledTools: initialSettings.services.desktop.disabledTools,
@@ -879,6 +886,7 @@ export class LocalBrowserMcpOrchestrator {
               sharedLocalMcp: flatUrls.sharedLocalMcp ?? null,
             },
             startup: getWindowsStartupStatus(),
+      elevatedHelper: this.elevatedHelper.getStatus(),
             dashboardLanUrls: s.dashboardLanEnabled ? getLanDashboardUrls(this.dashboard.getPort()) : [],
             proxy: this.proxy.getStats(),
             agent: await this.llmRouter.probeAll({ force: false }).catch(() => null),
@@ -939,6 +947,8 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.terminalService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             approvalRequired: this.terminalService.approvalRequired,
+            allowElevated: this.terminalService.allowElevated,
+            elevatedHelper: this.elevatedHelper.getStatus(),
             enableOpenApi: Boolean(s.services?.terminal?.enableOpenApi),
             maxSessions: this.terminalService.pty.maxSessions,
             idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
@@ -1080,6 +1090,10 @@ export class LocalBrowserMcpOrchestrator {
             globalReadOnly: s.readOnlyMode,
             allowScreenCapture: this.desktopService.allowScreenCapture,
             allowClipboardWrite: this.desktopService.allowClipboardWrite,
+            allowDesktopInput: this.desktopService.allowDesktopInput,
+            allowElevated: this.desktopService.allowElevated,
+            inputBackend: this.desktopService.inputAdapter.backendName,
+            elevatedHelper: this.elevatedHelper.getStatus(),
             enableOpenApi: Boolean(s.services?.desktop?.enableOpenApi),
             maxImageWidth: this.desktopService.maxImageWidth,
             imageQuality: this.desktopService.imageQuality,
@@ -1126,6 +1140,12 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.allowClipboardWrite === 'boolean') {
             this.desktopService.allowClipboardWrite = patch.allowClipboardWrite;
           }
+          if (typeof patch.allowDesktopInput === 'boolean') {
+            this.desktopService.allowDesktopInput = patch.allowDesktopInput;
+            if (!patch.allowDesktopInput) {
+              await this.desktopService.inputAdapter.abortAll().catch(() => {});
+            }
+          }
           if (typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)) {
             this.desktopService.maxImageWidth = Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)));
           }
@@ -1141,6 +1161,7 @@ export class LocalBrowserMcpOrchestrator {
                 readOnly: this.desktopService.readOnly,
                 allowScreenCapture: this.desktopService.allowScreenCapture,
                 allowClipboardWrite: this.desktopService.allowClipboardWrite,
+                allowDesktopInput: this.desktopService.allowDesktopInput,
                 maxImageWidth: this.desktopService.maxImageWidth,
                 imageQuality: this.desktopService.imageQuality,
                 disabledTools: Array.from(this.desktopService.disabledTools),
@@ -2184,6 +2205,7 @@ export class LocalBrowserMcpOrchestrator {
           const updated = await this.settingsStore.update(sPatch);
           if (updated.readOnlyMode) {
             this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
+            await this.elevatedHelper.onGlobalReadOnly();
           }
           if (typeof patch.readOnlyMode === 'boolean') {
             this.folderService.notifyToolsListChanged();
@@ -2342,6 +2364,49 @@ export class LocalBrowserMcpOrchestrator {
           }
           await this.trayManager.setServiceTrayEnabled(serviceId, enabled, this._buildTrayConfig(svc));
           return { id: serviceId, trayEnabled: enabled };
+        },
+        setServiceElevated: async (serviceId, enabled, opts = {}) => {
+          if (serviceId !== 'desktop' && serviceId !== 'terminal') {
+            const err = new Error(`Elevated access is only supported for "desktop" and "terminal" (got "${serviceId}").`);
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+            throw err;
+          }
+          if (enabled) {
+            if (this.settingsStore.get().readOnlyMode) {
+              const err = new Error('Cannot enable Elevated Access while Global Read-Only mode is active.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+              throw err;
+            }
+            const status = await this.elevatedHelper.enableForService(serviceId, {
+              installTask: Boolean(opts.persistTask),
+              includeTerminalInPolicy: Boolean(opts.includeTerminal),
+            });
+            if (serviceId === 'desktop') {
+              this.desktopService.allowElevated = true;
+            } else {
+              this.terminalService.allowElevated = true;
+            }
+            await this._updateServicesSettings((cur) => {
+              if (serviceId === 'desktop') cur.desktop.allowElevated = true;
+              else cur.terminal.allowElevated = true;
+            });
+            this._scheduleStateBroadcast();
+            return { id: serviceId, allowElevated: true, elevatedHelper: status };
+          }
+          if (serviceId === 'desktop') {
+            this.desktopService.allowElevated = false;
+            await this.desktopService.inputAdapter.abortAll().catch(() => {});
+          } else {
+            this.terminalService.allowElevated = false;
+            await this.terminalService.pty.killElevatedSessions().catch(() => {});
+          }
+          const status = await this.elevatedHelper.disableForService(serviceId);
+          await this._updateServicesSettings((cur) => {
+            if (serviceId === 'desktop') cur.desktop.allowElevated = false;
+            else cur.terminal.allowElevated = false;
+          });
+          this._scheduleStateBroadcast();
+          return { id: serviceId, allowElevated: false, elevatedHelper: status };
         },
         setTunnelProvider: async (provider, opts = {}) => {
           const s = this.settingsStore.get();
@@ -2933,6 +2998,7 @@ export class LocalBrowserMcpOrchestrator {
       this.terminalService.trayEnabled = updated.services.terminal.trayEnabled;
       this.terminalService.readOnly = updated.services.terminal.readOnly;
       this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
+      this.terminalService.allowElevated = updated.services.terminal.allowElevated;
       this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
       const terminalPatch =
         svcPatch.terminal && typeof svcPatch.terminal === 'object'
@@ -2958,6 +3024,8 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.readOnly = updated.services.desktop.readOnly;
       this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
       this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
+      this.desktopService.allowDesktopInput = updated.services.desktop.allowDesktopInput;
+      this.desktopService.allowElevated = updated.services.desktop.allowElevated;
       this.desktopService.maxImageWidth = updated.services.desktop.maxImageWidth;
       this.desktopService.imageQuality = updated.services.desktop.imageQuality;
       this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
@@ -4203,6 +4271,15 @@ export class LocalBrowserMcpOrchestrator {
       }
       assertNotStopping();
 
+      if (!loadedSettings.readOnlyMode && (loadedSettings.services.desktop.allowElevated || loadedSettings.services.terminal.allowElevated)) {
+        void this.elevatedHelper
+          .autoStartIfConfigured({
+            desktop: loadedSettings.services.desktop.allowElevated,
+            terminal: loadedSettings.services.terminal.allowElevated,
+          })
+          .catch(() => {});
+      }
+
       if (loadedSettings.services.desktop.enabled) {
         this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
         const deskRes = await runBoundedStep({
@@ -4477,6 +4554,7 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('dashboard', () => this.dashboard.stop());
     await safeStop('proxy', () => this.proxy.stop());
     await safeStop('playwright', () => this.playwright.stop());
+    await safeStop('elevatedHelper', () => this.elevatedHelper.shutdown());
     await safeStop('processRegistry', () => processRegistry.killAll());
     await safeStop('auditLog', async () => {
       await this.auditLog.flush();

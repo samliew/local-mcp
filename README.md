@@ -92,6 +92,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | System & batch | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize`, `desktop_snapshot`, `window_batch_manage` |
+| Native input (opt-in) | `desktop_cursor_position`, `desktop_mouse`, `desktop_keyboard`, `desktop_input_batch` (gated by `allowDesktopInput` + optional Elevated Access) |
 | Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_inspect_host`, `remote_desktop_events`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` & `remote_desktop_revoke_all` (allowed in Read-Only mode), `remote_desktop_handoff` (ApprovalQueue gated), `remote_desktop_toast`, `remote_desktop_message`, `remote_desktop_open_url` (SSRF + ApprovalQueue gated), `remote_desktop_power` (opt-in OFF by default, ApprovalQueue gated) |
 | MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |

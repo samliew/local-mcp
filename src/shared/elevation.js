@@ -453,7 +453,7 @@ function isPathInsideDir(candidate, parentDir, platform) {
  * @param {NodeJS.Platform} platform
  * @returns {Promise<string | null>} Error message if rejected, or `null` if allowed.
  */
-async function validateBinaryContainment(filePath, allowedDirs, opts, platform) {
+export async function validateBinaryContainment(filePath, allowedDirs, opts = {}, platform = process.platform) {
   const lstatFn = opts.lstatFn ?? lstat;
   const realpathFn = opts.realpathFn ?? realpath;
   /** @type {{ isSymbolicLink: () => boolean, isFile: () => boolean }} */
@@ -771,5 +771,273 @@ export async function runElevated(spec, opts = {}) {
       manualCommand,
       steps,
     };
+  }
+}
+
+/**
+ * Quotes a single argument following Windows `CommandLineToArgvW` rules.
+ *
+ * @param {string} arg
+ * @returns {string}
+ */
+export function quoteWindowsCommandLineArg(arg) {
+  const str = String(arg ?? '');
+  if (CONTROL_CHAR_RE.test(str)) {
+    throw new Error('Invalid control character in Windows command-line argument.');
+  }
+  if (str.length === 0) return '""';
+  if (!/[\s"\\]/.test(str)) return str;
+  return `"${str.replace(/(\\+)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/(?<!\\)"/g, '\\"')}"`;
+}
+
+/**
+ * @typedef {Object} SpawnElevatedDetachedResult
+ * @property {boolean} ok
+ * @property {ElevationMethod} method
+ * @property {number | null} pid
+ * @property {ElevationErrorKind} [errorKind]
+ * @property {string} [stderr]
+ * @property {string} manualCommand
+ * @property {string[]} steps
+ */
+
+/**
+ * @typedef {ElevationOptions & {
+ *   cwd?: string,
+ *   scriptPath?: string,
+ *   allowedScriptDirs?: string[],
+ *   shellExecuteFn?: (params: { file: string, argsString: string, cwd: string, showCmd: number }) => Promise<{ ok: boolean, hInstance?: number, pid?: number | null, errorCode?: number, error?: string }>,
+ *   loadKoffiFn?: () => Promise<any>,
+ * }} SpawnElevatedDetachedOptions
+ */
+
+/**
+ * Attempts a detached Windows `runas` launch using `koffi` `ShellExecuteW` (`SW_HIDE`).
+ * Returns `null` if `koffi` cannot be loaded so the caller can fall back to PowerShell.
+ *
+ * @param {{ file: string, argsString: string, cwd: string, showCmd: number }} params
+ * @param {() => Promise<any>} [loadKoffiFn]
+ * @returns {Promise<{ ok: boolean, hInstance?: number, pid?: number | null, errorCode?: number, error?: string } | null>}
+ */
+async function tryKoffiShellExecute(params, loadKoffiFn) {
+  let koffi;
+  try {
+    koffi = loadKoffiFn ? await loadKoffiFn() : await import('koffi');
+    koffi = koffi?.default ?? koffi;
+  } catch {
+    return null;
+  }
+  if (!koffi || typeof koffi.load !== 'function') {
+    return null;
+  }
+  try {
+    const shell32 = koffi.load('shell32.dll');
+    const kernel32 = koffi.load('kernel32.dll');
+    const ShellExecuteW = shell32.func('intptr __stdcall ShellExecuteW(void*, str16, str16, str16, str16, int)');
+    const GetLastError = kernel32.func('uint32 __stdcall GetLastError()');
+    const ret = Number(ShellExecuteW(null, 'runas', params.file, params.argsString, params.cwd || null, params.showCmd));
+    if (ret > 32) {
+      return { ok: true, hInstance: ret, pid: null };
+    }
+    const lastErr = Number(GetLastError()) || ret;
+    return { ok: false, hInstance: ret, pid: null, errorCode: lastErr, error: `ShellExecuteW failed (code ${lastErr})` };
+  } catch (err) {
+    return {
+      ok: false,
+      pid: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Launches a long-lived elevated process without waiting for it to exit (`runas` on Windows).
+ * Uses `koffi` `ShellExecuteW` (`SW_HIDE`, zero console flash) when available, falling back
+ * to hidden PowerShell `Start-Process -Verb RunAs -PassThru -WindowStyle Hidden`.
+ *
+ * @param {{ kind: 'exec_binary', filePath: string, args?: string[], allowedDirs?: string[] }} spec
+ * @param {SpawnElevatedDetachedOptions} [opts]
+ * @returns {Promise<SpawnElevatedDetachedResult>}
+ */
+export async function spawnElevatedDetached(spec, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const execFileFn = opts.execFileFn ?? defaultExecFile;
+  const timeout = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+  const execOpts = { timeout, windowsHide: true, maxBuffer: MAX_BUFFER_BYTES, shell: false };
+
+  const { command: manualCommand, steps } = buildManualElevationCommand(spec, { platform });
+
+  if (spec.allowedDirs && spec.allowedDirs.length > 0) {
+    const containmentErr = await validateBinaryContainment(spec.filePath, spec.allowedDirs, opts, platform);
+    if (containmentErr) {
+      return {
+        ok: false,
+        method: 'none',
+        pid: null,
+        errorKind: 'access_denied',
+        stderr: containmentErr,
+        manualCommand,
+        steps,
+      };
+    }
+  }
+
+  if (opts.scriptPath && opts.allowedScriptDirs && opts.allowedScriptDirs.length > 0) {
+    const scriptErr = await validateBinaryContainment(opts.scriptPath, opts.allowedScriptDirs, opts, platform);
+    if (scriptErr) {
+      return {
+        ok: false,
+        method: 'none',
+        pid: null,
+        errorKind: 'access_denied',
+        stderr: scriptErr,
+        manualCommand,
+        steps,
+      };
+    }
+  }
+
+  if (await isElevated({ platform, env, execFileFn, geteuidFn: opts.geteuidFn })) {
+    return {
+      ok: true,
+      method: 'direct',
+      pid: process.pid,
+      manualCommand,
+      steps,
+    };
+  }
+
+  if (platform !== 'win32') {
+    return {
+      ok: false,
+      method: 'none',
+      pid: null,
+      errorKind: 'failed',
+      stderr: 'Detached elevated helper is supported on Windows (win32) only.',
+      manualCommand,
+      steps,
+    };
+  }
+
+  const interactive = await isInteractiveSession({ platform, env, execFileFn });
+  if (!interactive) {
+    return {
+      ok: false,
+      method: 'none',
+      pid: null,
+      errorKind: 'non_interactive',
+      stderr: 'Cannot prompt for UAC elevation in a non-interactive session.',
+      manualCommand,
+      steps,
+    };
+  }
+
+  const target = resolveTargetCommand(spec, platform, env);
+  const argsString = target.args.map(quoteWindowsCommandLineArg).join(' ');
+  const cwd = opts.cwd || process.cwd();
+  const showCmd = opts.windowStyleHidden === false ? 1 : 0;
+
+  const shellRes = opts.shellExecuteFn
+    ? await opts.shellExecuteFn({ file: target.file, argsString, cwd, showCmd })
+    : await tryKoffiShellExecute({ file: target.file, argsString, cwd, showCmd }, opts.loadKoffiFn);
+
+  if (shellRes !== null) {
+    if (shellRes.ok) {
+      return {
+        ok: true,
+        method: 'runas',
+        pid: typeof shellRes.pid === 'number' && Number.isInteger(shellRes.pid) ? shellRes.pid : null,
+        manualCommand,
+        steps,
+      };
+    }
+    const errCode = typeof shellRes.errorCode === 'number' ? shellRes.errorCode : null;
+    const errMsg = shellRes.error || 'Elevated detached launch failed.';
+    return {
+      ok: false,
+      method: 'runas',
+      pid: null,
+      errorKind: classifyElevationError(new Error(errMsg), errCode, errMsg),
+      stderr: errMsg,
+      manualCommand,
+      steps,
+    };
+  }
+
+  // Fallback when koffi is unavailable: hidden PowerShell Start-Process -Verb RunAs -PassThru (no -Wait)
+  const tmpDir = opts.tmpDir || path.join(os.homedir(), '.local-mcp', 'tmp');
+  await mkdir(tmpDir, { recursive: true, mode: 0o700 });
+  const statusFile = path.join(tmpDir, `elev-det-${randomBytes(12).toString('hex')}.json`);
+  const statusFileLit = escapePowerShellSingleQuoted(statusFile);
+  const hiddenFlag = opts.windowStyleHidden === false ? '' : ' -WindowStyle Hidden';
+  const targetFileLit = escapePowerShellSingleQuoted(target.file);
+  const argListPart =
+    target.args.length > 0 ? ` -ArgumentList @(${target.args.map(escapePowerShellSingleQuoted).join(', ')})` : '';
+  const wrapperScript = [
+    "$ErrorActionPreference = 'Stop'",
+    'try {',
+    `  $p = Start-Process -FilePath ${targetFileLit}${argListPart} -Verb RunAs -PassThru${hiddenFlag}`,
+    "  if (-not $p) { throw 'Start-Process returned null' }",
+    '  Write-Output ([string]$p.Id)',
+    '} catch {',
+    '  $ne = 0',
+    '  if ($_.Exception.NativeErrorCode) { $ne = [int]$_.Exception.NativeErrorCode }',
+    '  elseif ($_.Exception.InnerException -and $_.Exception.InnerException.NativeErrorCode) { $ne = [int]$_.Exception.InnerException.NativeErrorCode }',
+    `  @{ nativeErrorCode = $ne; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress | Set-Content -LiteralPath ${statusFileLit} -Encoding UTF8`,
+    '  if ($ne -ne 0) { exit $ne }',
+    '  exit 1',
+    '}',
+  ].join('\n');
+
+  const psPath = getSystemPowerShellPath(env);
+  try {
+    const res = await execFileFn(
+      psPath,
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellCommand(wrapperScript)],
+      execOpts
+    );
+    const parsedPid = Number.parseInt(String(res?.stdout ?? '').trim(), 10);
+    return {
+      ok: true,
+      method: 'runas',
+      pid: Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null,
+      manualCommand,
+      steps,
+    };
+  } catch (err) {
+    const unpacked = unpackExecError(err);
+    let effectiveExitCode = unpacked.exitCode;
+    let effectiveStderr = unpacked.stderr;
+    /** @type {number | undefined} */
+    let nativeErrorCode;
+    try {
+      const rawStatus = (await readFile(statusFile, 'utf8')).replace(/^\uFEFF/, '').trim();
+      if (rawStatus) {
+        const parsed = /** @type {{ nativeErrorCode?: unknown, error?: unknown }} */ (JSON.parse(rawStatus));
+        if (typeof parsed.nativeErrorCode === 'number' && parsed.nativeErrorCode !== 0) {
+          nativeErrorCode = parsed.nativeErrorCode;
+          effectiveExitCode = parsed.nativeErrorCode;
+        }
+        if (typeof parsed.error === 'string' && parsed.error.trim()) {
+          effectiveStderr = parsed.error.trim();
+        }
+      }
+    } catch {
+      // Temp status file absent or unreadable; fall back to exec error.
+    }
+    const errForClassify =
+      nativeErrorCode !== undefined ? Object.assign(new Error(effectiveStderr), { nativeErrorCode }) : err;
+    return {
+      ok: false,
+      method: 'runas',
+      pid: null,
+      errorKind: classifyElevationError(errForClassify, effectiveExitCode, effectiveStderr),
+      stderr: effectiveStderr,
+      manualCommand,
+      steps,
+    };
+  } finally {
+    await unlink(statusFile).catch(() => {});
   }
 }

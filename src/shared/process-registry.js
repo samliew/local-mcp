@@ -2,11 +2,13 @@
 import path from 'node:path';
 import { killProcessTree } from './force-stop.js';
 
+const DEFAULT_GRACEFUL_STOP_TIMEOUT_MS = 3_000;
+
 /**
  * @typedef {Object} TrackedProcessRecord
  * @property {number} pid
  * @property {string} name - Normalized executable name substring (e.g. `cmd`, `node`, `powershell`, `cloudflared`).
- * @property {string} label - Human-readable subsystem label (e.g. `preset`, `terminal-pty`, `playwright`).
+ * @property {string} label - Human-readable subsystem label (e.g. `preset`, `terminal-pty`, `playwright`, `elevated-worker`).
  * @property {string} startedAt - ISO-8601 timestamp when registered.
  */
 
@@ -25,21 +27,52 @@ export function normalizeProcessName(binOrName) {
 }
 
 /**
+ * Runs a graceful-stop hook with a bounded timeout, returning `true` if it resolved cleanly
+ * before the deadline and `false` if it threw or timed out.
+ *
+ * @param {() => Promise<unknown> | unknown} hook
+ * @param {number} timeoutMs
+ * @returns {Promise<boolean>}
+ */
+async function runGracefulStopHook(hook, timeoutMs) {
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null;
+  try {
+    const timed = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.max(10, timeoutMs));
+    });
+    const run = Promise.resolve()
+      .then(() => hook())
+      .then(
+        () => true,
+        () => false
+      );
+    return Boolean(await Promise.race([run, timed]));
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
+
+/**
  * Tracks all spawned subprocesses across `local-mcp` services so they can be:
  * 1. Persisted to `state.json` (`trackedProcesses`) for crash/force-stop recovery (`bin/local-mcp.js`, `stop.bat`), and
  * 2. Swept cleanly via `killAll()` on graceful stop or restart (`Orchestrator._performStop()`).
  */
 export class ProcessRegistry {
   /**
-   * @param {{ killFn?: (pid: number) => Promise<void> }} [options]
+   * @param {{ killFn?: (pid: number) => Promise<void>, gracefulStopTimeoutMs?: number }} [options]
    */
   constructor(options = {}) {
-    /** @type {Map<number, TrackedProcessRecord & { _token?: symbol }>} */
+    /** @type {Map<number, TrackedProcessRecord & { _token?: symbol, _gracefulStop?: (() => Promise<unknown> | unknown) | null }>} */
     this._entries = new Map();
     /** @type {Set<() => void>} */
     this._listeners = new Set();
     /** @type {(pid: number) => Promise<void>} */
     this._killFn = options.killFn ?? ((pid) => killProcessTree(pid));
+    this._gracefulStopTimeoutMs = options.gracefulStopTimeoutMs ?? DEFAULT_GRACEFUL_STOP_TIMEOUT_MS;
   }
 
   /**
@@ -70,7 +103,7 @@ export class ProcessRegistry {
    * Registers a live subprocess PID.
    *
    * @param {number | null | undefined} pid
-   * @param {{ name?: string, label?: string }} [meta]
+   * @param {{ name?: string, label?: string, gracefulStop?: () => Promise<unknown> | unknown }} [meta]
    * @returns {() => void} Unregister callback.
    */
   registerPid(pid, meta = {}) {
@@ -86,6 +119,7 @@ export class ProcessRegistry {
       label,
       startedAt: new Date().toISOString(),
       _token: token,
+      _gracefulStop: typeof meta.gracefulStop === 'function' ? meta.gracefulStop : null,
     });
     this._notify();
     return () => {
@@ -102,7 +136,7 @@ export class ProcessRegistry {
    * unregisters it when it exits, closes, or errors.
    *
    * @param {import('node:child_process').ChildProcess | { pid?: number, once?: (ev: string, fn: (...args: any[]) => void) => unknown, off?: (ev: string, fn: (...args: any[]) => void) => unknown, removeListener?: (ev: string, fn: (...args: any[]) => void) => unknown } | null | undefined} child
-   * @param {{ name?: string, label?: string }} [meta]
+   * @param {{ name?: string, label?: string, gracefulStop?: () => Promise<unknown> | unknown }} [meta]
    * @returns {() => void} Unregister callback.
    */
   registerChild(child, meta = {}) {
@@ -113,7 +147,11 @@ export class ProcessRegistry {
     const inferredName =
       meta.name ||
       (typeof (/** @type {any} */ (child).spawnfile) === 'string' ? /** @type {any} */ (child).spawnfile : '');
-    const unregisterEntry = this.registerPid(pid, { name: inferredName, label: meta.label });
+    const unregisterEntry = this.registerPid(pid, {
+      name: inferredName,
+      label: meta.label,
+      gracefulStop: meta.gracefulStop,
+    });
     const removeFn =
       typeof child.off === 'function'
         ? child.off.bind(child)
@@ -161,7 +199,7 @@ export class ProcessRegistry {
    */
   listActive() {
     return Array.from(this._entries.values())
-      .map(({ _token: _unused, ...rest }) => ({ ...rest }))
+      .map(({ _token: _unusedToken, _gracefulStop: _unusedStop, ...rest }) => ({ ...rest }))
       .sort((a, b) => a.pid - b.pid);
   }
 
@@ -172,15 +210,30 @@ export class ProcessRegistry {
 
   /**
    * Terminates every tracked subprocess tree and clears the registry.
+   * Entries registered with a `gracefulStop` hook (such as the elevated worker IPC shutdown)
+   * are given a bounded graceful-stop attempt first; `killFn` is only invoked for entries
+   * without a hook or whose graceful-stop hook failed or timed out.
    *
    * @returns {Promise<number[]>} PIDs targeted for termination.
    */
   async killAll() {
-    const pids = Array.from(this._entries.keys());
-    if (pids.length === 0) return [];
+    const entries = Array.from(this._entries.values());
+    if (entries.length === 0) return [];
+    const pids = entries.map((e) => e.pid);
     this._entries.clear();
     this._notify();
-    await Promise.allSettled(pids.map((pid) => this._killFn(pid)));
+
+    await Promise.allSettled(
+      entries.map(async (entry) => {
+        if (typeof entry._gracefulStop === 'function') {
+          const stoppedCleanly = await runGracefulStopHook(entry._gracefulStop, this._gracefulStopTimeoutMs);
+          if (stoppedCleanly) {
+            return;
+          }
+        }
+        await this._killFn(entry.pid);
+      })
+    );
     return pids;
   }
 }

@@ -1281,6 +1281,10 @@ ${getAuditClientScript()}
             pendingApprovals
               .map((a) => {
                 const id = window.escapeHtml(a.id);
+                const elevatedBadge =
+                  a.elevated || a.badge
+                    ? ' <span class="pill err">' + window.escapeHtml(a.badge || 'ADMINISTRATOR') + '</span>'
+                    : '';
                 const scopeBadge = a.scopeKey
                   ? ' <span class="pill mono">' + window.escapeHtml(a.scopeKey) + '</span>'
                   : '';
@@ -1302,6 +1306,7 @@ ${getAuditClientScript()}
                   '<div><strong class="mono">' +
                   window.escapeHtml(a.toolName) +
                   '</strong>' +
+                  elevatedBadge +
                   scopeBadge +
                   ' <span class="muted">' +
                   window.escapeHtml(a.argsSummary || a.reason || '') +
@@ -1878,7 +1883,7 @@ ${getAuditClientScript()}
         activePreviewItem = item;
         if (titleEl) titleEl.textContent = item.preview.title || item.toolName || 'Approval Preview';
         if (metaEl) {
-          const parts = [item.toolName];
+          const parts = [item.elevated || item.badge ? '[' + (item.badge || 'ADMINISTRATOR') + ']' : '', item.toolName];
           if (item.preview.filePath) parts.push(item.preview.filePath);
           if (item.scopeKey) parts.push(item.scopeKey);
           metaEl.textContent = parts.filter(Boolean).join(' • ');

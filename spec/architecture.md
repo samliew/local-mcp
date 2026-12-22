@@ -6,7 +6,7 @@
   - `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier`, `idiomorph` (Browser, gateway UI morphing, media, tray & desktop UX).
   - `@parcel/watcher`, `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown`, `unpdf`, `officeparser` (Local Folder live mount watching, search, editing, PDF/Office document extraction & web extraction).
   - `node-pty`, `strip-ansi`, `tree-kill`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-search`, `@xterm/addon-web-links`, `@xterm/addon-webgl` (Local Terminal PTY management & Live Terminal dashboard).
-  - `clipboardy`, `screenshot-desktop`, `meshcentral` (Local Desktop clipboard, screen capture & integrated remote desktop sidecar).
+  - `clipboardy`, `screenshot-desktop`, `meshcentral`, `koffi` (Local Desktop clipboard, screen capture & integrated remote desktop sidecar).
   - `typescript` (pinned for runtime/tooling checks alongside dev tooling).
 - **Native Node.js Core**: `node:http`, `node:zlib` (Brotli/Gzip), `node:crypto` (SHA-256 + `timingSafeEqual`), `node:fs/promises`, `node:sqlite`, `node:test`.
 - **Dev Dependencies**: `@eslint/js`, `eslint`, `prettier`, `@types/node`, `@types/turndown`, `@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `esbuild`, `sass`.

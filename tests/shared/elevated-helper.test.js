@@ -1,0 +1,420 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { ElevatedHelper } from '../../src/shared/elevated-helper.js';
+import {
+  createElevatedWorkerRuntime,
+  defaultIsParentAlive,
+  isValidWorkerPipeName,
+  readAndUnlinkBootstrap,
+  splitBoundedChunks,
+  verifyPipeServerPeer,
+} from '../../src/shared/elevated-worker.js';
+import { ProcessRegistry } from '../../src/shared/process-registry.js';
+
+describe('ElevatedHelper & elevated-worker IPC', () => {
+  it('validates pipe names, bootstrap payloads, and UTF-8 chunk splitting', async () => {
+    assert.equal(isValidWorkerPipeName(`\\\\.\\pipe\\local-mcp-elevated-${'a'.repeat(32)}`, 'win32'), true);
+    assert.equal(isValidWorkerPipeName('\\\\.\\pipe\\other-pipe', 'win32'), false);
+    assert.equal(isValidWorkerPipeName('', 'win32'), false);
+    assert.equal(isValidWorkerPipeName(`/tmp/local-mcp-elevated-${'b'.repeat(32)}.sock`, 'linux'), true);
+
+    const emoji = '😀';
+    const big = `${'x'.repeat(200)}${emoji}${'y'.repeat(200)}`;
+    const chunks = splitBoundedChunks(big, 100);
+    assert.ok(chunks.length >= 4);
+    assert.equal(chunks.join(''), big);
+    assert.deepEqual(splitBoundedChunks('', 100), []);
+
+    assert.equal(defaultIsParentAlive(process.pid), true);
+    assert.equal(defaultIsParentAlive(999_999_999), false);
+
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-bs-')));
+    try {
+      const emptyPath = path.join(tmpDir, 'empty.json');
+      await writeFile(emptyPath, '  ', 'utf8');
+      await assert.rejects(() => readAndUnlinkBootstrap(emptyPath), /empty/);
+      assert.equal(existsSync(emptyPath), false);
+
+      const badPipe = path.join(tmpDir, 'bad-pipe.json');
+      await writeFile(
+        badPipe,
+        JSON.stringify({ pipeName: 'bad', secret: 'a'.repeat(64), parentPid: 123, expiresAt: Date.now() + 5000 })
+      );
+      await assert.rejects(() => readAndUnlinkBootstrap(badPipe), /pipe name/);
+
+      const badSecret = path.join(tmpDir, 'bad-secret.json');
+      await writeFile(
+        badSecret,
+        JSON.stringify({
+          pipeName: `\\\\.\\pipe\\local-mcp-elevated-${'a'.repeat(32)}`,
+          secret: 'short',
+          parentPid: 123,
+          expiresAt: Date.now() + 5000,
+        })
+      );
+      await assert.rejects(() => readAndUnlinkBootstrap(badSecret), /secret format/);
+
+      const badPid = path.join(tmpDir, 'bad-pid.json');
+      await writeFile(
+        badPid,
+        JSON.stringify({
+          pipeName: `\\\\.\\pipe\\local-mcp-elevated-${'a'.repeat(32)}`,
+          secret: 'a'.repeat(64),
+          parentPid: 0,
+          expiresAt: Date.now() + 5000,
+        })
+      );
+      await assert.rejects(() => readAndUnlinkBootstrap(badPid), /parent PID/);
+
+      const expired = path.join(tmpDir, 'expired.json');
+      await writeFile(
+        expired,
+        JSON.stringify({
+          pipeName: `\\\\.\\pipe\\local-mcp-elevated-${'a'.repeat(32)}`,
+          secret: 'a'.repeat(64),
+          parentPid: 123,
+          expiresAt: Date.now() - 1000,
+        })
+      );
+      await assert.rejects(() => readAndUnlinkBootstrap(expired), /expired/);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifyPipeServerPeer validates win32 peer PID and executable path with injectable koffi mock', async () => {
+    assert.deepEqual(
+      await verifyPipeServerPeer({ expectedPid: 100, expectedNodePath: 'C:\\node.exe', platform: 'linux' }),
+      { ok: true }
+    );
+
+    const noKoffi = await verifyPipeServerPeer({
+      expectedPid: 100,
+      expectedNodePath: 'C:\\node.exe',
+      platform: 'win32',
+      loadKoffiFn: async () => {
+        throw new Error('missing');
+      },
+    });
+    assert.equal(noKoffi.ok, false);
+
+    const makeMockKoffi = (/** @type {{ serverPid: number, exePath: string }} */ cfg) => ({
+      load: () => ({
+        func: (/** @type {string} */ sig) => {
+          if (sig.includes('GetNamedPipeServerProcessId')) {
+            return (/** @type {unknown} */ _h, /** @type {number[]} */ out) => {
+              out[0] = cfg.serverPid;
+              return true;
+            };
+          }
+          if (sig.includes('OpenProcess')) return { handle: 1 };
+          if (sig.includes('CloseHandle')) return () => true;
+          if (sig.includes('QueryFullProcessImageNameW')) {
+            return (/** @type {unknown} */ _h, /** @type {number} */ _f, /** @type {Uint16Array} */ buf, /** @type {number[]} */ sz) => {
+              const encoded = Buffer.from(cfg.exePath, 'utf16le');
+              new Uint8Array(buf.buffer).set(encoded);
+              sz[0] = cfg.exePath.length;
+              return true;
+            };
+          }
+          return () => true;
+        },
+      }),
+    });
+
+    const okRes = await verifyPipeServerPeer({
+      pipeHandle: 42,
+      expectedPid: 555,
+      expectedNodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      loadKoffiFn: async () => makeMockKoffi({ serverPid: 555, exePath: 'C:\\Program Files\\nodejs\\node.exe' }),
+    });
+    assert.equal(okRes.ok, true);
+
+    const badPid = await verifyPipeServerPeer({
+      pipeHandle: 42,
+      expectedPid: 555,
+      expectedNodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      loadKoffiFn: async () => makeMockKoffi({ serverPid: 999, exePath: 'C:\\Program Files\\nodejs\\node.exe' }),
+    });
+    assert.equal(badPid.ok, false);
+    assert.match(badPid.reason ?? '', /PID mismatch/);
+
+    const badPath = await verifyPipeServerPeer({
+      pipeHandle: 42,
+      expectedPid: 555,
+      expectedNodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      loadKoffiFn: async () => makeMockKoffi({ serverPid: 555, exePath: 'C:\\Temp\\evil.exe' }),
+    });
+    assert.equal(badPath.ok, false);
+    assert.match(badPath.reason ?? '', /executable mismatch/);
+  });
+
+  it('performs full pipe handshake, rejects rogue clients, reuses worker, runs RPCs, and shuts down cleanly', async () => {
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-ipc-')));
+    const registry = new ProcessRegistry({ killFn: async () => {} });
+    let launchCount = 0;
+    /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
+    let workerRuntime = null;
+
+    const helper = new ElevatedHelper({
+      runtimeDir: tmpDir,
+      registry,
+      handshakeTimeoutMs: 5_000,
+      rpcTimeoutMs: 5_000,
+      isElevatedFn: async () => false,
+      getTaskStatusFn: async () => ({
+        supported: true,
+        installed: false,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath: '',
+        maxCapabilities: [],
+        allowElevatedTerminal: false,
+      }),
+      customLaunchFn: async ({ pipeName, bootstrapPath }) => {
+        launchCount += 1;
+        // First connect an unauthenticated rogue client with wrong token; server must stay open!
+        await new Promise((resolve) => {
+          const rogue = net.createConnection(pipeName, () => {
+            rogue.write(
+              `${JSON.stringify({ jsonrpc: '2.0', method: 'auth', params: { secret: '0'.repeat(64), pid: 1 } })}\n`
+            );
+          });
+          rogue.once('close', () => resolve(undefined));
+          rogue.once('error', () => resolve(undefined));
+        });
+
+        // Now launch the real worker runtime in-process
+        workerRuntime = await createElevatedWorkerRuntime({
+          bootstrapPath,
+          watchdogIntervalMs: 0,
+          handlers: {
+            'desktop.input.ping': async (p) => ({ pong: p.value }),
+          },
+        });
+        return { ok: true, pid: process.pid };
+      },
+    });
+
+    try {
+      // Enable Desktop first
+      const r1 = await helper.enableForService('desktop');
+      assert.equal(r1.ok, true);
+      assert.equal(r1.active, true);
+      assert.equal(r1.method, 'runas');
+      assert.equal(launchCount, 1);
+      assert.equal(helper.hasCapability('desktop.input'), true);
+      assert.equal(helper.hasCapability('terminal.exec'), false);
+
+      // Custom desktop handler works
+      const pingCustom = await helper.request('desktop.input.ping', { value: 42 });
+      assert.deepEqual(pingCustom, { pong: 42 });
+
+      // terminal.exec rejected while terminal capability is disabled
+      await assert.rejects(() => helper.request('terminal.exec', { command: 'echo hi' }), /CAPABILITY_DISABLED/);
+
+      // Enable Terminal: reuses existing worker (zero second launch!)
+      const r2 = await helper.enableForService('terminal');
+      assert.equal(r2.ok, true);
+      assert.equal(launchCount, 1);
+      assert.equal(helper.hasCapability('terminal.exec'), true);
+
+      // Run elevated terminal.exec
+      const execRes = await helper.request('terminal.exec', { command: 'echo hello-elevated' });
+      assert.equal(execRes.exitCode, 0);
+      assert.match(execRes.stdout, /hello-elevated/);
+
+      // Oversized payload rejected client-side
+      await assert.rejects(
+        () => helper.request('ping', { blob: 'x'.repeat(70_000) }),
+        /exceeds 64 KB/
+      );
+
+      // Aborted signal rejected immediately
+      const ac = new AbortController();
+      ac.abort();
+      await assert.rejects(() => helper.request('ping', {}, { signal: ac.signal }), /aborted/);
+
+      // Disable Terminal: Desktop remains active
+      const stAfterTermOff = await helper.disableForService('terminal');
+      assert.equal(stAfterTermOff.active, true);
+      assert.equal(stAfterTermOff.services.desktop, true);
+      assert.equal(stAfterTermOff.services.terminal, false);
+
+      // Global Read-Only shuts down the worker cleanly
+      await helper.onGlobalReadOnly();
+      assert.equal(helper.isActive, false);
+      assert.equal(helper.getStatus().method, 'none');
+    } finally {
+      await helper.shutdown();
+      await workerRuntime?.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports direct bypass when already elevated and handles error paths cleanly', async () => {
+    const directHelper = new ElevatedHelper({
+      isElevatedFn: async () => true,
+    });
+    const d1 = await directHelper.enableForService('desktop');
+    assert.equal(d1.ok, true);
+    assert.equal(d1.method, 'direct');
+    assert.equal(directHelper.hasCapability('desktop.input'), true);
+    await directHelper.disableForService('desktop');
+    assert.equal(directHelper.isActive, false);
+
+    // Unsupported service
+    const badSvc = await directHelper.enableForService(/** @type {any} */ ('browser'));
+    assert.equal(badSvc.ok, false);
+
+    // Non-interactive session fails fast
+    const nonInt = new ElevatedHelper({
+      isElevatedFn: async () => false,
+      isInteractiveFn: async () => false,
+      getTaskStatusFn: async () => ({
+        supported: true,
+        installed: false,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath: '',
+        maxCapabilities: [],
+        allowElevatedTerminal: false,
+      }),
+    });
+    const niRes = await nonInt.enableForService('desktop');
+    assert.equal(niRes.ok, false);
+    assert.equal(niRes.errorKind, 'non_interactive');
+
+    // Auto-start never triggers interactive UAC when task is not installed
+    const autoSt = await nonInt.autoStartIfConfigured({ desktop: true, terminal: true });
+    assert.equal(autoSt.active, false);
+
+    // UAC cancelled error propagates cleanly
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-uac-cancel-')));
+    try {
+      const cancelHelper = new ElevatedHelper({
+        runtimeDir: tmpDir,
+        isElevatedFn: async () => false,
+        isInteractiveFn: async () => true,
+        getTaskStatusFn: async () => ({
+          supported: true,
+          installed: false,
+          taskName: 'LocalMCP-ElevatedWorker',
+          policyPath: '',
+          maxCapabilities: [],
+          allowElevatedTerminal: false,
+        }),
+        spawnDetachedFn: async () => ({
+          ok: false,
+          method: 'runas',
+          pid: null,
+          errorKind: 'cancelled',
+          stderr: 'User cancelled UAC',
+          manualCommand: '',
+          steps: [],
+        }),
+      });
+      const cRes = await cancelHelper.enableForService('desktop');
+      assert.equal(cRes.ok, false);
+      assert.equal(cRes.errorKind, 'cancelled');
+      assert.equal(cancelHelper.isActive, false);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces Scheduled Task worker-policy.json capability ceiling and parent-PID watchdog exit', async () => {
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-sched-worker-')));
+    const policyPath = path.join(tmpDir, 'worker-policy.json');
+    await writeFile(
+      policyPath,
+      JSON.stringify({
+        version: 1,
+        nodePath: process.execPath,
+        workerScriptPath: path.join(tmpDir, 'elevated-worker.js'),
+        maxCapabilities: ['desktop.input', 'desktop.window'],
+        updatedAt: new Date().toISOString(),
+      }),
+      'utf8'
+    );
+
+    let parentAlive = true;
+    let exitReason = '';
+    /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
+    let workerRuntime = null;
+
+    const helper = new ElevatedHelper({
+      runtimeDir: tmpDir,
+      handshakeTimeoutMs: 5_000,
+      isElevatedFn: async () => false,
+      getTaskStatusFn: async () => ({
+        supported: true,
+        installed: true,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath,
+        maxCapabilities: ['desktop.input', 'desktop.window'],
+        allowElevatedTerminal: false,
+      }),
+      customLaunchFn: async ({ bootstrapPath, mode }) => {
+        assert.equal(mode, 'scheduled-task');
+        workerRuntime = await createElevatedWorkerRuntime({
+          bootstrapPath,
+          scheduledTaskMode: true,
+          policyPath,
+          watchdogIntervalMs: 30,
+          isParentAliveFn: () => parentAlive,
+          verifyPeerFn: async () => ({ ok: true }),
+          onExit: (reason) => {
+            exitReason = reason;
+          },
+        });
+        return { ok: true, pid: process.pid };
+      },
+    });
+
+    try {
+      // Desktop auto-starts silently via Scheduled Task
+      const autoSt = await helper.autoStartIfConfigured({ desktop: true, terminal: true });
+      assert.equal(autoSt.active, true);
+      assert.equal(autoSt.method, 'scheduled-task');
+      assert.equal(autoSt.services.desktop, true);
+      // Terminal was blocked by Desktop-only policy ceiling during auto-start
+      assert.equal(autoSt.services.terminal, false);
+
+      // Even if someone calls setCapabilities directly with terminal.exec, worker enforces ceiling
+      const capRes = await helper.request('setCapabilities', {
+        capabilities: ['desktop.input', 'terminal.exec'],
+      });
+      assert.deepEqual(capRes.capabilities, ['desktop.input']);
+
+      // Simulate parent exit -> watchdog terminates worker cleanly
+      parentAlive = false;
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(exitReason, 'parent_exited');
+    } finally {
+      await helper.shutdown();
+      await workerRuntime?.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+
+    // Also confirm missing policy fails closed in scheduledTaskMode
+    const dummyBs = path.join(os.tmpdir(), `lmcp-nopol-${crypto.randomBytes(4).toString('hex')}.json`);
+    await assert.rejects(
+      () =>
+        createElevatedWorkerRuntime({
+          bootstrapPath: dummyBs,
+          scheduledTaskMode: true,
+          policyPath: path.join(os.tmpdir(), 'nonexistent-policy-file.json'),
+        }),
+      /worker-policy\.json/
+    );
+  });
+});

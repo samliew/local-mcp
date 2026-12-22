@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { MeshCtrlClient } from './meshctrl-client.js';
+import { DesktopInputAdapter } from './input-adapter.js';
+import { createDesktopInputTools } from './input-tools.js';
 import { createRemoteDesktopTools } from './remote-desktop-tools.js';
 import { createDesktopTaskAgentTools } from './task-agent.js';
 import { createDesktopTools } from './tools.js';
@@ -42,6 +44,10 @@ export class LocalDesktopService extends McpServiceBase {
    *   readOnly?: boolean,
    *   allowScreenCapture?: boolean,
    *   allowClipboardWrite?: boolean,
+   *   allowDesktopInput?: boolean,
+   *   allowElevated?: boolean,
+   *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
+   *   inputAdapter?: DesktopInputAdapter | null,
    *   maxImageWidth?: number,
    *   imageQuality?: number,
    *   disabledTools?: string[],
@@ -91,6 +97,14 @@ export class LocalDesktopService extends McpServiceBase {
 
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
+    this.allowDesktopInput = options.allowDesktopInput ?? false;
+    this.allowElevated = options.allowElevated ?? false;
+    this._elevatedHelper = options.elevatedHelper ?? null;
+    this.inputAdapter =
+      options.inputAdapter ??
+      new DesktopInputAdapter({
+        elevatedHelper: this._elevatedHelper,
+      });
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this._screenshotGallery = options.screenshotGallery ?? null;
     this.maxImageWidth = options.maxImageWidth ?? 1280;
@@ -109,10 +123,12 @@ export class LocalDesktopService extends McpServiceBase {
       remoteMessagesSent: 0,
       remoteUrlsOpened: 0,
       remotePowerActions: 0,
+      inputActions: 0,
     };
 
     for (const t of [
       ...createDesktopTools(options.providers),
+      ...createDesktopInputTools({ getAdapter: () => this.inputAdapter }),
       ...createRemoteDesktopTools({
         getManager: () => this._meshcentral,
         getClient: () => this.meshctrl,
@@ -173,6 +189,10 @@ export class LocalDesktopService extends McpServiceBase {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
         allowClipboardWrite: this.allowClipboardWrite,
+        allowDesktopInput: this.allowDesktopInput,
+        allowElevated: this.allowElevated,
+        elevatedHelperActive: Boolean(this._elevatedHelper?.getStatus().active),
+        inputBackend: this.inputAdapter.backendName,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
         dashboardUrl:
@@ -287,6 +307,7 @@ export class LocalDesktopService extends McpServiceBase {
    * @returns {Promise<void>}
    */
   async stop() {
+    this.inputAdapter.abortAll();
     await super.stop();
     if (this._meshcentral) {
       await this._meshcentral.stop();
@@ -324,6 +345,10 @@ export class LocalDesktopService extends McpServiceBase {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
         allowClipboardWrite: this.allowClipboardWrite,
+        allowDesktopInput: this.allowDesktopInput,
+        allowElevated: this.allowElevated,
+        elevatedHelperActive: Boolean(this._elevatedHelper?.getStatus().active),
+        inputBackend: this.inputAdapter.backendName,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
         ...(mcSnap
@@ -345,7 +370,7 @@ export class LocalDesktopService extends McpServiceBase {
     };
   }
 
-  /** @returns {{ totalRequests: number, clipboardReads: number, clipboardWrites: number, screenshotsCaptured: number, remoteSessionsCreated: number, remoteToastsSent: number, remoteHandoffsCreated: number, remoteMessagesSent: number, remoteUrlsOpened: number, remotePowerActions: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }} */
+  /** @returns {{ totalRequests: number, clipboardReads: number, clipboardWrites: number, screenshotsCaptured: number, remoteSessionsCreated: number, remoteToastsSent: number, remoteHandoffsCreated: number, remoteMessagesSent: number, remoteUrlsOpened: number, remotePowerActions: number, inputActions: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }} */
   getTelemetry() {
     const snap = this._telemetryTracker.getSnapshot();
     return {
@@ -365,10 +390,13 @@ export class LocalDesktopService extends McpServiceBase {
     const aq = this._approvalQueue;
     return {
       ...super._buildToolContext(runtime),
+      inputAdapter: this.inputAdapter,
       getDesktopSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,
         allowClipboardWrite: this.allowClipboardWrite,
+        allowDesktopInput: this.allowDesktopInput,
+        allowElevated: this.allowElevated,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
       }),
@@ -380,15 +408,22 @@ export class LocalDesktopService extends McpServiceBase {
           }
         : undefined,
       requestApproval: aq
-        ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
+        ? async (
+            /** @type {string} */ toolName,
+            /** @type {Record<string, unknown>} */ args,
+            /** @type {{ grantable?: boolean, elevated?: boolean, badge?: string, scopeKey?: string } | undefined} */ opts
+          ) => {
+            const sanitized = this._sanitizeAuditArgs(toolName, args);
             return aq.requestApproval({
               toolName,
-              argsSummary: JSON.stringify(args).slice(0, 200),
+              argsSummary: JSON.stringify(sanitized).slice(0, 200),
               clientIp: 'mcp',
               timeoutMs: this.approvalTimeoutMs,
               signal: runtime.signal,
-              scopeKey: `desktop:${toolName}`,
-              grantable: toolName !== 'remote_desktop_power',
+              scopeKey: opts?.scopeKey ?? `desktop:${toolName}`,
+              grantable: opts?.grantable !== undefined ? opts.grantable : toolName !== 'remote_desktop_power',
+              ...(opts?.elevated ? { elevated: true } : {}),
+              ...(opts?.badge ? { badge: opts.badge } : {}),
             });
           }
         : undefined,
@@ -405,6 +440,12 @@ export class LocalDesktopService extends McpServiceBase {
   _isToolVisible(tool, grantedScopes) {
     if (!super._isToolVisible(tool, grantedScopes)) return false;
     if (tool.name === 'remote_desktop_power' && !this._getMeshCentralSettings().allowPowerActions) {
+      return false;
+    }
+    if (
+      (tool.name === 'desktop_mouse' || tool.name === 'desktop_keyboard' || tool.name === 'desktop_input_batch') &&
+      !this.allowDesktopInput
+    ) {
       return false;
     }
     return true;
@@ -439,6 +480,18 @@ export class LocalDesktopService extends McpServiceBase {
     }
     if (toolName === 'clipboard_write' && typeof next.text === 'string') {
       next.text = `[REDACTED_CLIPBOARD_TEXT (${next.text.length} chars)]`;
+    }
+    if (toolName === 'desktop_keyboard' && typeof next.text === 'string') {
+      next.text = `[REDACTED_TYPED_TEXT (${next.text.length} chars)]`;
+    }
+    if (toolName === 'desktop_input_batch' && Array.isArray(next.steps)) {
+      next.steps = next.steps.map((step) => {
+        if (step && typeof step === 'object' && typeof (/** @type {Record<string, unknown>} */ (step).text) === 'string') {
+          const s = /** @type {Record<string, unknown>} */ (step);
+          return { ...s, text: `[REDACTED_TYPED_TEXT (${String(s.text).length} chars)]` };
+        }
+        return step;
+      });
     }
     for (const key of ['reason', 'context', 'question', 'instruction', 'condition', 'message', 'title', 'guestName']) {
       if (typeof next[key] === 'string') {
@@ -482,6 +535,9 @@ export class LocalDesktopService extends McpServiceBase {
     if (tool.name === 'remote_desktop_message') this._telemetry.remoteMessagesSent += 1;
     if (tool.name === 'remote_desktop_open_url') this._telemetry.remoteUrlsOpened += 1;
     if (tool.name === 'remote_desktop_power') this._telemetry.remotePowerActions += 1;
+    if (tool.name === 'desktop_mouse' || tool.name === 'desktop_keyboard' || tool.name === 'desktop_input_batch') {
+      this._telemetry.inputActions += 1;
+    }
   }
 
   /**

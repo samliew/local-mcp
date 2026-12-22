@@ -159,7 +159,15 @@ export function renderSharedDashboardView(state) {
           <a class="btn primary" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open this service's dedicated dashboard page.">Open Dashboard</a>
           <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
-          </button>
+          </button>${
+            s.id === 'desktop' || s.id === 'terminal'
+              ? (() => {
+                  const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
+                  return `
+          <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only).">Elevated: ${elevOn ? 'ON' : 'OFF'}</button>`;
+                })()
+              : ''
+          }
         </div>
         <div class="row" style="margin-top:8px;">
           <button type="button" class="btn${s.enabled ? ' danger' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" data-tooltip="Enable or disable this MCP service.">
@@ -1218,7 +1226,7 @@ export function renderSharedDashboardView(state) {
               sharedQrRevealUntil = 0;
               renderSharedConnector();
             }, 30000);
-          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
+          } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-elevated' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
             try {
               if (action === 'toggle-service') {
@@ -1251,6 +1259,11 @@ export function renderSharedDashboardView(state) {
                   }
                   throw err;
                 }
+              } else if (action === 'toggle-elevated') {
+                const id = el.getAttribute('data-service') || '';
+                const enabled = el.getAttribute('data-enabled') === 'true';
+                await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/elevated', { enabled });
+                window.showToast((enabled ? 'Enabled' : 'Disabled') + ' Elevated Access for ' + id);
               } else if (action === 'restart-service') {
                 const id = el.getAttribute('data-service') || '';
                 const mode = el.getAttribute('data-mode') || 'quick';

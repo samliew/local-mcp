@@ -548,6 +548,10 @@ export function createDesktopTools(providers = {}) {
         properties: {
           width: { type: 'integer' },
           height: { type: 'integer' },
+          imageWidth: { type: 'integer' },
+          imageHeight: { type: 'integer' },
+          displayBounds: { type: 'object' },
+          scaleFactor: { type: 'number' },
           format: { type: 'string' },
           bytes: { type: 'integer' },
         },
@@ -578,6 +582,35 @@ export function createDesktopTools(providers = {}) {
           optimizedBytes: outBuf.length,
         });
 
+        /** @type {{ left: number, top: number, width: number, height: number } | undefined} */
+        let displayBounds;
+        /** @type {number | undefined} */
+        let scaleFactor;
+        try {
+          const displays = await scr.listDisplays();
+          if (Array.isArray(displays) && displays.length > 0) {
+            const matched =
+              args.screen !== undefined
+                ? displays.find((d) => String(/** @type {any} */ (d)?.id ?? '') === String(args.screen)) ?? displays[0]
+                : displays[0];
+            const m = /** @type {Record<string, unknown>} */ (matched || {});
+            const dw = Number(m.width ?? 0);
+            const dh = Number(m.height ?? 0);
+            if (dw > 0 && dh > 0) {
+              displayBounds = {
+                left: Number(m.left ?? m.x ?? 0) || 0,
+                top: Number(m.top ?? m.y ?? 0) || 0,
+                width: dw,
+                height: dh,
+              };
+              const sf = Number(m.dpiScale ?? m.scaleFactor ?? 1);
+              if (Number.isFinite(sf) && sf > 0) scaleFactor = sf;
+            }
+          }
+        } catch {
+          // Optional display bounds enrichment; never fail screen_capture.
+        }
+
         return {
           __imageBlock: {
             data: outBuf.toString('base64'),
@@ -585,6 +618,10 @@ export function createDesktopTools(providers = {}) {
           },
           width: info.width,
           height: info.height,
+          imageWidth: info.width,
+          imageHeight: info.height,
+          ...(displayBounds ? { displayBounds } : {}),
+          ...(scaleFactor !== undefined ? { scaleFactor } : {}),
           format: fmt,
           bytes: outBuf.length,
         };

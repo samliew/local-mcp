@@ -20,7 +20,8 @@ const DEFAULT_MAX_SESSIONS = 8;
  * @property {string} shell
  * @property {string} cwd
  * @property {number | null} pid
- * @property {'pty' | 'pipe'} backend
+ * @property {'pty' | 'pipe' | 'elevated-pipe'} backend
+ * @property {boolean} [elevated]
  * @property {boolean} alive
  * @property {number | null} exitCode
  * @property {number} cols
@@ -55,6 +56,7 @@ export class PtyManager {
    *   bufferLimitBytes?: number,
    *   allowFallbackSpawn?: boolean,
    *   getAllowedShells?: () => string[],
+   *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   onChange?: () => void,
    * }} [options]
    */
@@ -66,13 +68,17 @@ export class PtyManager {
     this._subscribers = new Map();
     this.allowFallbackSpawn = options.allowFallbackSpawn ?? true;
     this._getAllowedShells = options.getAllowedShells ?? null;
+    this._elevatedHelper = options.elevatedHelper ?? null;
     this._onChange = options.onChange ?? null;
     /** @type {Map<string, {
      *   id: string,
      *   shell: string,
      *   cwd: string,
      *   pid: number | null,
-     *   backend: 'pty' | 'pipe',
+     *   backend: 'pty' | 'pipe' | 'elevated-pipe',
+     *   elevated?: boolean,
+     *   appendOutput?: (chunk: string) => void,
+     *   markExited?: (exitCode: number | null) => void,
      *   alive: boolean,
      *   exitCode: number | null,
      *   cols: number,
@@ -95,6 +101,20 @@ export class PtyManager {
     this._activeOneShotChildren = new Set();
     /** @type {Set<Promise<void>>} */
     this._pendingKills = new Set();
+    if (this._elevatedHelper && typeof this._elevatedHelper.on === 'function') {
+      this._elevatedHelper.on('notification', (/** @type {{ method?: string, params?: Record<string, unknown> }} */ ev) => {
+        const sid = typeof ev?.params?.sessionId === 'string' ? ev.params.sessionId : '';
+        if (!sid) return;
+        const sess = this._sessions.get(sid);
+        if (!sess || !sess.elevated) return;
+        if (ev.method === 'pty.data' && typeof ev.params?.data === 'string') {
+          sess.appendOutput?.(ev.params.data);
+        } else if (ev.method === 'pty.exit') {
+          const code = typeof ev.params?.exitCode === 'number' ? ev.params.exitCode : null;
+          sess.markExited?.(code);
+        }
+      });
+    }
   }
 
   /** Starts periodic idle session reaping and exited-session pruning. */
@@ -173,6 +193,7 @@ export class PtyManager {
       cwd: s.cwd,
       pid: s.pid,
       backend: s.backend,
+      ...(s.elevated ? { elevated: true } : {}),
       alive: s.alive,
       exitCode: s.exitCode,
       cols: s.cols,
@@ -205,6 +226,29 @@ export class PtyManager {
   }
 
   /**
+   * Returns true if the tracked session is an elevated Administrator session.
+   *
+   * @param {string} id
+   * @returns {boolean}
+   */
+  isElevatedSession(id) {
+    return Boolean(this._sessions.get(id)?.elevated);
+  }
+
+  /**
+   * Terminates all active elevated sessions (used when Elevated Access is toggled OFF).
+   *
+   * @returns {Promise<number>}
+   */
+  async killElevatedSessions() {
+    const elevatedIds = Array.from(this._sessions.values())
+      .filter((s) => s.elevated && s.alive)
+      .map((s) => s.id);
+    await Promise.allSettled(elevatedIds.map((id) => this.killSession(id)));
+    return elevatedIds.length;
+  }
+
+  /**
    * Creates a new interactive terminal session.
    *
    * @param {{
@@ -214,6 +258,7 @@ export class PtyManager {
    *   cols?: number,
    *   rows?: number,
    *   env?: Record<string, string>,
+   *   elevated?: boolean,
    * }} [opts]
    * @returns {Promise<TerminalSessionInfo>}
    */
@@ -260,7 +305,10 @@ export class PtyManager {
      *   shell: string,
      *   cwd: string,
      *   pid: number | null,
-     *   backend: 'pty' | 'pipe',
+     *   backend: 'pty' | 'pipe' | 'elevated-pipe',
+     *   elevated?: boolean,
+     *   appendOutput?: (chunk: string) => void,
+     *   markExited?: (exitCode: number | null) => void,
      *   alive: boolean,
      *   exitCode: number | null,
      *   cols: number,
@@ -328,6 +376,53 @@ export class PtyManager {
         }
       }
     };
+
+    if (opts?.elevated) {
+      if (!this._elevatedHelper) {
+        throw new Error('Elevated terminal sessions require ElevatedHelper, which is not configured.');
+      }
+      if (!this._elevatedHelper.hasCapability('terminal.pty')) {
+        throw new Error(
+          'Elevated terminal PTY capability is not active on the elevated worker. Enable Elevated Access for Local Terminal first.'
+        );
+      }
+      const created = /** @type {{ id?: string, pid?: number | null }} */ (
+        await this._elevatedHelper.request('terminal.pty.create', {
+          sessionId: id,
+          shell,
+          args,
+          cwd,
+          cols,
+          rows,
+        })
+      );
+      session.backend = 'elevated-pipe';
+      session.elevated = true;
+      session.pid = typeof created?.pid === 'number' ? created.pid : null;
+      session.appendOutput = appendOutput;
+      session.markExited = (code) => {
+        session.alive = false;
+        session.exitCode = code;
+        this._onChange?.();
+      };
+      session.write = (data) => {
+        if (!session.alive) return;
+        session.lastActivityMs = Date.now();
+        void this._elevatedHelper?.request('terminal.pty.write', { sessionId: id, data }).catch(() => {});
+      };
+      session.resize = (c, r) => {
+        session.cols = c;
+        session.rows = r;
+      };
+      session.kill = async () => {
+        session.alive = false;
+        await this._elevatedHelper?.request('terminal.pty.kill', { sessionId: id }).catch(() => {});
+      };
+      this._sessions.set(id, session);
+      this.startReaper();
+      this._onChange?.();
+      return /** @type {TerminalSessionInfo} */ (this.getSession(id));
+    }
 
     /** @type {any} */
     let ptyMod;
@@ -549,14 +644,38 @@ export class PtyManager {
    * Executes a one-shot command cleanly with timeout and `AbortSignal` support.
    *
    * @param {string} command
-   * @param {{ cwd?: string, timeoutMs?: number, strip?: boolean, signal?: AbortSignal }} [opts]
-   * @returns {Promise<{ exitCode: number, output: string, timedOut: boolean }>}
+   * @param {{ cwd?: string, timeoutMs?: number, strip?: boolean, elevated?: boolean, signal?: AbortSignal }} [opts]
+   * @returns {Promise<{ exitCode: number, output: string, timedOut: boolean, elevated?: boolean }>}
    */
   async execOneShot(command, opts = {}) {
     if (!command || !command.trim()) throw new Error('command is required.');
     if (opts.signal?.aborted) throw new Error('Request cancelled.');
     const cwd = path.resolve(opts.cwd || os.homedir());
     const timeoutMs = Math.min(120_000, Math.max(500, Number(opts.timeoutMs) || 30_000));
+    if (opts.elevated) {
+      if (!this._elevatedHelper) {
+        throw new Error('Elevated command execution requires ElevatedHelper, which is not configured.');
+      }
+      if (!this._elevatedHelper.hasCapability('terminal.exec')) {
+        throw new Error(
+          'Elevated terminal exec capability is not active on the elevated worker. Enable Elevated Access for Local Terminal first.'
+        );
+      }
+      const res = /** @type {{ exitCode?: number | null, stdout?: string, stderr?: string, timedOut?: boolean }} */ (
+        await this._elevatedHelper.request(
+          'terminal.exec',
+          { command, cwd, timeoutMs },
+          { signal: opts.signal, timeoutMs: timeoutMs + 5_000 }
+        )
+      );
+      const combined = `${res?.stdout ?? ''}${res?.stderr ?? ''}`;
+      return {
+        exitCode: typeof res?.exitCode === 'number' ? res.exitCode : res?.timedOut ? 124 : 0,
+        output: opts.strip === false ? combined : stripAnsi(combined),
+        timedOut: Boolean(res?.timedOut),
+        elevated: true,
+      };
+    }
     const allowedShells = this._getAllowedShells?.() ?? [];
     const execShell =
       allowedShells.length > 0 ? (allowedShells.includes(defaultShell()) ? defaultShell() : allowedShells[0]) : true;

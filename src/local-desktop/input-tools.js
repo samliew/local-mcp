@@ -1,0 +1,297 @@
+// @ts-check
+import { z } from 'zod';
+import { zodToToolInputSchema } from '../shared/schemas.js';
+import { MAX_SCROLL_NOTCHES, MAX_TYPE_CHARS, MAX_TYPE_DELAY_MS } from './input-adapter.js';
+
+const MAX_BATCH_STEPS = 25;
+const MAX_WAIT_MS = 5_000;
+const MAX_BATCH_DURATION_MS = 30_000;
+
+const boundsSchema = z.object({
+  width: z.number().finite().positive(),
+  height: z.number().finite().positive(),
+});
+
+const displayBoundsSchema = z.object({
+  left: z.number().finite(),
+  top: z.number().finite(),
+  width: z.number().finite().positive(),
+  height: z.number().finite().positive(),
+});
+
+const desktopCursorPositionSchema = z.object({});
+
+const desktopMouseSchema = z.object({
+  action: z.enum(['move', 'click', 'double_click', 'down', 'up', 'drag', 'scroll']),
+  x: z.number().finite().optional(),
+  y: z.number().finite().optional(),
+  toX: z.number().finite().optional(),
+  toY: z.number().finite().optional(),
+  button: z.enum(['left', 'right', 'middle']).optional(),
+  coordinateSpace: z.enum(['screen', 'display', 'normalized']).optional(),
+  displayBounds: displayBoundsSchema.optional(),
+  expectedBounds: boundsSchema.optional(),
+  steps: z.number().int().min(1).max(50).optional(),
+  deltaY: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
+});
+
+const desktopKeyboardSchema = z.object({
+  action: z.enum(['type', 'press', 'hotkey', 'down', 'up']),
+  text: z.string().max(MAX_TYPE_CHARS).optional(),
+  delayMs: z.number().int().min(0).max(MAX_TYPE_DELAY_MS).optional(),
+  key: z.string().min(1).max(32).optional(),
+  modifiers: z.array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd'])).max(4).optional(),
+});
+
+const batchStepSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('mouse'),
+    action: z.enum(['move', 'click', 'double_click', 'down', 'up', 'drag', 'scroll']),
+    x: z.number().finite().optional(),
+    y: z.number().finite().optional(),
+    toX: z.number().finite().optional(),
+    toY: z.number().finite().optional(),
+    button: z.enum(['left', 'right', 'middle']).optional(),
+    coordinateSpace: z.enum(['screen', 'display', 'normalized']).optional(),
+    displayBounds: displayBoundsSchema.optional(),
+    expectedBounds: boundsSchema.optional(),
+    steps: z.number().int().min(1).max(50).optional(),
+    deltaY: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
+  }),
+  z.object({
+    kind: z.literal('keyboard'),
+    action: z.enum(['type', 'press', 'hotkey', 'down', 'up']),
+    text: z.string().max(MAX_TYPE_CHARS).optional(),
+    delayMs: z.number().int().min(0).max(MAX_TYPE_DELAY_MS).optional(),
+    key: z.string().min(1).max(32).optional(),
+    modifiers: z.array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd'])).max(4).optional(),
+  }),
+  z.object({
+    kind: z.literal('wait'),
+    ms: z.number().int().min(1).max(MAX_WAIT_MS),
+  }),
+]);
+
+const desktopInputBatchSchema = z.object({
+  steps: z.array(batchStepSchema).min(1).max(MAX_BATCH_STEPS),
+  stopOnError: z.boolean().optional(),
+});
+
+/**
+ * Enforces `allowDesktopInput`, optional `ApprovalQueue`, and post-approval TOCTOU re-checks
+ * before dispatching any mutating OS desktop input.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown>} args
+ * @param {Record<string, any>} ctx
+ * @param {boolean} isElevated
+ */
+async function enforceDesktopInputGate(toolName, args, ctx, isElevated) {
+  const secBefore = ctx.getDesktopSecurity();
+  if (secBefore.readOnly) {
+    throw new Error(`Tool "${toolName}" is blocked: Local Desktop is in Read-Only mode.`);
+  }
+  if (!secBefore.allowDesktopInput) {
+    throw new Error('Desktop input is disabled in Local Desktop settings (allowDesktopInput is OFF).');
+  }
+
+  if (typeof ctx.requestApproval === 'function') {
+    const decision = await ctx.requestApproval(toolName, args, {
+      elevated: isElevated,
+      badge: isElevated ? 'ADMINISTRATOR' : undefined,
+      grantable: !isElevated,
+    });
+    if (!decision?.approved) {
+      throw new Error(`Approval denied for "${toolName}": ${decision?.reason ?? 'Denied'}`);
+    }
+  }
+
+  // Post-approval TOCTOU re-check
+  const secAfter = ctx.getDesktopSecurity();
+  if (secAfter.readOnly) {
+    throw new Error(`Tool "${toolName}" is blocked: Read-Only mode was enabled while awaiting approval.`);
+  }
+  if (!secAfter.allowDesktopInput) {
+    throw new Error(`Tool "${toolName}" is blocked: Desktop input was disabled while awaiting approval.`);
+  }
+}
+
+/**
+ * Creates the native desktop mouse & keyboard MCP tools for `LocalDesktopService`.
+ *
+ * @param {{ getAdapter: () => import('./input-adapter.js').DesktopInputAdapter }} options
+ * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
+ */
+export function createDesktopInputTools(options) {
+  const getAdapter = options.getAdapter;
+
+  return [
+    {
+      name: 'desktop_cursor_position',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      readOnlyAllowed: true,
+      description: 'Read the live OS cursor coordinates, virtual desktop bounds, active input backend, and elevation state.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: desktopCursorPositionSchema,
+      inputSchema: zodToToolInputSchema(desktopCursorPositionSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          x: { type: 'integer' },
+          y: { type: 'integer' },
+          virtualBounds: { type: 'object' },
+          backend: { type: 'string' },
+          elevated: { type: 'boolean' },
+        },
+        required: ['x', 'y', 'virtualBounds', 'backend', 'elevated'],
+      },
+      handler: async () => {
+        return getAdapter().getCursorPosition();
+      },
+    },
+    {
+      name: 'desktop_mouse',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description:
+        'Control the native OS mouse cursor (move, click, double_click, down, up, drag, scroll) with screen, display, or normalized coordinates.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: desktopMouseSchema,
+      inputSchema: zodToToolInputSchema(desktopMouseSchema),
+      handler: async (args, ctx) => {
+        const adapter = getAdapter();
+        await enforceDesktopInputGate('desktop_mouse', args, ctx, adapter.isElevated);
+        return adapter.mouse({
+          action: /** @type {any} */ (args.action),
+          x: typeof args.x === 'number' ? args.x : undefined,
+          y: typeof args.y === 'number' ? args.y : undefined,
+          toX: typeof args.toX === 'number' ? args.toX : undefined,
+          toY: typeof args.toY === 'number' ? args.toY : undefined,
+          button: /** @type {any} */ (args.button),
+          coordinateSpace: /** @type {any} */ (args.coordinateSpace),
+          displayBounds: /** @type {any} */ (args.displayBounds),
+          expectedBounds: /** @type {any} */ (args.expectedBounds),
+          steps: typeof args.steps === 'number' ? args.steps : undefined,
+          deltaY: typeof args.deltaY === 'number' ? args.deltaY : undefined,
+          signal: ctx?.signal,
+        });
+      },
+    },
+    {
+      name: 'desktop_keyboard',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description:
+        'Inject native OS keyboard input (type Unicode text, press/down/up keys, or invoke hotkeys while blocking Win+L and Ctrl+Alt+Del).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: desktopKeyboardSchema,
+      inputSchema: zodToToolInputSchema(desktopKeyboardSchema),
+      handler: async (args, ctx) => {
+        const adapter = getAdapter();
+        await enforceDesktopInputGate('desktop_keyboard', args, ctx, adapter.isElevated);
+        return adapter.keyboard({
+          action: /** @type {any} */ (args.action),
+          text: typeof args.text === 'string' ? args.text : undefined,
+          delayMs: typeof args.delayMs === 'number' ? args.delayMs : undefined,
+          key: typeof args.key === 'string' ? args.key : undefined,
+          modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : undefined,
+          signal: ctx?.signal,
+        });
+      },
+    },
+    {
+      name: 'desktop_input_batch',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description:
+        'Run up to 25 sequential mouse, keyboard, and wait steps under a single batched approval with physical takeover detection and per-step error capture.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: desktopInputBatchSchema,
+      inputSchema: zodToToolInputSchema(desktopInputBatchSchema),
+      handler: async (args, ctx) => {
+        const adapter = getAdapter();
+        const steps = Array.isArray(args.steps) ? args.steps : [];
+        const stopOnError = args.stopOnError !== false;
+        await enforceDesktopInputGate('desktop_input_batch', args, ctx, adapter.isElevated);
+
+        const startedAt = Date.now();
+        /** @type {Array<{ index: number, kind: string, ok: boolean, result?: unknown, error?: string }>} */
+        const results = [];
+        /** @type {{ x: number, y: number } | null} */
+        let lastExpectedPos = null;
+
+        try {
+          for (let i = 0; i < steps.length; i += 1) {
+            if (ctx?.signal?.aborted) {
+              results.push({ index: i, kind: String(steps[i]?.kind ?? ''), ok: false, error: 'Batch aborted.' });
+              break;
+            }
+            if (Date.now() - startedAt > MAX_BATCH_DURATION_MS) {
+              results.push({
+                index: i,
+                kind: String(steps[i]?.kind ?? ''),
+                ok: false,
+                error: `Batch exceeded maximum duration of ${MAX_BATCH_DURATION_MS} ms.`,
+              });
+              break;
+            }
+            const step = steps[i];
+            try {
+              if (lastExpectedPos) {
+                await adapter._checkTakeover(lastExpectedPos.x, lastExpectedPos.y);
+              }
+              if (step.kind === 'wait') {
+                const ms = Math.min(MAX_WAIT_MS, Math.max(1, Math.trunc(step.ms)));
+                await new Promise((resolve, reject) => {
+                  const timer = setTimeout(() => {
+                    ctx?.signal?.removeEventListener('abort', onAbort);
+                    resolve(undefined);
+                  }, ms);
+                  const onAbort = () => {
+                    clearTimeout(timer);
+                    reject(new Error('Wait step aborted.'));
+                  };
+                  ctx?.signal?.addEventListener('abort', onAbort, { once: true });
+                });
+                results.push({ index: i, kind: 'wait', ok: true, result: { waitedMs: ms } });
+              } else if (step.kind === 'mouse') {
+                const res = await adapter.mouse({ ...step, signal: ctx?.signal });
+                if (typeof res.x === 'number' && typeof res.y === 'number') {
+                  lastExpectedPos = { x: res.x, y: res.y };
+                } else if (res.to && typeof res.to.x === 'number' && typeof res.to.y === 'number') {
+                  lastExpectedPos = { x: res.to.x, y: res.to.y };
+                }
+                results.push({ index: i, kind: 'mouse', ok: true, result: res });
+              } else if (step.kind === 'keyboard') {
+                const res = await adapter.keyboard({ ...step, signal: ctx?.signal });
+                results.push({ index: i, kind: 'keyboard', ok: true, result: res });
+              }
+            } catch (err) {
+              results.push({
+                index: i,
+                kind: String(step?.kind ?? ''),
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              if (stopOnError) break;
+            }
+          }
+        } finally {
+          await adapter.releaseAllHeld();
+        }
+
+        const completed = results.filter((r) => r.ok).length;
+        const failed = results.length - completed;
+        return {
+          ok: failed === 0 && results.length === steps.length,
+          totalSteps: steps.length,
+          completed,
+          failed,
+          elevated: adapter.isElevated,
+          results,
+        };
+      },
+    },
+  ];
+}

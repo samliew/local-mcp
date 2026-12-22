@@ -26,6 +26,7 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   readOnly: boolean,
  *   globalReadOnly?: boolean,
  *   approvalRequired: boolean,
+ *   allowElevated?: boolean,
  *   enableOpenApi?: boolean,
  *   maxSessions: number,
  *   idleTimeoutMs?: number,
@@ -167,6 +168,7 @@ export function renderTerminalDashboardView(state) {
               <div class="meta">Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'} • Active Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>
               </div>
             </div>
             <div class="card overview-card">

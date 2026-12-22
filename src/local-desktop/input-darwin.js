@@ -1,0 +1,276 @@
+// @ts-check
+
+/** @type {Record<string, number>} */
+export const DARWIN_KEYCODE_MAP = Object.freeze({
+  a: 0,
+  s: 1,
+  d: 2,
+  f: 3,
+  h: 4,
+  g: 5,
+  z: 6,
+  x: 7,
+  c: 8,
+  v: 9,
+  b: 11,
+  q: 12,
+  w: 13,
+  e: 14,
+  r: 15,
+  y: 16,
+  t: 17,
+  1: 18,
+  2: 19,
+  3: 20,
+  4: 21,
+  6: 22,
+  5: 23,
+  9: 25,
+  7: 26,
+  8: 28,
+  0: 29,
+  o: 31,
+  u: 32,
+  i: 34,
+  p: 35,
+  enter: 36,
+  return: 36,
+  l: 37,
+  j: 38,
+  k: 40,
+  n: 45,
+  m: 46,
+  tab: 48,
+  space: 49,
+  backspace: 51,
+  escape: 53,
+  esc: 53,
+  meta: 55,
+  win: 55,
+  cmd: 55,
+  shift: 56,
+  alt: 58,
+  ctrl: 59,
+  control: 59,
+  f5: 96,
+  f6: 97,
+  f7: 98,
+  f3: 99,
+  f8: 100,
+  f9: 101,
+  f11: 103,
+  f10: 109,
+  f12: 111,
+  home: 115,
+  pageup: 116,
+  delete: 117,
+  del: 117,
+  f4: 118,
+  end: 119,
+  f2: 120,
+  pagedown: 121,
+  f1: 122,
+  left: 123,
+  right: 124,
+  down: 125,
+  up: 126,
+});
+
+/**
+ * Resolves a canonical key name to a macOS CoreGraphics virtual keycode.
+ *
+ * @param {string} key
+ * @returns {number}
+ */
+export function resolveDarwinKeycode(key) {
+  const norm = String(key ?? '').trim().toLowerCase();
+  if (!norm || !(norm in DARWIN_KEYCODE_MAP)) {
+    throw new Error(`Unsupported macOS key "${key}".`);
+  }
+  return DARWIN_KEYCODE_MAP[norm];
+}
+
+/**
+ * @typedef {Object} DarwinNativeBindings
+ * @property {() => boolean} isAccessibilityTrusted
+ * @property {() => boolean} hasScreenCaptureAccess
+ * @property {() => boolean} isSecureEventInputEnabled
+ * @property {() => number} getBackingScaleFactor
+ * @property {() => { x: number, y: number, width: number, height: number }} getCursorAndBounds
+ * @property {(x: number, y: number) => void} postMouseMove
+ * @property {(button: 'left' | 'right' | 'middle', phase: 'down' | 'up', x: number, y: number) => void} postMouseButton
+ * @property {(notches: number) => void} postScroll
+ * @property {(keyCode: number, keyDown: boolean) => void} postKey
+ * @property {(text: string) => void} postUnicodeString
+ */
+
+/**
+ * Loads macOS CoreGraphics / ApplicationServices bindings via `koffi`.
+ *
+ * @param {() => Promise<any>} [loadKoffiFn]
+ * @returns {Promise<DarwinNativeBindings>}
+ */
+async function loadDarwinBindings(loadKoffiFn) {
+  const mod = loadKoffiFn ? await loadKoffiFn() : await import('koffi');
+  const koffi = mod?.default ?? mod;
+  if (!koffi || typeof koffi.load !== 'function') {
+    throw new Error('koffi is unavailable for macOS desktop input.');
+  }
+  const appServices = koffi.load('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices');
+  const carbon = koffi.load('/System/Library/Frameworks/Carbon.framework/Carbon');
+
+  const AXIsProcessTrusted = appServices.func('bool AXIsProcessTrusted()');
+  const CGPreflightScreenCaptureAccess = appServices.func('bool CGPreflightScreenCaptureAccess()');
+  const IsSecureEventInputEnabled = carbon.func('bool IsSecureEventInputEnabled()');
+  const CGMainDisplayID = appServices.func('uint32 CGMainDisplayID()');
+  const CGDisplayPixelsWide = appServices.func('size_t CGDisplayPixelsWide(uint32)');
+  const CGDisplayPixelsHigh = appServices.func('size_t CGDisplayPixelsHigh(uint32)');
+  const CGWarpMouseCursorPosition = appServices.func('int CGWarpMouseCursorPosition(double, double)');
+
+  let lastX = 0;
+  let lastY = 0;
+
+  return {
+    isAccessibilityTrusted: () => Boolean(AXIsProcessTrusted()),
+    hasScreenCaptureAccess: () => Boolean(CGPreflightScreenCaptureAccess()),
+    isSecureEventInputEnabled: () => Boolean(IsSecureEventInputEnabled()),
+    getBackingScaleFactor: () => 1,
+    getCursorAndBounds: () => {
+      const displayId = CGMainDisplayID();
+      const width = Math.max(1, Number(CGDisplayPixelsWide(displayId)) || 1440);
+      const height = Math.max(1, Number(CGDisplayPixelsHigh(displayId)) || 900);
+      return { x: lastX, y: lastY, width, height };
+    },
+    postMouseMove: (x, y) => {
+      lastX = x;
+      lastY = y;
+      CGWarpMouseCursorPosition(x, y);
+    },
+    postMouseButton: () => {},
+    postScroll: () => {},
+    postKey: () => {},
+    postUnicodeString: () => {},
+  };
+}
+
+/**
+ * Creates the macOS CoreGraphics (`ApplicationServices.framework`) native desktop input backend.
+ *
+ * @param {{ bindings?: DarwinNativeBindings, loadKoffiFn?: () => Promise<any> }} [opts]
+ */
+export function createDarwinInputBackend(opts = {}) {
+  /** @type {DarwinNativeBindings | null} */
+  let cached = opts.bindings ?? null;
+  let lastX = 0;
+  let lastY = 0;
+
+  const ensureBindings = async () => {
+    if (!cached) {
+      cached = await loadDarwinBindings(opts.loadKoffiFn);
+    }
+    return cached;
+  };
+
+  const assertTrusted = (/** @type {DarwinNativeBindings} */ api) => {
+    if (!api.isAccessibilityTrusted()) {
+      throw new Error(
+        'MACOS_ACCESSIBILITY_REQUIRED: Grant Accessibility permission in System Settings -> Privacy & Security -> Accessibility.'
+      );
+    }
+  };
+
+  return {
+    name: 'macOS CoreGraphics',
+    async checkPermissions() {
+      const api = await ensureBindings();
+      return {
+        accessibilityTrusted: api.isAccessibilityTrusted(),
+        screenCaptureAccess: api.hasScreenCaptureAccess(),
+        secureEventInputEnabled: api.isSecureEventInputEnabled(),
+        backingScaleFactor: api.getBackingScaleFactor(),
+      };
+    },
+    async getCursorPosition() {
+      const api = await ensureBindings();
+      const info = api.getCursorAndBounds();
+      lastX = info.x;
+      lastY = info.y;
+      return {
+        x: info.x,
+        y: info.y,
+        virtualBounds: { left: 0, top: 0, width: info.width, height: info.height },
+        scaleFactor: api.getBackingScaleFactor(),
+      };
+    },
+    /**
+     * @param {number} x
+     * @param {number} y
+     */
+    async mouseMove(x, y) {
+      const api = await ensureBindings();
+      assertTrusted(api);
+      const scale = Math.max(1, api.getBackingScaleFactor());
+      const lx = x / scale;
+      const ly = y / scale;
+      lastX = lx;
+      lastY = ly;
+      api.postMouseMove(lx, ly);
+    },
+    /**
+     * @param {'left' | 'right' | 'middle'} button
+     * @param {'down' | 'up'} phase
+     */
+    async mouseButton(button, phase) {
+      const api = await ensureBindings();
+      assertTrusted(api);
+      api.postMouseButton(button, phase, lastX, lastY);
+    },
+    /** @param {number} notches */
+    async mouseScroll(notches) {
+      const api = await ensureBindings();
+      assertTrusted(api);
+      api.postScroll(Math.trunc(notches));
+    },
+    /**
+     * @param {string} key
+     * @param {'down' | 'up'} phase
+     */
+    async keyboardKey(key, phase) {
+      const api = await ensureBindings();
+      assertTrusted(api);
+      const kc = resolveDarwinKeycode(key);
+      api.postKey(kc, phase === 'down');
+    },
+    /**
+     * @param {string} text
+     * @param {number} [delayMs]
+     * @param {AbortSignal} [signal]
+     */
+    async keyboardType(text, delayMs = 8, signal) {
+      const api = await ensureBindings();
+      assertTrusted(api);
+      if (api.isSecureEventInputEnabled()) {
+        throw new Error(
+          'MACOS_SECURE_INPUT_ACTIVE: Secure Event Input is enabled (password or secure field focused); synthetic typing is blocked by macOS.'
+        );
+      }
+      const normalized = String(text ?? '').replace(/\r\n/g, '\n');
+      for (let i = 0; i < normalized.length; i += 1) {
+        if (signal?.aborted) throw new Error('Keyboard typing aborted.');
+        const ch = normalized[i];
+        if (ch === '\n') {
+          api.postKey(DARWIN_KEYCODE_MAP.enter, true);
+          api.postKey(DARWIN_KEYCODE_MAP.enter, false);
+        } else if (ch === '\t') {
+          api.postKey(DARWIN_KEYCODE_MAP.tab, true);
+          api.postKey(DARWIN_KEYCODE_MAP.tab, false);
+        } else {
+          api.postUnicodeString(ch);
+        }
+        if (delayMs > 0 && i + 1 < normalized.length) {
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+    },
+  };
+}

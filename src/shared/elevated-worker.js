@@ -1,0 +1,689 @@
+// @ts-check
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { readFile, unlink } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { killProcessTree } from './force-stop.js';
+import { buildScrubbedEnv } from './preset-runner.js';
+import { ALL_WORKER_CAPABILITIES, readWorkerPolicy } from './startup-installer.js';
+
+export const CONTROL_FRAME_MAX_BYTES = 64 * 1024;
+export const PTY_CHUNK_MAX_BYTES = 16 * 1024;
+export const PTY_COALESCE_MS = 16;
+export const DEFAULT_WATCHDOG_INTERVAL_MS = 2_000;
+const EXEC_OUTPUT_MAX_BYTES = 256 * 1024;
+
+export const VALID_WIN32_PIPE_RE = /^\\\\\.\\pipe\\local-mcp-elevated-[0-9a-f]{32}$/;
+export const VALID_POSIX_SOCK_RE = /local-mcp-elevated-[0-9a-f]{32}\.sock$/;
+const SECRET_HEX_RE = /^[0-9a-f]{64}$/;
+const VALID_CAPABILITIES = new Set(ALL_WORKER_CAPABILITIES);
+
+/**
+ * @typedef {Object} WorkerBootstrapPayload
+ * @property {string} pipeName
+ * @property {string} secret
+ * @property {number} parentPid
+ * @property {number} expiresAt
+ */
+
+/**
+ * Validates a pipe/socket path against the strict `local-mcp-elevated-<32-hex>` pattern.
+ *
+ * @param {string} pipeName
+ * @param {NodeJS.Platform} [platform]
+ * @returns {boolean}
+ */
+export function isValidWorkerPipeName(pipeName, platform = process.platform) {
+  if (typeof pipeName !== 'string' || !pipeName) return false;
+  if (platform === 'win32') {
+    return VALID_WIN32_PIPE_RE.test(pipeName);
+  }
+  return VALID_WIN32_PIPE_RE.test(pipeName) || VALID_POSIX_SOCK_RE.test(pipeName);
+}
+
+/**
+ * Reads, validates, and immediately unlinks a bootstrap payload file.
+ *
+ * @param {string} bootstrapPath
+ * @param {{ now?: () => number, platform?: NodeJS.Platform }} [opts]
+ * @returns {Promise<WorkerBootstrapPayload>}
+ */
+export async function readAndUnlinkBootstrap(bootstrapPath, opts = {}) {
+  const now = opts.now ?? (() => Date.now());
+  const platform = opts.platform ?? process.platform;
+  let raw = '';
+  try {
+    raw = (await readFile(bootstrapPath, 'utf8')).replace(/^\uFEFF/, '').trim();
+  } finally {
+    await unlink(bootstrapPath).catch(() => {});
+  }
+  if (!raw) {
+    throw new Error('Bootstrap file is empty.');
+  }
+  const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(raw));
+  const pipeName = typeof parsed.pipeName === 'string' ? parsed.pipeName : '';
+  const secret = typeof parsed.secret === 'string' ? parsed.secret : '';
+  const parentPid = typeof parsed.parentPid === 'number' ? parsed.parentPid : NaN;
+  const expiresAt = typeof parsed.expiresAt === 'number' ? parsed.expiresAt : NaN;
+
+  if (!isValidWorkerPipeName(pipeName, platform)) {
+    throw new Error('Invalid elevated worker pipe name.');
+  }
+  if (!SECRET_HEX_RE.test(secret)) {
+    throw new Error('Invalid elevated worker bootstrap secret format.');
+  }
+  if (!Number.isInteger(parentPid) || parentPid <= 0) {
+    throw new Error('Invalid elevated worker parent PID.');
+  }
+  if (!Number.isFinite(expiresAt) || expiresAt < now()) {
+    throw new Error('Elevated worker bootstrap secret has expired.');
+  }
+  return { pipeName, secret, parentPid, expiresAt };
+}
+
+/**
+ * Checks whether a parent PID is still alive (`false` only on `ESRCH`).
+ *
+ * @param {number} pid
+ * @returns {boolean}
+ */
+export function defaultIsParentAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return /** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ESRCH';
+  }
+}
+
+/**
+ * Verifies on Windows that a connected Named Pipe server matches `expectedPid` and `expectedNodePath`
+ * using `koffi` (`GetNamedPipeServerProcessId` + `QueryFullProcessImageNameW`).
+ *
+ * @param {{ pipeHandle?: number | null, expectedPid: number, expectedNodePath: string, loadKoffiFn?: () => Promise<any>, platform?: NodeJS.Platform }} opts
+ * @returns {Promise<{ ok: boolean, reason?: string }>}
+ */
+export async function verifyPipeServerPeer(opts) {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return { ok: true };
+  }
+  let koffi;
+  try {
+    koffi = opts.loadKoffiFn ? await opts.loadKoffiFn() : await import('koffi');
+    koffi = koffi?.default ?? koffi;
+  } catch {
+    return { ok: false, reason: 'koffi is unavailable for Windows Named Pipe peer verification.' };
+  }
+  if (!koffi || typeof koffi.load !== 'function') {
+    return { ok: false, reason: 'Invalid koffi module for peer verification.' };
+  }
+  try {
+    const kernel32 = koffi.load('kernel32.dll');
+    const OpenProcess = kernel32.func('void* __stdcall OpenProcess(uint32, bool, uint32)');
+    const QueryFullProcessImageNameW = kernel32.func(
+      'bool __stdcall QueryFullProcessImageNameW(void*, uint32, uint16*, uint32*)'
+    );
+    const CloseHandle = kernel32.func('bool __stdcall CloseHandle(void*)');
+
+    if (typeof opts.pipeHandle === 'number' && opts.pipeHandle > 0) {
+      const GetNamedPipeServerProcessId = kernel32.func('bool __stdcall GetNamedPipeServerProcessId(void*, uint32*)');
+      const pidOut = [0];
+      const okPid = Boolean(GetNamedPipeServerProcessId(opts.pipeHandle, pidOut));
+      if (!okPid || pidOut[0] !== opts.expectedPid) {
+        return {
+          ok: false,
+          reason: `Named pipe server PID mismatch (expected ${opts.expectedPid}, got ${pidOut[0]}).`,
+        };
+      }
+    }
+
+    const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    const procHandle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, opts.expectedPid);
+    if (!procHandle) {
+      return { ok: false, reason: `Could not open parent process ${opts.expectedPid} for executable verification.` };
+    }
+    try {
+      const buf = new Uint16Array(1024);
+      const sizeOut = [buf.length];
+      const okPath = Boolean(QueryFullProcessImageNameW(procHandle, 0, buf, sizeOut));
+      if (!okPath || sizeOut[0] <= 0) {
+        return { ok: false, reason: 'Failed to query parent process executable path.' };
+      }
+      const actualPath = Buffer.from(buf.buffer, 0, sizeOut[0] * 2)
+        .toString('utf16le')
+        .toLowerCase();
+      const expectedNorm = path.win32.resolve(opts.expectedNodePath).toLowerCase();
+      if (path.win32.resolve(actualPath).toLowerCase() !== expectedNorm) {
+        return {
+          ok: false,
+          reason: `Parent process executable mismatch (expected ${expectedNorm}, got ${actualPath}).`,
+        };
+      }
+      return { ok: true };
+    } finally {
+      CloseHandle(procHandle);
+    }
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Splits a string into UTF-8 chunks capped at `maxBytes` without splitting surrogate pairs.
+ *
+ * @param {string} text
+ * @param {number} [maxBytes]
+ * @returns {string[]}
+ */
+export function splitBoundedChunks(text, maxBytes = PTY_CHUNK_MAX_BYTES) {
+  if (!text) return [];
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text];
+  /** @type {string[]} */
+  const chunks = [];
+  let start = 0;
+  const approxChars = Math.max(64, Math.floor(maxBytes / 2));
+  while (start < text.length) {
+    let end = Math.min(text.length, start + approxChars);
+    while (end > start + 1 && Buffer.byteLength(text.slice(start, end), 'utf8') > maxBytes) {
+      end = start + Math.floor((end - start) / 2);
+    }
+    if (end < text.length) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    if (end <= start) end = start + 1;
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
+/**
+ * Creates an elevated worker runtime connected to a parent Named Pipe / Unix socket.
+ *
+ * @param {{
+ *   bootstrapPath: string,
+ *   scheduledTaskMode?: boolean,
+ *   policyPath?: string,
+ *   platform?: NodeJS.Platform,
+ *   watchdogIntervalMs?: number,
+ *   now?: () => number,
+ *   isParentAliveFn?: (pid: number) => boolean,
+ *   verifyPeerFn?: (opts: { pipeHandle?: number | null, expectedPid: number, expectedNodePath: string }) => Promise<{ ok: boolean, reason?: string }>,
+ *   killTreeFn?: (pid: number) => Promise<void>,
+ *   handlers?: Record<string, (params: Record<string, unknown>) => Promise<unknown>>,
+ *   onExit?: (reason: string) => void,
+ * }} options
+ */
+export async function createElevatedWorkerRuntime(options) {
+  const platform = options.platform ?? process.platform;
+  const scheduledTaskMode = Boolean(options.scheduledTaskMode);
+  const isParentAliveFn = options.isParentAliveFn ?? defaultIsParentAlive;
+  const killTreeFn = options.killTreeFn ?? ((pid) => killProcessTree(pid));
+  const watchdogIntervalMs = options.watchdogIntervalMs ?? DEFAULT_WATCHDOG_INTERVAL_MS;
+
+  /** @type {Set<string>} */
+  let maxCapabilities = new Set(ALL_WORKER_CAPABILITIES);
+  /** @type {string | null} */
+  let expectedNodePath = null;
+
+  if (scheduledTaskMode) {
+    const policy = await readWorkerPolicy({ policyPath: options.policyPath });
+    if (!policy) {
+      throw new Error('Scheduled task mode requires a valid Admin-only worker-policy.json.');
+    }
+    maxCapabilities = new Set(policy.maxCapabilities);
+    expectedNodePath = policy.nodePath;
+  }
+
+  const bootstrap = await readAndUnlinkBootstrap(options.bootstrapPath, {
+    now: options.now,
+    platform,
+  });
+
+  if (scheduledTaskMode && expectedNodePath) {
+    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
+    const peerRes = await verifyFn({
+      expectedPid: bootstrap.parentPid,
+      expectedNodePath,
+    });
+    if (!peerRes.ok) {
+      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+    }
+  }
+
+  /** @type {Set<string>} */
+  const activeCapabilities = new Set();
+  /** @type {Promise<ReturnType<typeof import('../local-desktop/input-win32.js').createWin32InputBackend>> | null} */
+  let win32InputPromise = null;
+  const getWin32Input = () => {
+    if (!win32InputPromise) {
+      win32InputPromise = import('../local-desktop/input-win32.js').then((m) => m.createWin32InputBackend());
+    }
+    return win32InputPromise;
+  };
+  /** @type {Map<string, { id: string, pid: number | null, child: import('node:child_process').ChildProcess, pendingOut: string, flushTimer: ReturnType<typeof setTimeout> | null }>} */
+  const ptySessions = new Map();
+  let stopped = false;
+
+  /** @type {net.Socket} */
+  const socket = await new Promise((resolve, reject) => {
+    const conn = net.createConnection(bootstrap.pipeName);
+    const onErr = (/** @type {Error} */ err) => {
+      conn.removeListener('connect', onConnect);
+      reject(err);
+    };
+    const onConnect = () => {
+      conn.removeListener('error', onErr);
+      resolve(conn);
+    };
+    conn.once('error', onErr);
+    conn.once('connect', onConnect);
+  });
+
+  /** @param {Record<string, unknown>} msg */
+  const sendFrame = (msg) => {
+    if (stopped || socket.destroyed) return;
+    socket.write(`${JSON.stringify(msg)}\n`);
+  };
+
+  /** @param {string} id */
+  const flushPtyOutput = (id) => {
+    const sess = ptySessions.get(id);
+    if (!sess) return;
+    if (sess.flushTimer) {
+      clearTimeout(sess.flushTimer);
+      sess.flushTimer = null;
+    }
+    if (!sess.pendingOut) return;
+    const text = sess.pendingOut;
+    sess.pendingOut = '';
+    for (const chunk of splitBoundedChunks(text, PTY_CHUNK_MAX_BYTES)) {
+      sendFrame({ jsonrpc: '2.0', method: 'pty.data', params: { sessionId: id, data: chunk } });
+    }
+  };
+
+  /**
+   * @param {string} id
+   * @param {string} data
+   */
+  const enqueuePtyOutput = (id, data) => {
+    const sess = ptySessions.get(id);
+    if (!sess || !data) return;
+    sess.pendingOut += data;
+    if (Buffer.byteLength(sess.pendingOut, 'utf8') >= PTY_CHUNK_MAX_BYTES) {
+      flushPtyOutput(id);
+      return;
+    }
+    if (!sess.flushTimer) {
+      sess.flushTimer = setTimeout(() => flushPtyOutput(id), PTY_COALESCE_MS);
+    }
+  };
+
+  /** @param {string} id */
+  const killPtySession = async (id) => {
+    const sess = ptySessions.get(id);
+    if (!sess) return { killed: false };
+    flushPtyOutput(id);
+    ptySessions.delete(id);
+    if (sess.pid) {
+      await killTreeFn(sess.pid).catch(() => {});
+    } else {
+      try {
+        sess.child.kill();
+      } catch {
+        // Ignore.
+      }
+    }
+    return { killed: true };
+  };
+
+  const killAllPtys = async () => {
+    const ids = [...ptySessions.keys()];
+    await Promise.allSettled(ids.map((id) => killPtySession(id)));
+  };
+
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let watchdogTimer = null;
+
+  /** @param {string} reason */
+  const cleanupAndStop = async (reason) => {
+    if (stopped) return;
+    stopped = true;
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+    await killAllPtys();
+    if (!socket.destroyed) {
+      socket.end();
+      socket.destroy();
+    }
+    options.onExit?.(reason);
+  };
+
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} params
+   */
+  const dispatchMethod = async (method, params) => {
+    if (method === 'ping') {
+      return {
+        ok: true,
+        pid: process.pid,
+        capabilities: [...activeCapabilities],
+        maxCapabilities: [...maxCapabilities],
+      };
+    }
+
+    if (method === 'setCapabilities') {
+      const requested = Array.isArray(params?.capabilities) ? params.capabilities : [];
+      const hadPty = activeCapabilities.has('terminal.pty');
+      activeCapabilities.clear();
+      for (const cap of requested) {
+        if (typeof cap === 'string' && VALID_CAPABILITIES.has(cap) && maxCapabilities.has(cap)) {
+          activeCapabilities.add(cap);
+        }
+      }
+      if (hadPty && !activeCapabilities.has('terminal.pty')) {
+        await killAllPtys();
+      }
+      return {
+        ok: true,
+        capabilities: [...activeCapabilities],
+        maxCapabilities: [...maxCapabilities],
+      };
+    }
+
+    if (method === 'shutdown') {
+      setImmediate(() => {
+        void cleanupAndStop('ipc_shutdown');
+      });
+      return { ok: true };
+    }
+
+    if (method === 'terminal.exec') {
+      if (!activeCapabilities.has('terminal.exec')) {
+        throw new Error('CAPABILITY_DISABLED: terminal.exec is not enabled on the elevated worker.');
+      }
+      const command = String(params?.command ?? '').trim();
+      if (!command) throw new Error('command is required.');
+      const cwd = typeof params?.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir();
+      const timeoutMs = Math.min(120_000, Math.max(500, Number(params?.timeoutMs) || 30_000));
+      const shellBin = platform === 'win32' ? process.env.COMSPEC || 'cmd.exe' : process.env.SHELL || '/bin/sh';
+      const shellArgs = platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+      return await new Promise((resolve, reject) => {
+        const child = spawn(shellBin, shellArgs, {
+          cwd,
+          env: buildScrubbedEnv(),
+          shell: false,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        let timedOut = false;
+        let settled = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          if (child.pid) void killTreeFn(child.pid);
+          else child.kill();
+        }, timeoutMs);
+
+        child.stdout?.on('data', (d) => {
+          if (Buffer.byteLength(stdout, 'utf8') < EXEC_OUTPUT_MAX_BYTES) {
+            stdout += String(d);
+          }
+        });
+        child.stderr?.on('data', (d) => {
+          if (Buffer.byteLength(stderr, 'utf8') < EXEC_OUTPUT_MAX_BYTES) {
+            stderr += String(d);
+          }
+        });
+        child.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.once('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ exitCode: typeof code === 'number' ? code : null, stdout, stderr, timedOut });
+        });
+      });
+    }
+
+    if (method === 'terminal.pty.create') {
+      if (!activeCapabilities.has('terminal.pty')) {
+        throw new Error('CAPABILITY_DISABLED: terminal.pty is not enabled on the elevated worker.');
+      }
+      const id =
+        typeof params?.sessionId === 'string' && params.sessionId.trim()
+          ? params.sessionId.trim()
+          : `ep-${crypto.randomBytes(6).toString('hex')}`;
+      const shell =
+        typeof params?.shell === 'string' && params.shell.trim()
+          ? params.shell.trim()
+          : platform === 'win32'
+            ? process.env.COMSPEC || 'cmd.exe'
+            : process.env.SHELL || '/bin/sh';
+      const args = Array.isArray(params?.args) ? params.args.map(String) : [];
+      const cwd = typeof params?.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir();
+      const child = spawn(shell, args, {
+        cwd,
+        env: buildScrubbedEnv(),
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      ptySessions.set(id, {
+        id,
+        pid: child.pid ?? null,
+        child,
+        pendingOut: '',
+        flushTimer: null,
+      });
+      child.stdout?.on('data', (chunk) => enqueuePtyOutput(id, String(chunk)));
+      child.stderr?.on('data', (chunk) => enqueuePtyOutput(id, String(chunk)));
+      child.once('close', (code) => {
+        flushPtyOutput(id);
+        ptySessions.delete(id);
+        sendFrame({
+          jsonrpc: '2.0',
+          method: 'pty.exit',
+          params: { sessionId: id, exitCode: typeof code === 'number' ? code : null },
+        });
+      });
+      return { id, pid: child.pid ?? null, shell, cwd, elevated: true };
+    }
+
+    if (method === 'terminal.pty.write') {
+      if (!activeCapabilities.has('terminal.pty')) {
+        throw new Error('CAPABILITY_DISABLED: terminal.pty is not enabled on the elevated worker.');
+      }
+      const id = String(params?.sessionId ?? '');
+      const sess = ptySessions.get(id);
+      if (!sess) throw new Error(`Elevated PTY session "${id}" not found.`);
+      sess.child.stdin?.write(String(params?.data ?? ''));
+      return { ok: true };
+    }
+
+    if (method === 'terminal.pty.kill') {
+      const id = String(params?.sessionId ?? '');
+      return await killPtySession(id);
+    }
+
+    const capPrefix = method.split('.').slice(0, 2).join('.');
+    if (options.handlers && typeof options.handlers[method] === 'function') {
+      if (VALID_CAPABILITIES.has(capPrefix) && !activeCapabilities.has(capPrefix)) {
+        throw new Error(`CAPABILITY_DISABLED: ${capPrefix} is not enabled on the elevated worker.`);
+      }
+      return await options.handlers[method](params);
+    }
+
+    if (capPrefix === 'desktop.input') {
+      if (!activeCapabilities.has('desktop.input')) {
+        throw new Error('CAPABILITY_DISABLED: desktop.input is not enabled on the elevated worker.');
+      }
+      if (platform !== 'win32') {
+        throw new Error(`Elevated desktop.input is only supported on win32 (current platform: ${platform}).`);
+      }
+      const backend = await getWin32Input();
+      if (method === 'desktop.input.getCursorPosition') return await backend.getCursorPosition();
+      if (method === 'desktop.input.mouseMove') {
+        await backend.mouseMove(Number(params.x) || 0, Number(params.y) || 0);
+        return { ok: true };
+      }
+      if (method === 'desktop.input.mouseButton') {
+        await backend.mouseButton(
+          /** @type {'left' | 'right' | 'middle'} */ (params.button || 'left'),
+          /** @type {'down' | 'up'} */ (params.phase || 'down')
+        );
+        return { ok: true };
+      }
+      if (method === 'desktop.input.mouseScroll') {
+        await backend.mouseScroll(Number(params.notches) || 0);
+        return { ok: true };
+      }
+      if (method === 'desktop.input.keyboardKey') {
+        await backend.keyboardKey(String(params.key || ''), /** @type {'down' | 'up'} */ (params.phase || 'down'));
+        return { ok: true };
+      }
+      if (method === 'desktop.input.keyboardType') {
+        await backend.keyboardType(
+          String(params.text || ''),
+          typeof params.delayMs === 'number' ? params.delayMs : undefined
+        );
+        return { ok: true };
+      }
+    }
+
+    throw new Error(`Unknown elevated worker RPC method "${method}".`);
+  };
+
+  let lineBuf = '';
+  socket.on('data', (chunk) => {
+    lineBuf += chunk.toString('utf8');
+    let idx = lineBuf.indexOf('\n');
+    while (idx !== -1) {
+      const rawLine = lineBuf.slice(0, idx).trim();
+      lineBuf = lineBuf.slice(idx + 1);
+      idx = lineBuf.indexOf('\n');
+      if (!rawLine) continue;
+      if (Buffer.byteLength(rawLine, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
+        sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Control frame exceeds 64 KB limit.' } });
+        continue;
+      }
+      /** @type {Record<string, unknown>} */
+      let msg;
+      try {
+        msg = JSON.parse(rawLine);
+      } catch {
+        sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON frame.' } });
+        continue;
+      }
+      const id = msg.id ?? null;
+      const method = typeof msg.method === 'string' ? msg.method : '';
+      const params =
+        msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+          ? /** @type {Record<string, unknown>} */ (msg.params)
+          : {};
+      if (!method) continue;
+      void dispatchMethod(method, params)
+        .then((result) => {
+          if (id !== null) {
+            sendFrame({ jsonrpc: '2.0', id, result });
+          }
+        })
+        .catch((err) => {
+          if (id !== null) {
+            sendFrame({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+        });
+    }
+    if (Buffer.byteLength(lineBuf, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
+      lineBuf = '';
+      void cleanupAndStop('frame_overflow');
+    }
+  });
+
+  socket.once('close', () => {
+    void cleanupAndStop('pipe_closed');
+  });
+  socket.once('end', () => {
+    void cleanupAndStop('pipe_ended');
+  });
+  socket.once('error', () => {
+    void cleanupAndStop('pipe_error');
+  });
+
+  // Authenticate as the very first frame
+  sendFrame({
+    jsonrpc: '2.0',
+    method: 'auth',
+    params: {
+      secret: bootstrap.secret,
+      pid: process.pid,
+      mode: scheduledTaskMode ? 'scheduled-task' : 'runas',
+      maxCapabilities: [...maxCapabilities],
+    },
+  });
+
+  if (watchdogIntervalMs > 0) {
+    watchdogTimer = setInterval(() => {
+      if (!isParentAliveFn(bootstrap.parentPid)) {
+        void cleanupAndStop('parent_exited');
+      }
+    }, watchdogIntervalMs);
+    watchdogTimer.unref?.();
+  }
+
+  return {
+    socket,
+    getCapabilities: () => [...activeCapabilities],
+    getMaxCapabilities: () => [...maxCapabilities],
+    stop: () => cleanupAndStop('manual_stop'),
+  };
+}
+
+/**
+ * CLI entrypoint for `node src/shared/elevated-worker.js [--scheduled-task | --bootstrap <path>]`.
+ *
+ * @param {string[]} [argv]
+ */
+export async function runElevatedWorkerCli(argv = process.argv.slice(2)) {
+  const scheduledTaskMode = argv.includes('--scheduled-task');
+  const bsIdx = argv.indexOf('--bootstrap');
+  const bootstrapPath =
+    bsIdx !== -1 && argv[bsIdx + 1]
+      ? argv[bsIdx + 1]
+      : path.join(os.homedir(), '.local-mcp', 'runtime', 'elevated-bootstrap.json');
+
+  await createElevatedWorkerRuntime({
+    bootstrapPath,
+    scheduledTaskMode,
+    onExit: () => {
+      process.exitCode = 0;
+    },
+  });
+}
+
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  runElevatedWorkerCli().catch(() => {
+    process.exit(1);
+  });
+}

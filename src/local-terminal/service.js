@@ -41,6 +41,8 @@ export class LocalTerminalService extends McpServiceBase {
    *   trayEnabled?: boolean,
    *   readOnly?: boolean,
    *   approvalRequired?: boolean,
+   *   allowElevated?: boolean,
+   *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   approvalTimeoutMs?: number,
    *   maxSessions?: number,
    *   idleTimeoutMs?: number,
@@ -74,6 +76,8 @@ export class LocalTerminalService extends McpServiceBase {
     this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
 
     this.approvalRequired = options.approvalRequired ?? true;
+    this.allowElevated = options.allowElevated ?? false;
+    this._elevatedHelper = options.elevatedHelper ?? null;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this.allowedShells = options.allowedShells ? [...options.allowedShells] : [];
     /** @type {import('./tools.js').TerminalPreset[]} */
@@ -85,6 +89,7 @@ export class LocalTerminalService extends McpServiceBase {
       maxSessions: options.maxSessions,
       idleTimeoutMs: options.idleTimeoutMs,
       getAllowedShells: () => this.allowedShells,
+      elevatedHelper: this._elevatedHelper,
       onChange: () => this.notifyResourcesListChanged(),
     });
 
@@ -134,6 +139,8 @@ export class LocalTerminalService extends McpServiceBase {
       ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
       readOnly: this.readOnly || this._isGlobalReadOnly(),
       approvalRequired: this.approvalRequired,
+      allowElevated: this.allowElevated,
+      elevatedHelperActive: Boolean(this._elevatedHelper?.getStatus().active),
       maxSessions: this.pty.maxSessions,
       sessions: this.pty.listSessions(),
       dashboardUrl:
@@ -223,6 +230,8 @@ export class LocalTerminalService extends McpServiceBase {
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         approvalRequired: this.approvalRequired,
+        allowElevated: this.allowElevated,
+        elevatedHelperActive: Boolean(this._elevatedHelper?.getStatus().active),
         maxSessions: this.pty.maxSessions,
         activeSessions: sessions.filter((s) => s.alive).length,
       },
@@ -265,7 +274,21 @@ export class LocalTerminalService extends McpServiceBase {
             throw new Error(`Shell "${effectiveShell}" is not in the allowedShells list.`);
           }
         }
-        if (!this.approvalRequired) return;
+        const isElevated =
+          Boolean(args.elevated) ||
+          (toolName === 'terminal_write' &&
+            typeof args.sessionId === 'string' &&
+            this.pty.isElevatedSession(args.sessionId)) ||
+          (toolName === 'terminal_exec_batch' &&
+            Array.isArray(args.commands) &&
+            args.commands.some((c) => Boolean(c && typeof c === 'object' && /** @type {any} */ (c).elevated)));
+
+        if (isElevated && !this.allowElevated) {
+          throw new Error(
+            'Elevated Terminal execution is disabled. Enable "Elevated Access" for Local Terminal in the dashboard first.'
+          );
+        }
+        if (!this.approvalRequired && !isElevated) return;
         if (!this._approvalQueue) {
           throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
         }
@@ -286,12 +309,16 @@ export class LocalTerminalService extends McpServiceBase {
           timeoutMs: this.approvalTimeoutMs,
           signal: runtime.signal,
           scopeKey,
+          ...(isElevated ? { grantable: false, elevated: true, badge: 'ADMINISTRATOR' } : {}),
         });
         if (!decision.approved) {
           throw new Error(`Approval denied for "${toolName}": ${decision.reason}`);
         }
         if (this.readOnly || this._isGlobalReadOnly()) {
           throw new Error(`Tool "${toolName}" is blocked: Local Terminal is now in Read-Only mode.`);
+        }
+        if (isElevated && !this.allowElevated) {
+          throw new Error(`Tool "${toolName}" is blocked: Elevated Terminal access was disabled while awaiting approval.`);
         }
       },
     };

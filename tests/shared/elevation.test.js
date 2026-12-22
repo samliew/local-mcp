@@ -15,7 +15,10 @@ import {
   getSystemPowerShellPath,
   isElevated,
   isInteractiveSession,
+  quoteWindowsCommandLineArg,
   runElevated,
+  spawnElevatedDetached,
+  validateBinaryContainment,
 } from '../../src/shared/elevation.js';
 
 describe('shared elevation helper', () => {
@@ -584,5 +587,119 @@ describe('shared elevation helper', () => {
     assert.equal(classifyElevationError({ code: 1260 }), 'policy_blocked');
     assert.equal(classifyElevationError({ message: 'no display' }, null), 'non_interactive');
     assert.equal(classifyElevationError(null, null, 'permission denied'), 'access_denied');
+  });
+
+  it('quoteWindowsCommandLineArg() quotes spaces, quotes, backslashes and rejects control chars', () => {
+    assert.equal(quoteWindowsCommandLineArg(''), '""');
+    assert.equal(quoteWindowsCommandLineArg('plain'), 'plain');
+    assert.equal(quoteWindowsCommandLineArg('arg with space'), '"arg with space"');
+    assert.equal(quoteWindowsCommandLineArg('a"b'), '"a\\"b"');
+    assert.throws(() => quoteWindowsCommandLineArg('bad\narg'), /control character/);
+  });
+
+  it('spawnElevatedDetached() handles direct, non-win32, non-interactive, containment, koffi, and PowerShell fallback', async () => {
+    // Direct bypass when already elevated
+    const direct = await spawnElevatedDetached(
+      { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
+      { platform: 'linux', geteuidFn: () => 0 }
+    );
+    assert.equal(direct.ok, true);
+    assert.equal(direct.method, 'direct');
+
+    // Non-win32 rejected when unelevated
+    const nonWin = await spawnElevatedDetached(
+      { kind: 'exec_binary', filePath: '/usr/bin/node', args: ['worker.js'] },
+      { platform: 'linux', geteuidFn: () => 1000 }
+    );
+    assert.equal(nonWin.ok, false);
+
+    // Script containment rejection via exported validateBinaryContainment
+    const tmpBase = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-det-')));
+    try {
+      const allowedDir = path.join(tmpBase, 'allowed');
+      const outsideDir = path.join(tmpBase, 'outside');
+      await mkdir(allowedDir, { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+      const outsideScript = path.join(outsideDir, 'worker.js');
+      await writeFile(outsideScript, '// worker', 'utf8');
+
+      const vErr = await validateBinaryContainment(outsideScript, [allowedDir]);
+      assert.match(vErr ?? '', /outside the allowed/);
+
+      const scriptBlocked = await spawnElevatedDetached(
+        { kind: 'exec_binary', filePath: 'C:\\node.exe', args: [outsideScript] },
+        { platform: 'win32', scriptPath: outsideScript, allowedScriptDirs: [allowedDir] }
+      );
+      assert.equal(scriptBlocked.ok, false);
+      assert.equal(scriptBlocked.errorKind, 'access_denied');
+    } finally {
+      await rm(tmpBase, { recursive: true, force: true });
+    }
+
+    // Non-interactive win32 fails fast
+    const nonInt = await spawnElevatedDetached(
+      { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
+      {
+        platform: 'win32',
+        execFileFn: async () => ({ stdout: 'False\r\n' }),
+      }
+    );
+    assert.equal(nonInt.ok, false);
+    assert.equal(nonInt.errorKind, 'non_interactive');
+
+    // shellExecuteFn success and UAC cancel
+    const okShell = await spawnElevatedDetached(
+      { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
+      {
+        platform: 'win32',
+        execFileFn: async (_f, args) => {
+          const decoded = Buffer.from(args[args.length - 1], 'base64').toString('utf16le');
+          return { stdout: decoded.includes('IsInRole') ? 'False\r\n' : 'True\r\n' };
+        },
+        shellExecuteFn: async () => ({ ok: true, hInstance: 42, pid: 1234 }),
+      }
+    );
+    assert.equal(okShell.ok, true);
+    assert.equal(okShell.method, 'runas');
+    assert.equal(okShell.pid, 1234);
+
+    const cancelShell = await spawnElevatedDetached(
+      { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
+      {
+        platform: 'win32',
+        execFileFn: async (_f, args) => {
+          const decoded = Buffer.from(args[args.length - 1], 'base64').toString('utf16le');
+          return { stdout: decoded.includes('IsInRole') ? 'False\r\n' : 'True\r\n' };
+        },
+        shellExecuteFn: async () => ({ ok: false, errorCode: 1223, error: 'Canceled by user' }),
+      }
+    );
+    assert.equal(cancelShell.ok, false);
+    assert.equal(cancelShell.errorKind, 'cancelled');
+
+    // PowerShell fallback when koffi is unavailable
+    const psTmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ps-det-')));
+    try {
+      const psOk = await spawnElevatedDetached(
+        { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
+        {
+          platform: 'win32',
+          tmpDir: psTmp,
+          loadKoffiFn: async () => {
+            throw new Error('no koffi');
+          },
+          execFileFn: async (_f, args) => {
+            const decoded = Buffer.from(args[args.length - 1], 'base64').toString('utf16le');
+            if (decoded.includes('IsInRole')) return { stdout: 'False\r\n' };
+            if (decoded.includes('UserInteractive')) return { stdout: 'True\r\n' };
+            return { stdout: '4567\r\n' };
+          },
+        }
+      );
+      assert.equal(psOk.ok, true);
+      assert.equal(psOk.pid, 4567);
+    } finally {
+      await rm(psTmp, { recursive: true, force: true });
+    }
   });
 });

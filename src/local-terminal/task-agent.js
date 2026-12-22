@@ -139,6 +139,14 @@ export function createTerminalTaskAgentTools(deps) {
               if (!check.ok) throw new Error(`Invalid arguments for "${name}": ${check.error}`);
               validated = /** @type {Record<string, unknown>} */ (check.data);
             }
+            if (
+              validated.elevated === true ||
+              (name === 'terminal_write' &&
+                typeof validated.sessionId === 'string' &&
+                ctx.pty?.isElevatedSession?.(validated.sessionId))
+            ) {
+              throw new Error('Elevated terminal execution is not permitted inside autonomous terminal_run_task loops.');
+            }
             const innerCtx = {
               ...deps.buildContext(signal),
               requireApproval: async () => {},
