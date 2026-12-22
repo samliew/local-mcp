@@ -3,13 +3,13 @@
 Status: Deferred (Draft)  
 Target Repo: `samliew/local-mcp` (`>=1.4.0`, Node.js `>=22.13.0` ESM)  
 Scope: Local Browser service (`src/local-browser/`, `src/shared/`, `scripts/`, `tests/`)  
-Prerequisite: Complete Phases 1 & 2 in `spec/implementation-plan-pluggable-browser-engines.md` first.
+Prerequisite: Complete Phases 1 & 2 in `spec/done/implementation-plan-pluggable-browser-engines.md` first.
 
 ---
 
 ## 1. Review Findings & Rationale for Deferral
 
-During the `v1.4.0` architecture review of `spec/implementation-plan-pluggable-browser-engines.md`, the Rust sidecar phases (`sessfork-mcp` + `lexmount/moli`) were intentionally decoupled and deferred from the primary Playwright/CDP roadmap for the following reasons:
+During the `v1.4.0` architecture review of `spec/done/implementation-plan-pluggable-browser-engines.md`, the Rust sidecar phases (`sessfork-mcp` + `lexmount/moli`) were intentionally decoupled and deferred from the primary Playwright/CDP roadmap for the following reasons:
 
 1. **Disproportionate maintenance cost vs. practical gain:** Implementing `sessfork-mcp` and `moli` requires a custom `stdio` MCP transport, a 29-tool canonical schema translation layer, incremental `+/-` diff-receipt reconciliation in `browser-agent.js`, two custom platform-pinned binary installers (`setup-sessfork.mjs`, `setup-moli.mjs`), and a session/domain `dual` router. For typical local-assistant workloads, Playwright multi-engine + external CDP attach + named profiles delivers ~85% of the practical value at a fraction of the maintenance surface.
 2. **High upstream churn & stability risk:** Both `sessfork-mcp` and `lexmount/moli` are fast-moving niche Rust projects. Moli currently exhibits known rendering limitations (omitted images, silent video playback issues, heavy-JS SPA hangs, and `FD_SETSIZE` 1,024-FD limits per worker) that would force fallback to Chrome anyway for visual/interactive tasks.

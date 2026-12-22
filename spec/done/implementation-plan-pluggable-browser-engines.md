@@ -1,6 +1,6 @@
 # Implementation Plan: Pluggable Browser Engines, CDP Mode & Profile/Stealth Flexibility
 
-Status: Proposed (Restructured — Phases 1 & 2)  
+Status: Completed (Phases 1 & 2 + Dashboard UI)  
 Target Repo: `samliew/local-mcp` (`>=1.4.0`, Node.js `>=22.13.0` ESM)  
 Scope: Local Browser service (`src/local-browser/`, `src/shared/`, `tests/`)  
 Deferred Scope: Rust browser sidecars (`BrowserUpstreamTransport`, `sessfork-mcp`, `moli`, `dual` mode) moved to `spec/drafts/implementation-plan-rust-browser-backends.md`.
