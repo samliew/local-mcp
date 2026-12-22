@@ -6,6 +6,7 @@
 [![npm version](https://img.shields.io/npm/v/%40samliew%2Flocal-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
 
 [![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
+[![Local MCP](https://mcprush.com/badge/samliew-local-mcp/card.svg)](https://mcprush.com/to/samliew-local-mcp)
 
 Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, and **authenticated API/webhook connectors** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
