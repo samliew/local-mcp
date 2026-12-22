@@ -33,31 +33,35 @@ describe('AuditStore branch coverage', () => {
     try {
       const t1 = '2026-06-01T10:00:00.000Z';
       const t2 = '2026-06-01T11:00:00.000Z';
-      store.insert({
-        timestamp: t1,
-        clientIp: '127.0.0.1',
-        httpMethod: 'POST',
-        transport: 'mcp',
-        path: '/folder/mcp',
-        toolName: 'read_file',
-        argsSummary: 'path=notes.txt',
-        statusCode: 200,
-        durationMs: 12,
-        outcome: 'allowed',
-      });
-      store.insert({
-        timestamp: t2,
-        clientIp: '127.0.0.1',
-        httpMethod: 'POST',
-        transport: 'mcp',
-        path: '/db/mcp',
-        toolName: 'db_query',
-        argsSummary: 'sql=SELECT 1',
-        statusCode: 500,
-        durationMs: 45,
-        outcome: 'error',
-        note: 'timeout error',
-      });
+      store.insert(
+        /** @type {any} */ ({
+          timestamp: t1,
+          clientIp: '127.0.0.1',
+          httpMethod: 'POST',
+          transport: 'mcp',
+          path: '/folder/mcp',
+          toolName: 'read_file',
+          argsSummary: 'path=notes.txt',
+          statusCode: 200,
+          durationMs: 12,
+          outcome: 'allowed',
+        })
+      );
+      store.insert(
+        /** @type {any} */ ({
+          timestamp: t2,
+          clientIp: '127.0.0.1',
+          httpMethod: 'POST',
+          transport: 'mcp',
+          path: '/db/mcp',
+          toolName: 'db_query',
+          argsSummary: 'sql=SELECT 1',
+          statusCode: 500,
+          durationMs: 45,
+          outcome: 'error',
+          note: 'timeout error',
+        })
+      );
 
       assert.equal(store.query({ service: 'folder', tool: 'read_file', outcome: 'allowed', status: 'ok' }).total, 1);
       assert.equal(store.query({ status: 'error', from: t1, to: t2 }).total, 1);
