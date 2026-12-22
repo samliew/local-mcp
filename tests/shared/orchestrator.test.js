@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -740,6 +740,138 @@ server.listen(port, '127.0.0.1', () => {
       }
     } finally {
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('reports stopped gateway as failed, preserves other diagnostics on single-service runSelfRepair, enforces download mutex (409), and rolls back failed MeshCentral port switch', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-sr-'));
+    const [pwPort, proxyPort, dashPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
+    const makeConfig = () =>
+      parseConfig(
+        [
+          'start',
+          '--no-funnel',
+          '--no-tray',
+          '--no-notify',
+          '--data-dir',
+          tmpDir,
+          '--playwright-port',
+          String(pwPort),
+          '--proxy-port',
+          String(proxyPort),
+          '--dashboard-port',
+          String(dashPort),
+        ],
+        {}
+      );
+
+    const meshcentralBaseDir = path.join(tmpDir, 'meshcentral');
+    const orch = new LocalBrowserMcpOrchestrator({
+      config: makeConfig(),
+      meshcentralManager: new MeshCentralManager({
+        baseDir: meshcentralBaseDir,
+        log: () => {},
+      }),
+      log: () => {},
+    });
+
+    try {
+      // 1. Stopped gateway with non-zero configured port must report core:gateway as failed
+      orch.gateway.port = 18999;
+      orch.gateway._server = null;
+      orch._startupDiagnostics = [
+        {
+          component: 'service:terminal',
+          severity: 'degraded',
+          message: 'Terminal previously degraded.',
+          timestamp: new Date().toISOString(),
+        },
+        {
+          component: 'service:desktop',
+          severity: 'degraded',
+          message: 'Desktop previously degraded.',
+          timestamp: new Date().toISOString(),
+        },
+      ];
+
+      // 2. Single-service runSelfRepair({ serviceId: 'desktop' }) must preserve service:terminal diagnostic
+      await orch.settingsStore.update({
+        services: /** @type {any} */ ({
+          desktop: { enabled: true, meshcentral: { enabled: false, port: 4430 } },
+        }),
+      });
+      const singleRes = await orch.runSelfRepair({ isLoopback: true, serviceId: 'desktop' });
+      const gwCheck = singleRes.checks.find((c) => c.id === 'core:gateway');
+      assert.ok(gwCheck, 'Expected core:gateway check');
+      assert.equal(gwCheck.status, 'failed');
+      assert.equal(singleRes.ok, false);
+      assert.ok(
+        singleRes.diagnostics.some((d) => d.component === 'service:terminal' && d.severity === 'degraded'),
+        'Expected service:terminal diagnostic to be preserved'
+      );
+
+      // 3. Concurrent download self-repair mutex returns 409
+      /** @type {() => void} */
+      let releaseDownload = () => {};
+      const origStart = orch.downloadService.start.bind(orch.downloadService);
+      orch.downloadService.state = 'stopped';
+      orch.downloadService.start = async () => {
+        await new Promise((resolve) => {
+          releaseDownload = () => resolve(undefined);
+        });
+        return origStart();
+      };
+      const firstDl = orch.runServiceSelfRepair('download', { isLoopback: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const secondDl = await orch.runServiceSelfRepair('download', { isLoopback: true });
+      assert.equal(secondDl.ok, false);
+      assert.equal(secondDl.statusCode, 409);
+      assert.ok(secondDl.checks.some((c) => c.id === 'download_mutex'));
+      releaseDownload();
+      await firstDl;
+      assert.equal(orch._downloadOpPromise, null);
+      orch.downloadService.start = origStart;
+
+      // Also returns 409 when _mdmInstallPromise is active
+      orch._mdmInstallPromise = Promise.resolve({});
+      const thirdDl = await orch.runServiceSelfRepair('download', { isLoopback: true });
+      assert.equal(thirdDl.statusCode, 409);
+      orch._mdmInstallPromise = null;
+
+      // 4. MeshCentral port switch config write failure rolls back settingsStore port and reports failed
+      const mcPaths = orch.meshcentral.getPaths();
+      assert.ok(mcPaths.baseDir.startsWith(tmpDir), 'MeshCentral test paths must be isolated in tmpDir');
+      // Pre-create valid loginKey + make configFile a directory so config validation passes or syncMeshCentralConfigFile throws
+      await mkdir(mcPaths.dataDir, { recursive: true });
+      await writeFile(mcPaths.loginKeyFile, 'a'.repeat(160), 'utf8');
+      await mkdir(mcPaths.configFile, { recursive: true });
+      const prevPort = orch.settingsStore.get().services.desktop.meshcentral.port;
+      await orch.settingsStore.update({
+        services: /** @type {any} */ ({
+          desktop: { enabled: true, meshcentral: { enabled: true, port: prevPort } },
+        }),
+      });
+      const origGetSnapshot = orch.meshcentral.getSnapshot.bind(orch.meshcentral);
+      orch.meshcentral.getSnapshot = () => ({
+        ...origGetSnapshot(),
+        installed: true,
+        state: 'stopped',
+        port: prevPort,
+      });
+      const mcSwitchRes = await orch.runServiceSelfRepair('desktop', { isLoopback: true, switchPort: true });
+      orch.meshcentral.getSnapshot = origGetSnapshot;
+      assert.equal(mcSwitchRes.ok, false);
+      const portCheck = mcSwitchRes.checks.find((c) => c.id === 'port_conflict');
+      assert.ok(portCheck, 'Expected port_conflict check');
+      assert.equal(portCheck.status, 'failed');
+      assert.equal(
+        orch.settingsStore.get().services.desktop.meshcentral.port,
+        prevPort,
+        'Expected settingsStore port rollback when config.json write fails'
+      );
+    } finally {
+      await orch.stop();
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 });

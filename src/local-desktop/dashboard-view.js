@@ -241,7 +241,7 @@ function renderDesktopWidgetsScript(opts) {
         });
         if (confirmed && data.manualCommand && typeof window.lmcpCopyWithToast === 'function') {
           await window.lmcpCopyWithToast(String(data.manualCommand), {
-            successMessage: 'Copied manual command to clipboard',
+            successMessage: 'Command copied',
             errorMessage: 'Clipboard blocked; copy the command manually from the modal.',
           });
         }
@@ -360,6 +360,15 @@ function renderDesktopWidgetsScript(opts) {
         void loadRemoteShares();
       });
 
+      window.addEventListener('lmcp:service-repaired', (ev) => {
+        const detail = ev instanceof CustomEvent ? ev.detail : null;
+        if (detail && detail.serviceId !== 'desktop') return;
+        lastDevicesSig = '';
+        void loadRemoteDevices();
+        void loadRemoteShares();
+        void window.lmcpLogViewers?.mc?.load?.();
+      });
+
       window.addEventListener('lmcp:remote-shares-changed', () => {
         void loadRemoteShares();
       });
@@ -475,6 +484,16 @@ export function renderDesktopDashboardView(state) {
       : 'Remote Agent: Not Installed';
   const mcAgentPillClass = mcAgentOnline ? 'ok' : mcAgentEnrolled ? 'warn' : '';
   const mcRunning = mcState === 'running';
+  const mcTransitional = mcState === 'starting' || mcState === 'restarting';
+  const mcHasIssue = Boolean(
+    deskEnabled &&
+    mcState !== 'not_installed' &&
+    !mcTransitional &&
+    (mc?.lastError || mcState === 'crashed' || (mcSettings.enabled && (mcState !== 'running' || !mcAgentOnline)))
+  );
+  const deskHasIssue = Boolean(
+    (deskEnabled && ((deskSvc && deskSvc.state !== 'running') || deskSvc?.lastError)) || mcHasIssue
+  );
   const launchDisabled = effectiveRo || !mcRunning || !mcAgentOnline;
   const launchTooltip = effectiveRo
     ? 'Disabled while Read-Only mode is active.'
@@ -587,6 +606,7 @@ export function renderDesktopDashboardView(state) {
                 <button type="button" class="btn${deskEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick" data-tooltip="Reload Local Desktop handler without restarting the daemon.">Quick Restart</button>
                 <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full" data-tooltip="Fully stop and restart the Local Desktop service.">Full Restart</button>
+                <button type="button" class="btn${deskHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Run diagnostics and auto-repair for Local Desktop and Remote Plugin.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -600,6 +620,7 @@ export function renderDesktopDashboardView(state) {
               <div class="meta">${mcState === 'not_installed' ? 'Remote Plugin not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
                 <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Remote Desktop</button>
+                <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">Self-Repair</button>
               </div>
             </div>
             ${renderExtraToolsCardHtml(state.extraTools)}
@@ -738,9 +759,10 @@ export function renderDesktopDashboardView(state) {
           </div>
 
           <div class="svc-action-bar">
-            <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Desktop</button>
+            <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Remote Desktop</button>
             <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (allowed even in Read-Only mode)."'}>Revoke All</button>
             <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Enable Remote Plugin first.'}"` : ' data-tooltip="Restart the Remote Plugin background process (revokes active shares first)."'}>Restart</button>
+            <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">Self-Repair</button>
           </div>
 
           <div id="mc-shares-panel" class="subpanel mt-10">
@@ -1192,7 +1214,7 @@ export function renderDesktopDashboardView(state) {
       if (action === 'restart-meshcentral') {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          await window.lmcpPostJson('/api/desktop/remote/restart', {});
+          const data = await window.lmcpPostJson('/api/desktop/remote/restart', {});
           if (typeof window.showToast === 'function') {
             const st = data.status && typeof data.status.state === 'string' ? data.status.state : '';
             window.showToast(
@@ -1251,7 +1273,7 @@ export function renderDesktopDashboardView(state) {
 
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          await window.lmcpPostJson('/api/desktop/settings', { meshcentral: patch, restartMeshCentral: true });
+          const data = await window.lmcpPostJson('/api/desktop/settings', { meshcentral: patch, restartMeshCentral: true });
           if (typeof window.showToast === 'function') {
             const warning = data.result && typeof data.result.warning === 'string' ? data.result.warning : '';
             if (warning) {

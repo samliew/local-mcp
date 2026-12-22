@@ -239,6 +239,11 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         }),
         execFileFn: async (file, args) => {
           psCalls.push({ file, args });
+          if (args.includes('-EncodedCommand')) {
+            const cmd = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+            if (cmd.includes('IsInRole')) return { stdout: 'False\n', stderr: '' };
+            if (cmd.includes('UserInteractive')) return { stdout: 'True\n', stderr: '' };
+          }
           enrolledOnline = true;
           return { stdout: '', stderr: '' };
         },
@@ -250,10 +255,19 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       assert.equal(managerRestartCalls, 1);
       assert.equal(installed.tlsCert?.provisioned, true);
       assert.equal(installed.tlsCert?.dnsName, 'sam-pc.tail.ts.net');
-      assert.equal(psCalls.length, 1);
-      assert.equal(psCalls[0].file, 'powershell.exe');
-      assert.match(psCalls[0].args.join(' '), /-fullinstall/);
-      assert.match(psCalls[0].args.join(' '), /-Verb RunAs/);
+      assert.ok(psCalls.length >= 1);
+      const runAsCall = psCalls.find((c) => {
+        const idx = c.args.indexOf('-EncodedCommand');
+        if (idx === -1 || typeof c.args[idx + 1] !== 'string') return false;
+        const script = Buffer.from(c.args[idx + 1], 'base64').toString('utf16le');
+        return script.includes('-Verb RunAs');
+      });
+      assert.ok(runAsCall, 'expected an encoded PowerShell -Verb RunAs call');
+      assert.match(runAsCall.file, /powershell\.exe$/i);
+      const encIdx = runAsCall.args.indexOf('-EncodedCommand');
+      const decoded = Buffer.from(runAsCall.args[encIdx + 1], 'base64').toString('utf16le');
+      assert.match(decoded, /-fullinstall/);
+      assert.match(decoded, /-Verb RunAs/);
 
       // 3b. Failed UAC install after download returns manualCommand pointing to the actual downloaded binary
       const uacCancelled = await installLocalMeshAgent({
@@ -261,13 +275,19 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         client,
         isLoopback: true,
         platform: 'win32',
-        execFileFn: async () => {
-          throw new Error('The operation was canceled by the user');
+        execFileFn: async (_file, args) => {
+          if (args.includes('-EncodedCommand')) {
+            const cmd = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+            if (cmd.includes('IsInRole')) return { stdout: 'False\n', stderr: '' };
+            if (cmd.includes('UserInteractive')) return { stdout: 'True\n', stderr: '' };
+            throw new Error('The operation was canceled by the user');
+          }
+          return { stdout: '', stderr: '' };
         },
       });
       assert.equal(uacCancelled.ok, false);
-      assert.equal(uacCancelled.statusCode, 500);
-      assert.equal(uacCancelled.reason, 'install_failed');
+      assert.equal(uacCancelled.statusCode, 409);
+      assert.equal(uacCancelled.reason, 'elevation_cancelled');
       assert.match(String(uacCancelled.manualCommand), /meshagent64-LocalMCP\.exe/);
 
       // 4. Loopback uninstall runs elevated -fulluninstall and updates state
@@ -281,6 +301,11 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         pollIntervalMs: 5,
         execFileFn: async (file, args) => {
           psCalls.push({ file, args });
+          if (args.includes('-EncodedCommand')) {
+            const cmd = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+            if (cmd.includes('IsInRole')) return { stdout: 'False\n', stderr: '' };
+            if (cmd.includes('UserInteractive')) return { stdout: 'True\n', stderr: '' };
+          }
           enrolledOnline = false;
           return { stdout: '', stderr: '' };
         },
@@ -288,7 +313,14 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       assert.equal(uninstalled.ok, true);
       assert.equal(uninstalled.uninstalled, true);
       assert.equal(uninstalled.agentOnline, false);
-      assert.match(psCalls[1].args.join(' '), /-fulluninstall/);
+      const uninstallCall = psCalls.find((c) => {
+        const idx = c.args.indexOf('-EncodedCommand');
+        if (idx === -1 || typeof c.args[idx + 1] !== 'string') return false;
+        return Buffer.from(c.args[idx + 1], 'base64')
+          .toString('utf16le')
+          .includes('-fulluninstall');
+      });
+      assert.ok(uninstallCall, 'expected an encoded PowerShell -fulluninstall call');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

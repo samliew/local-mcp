@@ -275,17 +275,44 @@ export const API_ENDPOINTS = [
     method: 'POST',
     path: '/api/self-repair',
     category: 'status-lifecycle',
-    summary: 'Run bounded startup and runtime self-repair',
+    summary: 'Run unified self-repair across all enabled services, tunnel, and core runtime',
     description:
-      'Inspects degraded services and the active public tunnel, performs bounded automated recovery attempts, and returns updated startup diagnostics.',
-    requestExample: {},
+      'Runs deep per-service self-repair across all 7 enabled services (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db` — including Local Desktop Remote Plugin & elevated MeshAgent checks), renews enabled public tunnels, checks Gateway/Auth Proxy/LLM Router health, and returns both legacy diagnostic arrays and structured grouped results.',
+    requestExample: {
+      forceKillPortConflict: false,
+      switchPort: false,
+    },
     responseExample: {
       ok: true,
-      repaired: ['tunnel'],
+      summary: 'Checked 7 services: 1 fixed, 0 remaining issues.',
+      fixedCount: 1,
+      remainingCount: 0,
+      services: [
+        {
+          serviceId: 'browser',
+          label: 'Local Browser',
+          ok: true,
+          summary: 'All checks passed.',
+          checks: [{ id: 'playwright_port', label: 'Playwright Port', status: 'ok', detail: 'Port 8931 is healthy.' }],
+          fixedCount: 0,
+          remainingCount: 0,
+        },
+      ],
+      checks: [
+        { id: 'core:gateway', label: 'MCP Gateway', status: 'ok', detail: 'Listening on port 8932.' },
+        { id: 'core:llm_router', label: 'Task Agent LLM Router', status: 'ok', detail: 'Ready.' },
+      ],
+      portConflicts: [],
+      repaired: [],
+      degraded: [],
       diagnostics: [],
     },
     statusCodes: [
-      { code: 200, description: 'Self-repair run completed.' },
+      {
+        code: 200,
+        description: 'Self-repair run completed (inspect `ok`, `remainingCount`, and `services` for outcomes).',
+      },
+      { code: 403, description: 'Forbidden: self-repair is restricted to same-machine loopback access.' },
       { code: 501, description: 'Self-repair is not supported in this mode.' },
     ],
   },
@@ -697,6 +724,52 @@ export const API_ENDPOINTS = [
     statusCodes: [
       { code: 200, description: 'Service restarted.' },
       { code: 501, description: 'Service orchestration is not enabled.' },
+    ],
+  },
+  {
+    id: 'service-self-repair-post',
+    method: 'POST',
+    path: '/api/services/:id/self-repair',
+    category: 'services-tunnel',
+    summary: 'Run deep self-repair for a single MCP service',
+    description:
+      'Inspects and auto-repairs a single service (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, or `db`), including sidecar ports, configs/TLS, mounts/watchers, stale sessions, and database/connector health. Allowed even when Read-Only Mode is active. Requires same-machine loopback access.',
+    params: [
+      {
+        name: 'id',
+        in: 'path',
+        type: 'string',
+        required: true,
+        description: 'Service ID (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, or `db`).',
+      },
+    ],
+    requestExample: {
+      forceKillPortConflict: false,
+      switchPort: false,
+    },
+    responseExample: {
+      serviceId: 'desktop',
+      label: 'Local Desktop',
+      ok: true,
+      summary: 'Repaired 1 issue; all checks healthy.',
+      checks: [
+        {
+          id: 'port_conflict',
+          label: 'MeshCentral Port 4430',
+          status: 'fixed',
+          detail: 'Terminated orphaned MeshCentral listener on port 4430.',
+          actionTaken: 'Killed orphaned PID 12345.',
+        },
+      ],
+      fixedCount: 1,
+      remainingCount: 0,
+    },
+    statusCodes: [
+      { code: 200, description: 'Service self-repair completed (inspect `ok`, `checks`, and `portConflict`).' },
+      { code: 400, description: 'Unknown service ID.' },
+      { code: 403, description: 'Forbidden: service self-repair is restricted to same-machine loopback access.' },
+      { code: 409, description: 'Another Desktop or Download sidecar operation is already in progress.' },
+      { code: 501, description: 'Service self-repair is not supported in this mode.' },
     ],
   },
   {

@@ -63,6 +63,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
  *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   audit?: Array<Record<string, unknown>>,
+ *   diagnostics?: Array<{ severity?: string }>,
  * }} state
  * @returns {string}
  */
@@ -123,6 +124,11 @@ export function renderSharedDashboardView(state) {
   const secOpen = (secId) => (!collapsedSections[secId] ? ' open' : '');
   const activeServicesCount = state.services.filter((s) => s.enabled !== false && s.state === 'running').length;
   const enabledServicesCount = state.services.filter((s) => s.enabled).length;
+  const hasServiceIssue = state.services.some((s) => s.enabled !== false && s.state !== 'running');
+  const hasDiagnosticsIssue =
+    Array.isArray(state.diagnostics) &&
+    state.diagnostics.some((d) => d && (d.severity === 'degraded' || d.severity === 'warning'));
+  const runRepairWarn = hasServiceIssue || hasDiagnosticsIssue;
   const tunnelOnline = Boolean(state.tunnel.active || state.tunnel.publicBaseUrl);
   const tunnelStatusLabel = state.tunnel.provider === 'none' ? 'LOCAL-ONLY' : tunnelOnline ? 'ONLINE' : 'OFFLINE';
   const tunnelStatusPillClass =
@@ -142,6 +148,7 @@ export function renderSharedDashboardView(state) {
   const serviceCardsHtml = state.services
     .map((s) => {
       const { text: statusText, pillClass } = resolveServiceStatusPill(s, isPaused);
+      const svcHasIssue = s.enabled !== false && s.state !== 'running';
       return `<div class="card" data-service-card="${escapeHtml(s.id)}">
         <h2>
           <span>${escapeHtml(s.name)}</span>
@@ -160,6 +167,7 @@ export function renderSharedDashboardView(state) {
           </button>
           <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
           <button type="button" class="btn danger" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
+          <button type="button" class="btn${svcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${escapeHtml(s.id)}" data-tooltip="Run diagnostics and auto-repair for this service.">Self-Repair</button>
         </div>
       </div>`;
     })
@@ -346,7 +354,7 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
                   Restart Local MCP
                 </button>
-                <button type="button" class="btn" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
+                <button type="button" class="btn${runRepairWarn ? ' warn' : ''}" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
                   Run Self-Repair
                 </button>
               </div>
@@ -1070,7 +1078,28 @@ export function renderSharedDashboardView(state) {
               toggleBtn.classList.toggle('danger', Boolean(s.enabled));
               toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
             }
+            const repairBtn = card.querySelector('[data-action="self-repair-service"]');
+            if (repairBtn) {
+              repairBtn.classList.toggle('warn', s.enabled !== false && s.state !== 'running');
+            }
           });
+        }
+        if (Array.isArray(st.services) || Array.isArray(st.diagnostics)) {
+          if (Array.isArray(st.services)) {
+            window.__lmcpSharedHasSvcIssue = st.services.some((s) => s.enabled !== false && s.state !== 'running');
+          }
+          if (Array.isArray(st.diagnostics)) {
+            window.__lmcpSharedHasDiagIssue = st.diagnostics.some(
+              (d) => d && (d.severity === 'degraded' || d.severity === 'warning')
+            );
+          }
+          const globalRepairBtn = document.getElementById('btn-run-self-repair');
+          if (globalRepairBtn) {
+            globalRepairBtn.classList.toggle(
+              'warn',
+              Boolean(window.__lmcpSharedHasSvcIssue || window.__lmcpSharedHasDiagIssue)
+            );
+          }
         }
         if (Array.isArray(st.oauthClients)) {
           renderOAuthClients(st.oauthClients);
@@ -1233,27 +1262,28 @@ export function renderSharedDashboardView(state) {
               if (el instanceof HTMLButtonElement) el.disabled = false;
             }
           } else if (action === 'run-self-repair') {
-            if (el instanceof HTMLButtonElement) el.disabled = true;
-            const prevText = el.textContent;
-            el.textContent = 'Repairing...';
-            try {
-              const res = await window.lmcpPostJson('/api/self-repair', {});
-              const repairedCount = Array.isArray(res.repaired) ? res.repaired.length : 0;
-              const degradedCount = Array.isArray(res.degraded) ? res.degraded.length : 0;
-              if (res.ok) {
-                window.showToast(
-                  repairedCount > 0 ? 'Self-repair restored ' + repairedCount + ' item(s)' : 'All enabled services and tunnel are healthy',
-                  { type: 'success' }
-                );
-              } else {
-                window.showToast('Self-repair finished with ' + degradedCount + ' degraded item(s)', { type: 'error' });
-              }
-              await refreshSharedView();
-            } catch (err) {
-              window.showToast('Self-repair error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            } finally {
-              if (el instanceof HTMLButtonElement) el.disabled = false;
-              el.textContent = prevText || 'Run Self-Repair';
+            if (typeof window.lmcpRunSelfRepair === 'function') {
+              await window.lmcpRunSelfRepair({
+                endpoint: '/api/self-repair',
+                title: 'System Self-Repair',
+                triggerBtn: el,
+                onComplete: async () => {
+                  await refreshSharedView();
+                },
+              });
+            }
+          } else if (action === 'self-repair-service') {
+            const id = el.getAttribute('data-service') || '';
+            if (id && typeof window.lmcpRunSelfRepair === 'function') {
+              const cardTitle = el.closest('[data-service-card]')?.querySelector('h2 > span')?.textContent || id;
+              await window.lmcpRunSelfRepair({
+                serviceId: id,
+                title: cardTitle + ' Self-Repair',
+                triggerBtn: el,
+                onComplete: async () => {
+                  await refreshSharedView();
+                },
+              });
             }
           } else if (action === 'restart-daemon') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
@@ -1946,6 +1976,10 @@ export function renderSharedDashboardView(state) {
 
       window.addEventListener('lmcp:state', (ev) => {
         applySharedState(ev.detail);
+      });
+
+      window.addEventListener('lmcp:request-refresh', () => {
+        void refreshSharedView();
       });
 
       window.addEventListener('lmcp:cleared', () => {

@@ -109,6 +109,8 @@ export class MountWatcherManager {
 
     /** @type {'parcel' | 'fallback' | 'inactive'} */
     this._backend = 'inactive';
+    /** @type {string | null} */
+    this._lastError = null;
     /** @type {Map<string, MountWatchEntry>} */
     this._entries = new Map();
     /** @type {Map<string, SubscribedUriEntry>} */
@@ -155,8 +157,9 @@ export class MountWatcherManager {
    */
   syncMounts(options = {}) {
     const restart = Boolean(options.restart);
-    this._syncChain = this._syncChain.then(() => this._syncMountsInternal(restart)).catch(() => {});
-    return this._syncChain;
+    const run = this._syncChain.then(() => this._syncMountsInternal(restart));
+    this._syncChain = run.catch(() => {});
+    return restart ? run : this._syncChain;
   }
 
   /**
@@ -166,18 +169,21 @@ export class MountWatcherManager {
   async _syncMountsInternal(restart) {
     if (restart) {
       this._stopped = false;
+      this._lastError = null;
     } else if (this._stopped) {
       return;
     }
     const mounts = this._getMounts();
     const liveMap = new Map(mounts.map((m) => [m.name, m]));
 
-    // Unsubscribe removed mounts or mounts whose rootPath changed
+    // Unsubscribe removed mounts, mounts whose rootPath changed, or all entries on explicit restart
     for (const [name, entry] of Array.from(this._entries.entries())) {
       const next = liveMap.get(name);
-      if (!next || next.rootPath !== entry.rootPath) {
+      if (restart || !next || next.rootPath !== entry.rootPath) {
         this._entries.delete(name);
-        this._clearUrisForMount(name);
+        if (!next || next.rootPath !== entry.rootPath) {
+          this._clearUrisForMount(name);
+        }
         await entry.subscription?.unsubscribe().catch(() => {});
       }
     }
@@ -196,6 +202,8 @@ export class MountWatcherManager {
 
     const ignoreList = Array.from(IGNORED_DIRS);
     let anyActive = false;
+    /** @type {unknown} */
+    let firstError = null;
     for (const mount of mounts) {
       if (this._stopped) return;
       const existing = this._entries.get(mount.name);
@@ -233,13 +241,18 @@ export class MountWatcherManager {
         entry.subscription = sub;
         entry.ready = true;
         anyActive = true;
-      } catch {
+      } catch (err) {
         if (this._entries.get(mount.name) === entry) {
           this._entries.delete(mount.name);
         }
+        if (firstError === null) firstError = err;
       }
     }
+    this._lastError = firstError ? (firstError instanceof Error ? firstError.message : String(firstError)) : null;
     this._backend = anyActive ? 'parcel' : 'fallback';
+    if (restart && firstError !== null) {
+      throw firstError;
+    }
   }
 
   /**
@@ -588,7 +601,7 @@ export class MountWatcherManager {
   }
 
   /**
-   * @returns {{ backend: 'parcel' | 'fallback' | 'inactive', watchedMounts: number, indexedFiles: number, subscribedUris: number }}
+   * @returns {{ backend: 'parcel' | 'fallback' | 'inactive', state: 'running' | 'stopped' | 'error' | 'inactive', lastError: string | null, watchedMounts: number, indexedFiles: number, subscribedUris: number }}
    */
   getStatus() {
     let watchedMounts = 0;
@@ -597,8 +610,18 @@ export class MountWatcherManager {
       if (entry.ready && entry.subscription) watchedMounts += 1;
       if (entry.files) indexedFiles += entry.files.size;
     }
+    /** @type {'running' | 'stopped' | 'error' | 'inactive'} */
+    const state = this._stopped
+      ? 'stopped'
+      : this._lastError
+        ? 'error'
+        : this._backend === 'inactive'
+          ? 'inactive'
+          : 'running';
     return {
       backend: this._backend,
+      state,
+      lastError: this._lastError,
       watchedMounts,
       indexedFiles,
       subscribedUris: this._subscribedUris.size,

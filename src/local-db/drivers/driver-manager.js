@@ -1,6 +1,7 @@
 // @ts-check
 import { classifySql, extractSqlIdentifiers, validateReadOnlySql } from '../../shared/sql-guard.js';
 import {
+  closeMysqlPool,
   closeMysqlPools,
   describeMysqlTable,
   executeMysqlWrite,
@@ -10,6 +11,7 @@ import {
   testMysqlConnection,
 } from './mysql-driver.js';
 import {
+  closePostgresPool,
   closePostgresPools,
   describePostgresTable,
   executePostgresWrite,
@@ -36,6 +38,15 @@ export const MAX_EXPORT_ROWS = 10_000;
  */
 export async function closeAllDbPools() {
   await Promise.all([closePostgresPools(), closeMysqlPools()]);
+}
+
+/**
+ * Closes the cached pool for a single connection ID without disrupting other connections.
+ *
+ * @param {string} id
+ */
+export async function resetDbPool(id) {
+  await Promise.all([closePostgresPool(id), closeMysqlPool(id)]);
 }
 
 /**

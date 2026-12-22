@@ -296,7 +296,7 @@ export function renderDashboardShell(options) {
         wrap.appendChild(span);
         wrap.appendChild(closeBtn);
         el.appendChild(wrap);
-        el.className = 'toast show' + (type === 'error' ? ' error' : type === 'success' ? ' success' : '');
+        el.className = 'toast show' + (type === 'error' ? ' error' : type === 'success' ? ' success' : type === 'warn' ? ' warn' : '');
         clearTimeout(window.__toastTimer);
         if (durationMs > 0) {
           window.__toastTimer = setTimeout(() => el.classList.remove('show'), durationMs);
@@ -356,6 +356,9 @@ ${getDateTimeClientScript()}
           if (opts.details) {
             const detailsEl = document.createElement('div');
             detailsEl.className = 'lmcp-modal-details';
+            detailsEl.setAttribute('role', 'region');
+            detailsEl.setAttribute('aria-label', 'Diagnostic details');
+            detailsEl.setAttribute('tabindex', '0');
             detailsEl.textContent = String(opts.details);
             dialog.appendChild(detailsEl);
           }
@@ -402,7 +405,7 @@ ${getDateTimeClientScript()}
           confirmBtn.className = 'btn ' + (opts.danger ? 'danger' : 'primary');
           confirmBtn.textContent = String(opts.confirmLabel || 'Confirm');
 
-          actionsEl.appendChild(cancelBtn);
+          if (!opts.hideCancel) actionsEl.appendChild(cancelBtn);
           actionsEl.appendChild(confirmBtn);
           dialog.appendChild(actionsEl);
           backdrop.appendChild(dialog);
@@ -470,7 +473,7 @@ ${getDateTimeClientScript()}
           if (inputEl) {
             inputEl.focus();
             inputEl.select();
-          } else if (opts.danger) {
+          } else if (opts.danger && !opts.hideCancel) {
             cancelBtn.focus();
           } else {
             confirmBtn.focus();
@@ -492,6 +495,410 @@ ${getDateTimeClientScript()}
         const normalized = typeof opts === 'string' ? { message: opts } : (opts || {});
         const res = await openLmcpModal(Object.assign({}, normalized, { isPrompt: true }));
         return res && res.confirmed ? String(res.value ?? '') : null;
+      };
+
+      const activeRepairKeys = new Set();
+
+      window.lmcpRunSelfRepair = async function lmcpRunSelfRepair(opts) {
+        const normalized = opts && typeof opts === 'object' ? opts : {};
+        const serviceId = normalized.serviceId ? String(normalized.serviceId) : '';
+        const endpoint =
+          normalized.endpoint ||
+          (serviceId ? '/api/services/' + encodeURIComponent(serviceId) + '/self-repair' : '/api/self-repair');
+        const title = normalized.title || (serviceId ? serviceId + ' Self-Repair' : 'System Self-Repair');
+        const initialTriggerBtn = normalized.triggerBtn instanceof HTMLButtonElement ? normalized.triggerBtn : null;
+        const onComplete = typeof normalized.onComplete === 'function' ? normalized.onComplete : null;
+        const isGlobalRepair = !serviceId && endpoint === '/api/self-repair';
+
+        if (
+          activeRepairKeys.has(endpoint) ||
+          (serviceId && activeRepairKeys.has('/api/self-repair')) ||
+          (isGlobalRepair && activeRepairKeys.size > 0)
+        ) {
+          return null;
+        }
+
+        const statusTag = (status) => {
+          if (status === 'ok') return '[OK]';
+          if (status === 'fixed') return '[FIXED]';
+          if (status === 'warn') return '[WARN]';
+          if (status === 'action_required') return '[ACTION REQUIRED]';
+          if (status === 'failed') return '[FAILED]';
+          return '[' + String(status || 'INFO').toUpperCase() + ']';
+        };
+
+        const appendChecks = (lines, checks) => {
+          if (!Array.isArray(checks)) return;
+          checks.forEach((c) => {
+            if (!c || typeof c !== 'object') return;
+            let line = statusTag(c.status) + ' ' + String(c.label || c.id || 'Check');
+            if (c.detail) line += ': ' + String(c.detail);
+            if (c.actionTaken) line += ' (Action: ' + String(c.actionTaken) + ')';
+            lines.push(line);
+          });
+        };
+
+        const appendSteps = (lines, steps) => {
+          if (!Array.isArray(steps) || steps.length === 0) return;
+          lines.push('Steps:');
+          steps.forEach((step, idx) => {
+            lines.push(String(idx + 1) + '. ' + String(step));
+          });
+        };
+
+        const hasFailedCheck = (payload) => {
+          if (!payload || typeof payload !== 'object') return false;
+          if (Array.isArray(payload.checks) && payload.checks.some((c) => c && c.status === 'failed')) {
+            return true;
+          }
+          if (
+            Array.isArray(payload.services) &&
+            payload.services.some(
+              (s) => s && Array.isArray(s.checks) && s.checks.some((c) => c && c.status === 'failed')
+            )
+          ) {
+            return true;
+          }
+          return false;
+        };
+
+        const toastTypeForResult = (payload) => {
+          if (payload && payload.ok) return 'success';
+          return hasFailedCheck(payload) ? 'error' : 'warn';
+        };
+
+        const formatResultLines = (payload) => {
+          const lines = [];
+          const fixedCount = typeof payload.fixedCount === 'number' ? payload.fixedCount : null;
+          const remainingCount = typeof payload.remainingCount === 'number' ? payload.remainingCount : null;
+          if (fixedCount !== null || remainingCount !== null) {
+            const parts = [];
+            if (fixedCount !== null) parts.push('Fixed: ' + fixedCount);
+            if (remainingCount !== null) parts.push('Remaining: ' + remainingCount);
+            lines.push(parts.join(' · '));
+          }
+
+          const hasServices = Array.isArray(payload.services) && payload.services.length > 0;
+          if (hasServices) {
+            payload.services.forEach((svc) => {
+              if (!svc || typeof svc !== 'object') return;
+              if (lines.length > 0) lines.push('');
+              lines.push('=== ' + String(svc.label || svc.serviceId || 'Service') + ' ===');
+              if (svc.summary) lines.push(String(svc.summary));
+              appendChecks(lines, svc.checks);
+              appendSteps(lines, svc.steps);
+              if (svc.manualCommand) lines.push('Manual command: ' + String(svc.manualCommand));
+            });
+          }
+
+          if (Array.isArray(payload.checks) && payload.checks.length > 0) {
+            if (hasServices) {
+              lines.push('');
+              lines.push('=== Tunnel & Core ===');
+            }
+            appendChecks(lines, payload.checks);
+          }
+
+          if (
+            !hasServices &&
+            (!Array.isArray(payload.checks) || payload.checks.length === 0) &&
+            Array.isArray(payload.diagnostics)
+          ) {
+            payload.diagnostics.forEach((d) => {
+              if (!d || typeof d !== 'object') return;
+              lines.push(
+                '[' + String(d.severity || 'info').toUpperCase() + '] ' + String(d.message || d.component || 'Notice')
+              );
+            });
+          }
+
+          appendSteps(lines, payload.steps);
+          if (typeof payload.manualCommand === 'string' && payload.manualCommand) {
+            lines.push('Manual command: ' + payload.manualCommand);
+          }
+          return lines;
+        };
+
+        const getLiveMatchingButtons = (targetServiceId, targetEndpoint, candidateBtn) => {
+          const btnSet = new Set();
+          if (candidateBtn instanceof HTMLButtonElement) {
+            const attached = typeof document.contains === 'function' ? document.contains(candidateBtn) : true;
+            if (attached) btnSet.add(candidateBtn);
+          }
+          if (!targetServiceId && targetEndpoint === '/api/self-repair') {
+            document
+              .querySelectorAll('[data-action="run-self-repair"], [data-global-diagnostics="repair"]')
+              .forEach((el) => {
+                if (el instanceof HTMLButtonElement) btnSet.add(el);
+              });
+          } else if (targetServiceId) {
+            document
+              .querySelectorAll(
+                '[data-action="self-repair-service"][data-service="' + CSS.escape(targetServiceId) + '"]'
+              )
+              .forEach((el) => {
+                if (el instanceof HTMLButtonElement) btnSet.add(el);
+              });
+          }
+          return Array.from(btnSet);
+        };
+
+        const executeRepairPost = async (targetServiceId, targetEndpoint, body, candidateBtn) => {
+          const buttons = getLiveMatchingButtons(targetServiceId, targetEndpoint, candidateBtn);
+          const saved = buttons.map((b) => ({
+            el: b,
+            prevText: b.textContent,
+            prevDisabled: b.disabled,
+            prevBusy: b.getAttribute('aria-busy'),
+          }));
+          saved.forEach(({ el }) => {
+            el.disabled = true;
+            el.setAttribute('aria-busy', 'true');
+            el.textContent = 'Repairing…';
+          });
+          try {
+            const data = await window.lmcpPostJson(targetEndpoint, body || {});
+            return { ok: true, data: data && typeof data === 'object' ? data : {}, error: null };
+          } catch (err) {
+            return { ok: false, data: null, error: err };
+          } finally {
+            saved.forEach(({ el, prevText, prevDisabled, prevBusy }) => {
+              el.textContent = prevText ?? '';
+              el.disabled = prevDisabled;
+              if (prevBusy === null) el.removeAttribute('aria-busy');
+              else el.setAttribute('aria-busy', prevBusy);
+            });
+          }
+        };
+
+        const showErrorModal = async (err, modalTitle) => {
+          const status = err && typeof err.status === 'number' ? err.status : 0;
+          const errData = err && err.data && typeof err.data === 'object' ? err.data : null;
+          const errMsg =
+            (errData && errData.error) || (err && err.message) || String(err || 'Self-repair request failed');
+          const errLines = [];
+          if (status) errLines.push('HTTP status: ' + status);
+          if (errData && typeof errData.summary === 'string' && errData.summary) errLines.push(errData.summary);
+          if (errData && Array.isArray(errData.checks)) appendChecks(errLines, errData.checks);
+          if (typeof window.showToast === 'function') {
+            window.showToast('Self-repair error: ' + errMsg, { type: 'error' });
+          }
+          await window.lmcpConfirm({
+            title: modalTitle,
+            message: errMsg,
+            details: errLines.join('\\n'),
+            confirmLabel: 'Close',
+            hideCancel: true,
+          });
+          return errData;
+        };
+
+        activeRepairKeys.add(endpoint);
+        let finalRes = null;
+        try {
+          const initialAttempt = await executeRepairPost(serviceId, endpoint, normalized.body || {}, initialTriggerBtn);
+          if (!initialAttempt.ok) {
+            finalRes = await showErrorModal(initialAttempt.error, title);
+            return null;
+          }
+
+          const safeRes = initialAttempt.data;
+          finalRes = safeRes;
+          const summary =
+            typeof safeRes.summary === 'string' && safeRes.summary
+              ? safeRes.summary
+              : safeRes.ok
+                ? 'Self-repair completed successfully.'
+                : 'Self-repair finished with items needing attention.';
+
+          if (typeof window.showToast === 'function') {
+            window.showToast(summary, { type: toastTypeForResult(safeRes) });
+          }
+
+          const detailsText = formatResultLines(safeRes).join('\\n');
+
+          const conflicts = [];
+          if (safeRes.portConflict && typeof safeRes.portConflict === 'object') {
+            conflicts.push(safeRes.portConflict);
+          }
+          if (Array.isArray(safeRes.portConflicts)) {
+            safeRes.portConflicts.forEach((c) => {
+              if (!c || typeof c !== 'object') return;
+              const dup = conflicts.some((x) => x.serviceId === c.serviceId && x.port === c.port);
+              if (!dup) conflicts.push(c);
+            });
+          }
+
+          const manualCommands = [];
+          const seenCmds = new Set();
+          const collectManualCommands = (payload, fallbackTitle) => {
+            if (!payload || typeof payload !== 'object') return;
+            const addCmd = (label, cmd, steps) => {
+              const trimmed = typeof cmd === 'string' ? cmd.trim() : '';
+              if (!trimmed || seenCmds.has(trimmed)) return;
+              seenCmds.add(trimmed);
+              manualCommands.push({
+                label: label || fallbackTitle,
+                command: trimmed,
+                steps: Array.isArray(steps) ? steps : [],
+              });
+            };
+            addCmd(fallbackTitle, payload.manualCommand, payload.steps);
+            if (Array.isArray(payload.services)) {
+              payload.services.forEach((svc) => {
+                if (svc && typeof svc === 'object') {
+                  addCmd(svc.label || svc.serviceId || fallbackTitle, svc.manualCommand, svc.steps);
+                }
+              });
+            }
+          };
+          collectManualCommands(safeRes, title);
+
+          let followUpCount = 0;
+          for (let ci = 0; ci < conflicts.length; ci += 1) {
+            const conflict = conflicts[ci];
+            const conflictServiceId = conflict.serviceId ? String(conflict.serviceId) : serviceId;
+            const conflictEndpoint = conflictServiceId
+              ? '/api/services/' + encodeURIComponent(conflictServiceId) + '/self-repair'
+              : endpoint;
+            const conflictTitle =
+              conflicts.length > 1
+                ? title + ' — Port Conflict ' + (ci + 1) + ' of ' + conflicts.length
+                : title;
+            const listeners = Array.isArray(conflict.listeners) ? conflict.listeners : [];
+            const lead = listeners.length > 0 ? listeners[0] : null;
+            const hasSuggestedPort = typeof conflict.suggestedPort === 'number' && conflict.suggestedPort > 0;
+            const killLabel = lead
+              ? 'Force-Kill PID ' + lead.pid + (lead.name ? ' (' + lead.name + ')' : '') + ' & Restart'
+              : 'Force-Kill Port ' + conflict.port + ' & Restart';
+
+            let followUpBody = null;
+            if (hasSuggestedPort) {
+              const switchConfirmed = await window.lmcpConfirm({
+                title: conflictTitle,
+                message:
+                  conflicts.length > 1
+                    ? 'Port ' + conflict.port + ' (' + (conflictServiceId || 'service') + ') is already in use.'
+                    : summary,
+                details: detailsText,
+                confirmLabel: 'Switch to Port ' + conflict.suggestedPort,
+                cancelLabel: lead ? 'More Options…' : 'Close',
+              });
+              if (switchConfirmed) {
+                followUpBody = { switchPort: true };
+              }
+            }
+
+            if (!followUpBody && (lead || !hasSuggestedPort)) {
+              const killDetails =
+                hasSuggestedPort && lead
+                  ? 'Port ' +
+                    conflict.port +
+                    ' is in use by PID ' +
+                    lead.pid +
+                    (lead.name ? ' (' + lead.name + ')' : '') +
+                    (lead.commandLine ? '\\n' + lead.commandLine : '')
+                  : detailsText;
+              const killConfirmed = await window.lmcpConfirm({
+                title: hasSuggestedPort ? 'Force-Kill Port Conflict' : conflictTitle,
+                message:
+                  hasSuggestedPort && lead
+                    ? 'Force-kill PID ' +
+                      lead.pid +
+                      (lead.name ? ' (' + lead.name + ')' : '') +
+                      ' on port ' +
+                      conflict.port +
+                      ' and restart?'
+                    : summary,
+                details: killDetails,
+                confirmLabel: killLabel,
+                cancelLabel: 'Cancel',
+                danger: true,
+              });
+              if (killConfirmed) {
+                followUpBody = { forceKillPortConflict: true };
+              }
+            }
+
+            if (followUpBody) {
+              followUpCount += 1;
+              const followAttempt = await executeRepairPost(
+                conflictServiceId,
+                conflictEndpoint,
+                followUpBody,
+                null
+              );
+              if (!followAttempt.ok) {
+                finalRes = await showErrorModal(followAttempt.error, conflictTitle);
+              } else {
+                finalRes = followAttempt.data;
+                const followSummary =
+                  typeof finalRes.summary === 'string' && finalRes.summary
+                    ? finalRes.summary
+                    : finalRes.ok
+                      ? 'Self-repair completed successfully.'
+                      : 'Self-repair finished with items needing attention.';
+                if (typeof window.showToast === 'function') {
+                  window.showToast(followSummary, { type: toastTypeForResult(finalRes) });
+                }
+                collectManualCommands(finalRes, conflictTitle);
+              }
+            }
+          }
+
+          if (manualCommands.length > 0) {
+            for (let mi = 0; mi < manualCommands.length; mi += 1) {
+              const entry = manualCommands[mi];
+              const cmdLines = [];
+              if (conflicts.length === 0 && mi === 0) {
+                formatResultLines(safeRes).forEach((line) => cmdLines.push(line));
+              } else {
+                appendSteps(cmdLines, entry.steps);
+                cmdLines.push('Manual command: ' + entry.command);
+              }
+              const shouldCopy = await window.lmcpConfirm({
+                title: manualCommands.length > 1 ? entry.label + ' — Manual Step' : title,
+                message:
+                  conflicts.length === 0 && mi === 0
+                    ? summary
+                    : 'Manual action required for ' + entry.label + '.',
+                details: cmdLines.join('\\n'),
+                confirmLabel: 'Copy Command',
+                cancelLabel: 'Close',
+              });
+              if (shouldCopy && typeof window.lmcpCopyWithToast === 'function') {
+                await window.lmcpCopyWithToast(entry.command, { successMessage: 'Command copied' });
+              }
+            }
+          } else if (followUpCount > 0 && finalRes) {
+            const finalSummary =
+              typeof finalRes.summary === 'string' && finalRes.summary
+                ? finalRes.summary
+                : finalRes.ok
+                  ? 'Self-repair completed successfully.'
+                  : 'Self-repair finished with items needing attention.';
+            await window.lmcpConfirm({
+              title,
+              message: finalSummary,
+              details: formatResultLines(finalRes).join('\\n'),
+              confirmLabel: 'Close',
+              hideCancel: true,
+            });
+          } else if (conflicts.length === 0) {
+            await window.lmcpConfirm({
+              title,
+              message: summary,
+              details: detailsText,
+              confirmLabel: 'Close',
+              hideCancel: true,
+            });
+          }
+
+          return finalRes;
+        } finally {
+          activeRepairKeys.delete(endpoint);
+          if (onComplete) await onComplete(finalRes);
+        }
       };
 ${getAuditClientScript()}
 
@@ -761,10 +1168,10 @@ ${getAuditClientScript()}
         box.classList.remove('diag-degraded', 'diag-warning', 'diag-repaired');
         box.classList.add('show', hasDegraded ? 'diag-degraded' : hasWarning ? 'diag-warning' : 'diag-repaired');
         const title = hasDegraded
-          ? 'Startup Diagnostics — Action Needed (' + startupDiagnostics.length + ')'
+          ? 'System Diagnostics — Action Needed (' + startupDiagnostics.length + ')'
           : hasWarning
-            ? 'Startup Diagnostics — Warnings (' + startupDiagnostics.length + ')'
-            : 'Startup Diagnostics — Auto-Repaired (' + startupDiagnostics.length + ')';
+            ? 'System Diagnostics — Warnings (' + startupDiagnostics.length + ')'
+            : 'System Diagnostics — Auto-Repaired (' + startupDiagnostics.length + ')';
         const itemsHtml = startupDiagnostics
           .map((d) => {
             const sev = String((d && d.severity) || 'warning');
@@ -800,7 +1207,9 @@ ${getAuditClientScript()}
           window.escapeHtml(title) +
           '</h2>' +
           '<div class="row">' +
-          '<button type="button" class="btn primary" data-global-diagnostics="repair" data-tooltip="Re-check services and connection and attempt automatic fixes.">Run Self-Repair</button>' +
+          '<button type="button" class="btn ' +
+          (hasDegraded || hasWarning ? 'warn' : 'primary') +
+          '" data-global-diagnostics="repair" data-tooltip="Re-check services and connection and attempt automatic fixes.">Run Self-Repair</button>' +
           '<button type="button" class="btn" data-global-diagnostics="dismiss" data-tooltip="Dismiss current startup notices.">Dismiss</button>' +
           '</div></div>' +
           itemsHtml;
@@ -954,17 +1363,27 @@ ${getAuditClientScript()}
         if (!target) return;
         const diagAction = target.getAttribute('data-global-diagnostics');
         if (diagAction) {
+          if (diagAction === 'repair') {
+            if (typeof window.lmcpRunSelfRepair === 'function') {
+              await window.lmcpRunSelfRepair({
+                endpoint: '/api/self-repair',
+                title: 'System Self-Repair',
+                triggerBtn: target,
+                onComplete: (res) => {
+                  if (res && Array.isArray(res.diagnostics)) {
+                    startupDiagnostics = res.diagnostics;
+                    renderGlobalDiagnosticsBanner();
+                  }
+                  refreshGlobalBanners();
+                  window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+                },
+              });
+            }
+            return;
+          }
           if (target instanceof HTMLButtonElement) target.disabled = true;
           try {
-            if (diagAction === 'repair') {
-              const res = await window.lmcpPostJson('/api/self-repair', {});
-              startupDiagnostics = Array.isArray(res.diagnostics) ? res.diagnostics : [];
-              renderGlobalDiagnosticsBanner();
-              window.showToast(
-                res.ok ? 'Self-repair complete' : 'Self-repair finished with degraded items',
-                { type: res.ok ? 'success' : 'error' }
-              );
-            } else if (diagAction === 'dismiss') {
+            if (diagAction === 'dismiss') {
               await window.lmcpPostJson('/api/diagnostics/dismiss', {});
               startupDiagnostics = [];
               renderGlobalDiagnosticsBanner();

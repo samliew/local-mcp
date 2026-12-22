@@ -61,6 +61,11 @@ import { RateLimiter } from './rate-limiter.js';
 import { validateMountPathSafety } from './path-safety.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
 import { consumeLastBuildError, restoreTunnelWithRenewal, runBoundedStep } from './self-repair.js';
+import {
+  SELF_REPAIR_SERVICE_IDS,
+  SERVICE_LABELS,
+  runServiceSelfRepair as runServiceSelfRepairImpl,
+} from './service-self-repair.js';
 import { ServiceRegistry } from './service-plugin.js';
 import { resolveTaskAgentSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
@@ -583,7 +588,10 @@ export class LocalBrowserMcpOrchestrator {
         settings: initialSettings.services.download,
         log: (line) => this._log(`[download] ${line}`),
       });
+    /** @type {Promise<Record<string, unknown>> | null} */
     this._mdmInstallPromise = null;
+    /** @type {Promise<unknown> | null} */
+    this._downloadOpPromise = null;
     /** @type {Promise<unknown> | null} */
     this._desktopOpPromise = null;
     this.downloadService = new LocalDownloadService({
@@ -2618,8 +2626,11 @@ export class LocalBrowserMcpOrchestrator {
             throw err;
           }
         },
-        runSelfRepair: async () => {
-          return this.runSelfRepair();
+        runSelfRepair: async (opts) => {
+          return this.runSelfRepair(opts);
+        },
+        runServiceSelfRepair: async (serviceId, opts) => {
+          return this.runServiceSelfRepair(serviceId, opts);
         },
         dismissDiagnostics: async () => {
           return this.dismissDiagnostics();
@@ -3474,106 +3485,397 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
-   * Re-checks all enabled services that are not currently running and any enabled public tunnel
-   * that is inactive, running bounded self-repair for each.
+   * Runs deep diagnostics and auto-repair for a single service (`browser`, `folder`, `terminal`,
+   * `desktop`, `download`, `connector`, or `db`).
    *
-   * @returns {Promise<{ ok: boolean, repaired: import('./self-repair.js').DiagnosticEntry[], degraded: import('./self-repair.js').DiagnosticEntry[], diagnostics: import('./self-repair.js').DiagnosticEntry[] }>}
+   * @param {string} serviceId
+   * @param {{ isLoopback?: boolean, clientIp?: string, forceKillPortConflict?: boolean, switchPort?: boolean, _skipDiagnosticsUpdate?: boolean, _skipAudit?: boolean }} [opts]
+   * @returns {Promise<import('./self-repair.js').ServiceSelfRepairResult>}
    */
-  async runSelfRepair() {
+  async runServiceSelfRepair(serviceId, opts = {}) {
+    const startedAt = Date.now();
+    const isLoopback = opts.isLoopback !== false;
+    const clientIp = typeof opts.clientIp === 'string' && opts.clientIp ? opts.clientIp : '127.0.0.1';
+    const label = SERVICE_LABELS[serviceId] ?? serviceId;
+
+    if (!SELF_REPAIR_SERVICE_IDS.includes(/** @type {any} */ (serviceId))) {
+      return {
+        serviceId,
+        label,
+        ok: false,
+        statusCode: 400,
+        summary: `Unknown service "${serviceId}".`,
+        checks: [
+          {
+            id: 'service_id',
+            label: 'Service ID',
+            status: 'failed',
+            detail: `Unsupported service "${serviceId}". Expected one of: ${SELF_REPAIR_SERVICE_IDS.join(', ')}.`,
+          },
+        ],
+        fixedCount: 0,
+        remainingCount: 1,
+      };
+    }
+
+    if (!isLoopback) {
+      return {
+        serviceId,
+        label,
+        ok: false,
+        statusCode: 403,
+        summary: `Loopback access required for ${label} self-repair.`,
+        checks: [
+          {
+            id: 'loopback',
+            label: 'Loopback Access',
+            status: 'failed',
+            detail: 'Service self-repair is restricted to same-machine loopback access.',
+          },
+        ],
+        fixedCount: 0,
+        remainingCount: 1,
+      };
+    }
+
+    if (serviceId === 'desktop' && this._desktopOpPromise) {
+      return {
+        serviceId,
+        label,
+        ok: false,
+        statusCode: 409,
+        summary: 'Another Remote Desktop operation is already in progress. Please wait and retry.',
+        checks: [
+          {
+            id: 'desktop_mutex',
+            label: 'Operation Lock',
+            status: 'action_required',
+            detail: 'Another Remote Desktop operation is already in progress.',
+          },
+        ],
+        fixedCount: 0,
+        remainingCount: 1,
+      };
+    }
+
+    if (
+      serviceId === 'download' &&
+      (this._downloadOpPromise || this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing')
+    ) {
+      return {
+        serviceId,
+        label,
+        ok: false,
+        statusCode: 409,
+        summary: 'Another Local Download operation is already in progress. Please wait and retry.',
+        checks: [
+          {
+            id: 'download_mutex',
+            label: 'Operation Lock',
+            status: 'action_required',
+            detail: 'Another Local Download or MDM sidecar operation is already in progress.',
+          },
+        ],
+        fixedCount: 0,
+        remainingCount: 1,
+      };
+    }
+
+    const loadedSettings = this.settingsStore.get();
+    /** @type {Record<string, any>} */
+    const serviceMap = {
+      browser: this.browserService,
+      folder: this.folderService,
+      terminal: this.terminalService,
+      desktop: this.desktopService,
+      download: this.downloadService,
+      connector: this.connectorService,
+      db: this.dbService,
+    };
+
+    const runOp = async () => {
+      /** @type {import('./service-self-repair.js').ServiceSelfRepairContext} */
+      const ctx = {
+        service: serviceMap[serviceId],
+        browserService: this.browserService,
+        folderService: this.folderService,
+        terminalService: this.terminalService,
+        desktopService: this.desktopService,
+        downloadService: this.downloadService,
+        connectorService: this.connectorService,
+        dbService: this.dbService,
+        playwright: this.playwright,
+        playwrightManager: this.playwright,
+        playwrightPort: this.playwright.options?.port || this.config.playwrightPort,
+        meshcentral: this.meshcentral,
+        meshcentralManager: this.meshcentral,
+        meshcentralClient: this.desktopService.meshctrl,
+        meshcentralPaths: this.meshcentral.getPaths(),
+        mdm: this.mdmManager,
+        mdmManager: this.mdmManager,
+        mounts: this.folderService.mounts,
+        dataDir: this.config.dataDir,
+        downloadDir: loadedSettings.services.download.defaultDownloadDir || undefined,
+        settings:
+          serviceId === 'desktop'
+            ? loadedSettings.services.desktop.meshcentral
+            : serviceId === 'download'
+              ? loadedSettings.services.download
+              : serviceId === 'browser'
+                ? loadedSettings
+                : loadedSettings.services[/** @type {keyof typeof loadedSettings.services} */ (serviceId)],
+        doctorOpts: {
+          dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
+          tailscaleBin: this.config.tailscaleBin,
+        },
+        onSwitchPlaywrightPort: async (nextPort) => {
+          this.config.playwrightPort = nextPort;
+          if (this.playwright.options) {
+            this.playwright.options.port = nextPort;
+          }
+          this.proxy.upstreamPort = nextPort;
+          if (this._startedAt && !this._stopping) {
+            await this._writeStateFile().catch(() => {});
+          }
+          this._log(
+            `[self-repair] Switched Playwright MCP port to ${nextPort} (in-memory for this daemon session only).`
+          );
+        },
+        onSwitchMeshCentralPort: async (nextPort) => {
+          const prevPort = this.settingsStore.get().services.desktop.meshcentral.port;
+          const updated = await this.settingsStore.update({
+            services: /** @type {any} */ ({
+              desktop: {
+                meshcentral: { port: nextPort },
+              },
+            }),
+          });
+          this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
+          try {
+            await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral);
+          } catch (err) {
+            const rolled = await this.settingsStore
+              .update({
+                services: /** @type {any} */ ({
+                  desktop: {
+                    meshcentral: { port: prevPort },
+                  },
+                }),
+              })
+              .catch(() => null);
+            if (rolled) {
+              this.meshcentral.updateSettings(rolled.services.desktop.meshcentral);
+            }
+            throw err;
+          }
+          this._log(`[self-repair] Switched MeshCentral port to ${nextPort}.`);
+        },
+      };
+
+      return runServiceSelfRepairImpl(serviceId, ctx, {
+        isLoopback: Boolean(isLoopback),
+        clientIp,
+        forceKillPortConflict: Boolean(opts.forceKillPortConflict),
+        switchPort: Boolean(opts.switchPort),
+      });
+    };
+
+    /** @type {import('./self-repair.js').ServiceSelfRepairResult} */
+    let result;
+    if (serviceId === 'desktop') {
+      const op = runOp();
+      this._desktopOpPromise = op;
+      try {
+        result = await op;
+      } finally {
+        if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+      }
+    } else if (serviceId === 'download') {
+      const op = runOp();
+      this._downloadOpPromise = op;
+      try {
+        result = await op;
+      } finally {
+        if (this._downloadOpPromise === op) this._downloadOpPromise = null;
+      }
+    } else {
+      result = await runOp();
+    }
+
+    if (!opts._skipDiagnosticsUpdate) {
+      const component = `service:${serviceId}`;
+      const kept = this._startupDiagnostics.filter((d) => d.component !== component);
+      const timestamp = new Date().toISOString();
+      if (!result.ok) {
+        kept.push({
+          component,
+          severity: 'degraded',
+          message: result.summary,
+          repairAction:
+            result.checks
+              .filter((c) => c.status === 'failed' || c.status === 'action_required')
+              .map((c) => c.detail)
+              .join(' ') || undefined,
+          timestamp,
+        });
+      } else if (result.fixedCount > 0) {
+        kept.push({
+          component,
+          severity: 'repaired',
+          message: result.summary,
+          repairAction:
+            result.checks
+              .filter((c) => c.status === 'fixed')
+              .map((c) => c.actionTaken || c.detail)
+              .join(' ') || undefined,
+          timestamp,
+        });
+      }
+      this._startupDiagnostics = kept;
+      if (this._startedAt && !this._stopping) {
+        await this._writeStateFile().catch(() => {});
+      }
+    }
+
+    if (!opts._skipAudit) {
+      this.auditLog.record(
+        {
+          clientIp,
+          httpMethod: 'POST',
+          transport: 'dashboard',
+          path: `/api/services/${serviceId}/self-repair`,
+          rpcMethod: null,
+          toolName: 'service_self_repair',
+          argsSummary: serviceId,
+          statusCode: result.statusCode ?? 200,
+          durationMs: Date.now() - startedAt,
+          outcome: result.ok ? 'allowed' : 'error',
+          note: result.summary,
+        },
+        this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+      );
+    }
+
+    if (serviceId === 'db') {
+      this.dashboard?.broadcastEvent('db_status', this.dbService.getStatus());
+    } else if (serviceId === 'desktop') {
+      this.dashboard?.broadcastEvent('meshcentral_status', this.meshcentral.getSnapshot());
+    }
+    this._scheduleStateBroadcast();
+    return result;
+  }
+
+  /**
+   * Re-checks all enabled services (deep per-service self-repair across all 7 services),
+   * renews any inactive/unhealthy enabled public tunnel, and checks core gateway/proxy/LLM health.
+   *
+   * @param {{ isLoopback?: boolean, clientIp?: string, forceKillPortConflict?: boolean, switchPort?: boolean, serviceId?: string }} [opts]
+   * @returns {Promise<{ ok: boolean, statusCode?: number, repaired: import('./self-repair.js').DiagnosticEntry[], degraded: import('./self-repair.js').DiagnosticEntry[], diagnostics: import('./self-repair.js').DiagnosticEntry[], services: import('./self-repair.js').ServiceSelfRepairResult[], checks: import('./self-repair.js').SelfRepairCheck[], portConflicts: import('./self-repair.js').PortConflictInfo[], fixedCount: number, remainingCount: number, summary: string }>}
+   */
+  async runSelfRepair(opts = {}) {
+    const startedAt = Date.now();
+    const isLoopback = opts.isLoopback !== false;
+    const clientIp = typeof opts.clientIp === 'string' && opts.clientIp ? opts.clientIp : '127.0.0.1';
+
+    if (!isLoopback) {
+      return {
+        ok: false,
+        statusCode: 403,
+        repaired: [],
+        degraded: [],
+        diagnostics: [...this._startupDiagnostics],
+        services: [],
+        checks: [
+          {
+            id: 'loopback',
+            label: 'Loopback Access',
+            status: 'failed',
+            detail: 'Self-repair is restricted to same-machine loopback access.',
+          },
+        ],
+        portConflicts: [],
+        fixedCount: 0,
+        remainingCount: 1,
+        summary: 'Loopback access required for self-repair.',
+      };
+    }
+
     const loadedSettings = this.settingsStore.get();
     /** @type {import('./self-repair.js').DiagnosticEntry[]} */
     const repaired = [];
     /** @type {import('./self-repair.js').DiagnosticEntry[]} */
     const degraded = [];
+    /** @type {import('./self-repair.js').ServiceSelfRepairResult[]} */
+    const services = [];
+    /** @type {import('./self-repair.js').SelfRepairCheck[]} */
+    const checks = [];
+    /** @type {import('./self-repair.js').PortConflictInfo[]} */
+    const portConflicts = [];
     const preservedWarnings = this._startupDiagnostics.filter((d) => d.severity === 'warning');
 
-    /** @type {Array<{ id: string, enabled: boolean, needsRepair: () => boolean, startFn: () => Promise<unknown>, repairFn: () => Promise<string> }>} */
-    const serviceChecks = [
-      {
-        id: 'service:browser',
-        enabled: loadedSettings.services.browser.enabled,
-        needsRepair: () =>
-          this.browserService.getStatus().state !== 'running' || this.playwright.getSnapshot().status !== 'running',
-        startFn: async () => {
-          if (this.playwright.getSnapshot().status !== 'running') {
-            await this.playwright.start();
-          }
-          await this.browserService.start();
-        },
-        repairFn: async () => {
-          await this.browserService.stop().catch(() => {});
-          await this.playwright.stop().catch(() => {});
-          return 'Stopped Playwright/Local Browser service and retried startup.';
-        },
-      },
-      {
-        id: 'service:folder',
-        enabled: loadedSettings.services.folder.enabled,
-        needsRepair: () => this.folderService.getStatus().state !== 'running',
-        startFn: () => this.folderService.start(),
-        repairFn: async () => {
-          await this.folderService.stop().catch(() => {});
-          return 'Stopped Local Folder service and retried startup.';
-        },
-      },
-      {
-        id: 'service:terminal',
-        enabled: loadedSettings.services.terminal.enabled,
-        needsRepair: () => this.terminalService.getStatus().state !== 'running',
-        startFn: () => this.terminalService.start(),
-        repairFn: async () => {
-          await this.terminalService.stop().catch(() => {});
-          return 'Stopped Local Terminal service and retried startup.';
-        },
-      },
-      {
-        id: 'service:desktop',
-        enabled: loadedSettings.services.desktop.enabled,
-        needsRepair: () => this.desktopService.getStatus().state !== 'running',
-        startFn: async () => {
-          this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
-          await this.desktopService.start();
-        },
-        repairFn: async () => {
-          await this.desktopService.stop().catch(() => {});
-          return 'Stopped Local Desktop / MeshCentral service and retried startup.';
-        },
-      },
-      {
-        id: 'service:download',
-        enabled: loadedSettings.services.download.enabled,
-        needsRepair: () => this.downloadService.getStatus().state !== 'running',
-        startFn: async () => {
-          this.mdmManager.updateSettings(loadedSettings.services.download);
-          await this.downloadService.start();
-        },
-        repairFn: async () => {
-          await this.downloadService.stop().catch(() => {});
-          return 'Stopped Local Download / MDM sidecar and retried startup.';
-        },
-      },
-    ];
+    const targetIds =
+      typeof opts.serviceId === 'string' && SELF_REPAIR_SERVICE_IDS.includes(/** @type {any} */ (opts.serviceId))
+        ? [opts.serviceId]
+        : SELF_REPAIR_SERVICE_IDS.filter(
+            (id) => loadedSettings.services[/** @type {keyof typeof loadedSettings.services} */ (id)]?.enabled
+          );
 
-    for (const check of serviceChecks) {
-      if (!check.enabled || !check.needsRepair()) continue;
-      const stepRes = await runBoundedStep({
-        component: check.id,
-        startFn: check.startFn,
-        repairFn: check.repairFn,
-        maxRetries: 1,
-        log: this._log,
-      });
-      if (stepRes.ok) {
-        const entry = stepRes.diagnostic ?? {
-          component: check.id,
-          severity: 'repaired',
-          message: `${check.id} restored to running state.`,
-          repairAction: `Restarted ${check.id}.`,
-          timestamp: new Date().toISOString(),
+    const forwardPortFlags = Boolean(opts.serviceId) || targetIds.length === 1;
+    for (const id of targetIds) {
+      const label = SERVICE_LABELS[id] ?? id;
+      /** @type {import('./self-repair.js').ServiceSelfRepairResult} */
+      let svcRes;
+      try {
+        svcRes = await this.runServiceSelfRepair(id, {
+          isLoopback,
+          clientIp,
+          forceKillPortConflict: forwardPortFlags && Boolean(opts.forceKillPortConflict),
+          switchPort: forwardPortFlags && Boolean(opts.switchPort),
+          _skipDiagnosticsUpdate: true,
+          _skipAudit: true,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        svcRes = {
+          serviceId: id,
+          label,
+          ok: false,
+          summary: `${label} self-repair threw an error: ${msg}`,
+          checks: [{ id: `${id}_error`, label: `${label} Self-Repair`, status: 'failed', detail: msg }],
+          fixedCount: 0,
+          remainingCount: 1,
         };
-        repaired.push(entry);
-      } else if (stepRes.diagnostic) {
-        degraded.push(stepRes.diagnostic);
+      }
+      services.push(svcRes);
+      if (svcRes.portConflict) {
+        portConflicts.push(svcRes.portConflict);
+      }
+      const timestamp = new Date().toISOString();
+      if (svcRes.fixedCount > 0) {
+        repaired.push({
+          component: `service:${id}`,
+          severity: 'repaired',
+          message: svcRes.summary,
+          repairAction:
+            svcRes.checks
+              .filter((c) => c.status === 'fixed')
+              .map((c) => c.actionTaken || c.detail)
+              .join(' ') || undefined,
+          timestamp,
+        });
+      }
+      if (!svcRes.ok) {
+        degraded.push({
+          component: `service:${id}`,
+          severity: 'degraded',
+          message: svcRes.summary,
+          repairAction:
+            svcRes.checks
+              .filter((c) => c.status === 'failed' || c.status === 'action_required')
+              .map((c) => c.detail)
+              .join(' ') || undefined,
+          timestamp,
+        });
       }
     }
 
@@ -3604,22 +3906,126 @@ export class LocalBrowserMcpOrchestrator {
             timestamp: new Date().toISOString(),
           };
           repaired.push(entry);
-        } else if (tunnelRes.diagnostic) {
-          degraded.push(tunnelRes.diagnostic);
+          checks.push({
+            id: `tunnel:${prov}`,
+            label: `Public Tunnel (${prov})`,
+            status: 'fixed',
+            detail: entry.message,
+            actionTaken: entry.repairAction,
+          });
+        } else {
+          const entry = tunnelRes.diagnostic ?? {
+            component: `tunnel:${prov}`,
+            severity: 'degraded',
+            message: `Public tunnel (${prov}) could not be restored.`,
+            timestamp: new Date().toISOString(),
+          };
+          degraded.push(entry);
+          checks.push({
+            id: `tunnel:${prov}`,
+            label: `Public Tunnel (${prov})`,
+            status: 'failed',
+            detail: entry.message,
+          });
         }
+      } else {
+        checks.push({
+          id: `tunnel:${prov}`,
+          label: `Public Tunnel (${prov})`,
+          status: 'ok',
+          detail: curTunnel.publicBaseUrl ? `Active at ${curTunnel.publicBaseUrl}.` : `Active (${prov}).`,
+        });
       }
     }
 
-    this._startupDiagnostics = [...preservedWarnings, ...repaired, ...degraded];
+    // Core runtime checks: Gateway, Auth Proxy, and Task Agent LLM router.
+    const gwPort = this.gateway.port || 0;
+    const gwRunning = Boolean(this.gateway._server?.listening);
+    checks.push({
+      id: 'core:gateway',
+      label: 'MCP Gateway',
+      status: gwRunning ? 'ok' : 'failed',
+      detail: gwRunning ? `Listening on 127.0.0.1:${gwPort}.` : 'Gateway HTTP server is not listening.',
+    });
+
+    const proxyStats = this.proxy.getStats();
+    checks.push({
+      id: 'core:proxy',
+      label: 'Browser Auth Proxy',
+      status: proxyStats.running ? 'ok' : 'warn',
+      detail: proxyStats.running
+        ? `Listening on 127.0.0.1:${proxyStats.port} (upstream ${proxyStats.upstreamPort}).`
+        : 'Internal Auth Proxy server is not running.',
+    });
+
+    try {
+      const probe = await this.llmRouter.probeAll({ force: false });
+      checks.push({
+        id: 'core:llm_router',
+        label: 'Task Agent LLM Router',
+        status: probe?.available ? 'ok' : 'warn',
+        detail: probe?.available
+          ? `Available (${probe.activeProvider ?? 'configured'}).`
+          : 'No active LLM provider available (Task Agent features optional).',
+      });
+    } catch (err) {
+      checks.push({
+        id: 'core:llm_router',
+        label: 'Task Agent LLM Router',
+        status: 'warn',
+        detail: `Probe failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+
+    const coreFixed = checks.filter((c) => c.status === 'fixed').length;
+    const coreRemaining = checks.filter((c) => c.status === 'failed' || c.status === 'action_required').length;
+    const fixedCount = services.reduce((sum, s) => sum + s.fixedCount, 0) + coreFixed;
+    const remainingCount = services.reduce((sum, s) => sum + s.remainingCount, 0) + coreRemaining;
+    const ok = degraded.length === 0 && remainingCount === 0;
+    const summary = `Checked ${services.length} service${services.length === 1 ? '' : 's'}: ${fixedCount} fixed, ${remainingCount} remaining issue${remainingCount === 1 ? '' : 's'}.`;
+
+    if (opts.serviceId) {
+      const touchedComponents = new Set([
+        `service:${opts.serviceId}`,
+        ...repaired.map((d) => d.component),
+        ...degraded.map((d) => d.component),
+      ]);
+      const kept = this._startupDiagnostics.filter((d) => !touchedComponents.has(d.component));
+      this._startupDiagnostics = [...kept, ...repaired, ...degraded];
+    } else {
+      this._startupDiagnostics = [...preservedWarnings, ...repaired, ...degraded];
+    }
+    this.auditLog.record(
+      {
+        clientIp,
+        httpMethod: 'POST',
+        transport: 'dashboard',
+        path: '/api/self-repair',
+        rpcMethod: null,
+        toolName: 'self_repair',
+        argsSummary: opts.serviceId || `${services.length} services`,
+        statusCode: 200,
+        durationMs: Date.now() - startedAt,
+        outcome: ok ? 'allowed' : 'error',
+        note: summary,
+      },
+      this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
+    );
     if (this._startedAt && !this._stopping) {
       await this._writeStateFile().catch(() => {});
     }
     this._scheduleStateBroadcast();
     return {
-      ok: degraded.length === 0,
+      ok,
       repaired,
       degraded,
       diagnostics: [...this._startupDiagnostics],
+      services,
+      checks,
+      portConflicts,
+      fixedCount,
+      remainingCount,
+      summary,
     };
   }
 

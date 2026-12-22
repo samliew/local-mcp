@@ -102,7 +102,7 @@ describe('meshagent-installer branch coverage', () => {
       installersDir: 'C:\\mc\\installers',
       platform: 'win32',
     });
-    assert.match(winInstall, /powershell -NoProfile/);
+    assert.match(winInstall, /Start-Process/);
     assert.match(winInstall, /meshagent64-LocalMCP\.exe/);
 
     const winUninstall = buildManualAgentCommand({
@@ -157,6 +157,7 @@ describe('meshagent-installer branch coverage', () => {
         }
         return { isSymbolicLink: () => false, isFile: () => true };
       },
+      realpathFn: async (p) => p,
     });
     assert.match(String(linuxFound), /meshagent-good$/);
 
@@ -239,7 +240,7 @@ describe('meshagent-installer branch coverage', () => {
     assert.equal(postCertFail.statusCode, 500);
     assert.match(String(postCertFail.error), /did not return to running state/);
 
-    // Non-win32 returns manual_elevation_required with tlsCert
+    // Non-win32 returns manual_elevation_required when sudo -n requires password and session is non-interactive
     const linuxRes = await installLocalMeshAgent({
       manager: /** @type {any} */ (makeManager()),
       client: /** @type {any} */ (makeClient({ downloadPath: '/tmp/mc/meshagent' })),
@@ -248,13 +249,30 @@ describe('meshagent-installer branch coverage', () => {
       provisionTailscaleCertFn: async () => {
         throw new Error('best-effort cert failure');
       },
-      execFileFn: async () => ({ stdout: '', stderr: '' }),
+      execFileFn: async (file) => {
+        if (file === 'sudo') {
+          const err = new Error('sudo: a password is required');
+          throw Object.assign(err, { code: 1, stderr: 'sudo: a password is required' });
+        }
+        return { stdout: '', stderr: '' };
+      },
+      runElevatedFn: undefined,
     });
     assert.equal(linuxRes.statusCode, 409);
     assert.equal(linuxRes.reason, 'manual_elevation_required');
 
     // Win32 happy path with transient poll error + delayed online
     const mgr = makeManager();
+    /** @type {(file: string, args: string[]) => Promise<{ stdout: string, stderr: string }>} */
+    const winRunAsExec = async (_file, args) => {
+      const idx = args.indexOf('-EncodedCommand');
+      if (idx !== -1 && typeof args[idx + 1] === 'string') {
+        const decoded = Buffer.from(args[idx + 1], 'base64').toString('utf16le');
+        if (decoded.includes('IsInRole')) return { stdout: 'False\n', stderr: '' };
+        if (decoded.includes('UserInteractive')) return { stdout: 'True\n', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
     const winOk = await installLocalMeshAgent({
       manager: /** @type {any} */ (mgr),
       client: /** @type {any} */ (
@@ -268,7 +286,7 @@ describe('meshagent-installer branch coverage', () => {
       ),
       isLoopback: true,
       platform: 'win32',
-      execFileFn: async () => ({ stdout: '', stderr: '' }),
+      execFileFn: winRunAsExec,
       pollAttempts: 3,
       pollIntervalMs: 1,
     });
@@ -298,16 +316,36 @@ describe('meshagent-installer branch coverage', () => {
     assert.equal(missing.statusCode, 409);
     assert.equal(missing.reason, 'prerequisites_missing');
 
-    // Binary downloaded via fallback on linux -> manual_elevation_required
+    // Binary downloaded via fallback on linux -> manual_elevation_required when sudo -n requires password
     const linuxManual = await uninstallLocalMeshAgent({
       manager: /** @type {any} */ (makeManager()),
       client: /** @type {any} */ (makeClient({ downloadPath: '/tmp/mc/meshagent' })),
       isLoopback: true,
       platform: 'linux',
       existsSyncFn: () => false,
+      execFileFn: async (file) => {
+        if (file === 'sudo') {
+          throw Object.assign(new Error('sudo: a password is required'), {
+            code: 1,
+            stderr: 'sudo: a password is required',
+          });
+        }
+        return { stdout: '', stderr: '' };
+      },
     });
     assert.equal(linuxManual.statusCode, 409);
     assert.equal(linuxManual.reason, 'manual_elevation_required');
+
+    /** @type {(file: string, args: string[]) => Promise<{ stdout: string, stderr: string }>} */
+    const winUninstallExec = async (_file, args) => {
+      const idx = args.indexOf('-EncodedCommand');
+      if (idx !== -1 && typeof args[idx + 1] === 'string') {
+        const decoded = Buffer.from(args[idx + 1], 'base64').toString('utf16le');
+        if (decoded.includes('IsInRole')) return { stdout: 'False\n', stderr: '' };
+        if (decoded.includes('UserInteractive')) return { stdout: 'True\n', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
 
     // Win32 uninstall but agent remains online -> 500
     const stillOnline = await uninstallLocalMeshAgent({
@@ -318,7 +356,7 @@ describe('meshagent-installer branch coverage', () => {
       isLoopback: true,
       platform: 'win32',
       existsSyncFn: (p) => p.includes('Program Files'),
-      execFileFn: async () => ({ stdout: '', stderr: '' }),
+      execFileFn: winUninstallExec,
       pollAttempts: 1,
       pollIntervalMs: 0,
     });
@@ -333,7 +371,7 @@ describe('meshagent-installer branch coverage', () => {
       isLoopback: true,
       platform: 'win32',
       existsSyncFn: (p) => p.includes('Program Files'),
-      execFileFn: async () => ({ stdout: '', stderr: '' }),
+      execFileFn: winUninstallExec,
     });
     assert.equal(stoppedOk.ok, true);
     assert.equal(stoppedOk.uninstalled, true);
@@ -345,8 +383,14 @@ describe('meshagent-installer branch coverage', () => {
       isLoopback: true,
       platform: 'win32',
       existsSyncFn: (p) => p.includes('Program Files'),
-      execFileFn: async () => {
-        throw new Error('UAC cancelled');
+      execFileFn: async (_file, args) => {
+        const idx = args.indexOf('-EncodedCommand');
+        if (idx !== -1 && typeof args[idx + 1] === 'string') {
+          const decoded = Buffer.from(args[idx + 1], 'base64').toString('utf16le');
+          if (decoded.includes('IsInRole')) return { stdout: 'False\n', stderr: '' };
+          if (decoded.includes('UserInteractive')) return { stdout: 'True\n', stderr: '' };
+        }
+        throw new Error('Unexpected elevation failure');
       },
     });
     assert.equal(execFail.ok, false);

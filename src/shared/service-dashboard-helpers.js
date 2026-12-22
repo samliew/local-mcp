@@ -1784,6 +1784,22 @@ export function renderServiceClientScript(opts) {
           }
           return;
         }
+        if (action === 'self-repair-service') {
+          const sid = btn.getAttribute('data-service') || SERVICE_ID;
+          const label = sid === SERVICE_ID ? SERVICE_LABEL : sid;
+          if (typeof window.lmcpRunSelfRepair === 'function') {
+            await window.lmcpRunSelfRepair({
+              serviceId: sid,
+              title: label + ' Self-Repair',
+              triggerBtn: btn,
+              onComplete: async (result) => {
+                await refreshView();
+                window.dispatchEvent(new CustomEvent('lmcp:service-repaired', { detail: { serviceId: sid, result } }));
+              },
+            });
+          }
+          return;
+        }
         if (action === 'clear-audit') {
           const confirmed = await window.lmcpConfirm({
             title: 'Clear Audit Log',

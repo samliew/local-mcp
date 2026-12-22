@@ -23,6 +23,7 @@ import { sendJson as sendHttpJson } from './http-utils.js';
 import { redactToken } from './keyring-store.js';
 import { loadReadmeHtml } from './markdown-renderer.js';
 import { isSameMachineRequest } from './rate-limiter.js';
+import { SELF_REPAIR_SERVICE_IDS } from './service-self-repair.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
 
@@ -59,6 +60,8 @@ async function getPackageVersion() {
 }
 
 const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
+/** @type {Set<string>} */
+const VALID_SELF_REPAIR_SERVICES = new Set(SELF_REPAIR_SERVICE_IDS);
 const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_SSE_CLIENTS = 50;
 
@@ -163,7 +166,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
  * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
  * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
- * @property {() => Promise<Record<string, unknown>>} [runSelfRepair]
+ * @property {(serviceId: string, opts?: { isLoopback?: boolean, clientIp?: string, forceKillPortConflict?: boolean, switchPort?: boolean }) => Promise<Record<string, unknown>>} [runServiceSelfRepair]
+ * @property {(opts?: { isLoopback?: boolean, clientIp?: string, forceKillPortConflict?: boolean, switchPort?: boolean, serviceId?: string }) => Promise<Record<string, unknown>>} [runSelfRepair]
  * @property {() => Record<string, unknown> | Promise<Record<string, unknown>>} [dismissDiagnostics]
  * @property {() => Promise<void>} requestShutdown
  * @property {() => Promise<void>} [requestRestart]
@@ -2009,6 +2013,47 @@ export class DashboardServer {
         return;
       }
 
+      const svcSelfRepairMatch =
+        method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/self-repair$/.exec(pathname) : null;
+      if (svcSelfRepairMatch) {
+        const serviceId = svcSelfRepairMatch[1];
+        if (!VALID_SELF_REPAIR_SERVICES.has(serviceId)) {
+          sendJson(res, 400, { error: `Unknown service "${serviceId}".` });
+          return;
+        }
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: service self-repair is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        if (!this._controller.runServiceSelfRepair) {
+          sendJson(res, 501, { error: 'Service self-repair is not supported in this mode.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.runServiceSelfRepair(serviceId, {
+          isLoopback: true,
+          clientIp,
+          forceKillPortConflict: body.forceKillPortConflict === true,
+          switchPort: body.switchPort === true,
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        if (statusCode !== 403 && statusCode !== 409) {
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          this.broadcastEvent('service_self_repair', {
+            serviceId,
+            ok: Boolean(payload.ok),
+            summary: typeof payload.summary === 'string' ? payload.summary : '',
+          });
+        }
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
       const svcTrayMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/tray$/.exec(pathname) : null;
       if (svcTrayMatch) {
         if (!this._controller.setServiceTrayEnabled) {
@@ -3029,8 +3074,28 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Self-repair is not supported in this mode.' });
           return;
         }
-        const result = await this._controller.runSelfRepair();
-        sendJson(res, 200, result);
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: self-repair is restricted to same-machine loopback access.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const serviceId =
+          typeof body.serviceId === 'string' && body.serviceId.trim() ? body.serviceId.trim() : undefined;
+        const result = await this._controller.runSelfRepair({
+          isLoopback: true,
+          clientIp,
+          forceKillPortConflict: body.forceKillPortConflict === true,
+          switchPort: body.switchPort === true,
+          ...(serviceId ? { serviceId } : {}),
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
+        const payload = { ...result };
+        delete payload.statusCode;
+        if (statusCode !== 403 && statusCode !== 409) {
+          this.broadcastState(await this._controller.getStatusSnapshot());
+        }
+        sendJson(res, statusCode, payload);
         return;
       }
 

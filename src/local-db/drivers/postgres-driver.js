@@ -111,6 +111,18 @@ async function getOrCreatePgPool(conn) {
 }
 
 /**
+ * Closes a single cached PostgreSQL pool by connection ID.
+ *
+ * @param {string} id
+ */
+export async function closePostgresPool(id) {
+  const existing = pgPools.get(id);
+  if (!existing) return;
+  pgPools.delete(id);
+  await existing.pool.end().catch(() => {});
+}
+
+/**
  * Closes all cached PostgreSQL pools.
  */
 export async function closePostgresPools() {

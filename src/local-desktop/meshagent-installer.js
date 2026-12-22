@@ -1,10 +1,17 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { provisionTailscaleMeshCentralCert } from '../../scripts/setup-meshcentral.mjs';
+import {
+  buildManualElevationCommand,
+  classifyElevationError,
+  escapePosixSingleQuoted,
+  escapePowerShellSingleQuoted,
+  runElevated,
+} from '../shared/elevation.js';
 import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const execFileAsync = promisify(execFile);
@@ -53,8 +60,8 @@ export function buildWindowsElevatedCommand(exePath, flag) {
   if (flag !== '-fullinstall' && flag !== '-fulluninstall') {
     throw new Error(`Unsupported MeshAgent installer flag "${flag}".`);
   }
-  const escaped = cleaned.replace(/'/g, "''");
-  return `Start-Process -FilePath '${escaped}' -ArgumentList '${flag}' -Verb RunAs -Wait`;
+  const escaped = escapePowerShellSingleQuoted(cleaned);
+  return `Start-Process -FilePath ${escaped} -ArgumentList '${flag}' -Verb RunAs -Wait`;
 }
 
 /**
@@ -66,20 +73,40 @@ export function buildWindowsElevatedCommand(exePath, flag) {
 export function buildManualAgentCommand(opts) {
   const platform = opts.platform ?? process.platform;
   const flag = opts.action === 'install' ? '-fullinstall' : '-fulluninstall';
-  if (platform === 'win32') {
-    const exe =
-      opts.filePath ||
-      (opts.action === 'uninstall'
+  const defaultBin =
+    platform === 'win32'
+      ? opts.action === 'uninstall'
         ? WINDOWS_DEFAULT_AGENT_EXE
-        : path.join(opts.installersDir, 'meshagent64-LocalMCP.exe'));
-    return `powershell -NoProfile -Command "${buildWindowsElevatedCommand(exe, flag)}"`;
-  }
-  const bin = opts.filePath || path.join(opts.installersDir, 'meshagent');
-  if (/[\r\n\0]/.test(bin)) {
+        : path.join(opts.installersDir, 'meshagent64-LocalMCP.exe')
+      : path.join(opts.installersDir, 'meshagent');
+  const filePath = opts.filePath || defaultBin;
+  if (/[\r\n\0]/.test(filePath)) {
     throw new Error('Invalid MeshAgent binary path.');
   }
-  const quoted = `'${bin.replace(/'/g, "'\\''")}'`;
-  return `chmod +x ${quoted} && sudo ${quoted} ${flag}`;
+  const manual = buildManualElevationCommand({ kind: 'exec_binary', filePath, args: [flag] }, { platform });
+  if (platform === 'win32') {
+    return manual.command;
+  }
+  const quoted = escapePosixSingleQuoted(filePath);
+  return `chmod +x ${quoted} && ${manual.command}`;
+}
+
+/**
+ * Verifies that `candidatePath` is contained within `allowedDir` after canonical `realpath` resolution.
+ *
+ * @param {string} candidatePath
+ * @param {string} allowedDir
+ * @param {(p: string) => Promise<string>} realpathFn
+ * @returns {Promise<boolean>}
+ */
+async function isPathWithinDir(candidatePath, allowedDir, realpathFn) {
+  try {
+    const [realCandidate, realBase] = await Promise.all([realpathFn(candidatePath), realpathFn(allowedDir)]);
+    const rel = path.relative(realBase, realCandidate);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -92,6 +119,7 @@ export function buildManualAgentCommand(opts) {
  *   existsSyncFn?: (p: string) => boolean,
  *   readdirFn?: (p: string) => Promise<string[]>,
  *   lstatFn?: (p: string) => Promise<{ isSymbolicLink: () => boolean, isFile: () => boolean }>,
+ *   realpathFn?: (p: string) => Promise<string>,
  * }} opts
  * @returns {Promise<string | null>}
  */
@@ -99,11 +127,26 @@ export async function findLocalMeshAgentBinary(opts) {
   const platform = opts.platform ?? process.platform;
   const checkExists = opts.existsSyncFn ?? existsSync;
   const readDir = opts.readdirFn ?? readdir;
-  const shouldStat = Boolean(opts.lstatFn) || (!opts.existsSyncFn && !opts.readdirFn);
+  const shouldStat = Boolean(opts.lstatFn || opts.realpathFn) || (!opts.existsSyncFn && !opts.readdirFn);
   const statFile = opts.lstatFn ?? lstat;
+  const resolveReal = opts.realpathFn ?? realpath;
 
   if (platform === 'win32' && checkExists(WINDOWS_DEFAULT_AGENT_EXE)) {
-    return WINDOWS_DEFAULT_AGENT_EXE;
+    if (!shouldStat) {
+      return WINDOWS_DEFAULT_AGENT_EXE;
+    }
+    try {
+      const st = await statFile(WINDOWS_DEFAULT_AGENT_EXE);
+      if (
+        !st.isSymbolicLink() &&
+        st.isFile() &&
+        (await isPathWithinDir(WINDOWS_DEFAULT_AGENT_EXE, path.dirname(WINDOWS_DEFAULT_AGENT_EXE), resolveReal))
+      ) {
+        return WINDOWS_DEFAULT_AGENT_EXE;
+      }
+    } catch {
+      // Skip inaccessible or invalid default binary path.
+    }
   }
 
   if (checkExists(opts.installersDir)) {
@@ -117,6 +160,7 @@ export async function findLocalMeshAgentBinary(opts) {
           try {
             const st = await statFile(candidate);
             if (st.isSymbolicLink() || !st.isFile()) continue;
+            if (!(await isPathWithinDir(candidate, opts.installersDir, resolveReal))) continue;
           } catch {
             continue;
           }
@@ -128,6 +172,95 @@ export async function findLocalMeshAgentBinary(opts) {
     }
   }
   return null;
+}
+
+/**
+ * Maps a failed `runElevated()` result into a structured `MeshAgentActionResult`.
+ *
+ * @param {'install' | 'uninstall'} action
+ * @param {import('../shared/elevation.js').ElevationResult} elevRes
+ * @param {string | undefined} keyFile
+ * @param {string} fallbackManualCmd
+ * @param {{ provisioned: boolean, updated: boolean, dnsName: string | null, reason: string } | null} [tlsCert]
+ * @returns {MeshAgentActionResult}
+ */
+function mapElevationFailure(action, elevRes, keyFile, fallbackManualCmd, tlsCert = null) {
+  const rawErr = elevRes.stderr || `Elevation failed (exit code ${elevRes.exitCode ?? 'unknown'}).`;
+  const msg = redactMeshCentralLog(rawErr, keyFile ? [keyFile] : []);
+  const manualCommand = elevRes.manualCommand || fallbackManualCmd;
+  const label = action === 'install' ? 'installation' : 'uninstallation';
+  const kind = elevRes.errorKind;
+
+  if (kind === 'cancelled') {
+    return {
+      ok: false,
+      statusCode: 409,
+      reason: 'elevation_cancelled',
+      error: `MeshAgent ${label} cancelled: OS elevation prompt was dismissed.`,
+      steps: elevRes.steps?.length
+        ? elevRes.steps
+        : [
+            '1. Accept the OS elevation prompt when retrying.',
+            '2. Or run the manual command below in an elevated terminal on this host:',
+          ],
+      manualCommand,
+      ...(tlsCert ? { tlsCert } : {}),
+    };
+  }
+  if (kind === 'policy_blocked') {
+    return {
+      ok: false,
+      statusCode: 403,
+      reason: 'policy_blocked',
+      error: `MeshAgent ${label} blocked by OS elevation policy: ${msg}`,
+      steps: elevRes.steps?.length
+        ? elevRes.steps
+        : [
+            '1. Contact your administrator if OS elevation is restricted by policy.',
+            '2. Or run the manual command below in an elevated terminal:',
+          ],
+      manualCommand,
+      ...(tlsCert ? { tlsCert } : {}),
+    };
+  }
+  if (kind === 'password_required' || kind === 'non_interactive') {
+    return {
+      ok: false,
+      statusCode: 409,
+      reason: 'manual_elevation_required',
+      error: `MeshAgent ${label} requires manual elevation on this host (${kind}).`,
+      steps: elevRes.steps?.length ? elevRes.steps : ['1. Run the command below in an elevated terminal on this host:'],
+      manualCommand,
+      ...(tlsCert ? { tlsCert } : {}),
+    };
+  }
+  if (kind === 'access_denied') {
+    return {
+      ok: false,
+      statusCode: 403,
+      reason: 'access_denied',
+      error: `MeshAgent ${label} denied: ${msg}`,
+      steps: elevRes.steps?.length
+        ? elevRes.steps
+        : ['1. Run the command below in an Administrator/root terminal on this host:'],
+      manualCommand,
+      ...(tlsCert ? { tlsCert } : {}),
+    };
+  }
+  return {
+    ok: false,
+    statusCode: 500,
+    reason: action === 'install' ? 'install_failed' : 'uninstall_failed',
+    error: `MeshAgent ${label} failed: ${msg}`,
+    steps: elevRes.steps?.length
+      ? elevRes.steps
+      : [
+          '1. Confirm you accepted the OS elevation (UAC) prompt.',
+          '2. Verify MeshCentral is RUNNING and retry, or run the manual command below in an elevated terminal:',
+        ],
+    manualCommand,
+    ...(tlsCert ? { tlsCert } : {}),
+  };
 }
 
 /**
@@ -195,8 +328,10 @@ async function pollLocalAgentState(client, predicate, maxAttempts, intervalMs) {
  *   tailscaleBin?: string,
  *   provisionTailscaleCertFn?: () => Promise<import('../../scripts/setup-meshcentral.mjs').TailscaleCertProvisionResult>,
  *   execFileFn?: InstallerExecRunner,
+ *   runElevatedFn?: typeof runElevated,
  *   pollAttempts?: number,
  *   pollIntervalMs?: number,
+ *   skipCertProvision?: boolean,
  * }} opts
  * @returns {Promise<MeshAgentActionResult>}
  */
@@ -260,7 +395,7 @@ export async function installLocalMeshAgent(opts) {
 
   /** @type {{ provisioned: boolean, updated: boolean, dnsName: string | null, reason: string } | null} */
   let tlsCert = null;
-  const shouldProvisionCert = Boolean(opts.provisionTailscaleCertFn) || !opts.execFileFn;
+  const shouldProvisionCert = !opts.skipCertProvision && (Boolean(opts.provisionTailscaleCertFn) || !opts.execFileFn);
   if (shouldProvisionCert) {
     try {
       const certRes = opts.provisionTailscaleCertFn
@@ -303,28 +438,27 @@ export async function installLocalMeshAgent(opts) {
       platform,
     });
 
-    if (platform !== 'win32') {
-      return {
-        ok: false,
-        statusCode: 409,
-        reason: 'manual_elevation_required',
-        error: `MeshAgent binary downloaded to ${downloaded.filePath}. Run the command below with sudo to complete installation.`,
+    const elevate = opts.runElevatedFn ?? runElevated;
+    const elevRes = await elevate(
+      {
+        kind: 'exec_binary',
         filePath: downloaded.filePath,
-        steps: [
-          `1. Binary downloaded to ${downloaded.filePath}.`,
-          '2. Run the command below in a terminal on this host to install the MeshAgent service:',
-        ],
-        manualCommand: manualCmd,
-        ...(tlsCert ? { tlsCert } : {}),
+        args: ['-fullinstall'],
+        ...(opts.execFileFn ? {} : { allowedDirs: [installersDir] }),
+      },
+      {
+        platform,
+        execFileFn: runExec,
+        timeoutMs: 120_000,
+      }
+    );
+
+    if (!elevRes.ok) {
+      return {
+        ...mapElevationFailure('install', elevRes, manager.getPaths().loginKeyFile, manualCmd, tlsCert),
+        filePath: downloaded.filePath,
       };
     }
-
-    const psCmd = `$p = ${buildWindowsElevatedCommand(downloaded.filePath, '-fullinstall')} -PassThru; if ($p.ExitCode -ne 0) { exit $p.ExitCode }`;
-    await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
-      timeout: 120_000,
-      windowsHide: true,
-      maxBuffer: 2 * 1024 * 1024,
-    });
 
     const polled = await pollLocalAgentState(
       client,
@@ -345,9 +479,23 @@ export async function installLocalMeshAgent(opts) {
       ...(tlsCert ? { tlsCert } : {}),
     };
   } catch (err) {
+    const errorKind = classifyElevationError(err);
     const msg = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
       manager.getPaths().loginKeyFile,
     ]);
+    if (errorKind === 'cancelled') {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'elevation_cancelled',
+        error: `MeshAgent installation cancelled: ${msg}`,
+        steps: [
+          '1. Confirm you accepted the OS elevation (UAC) prompt.',
+          '2. Or run the manual command below in an elevated terminal:',
+        ],
+        manualCommand: manualCmd,
+      };
+    }
     return {
       ok: false,
       statusCode: 500,
@@ -372,8 +520,11 @@ export async function installLocalMeshAgent(opts) {
  *   dashboardPort?: number,
  *   platform?: NodeJS.Platform,
  *   execFileFn?: InstallerExecRunner,
+ *   runElevatedFn?: typeof runElevated,
  *   existsSyncFn?: (p: string) => boolean,
  *   readdirFn?: (p: string) => Promise<string[]>,
+ *   lstatFn?: (p: string) => Promise<{ isSymbolicLink: () => boolean, isFile: () => boolean }>,
+ *   realpathFn?: (p: string) => Promise<string>,
  *   pollAttempts?: number,
  *   pollIntervalMs?: number,
  * }} opts
@@ -405,6 +556,8 @@ export async function uninstallLocalMeshAgent(opts) {
     platform,
     existsSyncFn: opts.existsSyncFn,
     readdirFn: opts.readdirFn,
+    lstatFn: opts.lstatFn,
+    realpathFn: opts.realpathFn,
   });
 
   if (!binaryPath && opts.client && opts.manager?.getSnapshot().state === 'running') {
@@ -435,26 +588,31 @@ export async function uninstallLocalMeshAgent(opts) {
     platform,
   });
 
-  if (platform !== 'win32') {
-    return {
-      ok: false,
-      statusCode: 409,
-      reason: 'manual_elevation_required',
-      error: 'Run the command below with sudo on this host to uninstall MeshAgent.',
-      filePath: binaryPath,
-      steps: ['1. Run the command below in a terminal on this host to remove the MeshAgent service:'],
-      manualCommand: manualCmd,
-    };
-  }
-
   const runExec = opts.execFileFn ?? defaultExecFile;
+  const elevate = opts.runElevatedFn ?? runElevated;
   try {
-    const psCmd = `$p = ${buildWindowsElevatedCommand(binaryPath, '-fulluninstall')} -PassThru; if ($p.ExitCode -ne 0) { exit $p.ExitCode }`;
-    await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
-      timeout: 120_000,
-      windowsHide: true,
-      maxBuffer: 2 * 1024 * 1024,
-    });
+    const allowedDirs =
+      platform === 'win32' ? [installersDir, path.dirname(WINDOWS_DEFAULT_AGENT_EXE)] : [installersDir];
+    const elevRes = await elevate(
+      {
+        kind: 'exec_binary',
+        filePath: binaryPath,
+        args: ['-fulluninstall'],
+        ...(opts.execFileFn ? {} : { allowedDirs }),
+      },
+      {
+        platform,
+        execFileFn: runExec,
+        timeoutMs: 120_000,
+      }
+    );
+
+    if (!elevRes.ok) {
+      return {
+        ...mapElevationFailure('uninstall', elevRes, opts.manager?.getPaths().loginKeyFile, manualCmd),
+        filePath: binaryPath,
+      };
+    }
 
     let polled = { localNodeId: /** @type {string | null} */ (null), agentEnrolled: false, agentOnline: false };
     if (opts.client && opts.manager?.getSnapshot().state === 'running') {
@@ -492,8 +650,22 @@ export async function uninstallLocalMeshAgent(opts) {
       agentOnline: polled.agentOnline,
     };
   } catch (err) {
+    const errorKind = classifyElevationError(err);
     const keyFile = opts.manager?.getPaths().loginKeyFile;
     const msg = redactMeshCentralLog(err instanceof Error ? err.message : String(err), keyFile ? [keyFile] : []);
+    if (errorKind === 'cancelled') {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'elevation_cancelled',
+        error: `MeshAgent uninstallation cancelled: ${msg}`,
+        steps: [
+          '1. Confirm you accepted the OS elevation (UAC) prompt.',
+          '2. Or run the manual command below in an elevated terminal:',
+        ],
+        manualCommand: manualCmd,
+      };
+    }
     return {
       ok: false,
       statusCode: 500,

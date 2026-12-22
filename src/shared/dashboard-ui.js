@@ -15,7 +15,7 @@ import {
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
  *
  * @param {import('./dashboard-shell.js').DashboardNavItem[]} [navItems]
- * @param {{ paused?: boolean }} [opts]
+ * @param {{ paused?: boolean, hasIssue?: boolean }} [opts]
  * @returns {string}
  */
 export function renderDashboardHtml(navItems, opts = {}) {
@@ -63,6 +63,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <button type="button" id="btn-browser-toggle" class="btn danger" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
                 <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
                 <button type="button" id="btn-browser-full-restart" class="btn danger" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
+                <button type="button" id="btn-browser-self-repair" class="btn${opts.hasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="browser" data-tooltip="Run diagnostics and auto-repair for Local Browser and Playwright.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -834,6 +835,18 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
               ? 'DISABLED'
               : (pw.status === 'running' ? 'RUNNING' : (pw.status || 'running').toUpperCase());
         }
+        const browserRepairBtn = $('btn-browser-self-repair');
+        if (browserRepairBtn) {
+          const browserUnhealthy = Boolean(
+            browserEnabled &&
+              ((browserSvc && browserSvc.state !== 'running') ||
+                (pw.status && pw.status !== 'running') ||
+                browserSvc?.lastError ||
+                pw.lastError ||
+                pw.error)
+          );
+          browserRepairBtn.classList.toggle('warn', browserUnhealthy);
+        }
         const browserToggleBtn = $('btn-browser-toggle');
         if (browserToggleBtn) {
           browserToggleBtn.textContent = browserEnabled ? 'Disable' : 'Enable';
@@ -1180,6 +1193,23 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         } finally {
           if (btn) btn.disabled = false;
         }
+      });
+      const browserRepairBtnInit = $('btn-browser-self-repair');
+      if (browserRepairBtnInit && !browserRepairBtnInit.dataset.lmcpBound) {
+        browserRepairBtnInit.dataset.lmcpBound = '1';
+        browserRepairBtnInit.addEventListener('click', async () => {
+          if (typeof window.lmcpRunSelfRepair === 'function') {
+            await window.lmcpRunSelfRepair({
+              serviceId: 'browser',
+              title: 'Local Browser Self-Repair',
+              triggerBtn: browserRepairBtnInit,
+              onComplete: () => loadInitial(),
+            });
+          }
+        });
+      }
+      window.addEventListener('lmcp:request-refresh', () => {
+        void loadInitial();
       });
       $('btn-clear-audit').addEventListener('click', async () => {
         const confirmed = await window.lmcpConfirm({

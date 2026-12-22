@@ -59,6 +59,9 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @property {boolean} skipped
  * @property {string | null} dnsName
  * @property {string} reason
+ * @property {string} [permissionWarning]
+ * @property {string} [manualCommand]
+ * @property {string[]} [steps]
  * @property {MeshCentralWebCertInfo | null} [certInfo]
  */
 
@@ -627,8 +630,21 @@ export async function provisionTailscaleMeshCentralCert(options = {}) {
     const prevKeyPem = existsSync(paths.webKeyFile) ? await readFile(paths.webKeyFile, 'utf8').catch(() => '') : '';
     const certChanged = prevCertPem !== nextCertPem || prevKeyPem !== nextKeyPem;
 
-    await chmod(tmpCert, 0o600).catch(() => {});
-    await chmod(tmpKey, 0o600).catch(() => {});
+    /** @type {string[]} */
+    const chmodWarnings = [];
+    const safeChmod600 = async (/** @type {string} */ filePath) => {
+      try {
+        await chmod(filePath, 0o600);
+      } catch (chmodErr) {
+        const code = /** @type {NodeJS.ErrnoException} */ (chmodErr)?.code;
+        if (code === 'EPERM' || code === 'EACCES') {
+          chmodWarnings.push(`Could not chmod 0600 ${path.basename(filePath)} (${code})`);
+        }
+      }
+    };
+
+    await safeChmod600(tmpCert);
+    await safeChmod600(tmpKey);
     const backupCert = `${paths.webCertFile}.bak-${suffix}`;
     const backupKey = `${paths.webKeyFile}.bak-${suffix}`;
     const hadPrevCert = existsSync(paths.webCertFile);
@@ -646,30 +662,59 @@ export async function provisionTailscaleMeshCentralCert(options = {}) {
       await unlink(backupCert).catch(() => {});
       await unlink(backupKey).catch(() => {});
     }
-    await chmod(paths.webCertFile, 0o600).catch(() => {});
-    await chmod(paths.webKeyFile, 0o600).catch(() => {});
+    await safeChmod600(paths.webCertFile);
+    await safeChmod600(paths.webKeyFile);
 
     const cfgSync = await syncMeshCentralConfigFile(paths, settings, { keepCerts: true });
     const certInfo = inspectMeshCentralWebCert(paths);
+    const permissionWarning =
+      chmodWarnings.length > 0
+        ? `${chmodWarnings.join('; ')}. File may be root-owned; fix ownership in your terminal.`
+        : undefined;
     return {
       provisioned: true,
       updated: certChanged || cfgSync.updated,
       skipped: false,
       dnsName,
       reason: certChanged ? 'provisioned' : 'already_current',
+      ...(permissionWarning
+        ? {
+            permissionWarning,
+            manualCommand:
+              process.platform === 'win32'
+                ? undefined
+                : `sudo chown -R "$(id -un):$(id -gn)" '${paths.dataDir.replace(/'/g, "'\\''")}'`,
+            steps: [
+              'Restore ownership of the MeshCentral data directory to the current user (do not run Local MCP as root).',
+              'Re-run Local Desktop Self-Repair to verify 0600 permissions on TLS files.',
+            ],
+          }
+        : {}),
       certInfo,
     };
   } catch (err) {
     await unlink(tmpCert).catch(() => {});
     await unlink(tmpKey).catch(() => {});
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isOperatorDenied = /access denied|not permitted|permission denied|operator/i.test(rawMsg);
     return {
       provisioned: false,
       updated: false,
       skipped: true,
       dnsName,
-      reason: `tailscale_cert_failed: ${redactSetupMessage(err instanceof Error ? err.message : String(err), [
-        paths.loginKeyFile,
-      ])}`,
+      reason: `tailscale_cert_failed: ${redactSetupMessage(rawMsg, [paths.loginKeyFile])}`,
+      ...(isOperatorDenied
+        ? {
+            manualCommand:
+              process.platform === 'win32'
+                ? 'tailscale cert (run in an elevated terminal or allow local user operator access)'
+                : 'sudo tailscale set --operator="$USER"',
+            steps: [
+              'Grant your user Tailscale operator privileges so Local MCP can renew TLS certs without root.',
+              'Re-run Local Desktop Self-Repair after setting the operator.',
+            ],
+          }
+        : {}),
       certInfo: inspectMeshCentralWebCert(paths),
     };
   }

@@ -72,6 +72,7 @@ export function renderTerminalDashboardView(state) {
       : termSvc
         ? termSvc.state.toUpperCase()
         : 'RUNNING';
+  const termHasIssue = Boolean(termEnabled && ((termSvc && termSvc.state !== 'running') || termSvc?.lastError));
   const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
   const aliveCount = state.sessions.filter((s) => s.alive).length;
   const availableCount = (state.availableTools ?? state.registeredTools ?? []).length;
@@ -174,6 +175,7 @@ export function renderTerminalDashboardView(state) {
                 <button type="button" class="btn${termEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick" data-tooltip="Reload Local Terminal handler without restarting the daemon.">Quick Restart</button>
                 <button type="button" class="btn danger" data-action="restart-service" data-service="terminal" data-mode="full" data-tooltip="Fully stop and restart the Local Terminal service.">Full Restart</button>
+                <button type="button" class="btn${termHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="terminal" data-tooltip="Run diagnostics and auto-repair for Local Terminal.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">

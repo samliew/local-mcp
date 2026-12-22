@@ -100,6 +100,103 @@ export async function forceKillPort(port, exec = defaultExec, platform = process
 }
 
 /**
+ * @typedef {'killed' | 'not_found' | 'mismatch' | 'access_denied' | 'failed'} KillStatusReason
+ */
+
+/**
+ * @typedef {{ ok: boolean, reason: KillStatusReason, error?: string }} KillPidResult
+ */
+
+/**
+ * Returns true when an OS error indicates insufficient privileges (`EPERM` / `Access is denied`).
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isAccessDeniedKillError(err) {
+  if (!err) return false;
+  const rec =
+    typeof err === 'object' ? /** @type {{ code?: unknown, stderr?: unknown, message?: unknown }} */ (err) : null;
+  const code = typeof rec?.code === 'string' ? rec.code.toUpperCase() : '';
+  if (code === 'EPERM' || code === 'EACCES') return true;
+  const text = `${err instanceof Error ? err.message : String(err)}\n${typeof rec?.stderr === 'string' ? rec.stderr : ''}`;
+  return /\b(?:access\s+is\s+denied|operation\s+not\s+permitted|permission\s+denied|eperm|eacces)\b/i.test(text);
+}
+
+/**
+ * Force-kills a specific PID only if its live process name matches `expectedNameSubstring`,
+ * returning structured status so callers can distinguish `access_denied` from missing/mismatched PIDs.
+ *
+ * @param {number} pid
+ * @param {string} expectedNameSubstring
+ * @param {ExecFn} [exec]
+ * @param {NodeJS.Platform} [platform]
+ * @returns {Promise<KillPidResult>}
+ */
+export async function forceKillPidWithStatus(
+  pid,
+  expectedNameSubstring,
+  exec = defaultExec,
+  platform = process.platform
+) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+    return { ok: false, reason: 'mismatch' };
+  }
+  const expected = String(expectedNameSubstring ?? '')
+    .trim()
+    .toLowerCase();
+  if (!expected) {
+    return { ok: false, reason: 'mismatch' };
+  }
+
+  if (platform === 'win32') {
+    const out = await exec('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']);
+    const firstLine = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('"'));
+    if (!firstLine) return { ok: false, reason: 'not_found' };
+    const match = /^"([^"]+)"/.exec(firstLine);
+    const procName = (match?.[1] ?? '').toLowerCase();
+    if (!procName.includes(expected)) return { ok: false, reason: 'mismatch' };
+    try {
+      const killExec = exec === defaultExec ? defaultExecStrict : exec;
+      await killExec('taskkill', ['/PID', String(pid), '/T', '/F']);
+      return { ok: true, reason: 'killed' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        reason: isAccessDeniedKillError(err) ? 'access_denied' : 'failed',
+        error: message,
+      };
+    }
+  }
+
+  let procText = (await exec('ps', ['-p', String(pid), '-o', 'comm='])).trim().toLowerCase();
+  if (!procText) {
+    procText = (await exec('ps', ['-p', String(pid), '-o', 'args='])).trim().toLowerCase();
+  }
+  const truncatedExpected = expected.length > 15 ? expected.slice(0, 15) : expected;
+  if (!procText) return { ok: false, reason: 'not_found' };
+  if (!procText.includes(expected) && !procText.includes(truncatedExpected)) return { ok: false, reason: 'mismatch' };
+  /** @type {Error | null} */
+  const killErr = await new Promise((resolve) => {
+    /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+      /** @type {unknown} */ (treeKill)
+    )(pid, 'SIGKILL', (err) => resolve(err ?? null));
+  });
+  if (killErr) {
+    return {
+      ok: false,
+      reason: isAccessDeniedKillError(killErr) ? 'access_denied' : 'failed',
+      error: killErr.message,
+    };
+  }
+  return { ok: true, reason: 'killed' };
+}
+
+/**
  * Force-kills a specific PID only if its live process name matches `expectedNameSubstring`,
  * preventing accidental kills if the OS has already reused the PID.
  *
@@ -115,43 +212,142 @@ export async function forceKillPidIfNameMatches(
   exec = defaultExec,
   platform = process.platform
 ) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  const expected = String(expectedNameSubstring ?? '')
-    .trim()
-    .toLowerCase();
-  if (!expected) return false;
+  const res = await forceKillPidWithStatus(pid, expectedNameSubstring, exec, platform);
+  // Preserve legacy contract on POSIX: return true when name matched and SIGKILL was attempted
+  // even if tree-kill errored (e.g. fake PID in unit tests).
+  return res.ok || (platform !== 'win32' && res.reason === 'failed');
+}
 
+/**
+ * Terminates a process tree cleanly and returns structured status (`access_denied` on `EPERM` / `Access is denied`).
+ *
+ * @param {number} pid
+ * @param {{ exec?: ExecFn, platform?: NodeJS.Platform }} [options]
+ * @returns {Promise<KillPidResult>}
+ */
+export async function killProcessTreeWithStatus(pid, options = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+    return { ok: false, reason: 'not_found' };
+  }
+  const platform = options.platform ?? process.platform;
+  const exec = options.exec ?? defaultExec;
   if (platform === 'win32') {
-    const out = await exec('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']);
-    const firstLine = out
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => l.startsWith('"'));
-    if (!firstLine) return false;
-    const match = /^"([^"]+)"/.exec(firstLine);
-    const procName = (match?.[1] ?? '').toLowerCase();
-    if (!procName.includes(expected)) return false;
+    const killExec = exec === defaultExec ? defaultExecStrict : exec;
     try {
-      const killExec = exec === defaultExec ? defaultExecStrict : exec;
       await killExec('taskkill', ['/PID', String(pid), '/T', '/F']);
-      return true;
-    } catch {
-      return false;
+      return { ok: true, reason: 'killed' };
+    } catch (err) {
+      if (isAccessDeniedKillError(err)) {
+        return {
+          ok: false,
+          reason: 'access_denied',
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      try {
+        process.kill(pid, 'SIGKILL');
+        return { ok: true, reason: 'killed' };
+      } catch (killErr) {
+        if (isAccessDeniedKillError(killErr)) {
+          return {
+            ok: false,
+            reason: 'access_denied',
+            error: killErr instanceof Error ? killErr.message : String(killErr),
+          };
+        }
+        return { ok: false, reason: 'not_found' };
+      }
     }
   }
 
-  let procText = (await exec('ps', ['-p', String(pid), '-o', 'comm='])).trim().toLowerCase();
-  if (!procText) {
-    procText = (await exec('ps', ['-p', String(pid), '-o', 'args='])).trim().toLowerCase();
-  }
-  const truncatedExpected = expected.length > 15 ? expected.slice(0, 15) : expected;
-  if (!procText || (!procText.includes(expected) && !procText.includes(truncatedExpected))) return false;
-  await new Promise((resolve) => {
-    /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
+  /** @type {Error | null} */
+  const finalErr = await new Promise((resolve) => {
+    let settled = false;
+    /** @type {NodeJS.Timeout | null} */
+    let pollTimer = null;
+    /**
+     * @param {Error | null} [err]
+     */
+    const finish = (err = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallbackTimer);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      resolve(err);
+    };
+    const tk = /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
       /** @type {unknown} */ (treeKill)
-    )(pid, 'SIGKILL', () => resolve(undefined));
+    );
+    const escalate = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      try {
+        tk(pid, 'SIGKILL', (err) => {
+          finish(err ?? null);
+        });
+      } catch (tkErr) {
+        /** @type {Error | null} */
+        let fallbackErr = null;
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch (pkErr) {
+          fallbackErr = pkErr instanceof Error ? pkErr : tkErr instanceof Error ? tkErr : new Error(String(pkErr));
+        }
+        finish(fallbackErr);
+      }
+    };
+    const isAlive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return /** @type {NodeJS.ErrnoException} */ (err)?.code === 'EPERM';
+      }
+    };
+    const fallbackTimer = setTimeout(() => {
+      if (!isAlive()) finish(null);
+      else escalate();
+    }, 1_500);
+    try {
+      tk(pid, 'SIGTERM', (err) => {
+        if (settled) return;
+        if (err) {
+          if (isAccessDeniedKillError(err)) {
+            finish(err);
+            return;
+          }
+          escalate();
+          return;
+        }
+        if (!isAlive()) {
+          finish(null);
+          return;
+        }
+        pollTimer = setInterval(() => {
+          if (!isAlive()) finish(null);
+        }, 100);
+      });
+    } catch (tkErr) {
+      if (isAccessDeniedKillError(tkErr)) {
+        finish(tkErr instanceof Error ? tkErr : new Error(String(tkErr)));
+        return;
+      }
+      escalate();
+    }
   });
-  return true;
+  if (finalErr) {
+    return {
+      ok: false,
+      reason: isAccessDeniedKillError(finalErr) ? 'access_denied' : 'failed',
+      error: finalErr.message,
+    };
+  }
+  return { ok: true, reason: 'killed' };
 }
 
 /**
@@ -164,85 +360,5 @@ export async function forceKillPidIfNameMatches(
  * @returns {Promise<void>}
  */
 export async function killProcessTree(pid, options = {}) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
-  const platform = options.platform ?? process.platform;
-  const exec = options.exec ?? defaultExec;
-  if (platform === 'win32') {
-    const killExec = exec === defaultExec ? defaultExecStrict : exec;
-    try {
-      await killExec('taskkill', ['/PID', String(pid), '/T', '/F']);
-    } catch {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Process already exited.
-      }
-    }
-    return;
-  }
-
-  await new Promise((resolve) => {
-    let settled = false;
-    /** @type {NodeJS.Timeout | null} */
-    let pollTimer = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(fallbackTimer);
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      resolve(undefined);
-    };
-    const tk = /** @type {(pid: number, signal?: string, cb?: (err?: Error) => void) => void} */ (
-      /** @type {unknown} */ (treeKill)
-    );
-    const escalate = () => {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      try {
-        tk(pid, 'SIGKILL', () => finish());
-      } catch {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // Process already exited.
-        }
-        finish();
-      }
-    };
-    const isAlive = () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch (err) {
-        return /** @type {NodeJS.ErrnoException} */ (err)?.code === 'EPERM';
-      }
-    };
-    const fallbackTimer = setTimeout(() => {
-      if (!isAlive()) finish();
-      else escalate();
-    }, 1_500);
-    try {
-      tk(pid, 'SIGTERM', (err) => {
-        if (settled) return;
-        if (err) {
-          escalate();
-          return;
-        }
-        if (!isAlive()) {
-          finish();
-          return;
-        }
-        pollTimer = setInterval(() => {
-          if (!isAlive()) finish();
-        }, 100);
-      });
-    } catch {
-      escalate();
-    }
-  });
+  await killProcessTreeWithStatus(pid, options);
 }

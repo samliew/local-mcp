@@ -4,9 +4,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
+import { renderConnectorDashboardView } from '../../src/local-connector/dashboard-view.js';
+import { renderDbDashboardView } from '../../src/local-db/dashboard-view.js';
+import { renderDesktopDashboardView } from '../../src/local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
+import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
+import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
+import { API_ENDPOINTS } from '../../src/shared/api-docs-catalog.js';
+import { DashboardServer } from '../../src/shared/dashboard-server.js';
+import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
-import { renderExtraToolsCardHtml, renderTopToolsHtml } from '../../src/shared/service-dashboard-helpers.js';
+import {
+  renderExtraToolsCardHtml,
+  renderServiceClientScript,
+  renderTopToolsHtml,
+} from '../../src/shared/service-dashboard-helpers.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 
 describe('Dashboard UI markup and inline script contract', () => {
@@ -767,5 +779,807 @@ describe('Dashboard UI markup and inline script contract', () => {
       sharedHtml,
       /<span class="summary-left"><span class="chevron">▾<\/span><span>OAuth Clients \(<span id="oauth-clients-count">0<\/span>\)<\/span><\/span>/
     );
+  });
+
+  it('renders Self-Repair buttons across all 7 service dashboards and highlights Desktop Remote Plugin errors', () => {
+    /**
+     * @param {string} id
+     * @param {string} name
+     * @param {number} port
+     */
+    const mkSvc = (id, name, port) => ({
+      id,
+      name,
+      port,
+      routePrefix: `/${id}`,
+      dashboardPath: `/${id}`,
+      trayEnabled: true,
+      enabled: true,
+      state: /** @type {'running'} */ ('running'),
+    });
+
+    const browserHtml = renderDashboardHtml();
+    assert.match(browserHtml, /data-action="self-repair-service"\s+data-service="browser"/);
+
+    const desktopErrHtml = renderDesktopDashboardView({
+      services: [mkSvc('desktop', 'Local Desktop', 8935)],
+      readOnly: false,
+      globalReadOnly: false,
+      allowScreenCapture: true,
+      allowClipboardWrite: true,
+      maxImageWidth: 1280,
+      imageQuality: 80,
+      meshcentralSettings: {
+        enabled: true,
+        port: 4430,
+        externalHost: '',
+      },
+      meshcentral: {
+        state: 'crashed',
+        enabled: true,
+        installed: true,
+        port: 4430,
+        lanOnly: false,
+        externalHost: '',
+        lastError: 'Port 127.0.0.1:4430 is already in use by another process.',
+        pid: null,
+        restartCount: 1,
+        localNodeId: null,
+        agentEnrolled: true,
+        agentOnline: false,
+        baseDir: '/tmp/mc',
+        dataDir: '/tmp/mc/data',
+        loginKeyFile: '/tmp/mc/mcp-loginkey.txt',
+      },
+    });
+    const desktopRepairButtons = [
+      ...desktopErrHtml.matchAll(/<button[^>]*data-action="self-repair-service"[^>]*data-service="desktop"[^>]*>/g),
+    ];
+    assert.equal(
+      desktopRepairButtons.length,
+      3,
+      'Expected Self-Repair in Desktop Status, Remote Plugin card, and section bar'
+    );
+    for (const match of desktopRepairButtons) {
+      assert.match(match[0], /class="btn warn"/, `Expected .warn highlight on Desktop button: ${match[0]}`);
+    }
+
+    const desktopOkHtml = renderDesktopDashboardView({
+      services: [mkSvc('desktop', 'Local Desktop', 8935)],
+      readOnly: false,
+      globalReadOnly: false,
+      allowScreenCapture: true,
+      allowClipboardWrite: true,
+      maxImageWidth: 1280,
+      imageQuality: 80,
+      meshcentralSettings: {
+        enabled: true,
+        port: 4430,
+        externalHost: '',
+      },
+      meshcentral: {
+        state: 'running',
+        enabled: true,
+        installed: true,
+        port: 4430,
+        lanOnly: false,
+        externalHost: '',
+        lastError: null,
+        pid: 1234,
+        restartCount: 0,
+        localNodeId: 'node-1',
+        agentEnrolled: true,
+        agentOnline: true,
+        baseDir: '/tmp/mc',
+        dataDir: '/tmp/mc/data',
+        loginKeyFile: '/tmp/mc/mcp-loginkey.txt',
+      },
+    });
+    const desktopOkButtons = [
+      ...desktopOkHtml.matchAll(/<button[^>]*data-action="self-repair-service"[^>]*data-service="desktop"[^>]*>/g),
+    ];
+    assert.equal(desktopOkButtons.length, 3);
+    for (const match of desktopOkButtons) {
+      assert.doesNotMatch(
+        match[0],
+        /\bwarn\b/,
+        `Expected no .warn highlight when Desktop & Remote Plugin are healthy: ${match[0]}`
+      );
+    }
+
+    const folderHtml = renderFolderDashboardView({
+      services: [mkSvc('folder', 'Local Folder', 8932)],
+      mounts: [],
+      presets: [],
+      snapshots: [],
+      audit: [],
+      readOnly: false,
+      shellEnabled: false,
+    });
+    assert.match(folderHtml, /data-action="self-repair-service"\s+data-service="folder"/);
+
+    const terminalHtml = renderTerminalDashboardView({
+      services: [mkSvc('terminal', 'Local Terminal', 8934)],
+      sessions: [],
+      readOnly: false,
+      approvalRequired: false,
+      maxSessions: 5,
+    });
+    assert.match(terminalHtml, /data-action="self-repair-service"\s+data-service="terminal"/);
+
+    const downloadHtml = renderDownloadDashboardView({
+      services: [mkSvc('download', 'Local Download', 8936)],
+      readOnly: false,
+      downloads: [],
+      mdm: {
+        state: 'running',
+        enabled: true,
+        installed: true,
+        version: '0.6.0',
+        appBin: '/bin/mdm',
+        cliBin: '/bin/mdm-cli',
+        pid: 100,
+        ipcPort: 9999,
+        dataDir: '/tmp/dl',
+        downloadDir: '/tmp/Downloads',
+        downloadDirValid: true,
+        configWarning: null,
+        lastError: null,
+        restartCount: 0,
+      },
+    });
+    assert.match(downloadHtml, /data-action="self-repair-service"\s+data-service="download"/);
+
+    const connectorHtml = renderConnectorDashboardView({
+      enabled: true,
+      state: 'running',
+      readOnly: false,
+      connections: [],
+    });
+    assert.match(connectorHtml, /data-action="self-repair-service"\s+data-service="connector"/);
+
+    const dbHtml = renderDbDashboardView({
+      settings: {},
+      status: { state: 'running', connections: [] },
+      services: [{ id: 'db', label: 'Local DB', enabled: true, state: 'running' }],
+    });
+    assert.match(dbHtml, /data-action="self-repair-service"\s+data-service="db"/);
+
+    const svcScript = renderServiceClientScript({
+      serviceId: 'folder',
+      serviceLabel: 'Local Folder',
+      snippetServerName: 'local-folder',
+      settingsEndpoint: '/api/folder/settings',
+      localUrl: 'http://127.0.0.1:8932/mcp',
+      disabledTools: [],
+      auditEntries: [],
+      refreshSectionIds: ['sec-folder-overview'],
+    });
+    assert.match(svcScript, /action === 'self-repair-service'/);
+    assert.match(svcScript, /window\.lmcpRunSelfRepair\(/);
+    assert.match(svcScript, /lmcp:service-repaired/);
+    const svcScriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(svcScript);
+    assert.ok(svcScriptMatch);
+    assert.doesNotThrow(() => new vm.Script(svcScriptMatch[1], { filename: 'service-helper.inline.js' }));
+
+    const sharedHtml = renderSharedDashboardView({
+      services: [mkSvc('desktop', 'Local Desktop', 8935), { ...mkSvc('folder', 'Local Folder', 8932), state: 'error' }],
+      tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+      linkMode: 'oauth',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+    });
+    assert.match(sharedHtml, /action === 'run-self-repair'/);
+    assert.match(sharedHtml, /action === 'self-repair-service'/);
+    assert.match(sharedHtml, /window\.lmcpRunSelfRepair\(/);
+    assert.match(sharedHtml, /lmcp:request-refresh/);
+    assert.match(sharedHtml, /<button[^>]*class="btn warn"[^>]*id="btn-run-self-repair"/);
+    assert.match(
+      sharedHtml,
+      /<button[^>]*class="btn warn"[^>]*data-action="self-repair-service"[^>]*data-service="folder"/
+    );
+    assert.match(
+      sharedHtml,
+      /<button[^>]*class="btn"[^>]*data-action="self-repair-service"[^>]*data-service="desktop"/
+    );
+  });
+
+  it('executes window.lmcpRunSelfRepair across formatting, port conflicts, manual commands, and errors', async () => {
+    const shellHtml = renderDashboardShell({
+      title: 'Test',
+      activeId: 'shared',
+      navItems: [{ id: 'shared', label: 'Local MCP Dashboard', href: '/' }],
+      bodyHtml: '<div id="root"></div>',
+    });
+    const scriptMatches = [...shellHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scriptMatches.length >= 1);
+    const shellScript = scriptMatches[0][1];
+    assert.doesNotThrow(() => new vm.Script(shellScript, { filename: 'dashboard-shell.inline.js' }));
+
+    class MockElement {
+      /** @param {string} [tagName] */
+      constructor(tagName = 'div') {
+        this.tagName = tagName;
+        this.id = '';
+        this.className = '';
+        this.textContent = '';
+        this.innerHTML = '';
+        this.disabled = false;
+        this.style = {};
+        /** @type {Record<string, string>} */
+        this.attributes = {};
+        /** @type {MockElement[]} */
+        this.children = [];
+        this.classList = {
+          add: () => {},
+          remove: () => {},
+          toggle: () => {},
+        };
+      }
+      /** @param {string} name */
+      getAttribute(name) {
+        return this.attributes[name] ?? null;
+      }
+      /** @param {string} name @param {string} val */
+      setAttribute(name, val) {
+        this.attributes[name] = String(val);
+      }
+      /** @param {string} name */
+      removeAttribute(name) {
+        delete this.attributes[name];
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      focus() {}
+      /** @param {MockElement} child */
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      }
+      /** @param {...MockElement} nodes */
+      replaceChildren(...nodes) {
+        this.children = nodes;
+      }
+      /** @returns {MockElement[]} */
+      querySelectorAll() {
+        return [];
+      }
+      querySelector() {
+        return null;
+      }
+      /** @param {string} sel */
+      closest(sel) {
+        return sel.includes('[data-global-diagnostics]') && this.attributes['data-global-diagnostics'] ? this : null;
+      }
+      contains() {
+        return false;
+      }
+    }
+    class MockHTMLButtonElement extends MockElement {
+      constructor() {
+        super('button');
+      }
+    }
+
+    /** @type {Array<{ url: string, body: any }>} */
+    const posts = [];
+    /** @type {Array<Record<string, any>>} */
+    const confirmCalls = [];
+    /** @type {Array<{ msg: string, opts: any }>} */
+    const toasts = [];
+    /** @type {Array<{ text: string, opts: any }>} */
+    const copies = [];
+    /** @type {Array<any>} */
+    let nextResponses = [];
+    /** @type {boolean[]} */
+    let nextConfirmAnswers = [];
+    /** @type {Array<(ev: any) => any>} */
+    const docClickListeners = [];
+    /** @type {Set<MockElement>} */
+    const liveButtons = new Set();
+    /** @type {((opts: Record<string, any>) => Promise<boolean> | boolean) | null} */
+    let onConfirmHook = null;
+
+    const doc = {
+      activeElement: null,
+      body: new MockElement('body'),
+      documentElement: new MockElement('html'),
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: (/** @type {string} */ sel) => {
+        if (sel.includes('self-repair-service')) {
+          return Array.from(liveButtons).filter((el) => el.attributes['data-action'] === 'self-repair-service');
+        }
+        if (sel.includes('run-self-repair') || sel.includes('data-global-diagnostics="repair"')) {
+          return Array.from(liveButtons).filter(
+            (el) =>
+              el.attributes['data-action'] === 'run-self-repair' ||
+              el.attributes['data-global-diagnostics'] === 'repair'
+          );
+        }
+        return [];
+      },
+      createElement: (/** @type {string} */ tag) =>
+        tag === 'button' ? new MockHTMLButtonElement() : new MockElement(tag),
+      addEventListener: (/** @type {string} */ type, /** @type {(ev: any) => any} */ fn) => {
+        if (type === 'click') docClickListeners.push(fn);
+      },
+      removeEventListener: () => {},
+      contains: (/** @type {MockElement} */ el) => liveButtons.has(el),
+    };
+
+    const windowObj = {
+      location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1:8933' },
+      innerWidth: 1280,
+      innerHeight: 800,
+      scrollX: 0,
+      scrollY: 0,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      requestAnimationFrame: (/** @type {() => void} */ cb) => cb(),
+    };
+
+    const ctx = vm.createContext({
+      window: windowObj,
+      document: doc,
+      Element: MockElement,
+      HTMLElement: MockElement,
+      HTMLButtonElement: MockHTMLButtonElement,
+      HTMLInputElement: class extends MockElement {},
+      HTMLSelectElement: class extends MockElement {},
+      HTMLTextAreaElement: class extends MockElement {},
+      HTMLDetailsElement: class extends MockElement {},
+      HTMLAnchorElement: class extends MockElement {},
+      CustomEvent: class {
+        /** @param {string} type @param {{ detail?: any }} [init] */
+        constructor(type, init) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      },
+      CSS: { escape: (/** @type {string} */ s) => s },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      console,
+      URL,
+      encodeURIComponent,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      Set,
+      Map,
+      Promise,
+      Date,
+      Math,
+      Error,
+      RegExp,
+      Intl,
+    });
+    vm.runInContext(shellScript, ctx, { filename: 'dashboard-shell.inline.js' });
+
+    /** @type {any} */ (windowObj).lmcpPostJson = async (/** @type {string} */ url, /** @type {any} */ body) => {
+      posts.push({ url, body });
+      const next = nextResponses.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    /** @type {any} */ (windowObj).lmcpConfirm = async (/** @type {Record<string, any>} */ opts) => {
+      confirmCalls.push(opts);
+      if (onConfirmHook) return await onConfirmHook(opts);
+      return nextConfirmAnswers.shift() ?? false;
+    };
+    /** @type {any} */ (windowObj).showToast = (/** @type {string} */ msg, /** @type {any} */ opts) => {
+      toasts.push({ msg, opts });
+    };
+    /** @type {any} */ (windowObj).lmcpCopyWithToast = async (/** @type {string} */ text, /** @type {any} */ opts) => {
+      copies.push({ text, opts });
+      return true;
+    };
+
+    const runSelfRepair = /** @type {any} */ (windowObj).lmcpRunSelfRepair;
+    assert.equal(typeof runSelfRepair, 'function');
+
+    // 1. Single-service repair + check formatting + button state restore
+    const btn = new MockHTMLButtonElement();
+    btn.textContent = 'Self-Repair';
+    nextResponses = [
+      {
+        ok: true,
+        summary: 'Local Desktop repaired',
+        fixedCount: 1,
+        remainingCount: 0,
+        checks: [
+          { id: 'pkg', label: 'Package', status: 'ok', detail: 'Installed' },
+          { id: 'cfg', label: 'Config', status: 'fixed', detail: 'Repaired permissions', actionTaken: 'chmod 600' },
+          { id: 'cert', label: 'TLS Cert', status: 'warn', detail: 'Expiring soon' },
+          { id: 'port', label: 'Port 4430', status: 'action_required', detail: 'Conflict' },
+          { id: 'agent', label: 'Agent', status: 'failed', detail: 'Offline' },
+        ],
+      },
+    ];
+    let completed = 0;
+    await runSelfRepair({
+      serviceId: 'desktop',
+      title: 'Local Desktop Self-Repair',
+      triggerBtn: btn,
+      onComplete: () => {
+        completed += 1;
+      },
+    });
+    assert.equal(posts[0].url, '/api/services/desktop/self-repair');
+    assert.equal(btn.textContent, 'Self-Repair');
+    assert.equal(btn.disabled, false);
+    assert.equal(completed, 1);
+    assert.match(confirmCalls[0].details, /Fixed: 1 · Remaining: 0/);
+    assert.match(confirmCalls[0].details, /\[OK\] Package: Installed/);
+    assert.match(confirmCalls[0].details, /\[FIXED\] Config: Repaired permissions \(Action: chmod 600\)/);
+    assert.match(confirmCalls[0].details, /\[WARN\] TLS Cert: Expiring soon/);
+    assert.match(confirmCalls[0].details, /\[ACTION REQUIRED\] Port 4430: Conflict/);
+    assert.match(confirmCalls[0].details, /\[FAILED\] Agent: Offline/);
+
+    // 2. Port conflict: decline switch -> accept danger Force-Kill PID
+    posts.length = 0;
+    confirmCalls.length = 0;
+    nextResponses = [
+      {
+        ok: false,
+        summary: 'Port 4430 is in use',
+        portConflicts: [
+          {
+            serviceId: 'desktop',
+            port: 4430,
+            suggestedPort: 4431,
+            listeners: [{ pid: 9999, name: 'other.exe', commandLine: 'other.exe --serve', isOrphanedSidecar: false }],
+          },
+        ],
+        services: [{ serviceId: 'desktop', label: 'Local Desktop', checks: [] }],
+        checks: [{ id: 'tunnel', label: 'Public Tunnel', status: 'ok', detail: 'Connected' }],
+      },
+      { ok: true, summary: 'Port conflict resolved', checks: [] },
+    ];
+    nextConfirmAnswers = [false, true, false];
+    await runSelfRepair({ endpoint: '/api/self-repair', title: 'System Self-Repair' });
+    assert.equal(posts[0].url, '/api/self-repair');
+    assert.match(confirmCalls[0].details, /=== Local Desktop ===/);
+    assert.match(confirmCalls[0].details, /=== Tunnel & Core ===/);
+    assert.equal(confirmCalls[0].confirmLabel, 'Switch to Port 4431');
+    assert.equal(confirmCalls[1].danger, true);
+    assert.equal(confirmCalls[1].confirmLabel, 'Force-Kill PID 9999 (other.exe) & Restart');
+    assert.equal(posts[1].url, '/api/services/desktop/self-repair');
+    assert.deepEqual(JSON.parse(JSON.stringify(posts[1].body)), { forceKillPortConflict: true });
+
+    // 3. Port conflict: accept switch port
+    posts.length = 0;
+    confirmCalls.length = 0;
+    nextResponses = [
+      {
+        ok: false,
+        summary: 'Port 8931 is in use',
+        portConflict: { serviceId: 'browser', port: 8931, suggestedPort: 8932, listeners: [] },
+      },
+      { ok: true, summary: 'Switched to port 8932', checks: [] },
+    ];
+    nextConfirmAnswers = [true, false];
+    await runSelfRepair({ serviceId: 'browser', title: 'Local Browser Self-Repair' });
+    assert.equal(posts[1].url, '/api/services/browser/self-repair');
+    assert.deepEqual(JSON.parse(JSON.stringify(posts[1].body)), { switchPort: true });
+
+    // 4. Manual command fallback
+    posts.length = 0;
+    confirmCalls.length = 0;
+    nextResponses = [
+      {
+        ok: false,
+        summary: 'UAC cancelled',
+        manualCommand: 'node bin/local-mcp.js desktop install-agent',
+        steps: ['Open elevated terminal', 'Run the command'],
+      },
+    ];
+    nextConfirmAnswers = [true];
+    await runSelfRepair({ serviceId: 'desktop', title: 'Local Desktop Self-Repair' });
+    assert.equal(confirmCalls[0].confirmLabel, 'Copy Command');
+    assert.match(confirmCalls[0].details, /1\. Open elevated terminal/);
+    assert.equal(copies[0].text, 'node bin/local-mcp.js desktop install-agent');
+    assert.deepEqual(JSON.parse(JSON.stringify(copies[0].opts)), { successMessage: 'Command copied' });
+
+    // 5. Error handling (HTTP 403 / 409)
+    posts.length = 0;
+    confirmCalls.length = 0;
+    toasts.length = 0;
+    const errBtn = new MockHTMLButtonElement();
+    errBtn.textContent = 'Run Self-Repair';
+    const httpErr = Object.assign(new Error('Loopback required'), {
+      status: 403,
+      data: { error: 'Loopback required' },
+    });
+    nextResponses = [httpErr];
+    let errCompleted = 0;
+    await runSelfRepair({
+      endpoint: '/api/self-repair',
+      triggerBtn: errBtn,
+      onComplete: () => {
+        errCompleted += 1;
+      },
+    });
+    assert.equal(errBtn.textContent, 'Run Self-Repair');
+    assert.equal(errBtn.disabled, false);
+    assert.equal(errCompleted, 1);
+    assert.match(confirmCalls[0].details, /HTTP status: 403/);
+    assert.equal(toasts[0].opts.type, 'error');
+
+    // 6. Global diagnostics banner repair button routes through lmcpRunSelfRepair
+    posts.length = 0;
+    confirmCalls.length = 0;
+    nextResponses = [{ ok: true, summary: 'All healthy', checks: [], diagnostics: [] }];
+    const diagBtn = new MockHTMLButtonElement();
+    diagBtn.setAttribute('data-global-diagnostics', 'repair');
+    diagBtn.textContent = 'Run Self-Repair';
+    for (const fn of docClickListeners) {
+      await fn({ target: diagBtn });
+    }
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].url, '/api/self-repair');
+
+    // 7. Multi-conflict sequential handling + manualCommand prompt after declined conflict + multiple unique manualCommands
+    posts.length = 0;
+    confirmCalls.length = 0;
+    copies.length = 0;
+    toasts.length = 0;
+    nextResponses = [
+      {
+        ok: false,
+        summary: 'Multiple issues require attention',
+        portConflicts: [
+          {
+            serviceId: 'browser',
+            port: 8931,
+            suggestedPort: 8932,
+            listeners: [{ pid: 111, name: 'app1.exe', commandLine: 'app1.exe', isOrphanedSidecar: false }],
+          },
+          {
+            serviceId: 'desktop',
+            port: 4430,
+            suggestedPort: 4431,
+            listeners: [{ pid: 222, name: 'app2.exe', commandLine: 'app2.exe', isOrphanedSidecar: false }],
+          },
+        ],
+        services: [
+          {
+            serviceId: 'browser',
+            label: 'Local Browser',
+            checks: [{ id: 'cdp', label: 'CDP', status: 'action_required', detail: 'Launch Chrome' }],
+            manualCommand: 'chrome --remote-debugging-port=9222',
+            steps: ['Close Chrome', 'Relaunch with flag'],
+          },
+          {
+            serviceId: 'desktop',
+            label: 'Local Desktop',
+            checks: [{ id: 'agent', label: 'Agent', status: 'action_required', detail: 'Install manually' }],
+            manualCommand: 'node bin/local-mcp.js desktop install-agent',
+            steps: ['Open elevated terminal'],
+          },
+          {
+            serviceId: 'desktop',
+            label: 'Local Desktop (dup)',
+            checks: [],
+            manualCommand: 'node bin/local-mcp.js desktop install-agent',
+          },
+        ],
+      },
+      { ok: true, summary: 'Browser switched to port 8932', checks: [] },
+    ];
+    // Conflict 1: accept switch -> Conflict 2: decline switch, decline kill -> Manual cmd 1: copy -> Manual cmd 2: close
+    nextConfirmAnswers = [true, false, false, true, false];
+    let multiCompleteCalls = 0;
+    await runSelfRepair({
+      endpoint: '/api/self-repair',
+      title: 'System Self-Repair',
+      onComplete: () => {
+        multiCompleteCalls += 1;
+      },
+    });
+    assert.equal(multiCompleteCalls, 1, 'onComplete must run exactly once after entire repair + follow-up flow');
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].url, '/api/services/browser/self-repair');
+    assert.deepEqual(JSON.parse(JSON.stringify(posts[1].body)), { switchPort: true });
+    assert.equal(toasts[0].opts.type, 'warn', 'Non-ok without failed check should use warn toast');
+    assert.equal(confirmCalls.length, 5);
+    assert.match(confirmCalls[0].title, /Port Conflict 1 of 2/);
+    assert.match(confirmCalls[1].title, /Port Conflict 2 of 2/);
+    assert.equal(confirmCalls[2].danger, true);
+    assert.equal(confirmCalls[3].confirmLabel, 'Copy Command');
+    assert.equal(confirmCalls[4].confirmLabel, 'Copy Command');
+    assert.equal(copies.length, 1);
+    assert.equal(copies[0].text, 'chrome --remote-debugging-port=9222');
+
+    // 8. Concurrent click guard + detached triggerBtn safety + aria-busy
+    posts.length = 0;
+    confirmCalls.length = 0;
+    liveButtons.clear();
+    const detachedBtn = new MockHTMLButtonElement();
+    detachedBtn.setAttribute('data-action', 'self-repair-service');
+    detachedBtn.setAttribute('data-service', 'desktop');
+    detachedBtn.textContent = 'Self-Repair';
+    const liveBtn = new MockHTMLButtonElement();
+    liveBtn.setAttribute('data-action', 'self-repair-service');
+    liveBtn.setAttribute('data-service', 'desktop');
+    liveBtn.textContent = 'Self-Repair';
+    liveButtons.add(detachedBtn);
+    liveButtons.add(liveBtn);
+
+    nextResponses = [
+      {
+        ok: false,
+        summary: 'Port 4430 busy',
+        portConflict: { serviceId: 'desktop', port: 4430, suggestedPort: 4431, listeners: [] },
+      },
+      { ok: true, summary: 'Switched', checks: [] },
+    ];
+    let secondCallResult = 'unset';
+    onConfirmHook = async () => {
+      // Simulate detached banner button replaced by live button + concurrent duplicate click while modal open
+      liveButtons.delete(detachedBtn);
+      secondCallResult = await runSelfRepair({
+        serviceId: 'desktop',
+        title: 'Local Desktop Self-Repair',
+        triggerBtn: liveBtn,
+      });
+      onConfirmHook = null;
+      return true;
+    };
+    nextConfirmAnswers = [false];
+    await runSelfRepair({
+      serviceId: 'desktop',
+      title: 'Local Desktop Self-Repair',
+      triggerBtn: detachedBtn,
+    });
+    assert.equal(secondCallResult, null, 'Concurrent repair on same endpoint must be ignored');
+    assert.equal(posts.length, 2);
+    assert.equal(liveBtn.textContent, 'Self-Repair');
+    assert.equal(liveBtn.disabled, false);
+    assert.equal(liveBtn.getAttribute('aria-busy'), null);
+
+    // 9. Verify A11y details attributes & banner copy in shell script
+    assert.match(shellScript, /detailsEl\.setAttribute\('role', 'region'\)/);
+    assert.match(shellScript, /detailsEl\.setAttribute\('aria-label', 'Diagnostic details'\)/);
+    assert.match(shellScript, /detailsEl\.setAttribute\('tabindex', '0'\)/);
+    assert.match(shellScript, /System Diagnostics — Action Needed/);
+    assert.match(shellScript, /System Diagnostics — Warnings/);
+    assert.match(shellScript, /System Diagnostics — Auto-Repaired/);
+    assert.match(shellScript, /hasDegraded \|\| hasWarning \? 'warn' : 'primary'/);
+    assert.match(shellScript, /setAttribute\('aria-busy', 'true'\)/);
+  });
+
+  it('handles POST /api/services/:id/self-repair (200/400/403) and keeps api-docs-catalog parity', async () => {
+    /** @type {Array<{ serviceId: string, opts: Record<string, any> }>} */
+    const calls = [];
+    let broadcastCount = 0;
+    const mockAudit = {
+      on: () => {},
+      off: () => {},
+      list: () => [],
+    };
+    const mockController = {
+      getStatusSnapshot: async () => ({ services: [], proxy: { paused: false } }),
+      runSelfRepair: async () => ({
+        ok: false,
+        statusCode: 409,
+        summary: 'Repair already in progress',
+        checks: [],
+        fixedCount: 0,
+        remainingCount: 0,
+      }),
+      runServiceSelfRepair: async (/** @type {string} */ serviceId, /** @type {Record<string, any>} */ opts) => {
+        calls.push({ serviceId, opts });
+        return {
+          serviceId,
+          label: 'Local Desktop',
+          ok: true,
+          statusCode: 200,
+          summary: 'All checks passed',
+          checks: [],
+          fixedCount: 0,
+          remainingCount: 0,
+        };
+      },
+    };
+    const server = new DashboardServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      auditLog: /** @type {any} */ (mockAudit),
+      controller: /** @type {any} */ (mockController),
+    });
+    const origBroadcastState = server.broadcastState.bind(server);
+    server.broadcastState = (/** @type {any} */ st) => {
+      broadcastCount += 1;
+      origBroadcastState(st);
+    };
+    const port = await server.start();
+    try {
+      const base = `http://127.0.0.1:${port}`;
+
+      // 400 for unknown service
+      const badRes = await fetch(`${base}/api/services/unknown/self-repair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(badRes.status, 400);
+
+      // 403 for non-loopback (simulated reverse-proxy header) skips broadcastState
+      const remoteRes = await fetch(`${base}/api/services/desktop/self-repair`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '203.0.113.10',
+        },
+        body: '{}',
+      });
+      assert.equal(remoteRes.status, 403);
+      assert.equal(calls.length, 0);
+      assert.equal(broadcastCount, 0);
+
+      // POST /api/self-repair returns 403 for non-loopback even with malformed JSON body (checked before readJsonBody)
+      const sharedRemoteRes = await fetch(`${base}/api/self-repair`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '203.0.113.10',
+        },
+        body: '{invalid-json',
+      });
+      assert.equal(sharedRemoteRes.status, 403);
+      assert.equal(broadcastCount, 0);
+
+      // POST /api/self-repair skips broadcastState on 409 conflict
+      const conflictRes = await fetch(`${base}/api/self-repair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(conflictRes.status, 409);
+      assert.equal(broadcastCount, 0);
+
+      // 200 on loopback with forwarded flags
+      const okRes = await fetch(`${base}/api/services/desktop/self-repair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ forceKillPortConflict: true, switchPort: false }),
+      });
+      assert.equal(okRes.status, 200);
+      const okData = await okRes.json();
+      assert.equal(okData.ok, true);
+      assert.equal(okData.serviceId, 'desktop');
+      assert.equal(okData.statusCode, undefined);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].serviceId, 'desktop');
+      assert.equal(calls[0].opts.isLoopback, true);
+      assert.equal(calls[0].opts.forceKillPortConflict, true);
+      assert.equal(calls[0].opts.switchPort, false);
+      assert.equal(broadcastCount, 1);
+
+      // API catalog parity entries exist
+      const perServiceDoc = API_ENDPOINTS.find((ep) => ep.id === 'service-self-repair-post');
+      assert.ok(perServiceDoc);
+      assert.equal(perServiceDoc.method, 'POST');
+      assert.equal(perServiceDoc.path, '/api/services/:id/self-repair');
+
+      const sharedDoc = API_ENDPOINTS.find((ep) => ep.id === 'self-repair-post');
+      assert.ok(sharedDoc);
+      assert.equal(sharedDoc.method, 'POST');
+      assert.equal(sharedDoc.path, '/api/self-repair');
+    } finally {
+      await server.stop();
+    }
   });
 });

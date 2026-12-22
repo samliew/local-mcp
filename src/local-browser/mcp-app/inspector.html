@@ -8,6 +8,17 @@
       :root {
   color-scheme: light dark;
 }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-background-primary: #0f172a;
+    --color-background-secondary: #1e293b;
+    --color-background-tertiary: #334155;
+    --color-text-primary: #f1f5f9;
+    --color-text-secondary: #cbd5e1;
+    --color-border-primary: #334155;
+    --color-border-inverse: #38bdf8;
+  }
+}
 * {
   box-sizing: border-box;
 }
@@ -100,7 +111,8 @@ button {
 }
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible {
   outline: 2px solid var(--color-border-inverse, #0284c7);
   outline-offset: 2px;
 }
@@ -130,6 +142,9 @@ button.sm {
 }
 input[type='text'],
 input[type='number'],
+input[type='search'],
+input[type='password'],
+textarea,
 select {
   border: 1px solid var(--color-border-primary, #d1d5db);
   background: var(--color-background-primary, #ffffff);

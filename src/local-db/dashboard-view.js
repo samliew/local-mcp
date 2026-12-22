@@ -207,6 +207,7 @@ function renderDbClientScript() {
  *   tools?: Array<Record<string, any>>,
  *   audit?: Array<Record<string, any>>,
  *   pendingApprovals?: Array<Record<string, any>>,
+ *   proxy?: { paused?: boolean },
  * }} data
  * @returns {string}
  */
@@ -214,7 +215,18 @@ export function renderDbDashboardView(data) {
   const settings = data.settings || {};
   const dbCfg = mergeDbSettings(settings.services?.db, DEFAULT_DB_SETTINGS);
   const status = data.status || {};
+  const dbSvcList = Array.isArray(data.services) ? data.services : [];
+  const dbSvc = dbSvcList.find((sv) => sv.id === 'db');
+  const dbState = typeof status.state === 'string' ? status.state : dbSvc?.state;
+  const isPaused = Boolean(data.proxy?.paused ?? status.paused);
   const connections = Array.isArray(status.connections) ? status.connections : [];
+  const dbHasIssue = Boolean(
+    dbCfg.enabled &&
+    ((dbState && dbState !== 'running') ||
+      dbSvc?.lastError ||
+      status.lastError ||
+      connections.some((c) => c.health?.lastTestOk === false))
+  );
   const globalReadOnly = Boolean(settings.readOnlyMode);
   const effectiveReadOnly = Boolean(dbCfg.readOnly || globalReadOnly);
   const collapsed = settings.dashboardCollapsedSections || {};
@@ -290,6 +302,7 @@ export function renderDbDashboardView(data) {
             <span>Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
           </label>
           ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi: Boolean(dbCfg.enableOpenApi), openApiUrl: null })}
+          <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">Self-Repair</button>
         </div>
       </div>
     </details>`;
@@ -456,10 +469,10 @@ export function renderDbDashboardView(data) {
   return renderDashboardShell({
     title: 'Local DB',
     activeId: 'db',
-    navItems: buildServiceNavItems(/** @type {any[]} */ (data.services ?? []), false),
+    navItems: buildServiceNavItems(/** @type {any[]} */ (data.services ?? []), isPaused),
     topbarActionsHtml,
     bodyHtml,
     scriptHtml: `${scriptHtml}\n${renderDbClientScript()}`,
-    paused: false,
+    paused: isPaused,
   });
 }

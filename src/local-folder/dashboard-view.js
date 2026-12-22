@@ -106,6 +106,14 @@ export function renderFolderDashboardView(state) {
   const folderEnabled = folderService?.enabled !== false;
   const isPaused = Boolean(state.proxy?.paused);
   const folderStatusText = isPaused ? 'STOPPED' : !folderEnabled ? 'DISABLED' : serviceState.toUpperCase();
+  const missingMounts = folderService?.details?.missingMounts;
+  const folderHasIssue = Boolean(
+    folderEnabled &&
+    (serviceState !== 'running' ||
+      folderService?.lastError ||
+      (Array.isArray(missingMounts) && missingMounts.length > 0) ||
+      (typeof missingMounts === 'number' && missingMounts > 0))
+  );
   const setupDismissed = resolvePageSetupDismissed(state.settings, 'folder');
   const setupStepStates = state.settings?.dashboardSetupSteps ?? {};
   const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
@@ -292,6 +300,7 @@ export function renderFolderDashboardView(state) {
                 <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
                 <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
+                <button type="button" class="btn${folderHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="folder" data-tooltip="Run diagnostics and auto-repair for Local Folder mounts and watchers.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">

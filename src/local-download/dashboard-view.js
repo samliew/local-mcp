@@ -414,6 +414,16 @@ export function renderDownloadDashboardView(state) {
           ? 'warn'
           : '';
   const mdmRunning = mdmState === 'running';
+  const mdmTransitional = mdmState === 'starting' || mdmState === 'restarting' || mdmState === 'installing';
+  const mdmHasIssue = Boolean(
+    mdmInstalled &&
+    !mdmTransitional &&
+    (mdmState === 'crashed' || (dlSettings.enabled && mdmState !== 'running') || mdm?.lastError)
+  );
+  const dlHasIssue = Boolean(
+    dlEnabled &&
+    ((dlSvc && dlSvc.state !== 'running') || dlSvc?.lastError || (mdm && mdm.downloadDirValid === false) || mdmHasIssue)
+  );
   const mdmVersionLabel = mdm?.version ? `v${mdm.version}` : mdmInstalled ? 'Installed' : 'Not Installed';
   const downloads = Array.isArray(state.downloads) ? state.downloads : [];
   const activeCount = downloads.filter((d) => String(d.status || '').toLowerCase() === 'downloading').length;
@@ -498,6 +508,7 @@ export function renderDownloadDashboardView(state) {
                 <button type="button" class="btn${dlEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="download" data-enabled="${dlEnabled ? 'false' : 'true'}">${dlEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="download" data-mode="quick" data-tooltip="Reload Local Download handler without restarting the daemon.">Quick Restart</button>
                 <button type="button" class="btn danger" data-action="restart-service" data-service="download" data-mode="full" data-tooltip="Fully stop and restart the Local Download service.">Full Restart</button>
+                <button type="button" class="btn${dlHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" data-tooltip="Run diagnostics and auto-repair for Local Download and Downloader Plugin.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -517,6 +528,7 @@ export function renderDownloadDashboardView(state) {
                     : `<button type="button" class="btn danger" data-action="pause-all-downloads"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the active download queue immediately (allowed even in Read-Only mode).">Pause All</button>
                        <button type="button" class="btn" data-action="restart-mdm" data-tooltip="Restart the Downloader Plugin background process.">Restart</button>`
                 }
+                <button type="button" class="btn${mdmHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" data-tooltip="Diagnose and repair Downloader Plugin and download directory.">Self-Repair</button>
               </div>
             </div>
             ${renderExtraToolsCardHtml(state.extraTools)}

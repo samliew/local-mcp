@@ -55,3 +55,6 @@
 
 ## Milestone: `v1.5.x` (Global Test Coverage `90/80/80` Lock) — COMPLETED
 - [x] **Waves 1–18 (`00330`–`00385`)**: Progressively raised and locked `test:coverage:ci` in `package.json` from `87/73/76` to **`90%` lines / `80%` branches / `80%` functions** across all 4 CI matrix jobs (`ubuntu-latest` + `windows-latest`, Node 22 & Node 24); fixed Node 22 awaited-timer `.unref()` bugs in `self-repair.js`, `local-download/tools.js`, and `meshagent-installer.js`; archived `spec/done/implementation-plan-coverage-90.md`.
+
+## Milestone: Unified Per-Service & Shared Self-Repair — COMPLETED
+- [x] **`00387`**: Added `src/shared/elevation.js`, `src/local-desktop/remote-desktop-doctor.js`, `src/shared/service-self-repair.js`, TOCTOU-safe `resolvePortConflict()` in `src/shared/self-repair.js`, `POST /api/services/:id/self-repair`, upgraded `POST /api/self-repair` across all 7 services + tunnels + core checks, `window.lmcpRunSelfRepair` modal/follow-ups, `Self-Repair` buttons on all 7 service views & Shared Dashboard, code/UI/elevation audit fixes, and unit tests (`837/837` passing, `91.83%`/`80.63%`/`81.97%`); archived `spec/done/implementation-plan-unified-self-repair.md`.

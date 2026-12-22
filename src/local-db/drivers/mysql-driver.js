@@ -107,6 +107,18 @@ async function getOrCreateMysqlPool(conn) {
 }
 
 /**
+ * Closes a single cached MySQL pool by connection ID.
+ *
+ * @param {string} id
+ */
+export async function closeMysqlPool(id) {
+  const existing = mysqlPools.get(id);
+  if (!existing) return;
+  mysqlPools.delete(id);
+  await existing.pool.end().catch(() => {});
+}
+
+/**
  * Closes all cached MySQL pools.
  */
 export async function closeMysqlPools() {

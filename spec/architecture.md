@@ -52,6 +52,7 @@
 |   |   |-- keyring-store.js        # Master Keyring (`lmcp_…` keys, masking, scopes, services)
 |   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers, per-service fallback chains
 |   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
+|   |   |-- elevation.js            # Shared cross-platform elevation helper (`isElevated`, `isInteractiveSession`, `runElevated` UAC/`sudo -n`/`pkexec`/`osascript`, escaping)
 |   |   |-- markdown-renderer.js    # Zero-dependency XSS-safe GFM Markdown-to-HTML renderer with `mtimeMs` cache for `README.md`
 |   |   |-- mcp-app/                # Control Center MCP App (`app.js`, `template.html`, `control-center.html`)
 |   |   |-- mcp-app-base.css        # Shared MCP App base stylesheet using Antigravity host CSS variables
@@ -69,7 +70,8 @@
 |   |   |-- rate-limiter.js         # Per-IP failed-auth sliding window (429 lockout)
 |   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
 |   |   |-- schemas.js              # Zod validation helpers & `jsonSchemaToZod()` runtime schema derivation
-|   |   |-- self-repair.js          # Bounded startup self-repair, tunnel renewal & non-fatal build-error markers
+|   |   |-- self-repair.js          # Bounded startup self-repair, TOCTOU-safe port-conflict resolver (`resolvePortConflict`), tunnel renewal & build-error markers
+|   |   |-- service-self-repair.js  # Per-service deep self-repair runners for all 7 services (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`)
 |   |   |-- service-dashboard-helpers.js # Shared Telemetry, Screenshot Gallery, Connection/QR, Setup Guide, Tool Toggles, Task Agent Fallback UI, Audit UI
 |   |   |-- service-plugin.js       # Service registry & health status contract
 |   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
@@ -123,7 +125,8 @@
 |   |-- local-desktop/
 |   |   |-- dashboard-view.js       # `/desktop` dashboard view (`#sec-desktop-meshcentral`, Overview card, Setup Guide)
 |   |   |-- mcp-app/                # Local Desktop & Remote Access MCP App (`app.js`, `template.html`, `panel.html`)
-|   |   |-- meshagent-installer.js  # Loopback-only one-click MeshAgent `-fullinstall`/`-fulluninstall` & manual guidance
+|   |   |-- meshagent-installer.js  # Loopback-only MeshAgent `-fullinstall`/`-fulluninstall` via `elevation.js`, `realpath` containment & manual guidance
+|   |   |-- remote-desktop-doctor.js # Deep MeshCentral/MeshAgent self-repair doctor (config/key/0600, Tailscale TLS, port `4430`, elevated service start/install)
 |   |   |-- meshcentral-manager.js  # Supervised MeshCentral child process, revoke-on-stop & crash backoff
 |   |   |-- meshctrl-client.js      # Safe `meshctrl.js` wrapper (host-pinned node resolution, 2s `listDevices` cache, Host allowlist, CLI flag guards, redaction)
 |   |   |-- remote-desktop-tools.js # 13 MeshCentral remote desktop MCP tools (`remote_desktop_*`, `readOnlyAllowed` kill switches, SSRF/power gates)

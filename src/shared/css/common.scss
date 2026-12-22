@@ -648,6 +648,12 @@ dialog.lmcp-payload-dialog {
     border-color: var(--green);
     color: #bbf7d0;
   }
+
+  &.warn {
+    background: #3b2a10;
+    border-color: var(--amber);
+    color: #fde68a;
+  }
 }
 
 // Metrics, status dots, banners & alerts
@@ -1468,6 +1474,7 @@ pre.snippet {
   align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
   z-index: 200;
 
   &.show {
@@ -1476,7 +1483,10 @@ pre.snippet {
 }
 
 .lmcp-modal {
-  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1509,7 +1519,10 @@ pre.snippet {
   font-size: 12px;
   line-height: 1.5;
   color: var(--text);
-  white-space: pre-line;
+  overflow: auto;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .lmcp-modal-check {

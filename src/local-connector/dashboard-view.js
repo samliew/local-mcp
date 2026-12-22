@@ -347,9 +347,21 @@ export function renderConnectorDashboardView(state) {
       ? 'RUNNING'
       : String(state.state || 'STOPPED').toUpperCase()
     : 'DISABLED';
+  const connSvcList = Array.isArray(state.services)
+    ? /** @type {import('../shared/service-plugin.js').ServiceHealthStatus[]} */ (state.services)
+    : [];
+  const connSvc = connSvcList.find((sv) => sv.id === 'connector');
   const enabledCount = connections.filter((c) => c.enabled !== false).length;
   const healthyCount = connections.filter((c) => /** @type {any} */ (c.health)?.lastTestOk === true).length;
   const failingCount = connections.filter((c) => /** @type {any} */ (c.health)?.lastTestOk === false).length;
+  const connHasIssue = Boolean(
+    svcEnabled &&
+    (state.state !== 'running' ||
+      (connSvc && connSvc.state !== 'running') ||
+      connSvc?.lastError ||
+      state.lastError ||
+      failingCount > 0)
+  );
   const tel = /** @type {Record<string, any>} */ (state.telemetry ?? {});
   const dashboardBaseUrl = String(state.dashboardBaseUrl || 'http://127.0.0.1:8933').replace(/\/+$/, '');
   const redirectUri = `${dashboardBaseUrl}/connector/oauth/callback`;
@@ -433,8 +445,9 @@ export function renderConnectorDashboardView(state) {
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' danger' : ' primary'}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick">Quick Restart</button>
+                <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">

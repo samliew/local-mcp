@@ -14,7 +14,7 @@ import { redactInlineCredentials } from '../shared/audit-log.js';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_DB_SETTINGS } from '../shared/settings-store.js';
 import { DbConnectionStore } from './connection-store.js';
-import { closeAllDbPools, testDbConnection } from './drivers/driver-manager.js';
+import { closeAllDbPools, resetDbPool, testDbConnection } from './drivers/driver-manager.js';
 import { createDbTools } from './tools.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -253,6 +253,18 @@ export class LocalDbService extends McpServiceBase {
       this._onStatusChanged();
       throw err;
     }
+  }
+
+  /**
+   * Resets the cached connection pool for a single connection without dropping other pools.
+   * No-op for SQLite (no persistent pool).
+   *
+   * @param {string} id
+   */
+  async resetPool(id) {
+    const conn = this._connectionStore.getFull(id);
+    if (conn && conn.driver === 'sqlite') return;
+    await resetDbPool(id);
   }
 
   async start() {
