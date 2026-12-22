@@ -61,11 +61,14 @@ describe('LocalDesktop tools branch coverage', () => {
     assert.equal(readRes.text.length, 120);
     assert.equal(readRes.length, 500);
 
-    // Read-only rejection
+    // Clipboard write disabled rejection
     await assert.rejects(
       () =>
-        /** @type {any} */ (byName.get('clipboard_write')).handler({ text: 'hi' }, makeDesktopCtx({ readOnly: true })),
-      /read-only/i
+        /** @type {any} */ (byName.get('clipboard_write')).handler(
+          { text: 'hi' },
+          makeDesktopCtx({ allowClipboardWrite: false })
+        ),
+      /clipboard|disabled/i
     );
 
     // Success write
@@ -78,7 +81,10 @@ describe('LocalDesktop tools branch coverage', () => {
   });
 
   it('covers screen_displays, screen_capture, active_window, screen_ocr, and terminateOcrWorkers', async () => {
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
     const tools = createDesktopTools({
       screenshot: {
         listDisplays: async () => [{ id: 0, name: 'Primary', width: 1920, height: 1080 }],
@@ -133,7 +139,11 @@ describe('LocalDesktop tools branch coverage', () => {
       clipboard: { read: async () => 'clip-text', write: async () => {} },
       screenshot: {
         listDisplays: async () => [{ id: 0, name: 'Main' }],
-        capture: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        capture: async () =>
+          Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+            'base64'
+          ),
       },
       activeWindow: async () => ({ supported: true, title: 'Terminal', processName: 'wt' }),
       window: {

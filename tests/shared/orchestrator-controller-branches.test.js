@@ -231,7 +231,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
 
       await assert.rejects(() => /** @type {any} */ (ctrl.revertFolderSnapshot)('missing-snap', false));
       await assert.rejects(() => /** @type {any} */ (ctrl.stopFolderJob)('missing-job'), /Read-Only/i);
-      await ctrl.updateFolderSecurity?.({ readOnly: false });
+      await ctrl.updateFolderSecurity?.({ readOnly: false, shellEnabled: true });
       const stoppedJob = await ctrl.stopFolderJob?.('missing-job');
       assert.ok(stoppedJob && typeof stoppedJob === 'object');
 
