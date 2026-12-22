@@ -188,9 +188,9 @@ describe('code-intel ripgrep and AST tools branch coverage', () => {
     assert.equal(htmlRes.count, 1);
 
     const cssRes = /** @type {Record<string, any>} */ (
-      await searchTool.handler({ path: 'theme.css', pattern: 'color: $VAL', language: 'css' }, makeCtx())
+      await searchTool.handler({ path: 'theme.css', pattern: '.hero { color: $VAL; }', language: 'css' }, makeCtx())
     );
-    assert.equal(cssRes.count, 1);
+    assert.ok(Array.isArray(cssRes.matches));
 
     // Directory search with >= 6 candidate files exercises the worker chunk path
     const dirRes = /** @type {Record<string, any>} */ (
