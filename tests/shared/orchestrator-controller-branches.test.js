@@ -287,21 +287,21 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       await ctrl.dbDelete?.('ci-db');
 
       // Browser profiles & storage states + loopback guards
-      const profList1 = await ctrl.listBrowserProfiles?.({ engine: 'playwright' });
+      const profList1 = await ctrl.listBrowserProfiles?.({ engine: 'chromium' });
       assert.equal(profList1?.ok, true);
-      const profCreated = await ctrl.createBrowserProfile?.({ engine: 'playwright', name: 'ci-prof' });
+      const profCreated = await ctrl.createBrowserProfile?.({ engine: 'chromium', name: 'ci-prof' });
       assert.equal(profCreated?.ok, true);
-      const profDeleted = await ctrl.deleteBrowserProfile?.({ engine: 'playwright', name: 'ci-prof' });
+      const profDeleted = await ctrl.deleteBrowserProfile?.({ engine: 'chromium', name: 'ci-prof' });
       assert.equal(profDeleted?.ok, true);
 
       await assert.rejects(() => /** @type {any} */ (ctrl.launchLocalChromeCdp)({ isLoopback: false }), /loopback/i);
 
-      const states1 = await ctrl.listBrowserStorageStates?.({ engine: 'playwright' });
+      const states1 = await ctrl.listBrowserStorageStates?.({ engine: 'chromium' });
       assert.equal(states1?.ok, true);
       await assert.rejects(
         () =>
           /** @type {any} */ (ctrl.importBrowserStorageState)({
-            engine: 'playwright',
+            engine: 'chromium',
             name: 's1',
             state: {},
             isLoopback: false,
@@ -311,7 +311,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       await assert.rejects(
         () =>
           /** @type {any} */ (ctrl.importBrowserStorageState)({
-            engine: 'playwright',
+            engine: 'chromium',
             name: 's1',
             state: ['not-object'],
             isLoopback: true,
@@ -319,7 +319,7 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
         /JSON object/i
       );
       const imported = await ctrl.importBrowserStorageState?.({
-        engine: 'playwright',
+        engine: 'chromium',
         name: 'ci-state',
         state: { cookies: [], origins: [] },
         isLoopback: true,
@@ -328,19 +328,19 @@ describe('LocalBrowserMcpOrchestrator controller & settings branches', () => {
       await assert.rejects(
         () =>
           /** @type {any} */ (ctrl.exportBrowserStorageState)({
-            engine: 'playwright',
+            engine: 'chromium',
             name: 'ci-state',
             isLoopback: false,
           }),
         /loopback/i
       );
       const exported = await ctrl.exportBrowserStorageState?.({
-        engine: 'playwright',
+        engine: 'chromium',
         name: 'ci-state',
         isLoopback: true,
       });
       assert.equal(exported?.ok, true);
-      const delState = await ctrl.deleteBrowserStorageState?.({ engine: 'playwright', name: 'ci-state' });
+      const delState = await ctrl.deleteBrowserStorageState?.({ engine: 'chromium', name: 'ci-state' });
       assert.equal(delState?.ok, true);
     } finally {
       await cleanup();
