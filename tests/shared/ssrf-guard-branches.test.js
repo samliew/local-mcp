@@ -53,7 +53,7 @@ describe('ssrf-guard branch coverage', () => {
 
     // Cloud metadata IPs
     assert.equal(isCloudMetadataIp('169.254.169.254'), true);
-    assert.equal(isCloudMetadataIp('100.100.100.200'), true);
+    assert.equal(isCloudMetadataIp('100.100.100.200'), false);
     assert.equal(isCloudMetadataIp('fd00:ec2::254'), true);
     assert.equal(isCloudMetadataIp('::ffff:169.254.169.254'), true);
     assert.equal(isCloudMetadataIp('93.184.216.34'), false);

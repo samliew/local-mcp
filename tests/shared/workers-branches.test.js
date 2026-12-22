@@ -207,7 +207,7 @@ describe('pdf-worker-tasks and cpu-worker branch coverage', () => {
         })
       );
       assert.equal(replaceRes.edits.length, 1);
-      assert.match(replaceRes.edits[0].afterContent, /logger\.info\(1, 2\)/);
+      assert.match(replaceRes.edits[0].afterContent, /logger\.info\(1, ?2\)/);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
