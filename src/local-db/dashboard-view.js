@@ -5,11 +5,14 @@
  * Follows `user:dashboard-and-mcp-app-ui` conventions:
  * - Zero inline `<style>` tags (all styles live in `src/shared/css/common.scss`).
  * - Write-only `type="password"` secret inputs (never echo stored passwords/DSNs).
- * - Listens to `lmcp:db-status` and `lmcp:view-refreshed`, uses `lmcpPostJson` & `lmcpConfirm`.
+ * - Uses shared `renderDashboardShell`, `renderSetupSection`, `renderTelemetrySection`,
+ *   `renderOpenApiToggleHtml`, `renderToolTogglesHtml`, `renderExtraToolsCardHtml`,
+ *   `renderAuditSection`, `renderServiceClientScript`, `lmcpConfirm`, and `lmcpPostJson`.
  */
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
   renderServiceClientScript,
@@ -63,17 +66,18 @@ function renderDbConnectionRowsHtml(connections) {
           ${c.ssl ? '<span class="pill info">TLS</span>' : ''}
         </td>
         <td class="nowrap">
-          <span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span>
+          <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
           <span class="pill ${allowWrites ? 'warn' : 'info'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
           ${driver !== 'sqlite' ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
         </td>
         <td class="mono nowrap">max ${Number(c.maxRows || 200)} rows / ${Math.round(Number(c.timeoutMs || 10000) / 1000)}s</td>
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
-          <div class="controls mt-0">
-            <button type="button" class="btn" data-action="db-test" data-conn-id="${escapeHtml(id)}">Test</button>
+          <div class="controls">
+            <button type="button" class="btn" data-action="db-test" data-conn-id="${escapeHtml(id)}" data-tooltip="Run a read-only connectivity check.">Test</button>
+            <button type="button" class="btn" data-action="db-edit" data-conn-id="${escapeHtml(id)}" data-tooltip="Load this connection into the editor.">Edit</button>
             <button type="button" class="btn" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable' : 'Enable'}</button>
-            ${driver !== 'sqlite' ? `<button type="button" class="btn" data-action="db-secret" data-conn-id="${escapeHtml(id)}">Set Secret</button>` : ''}
+            ${driver !== 'sqlite' ? `<button type="button" class="btn" data-action="db-secret" data-conn-id="${escapeHtml(id)}" data-tooltip="Update write-only password or connection string.">Set Secret</button>` : ''}
             <button type="button" class="btn danger" data-action="db-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}">Delete</button>
           </div>
         </td>
@@ -83,118 +87,128 @@ function renderDbConnectionRowsHtml(connections) {
 }
 
 /**
- * Renders the client-side interactive script for `/db`.
+ * Renders the client-side form/widget helpers for Local DB (driver toggles, edit/reset, SSE refresh).
  *
+ * @param {{ defaultMaxRows: number, defaultTimeoutMs: number }} defaults
  * @returns {string}
  */
-function renderDbClientScript() {
+function renderDbWidgetsScript(defaults) {
+  const defaultsJson = JSON.stringify(defaults).replace(/</g, '\\u003c');
   return `<script>
-(function(){
-  function toggleDriverFields() {
-    var drvEl = document.getElementById('db-driver');
-    if (!drvEl) return;
-    var drv = drvEl.value;
-    var sq = document.getElementById('db-sqlite-fields');
-    var net = document.getElementById('db-net-fields');
-    if (sq) sq.classList.toggle('hidden', drv !== 'sqlite');
-    if (net) net.classList.toggle('hidden', drv === 'sqlite');
-    var portEl = document.getElementById('db-port');
-    if (portEl && (!portEl.value || portEl.value === '5432' || portEl.value === '3306')) {
-      portEl.value = drv === 'mysql' ? '3306' : '5432';
-    }
-  }
+    (() => {
+      const DB_DEFAULTS = ${defaultsJson};
 
-  document.addEventListener('change', function(e) {
-    if (e.target && e.target.id === 'db-driver') toggleDriverFields();
-  });
-
-  document.addEventListener('submit', async function(e) {
-    if (!e.target || e.target.id !== 'db-add-form') return;
-    e.preventDefault();
-    var form = e.target;
-    var drv = form.querySelector('#db-driver').value;
-    var payload = {
-      id: form.querySelector('#db-id').value.trim(),
-      name: form.querySelector('#db-name').value.trim(),
-      driver: drv,
-      allowWrites: form.querySelector('#db-allow-writes').checked,
-      maxRows: Number(form.querySelector('#db-max-rows').value || 200),
-      timeoutMs: Number(form.querySelector('#db-timeout-ms').value || 10000),
-      blockedTables: form.querySelector('#db-blocked-tables').value,
-      redactedColumns: form.querySelector('#db-redacted-columns').value,
-    };
-    if (drv === 'sqlite') {
-      payload.filePath = form.querySelector('#db-filepath').value.trim();
-    } else {
-      payload.host = form.querySelector('#db-host').value.trim();
-      payload.port = Number(form.querySelector('#db-port').value || (drv === 'mysql' ? 3306 : 5432));
-      payload.database = form.querySelector('#db-database').value.trim();
-      payload.username = form.querySelector('#db-username').value.trim();
-      payload.ssl = form.querySelector('#db-ssl').checked;
-      var pw = form.querySelector('#db-password').value;
-      var dsn = form.querySelector('#db-dsn').value.trim();
-      if (pw || dsn) {
-        payload.secrets = {};
-        if (pw) payload.secrets.password = pw;
-        if (dsn) payload.secrets.connectionString = dsn;
+      function readPageMeta() {
+        const el = document.getElementById('db-page-meta');
+        if (!el || !el.textContent) return { connections: [] };
+        try {
+          const parsed = JSON.parse(el.textContent);
+          return parsed && typeof parsed === 'object' ? parsed : { connections: [] };
+        } catch {
+          return { connections: [] };
+        }
       }
-    }
-    try {
-      await window.lmcpPostJson('/api/db/connections', payload);
-      form.reset();
-      toggleDriverFields();
-      if (window.showToast) window.showToast('Saved database connection', { type: 'success' });
-      if (window.refreshView) window.refreshView();
-    } catch (err) {
-      if (window.showToast) window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-    }
-  });
 
-  document.addEventListener('click', async function(e) {
-    var btn = e.target && e.target.closest ? e.target.closest('[data-action^="db-"]') : null;
-    if (!btn) return;
-    var action = btn.getAttribute('data-action');
-    var id = btn.getAttribute('data-conn-id');
-    if (!id) return;
-    try {
-      if (action === 'db-test') {
-        btn.disabled = true;
-        var res = await window.lmcpPostJson('/api/db/test', { id: id });
-        if (window.showToast) window.showToast('Connected: ' + (res.version || 'OK') + ' (' + (res.latencyMs || 0) + 'ms)', { type: 'success' });
-        if (window.refreshView) window.refreshView();
-      } else if (action === 'db-toggle') {
-        var nextEnabled = btn.getAttribute('data-enabled') === 'true';
-        await window.lmcpPostJson('/api/db/toggle', { id: id, enabled: nextEnabled });
-        if (window.showToast) window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + id, { type: 'success' });
-        if (window.refreshView) window.refreshView();
-      } else if (action === 'db-secret') {
-        var pwVal = window.lmcpPrompt ? await window.lmcpPrompt('Enter new database password for ' + id + ' (leave blank to clear):', '') : null;
-        if (pwVal === null) return;
-        await window.lmcpPostJson('/api/db/secrets', { id: id, secrets: { password: pwVal } });
-        if (window.showToast) window.showToast('Updated secret for ' + id, { type: 'success' });
-        if (window.refreshView) window.refreshView();
-      } else if (action === 'db-delete') {
-        var label = btn.getAttribute('data-conn-name') || id;
-        var ok = window.lmcpConfirm ? await window.lmcpConfirm({ title: 'Delete Connection', message: 'Permanently delete database connection "' + label + '"?', confirmLabel: 'Delete', danger: true }) : false;
-        if (!ok) return;
-        await window.lmcpPostJson('/api/db/delete', { id: id });
-        if (window.showToast) window.showToast('Deleted ' + id, { type: 'success' });
-        if (window.refreshView) window.refreshView();
+      function setVal(id, value) {
+        const el = document.getElementById(id);
+        if (el && 'value' in el) el.value = value == null ? '' : String(value);
       }
-    } catch (err) {
-      if (window.showToast) window.showToast(err && err.message ? err.message : String(err), { type: 'error' });
-    } finally {
-      btn.disabled = false;
-    }
-  });
 
-  window.addEventListener('lmcp:view-refreshed', toggleDriverFields);
-  window.addEventListener('lmcp:db-status', function() {
-    if (window.refreshView) window.refreshView();
-  });
-  toggleDriverFields();
-})();
-</script>`;
+      function setChecked(id, checked) {
+        const el = document.getElementById(id);
+        if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = Boolean(checked);
+      }
+
+      function toggleDriverFields() {
+        const drvEl = document.getElementById('db-driver');
+        if (!(drvEl instanceof HTMLSelectElement)) return;
+        const drv = drvEl.value;
+        const sq = document.getElementById('db-sqlite-fields');
+        const net = document.getElementById('db-net-fields');
+        if (sq) sq.classList.toggle('hidden', drv !== 'sqlite');
+        if (net) net.classList.toggle('hidden', drv === 'sqlite');
+        const portEl = document.getElementById('db-port');
+        if (portEl instanceof HTMLInputElement && (!portEl.value || portEl.value === '5432' || portEl.value === '3306')) {
+          portEl.value = drv === 'mysql' ? '3306' : '5432';
+        }
+      }
+
+      function resetForm() {
+        setVal('db-id', '');
+        setVal('db-name', '');
+        setVal('db-driver', 'sqlite');
+        setVal('db-filepath', '');
+        setVal('db-host', '');
+        setVal('db-port', '5432');
+        setVal('db-database', '');
+        setVal('db-username', '');
+        setVal('db-password', '');
+        setVal('db-dsn', '');
+        setChecked('db-ssl', false);
+        setVal('db-max-rows', DB_DEFAULTS.defaultMaxRows);
+        setVal('db-timeout-ms', DB_DEFAULTS.defaultTimeoutMs);
+        setVal('db-blocked-tables', '');
+        setVal('db-redacted-columns', '');
+        setChecked('db-allow-writes', false);
+        toggleDriverFields();
+      }
+
+      function populateById(connId) {
+        const meta = readPageMeta();
+        const c = (Array.isArray(meta.connections) ? meta.connections : []).find((item) => item && item.id === connId);
+        if (!c) return;
+        const drv = c.driver || 'sqlite';
+        setVal('db-id', c.id || '');
+        setVal('db-name', c.name || '');
+        setVal('db-driver', drv);
+        setVal('db-filepath', c.filePath || '');
+        setVal('db-host', c.host || '');
+        setVal('db-port', c.port || (drv === 'mysql' ? 3306 : 5432));
+        setVal('db-database', c.database || '');
+        setVal('db-username', c.username || '');
+        setVal('db-password', '');
+        setVal('db-dsn', '');
+        setChecked('db-ssl', Boolean(c.ssl));
+        setVal('db-max-rows', c.maxRows || DB_DEFAULTS.defaultMaxRows);
+        setVal('db-timeout-ms', c.timeoutMs || DB_DEFAULTS.defaultTimeoutMs);
+        setVal('db-blocked-tables', Array.isArray(c.blockedTables) ? c.blockedTables.join(', ') : '');
+        setVal('db-redacted-columns', Array.isArray(c.redactedColumns) ? c.redactedColumns.join(', ') : '');
+        setChecked('db-allow-writes', Boolean(c.allowWrites));
+        setVal('db-secret-id', c.id || '');
+        toggleDriverFields();
+        const editor = document.getElementById('db-editor-panel');
+        if (editor && typeof editor.scrollIntoView === 'function') {
+          editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+
+      function focusSecretEditor(connId) {
+        setVal('db-secret-id', connId || '');
+        const panel = document.getElementById('db-secrets-panel');
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        const pw = document.getElementById('db-secret-password');
+        if (pw instanceof HTMLElement) pw.focus();
+      }
+
+      function bindFormListeners() {
+        const drvEl = document.getElementById('db-driver');
+        if (drvEl && !drvEl.dataset.lmcpBound) {
+          drvEl.dataset.lmcpBound = '1';
+          drvEl.addEventListener('change', toggleDriverFields);
+        }
+        toggleDriverFields();
+      }
+
+      window.lmcpDbHelpers = { toggleDriverFields, resetForm, populateById, focusSecretEditor };
+      window.addEventListener('lmcp:view-refreshed', bindFormListeners);
+      window.addEventListener('lmcp:db-status', () => {
+        window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+      });
+      bindFormListeners();
+    })();
+  </script>`;
 }
 
 /**
@@ -205,9 +219,19 @@ function renderDbClientScript() {
  *   settings: Record<string, any>,
  *   services?: Array<Record<string, any>>,
  *   tools?: Array<Record<string, any>>,
+ *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   audit?: Array<Record<string, any>>,
  *   pendingApprovals?: Array<Record<string, any>>,
+ *   urls?: { openApiUrl?: string | null },
  *   proxy?: { paused?: boolean },
+ *   paused?: boolean,
+ *   enabled?: boolean,
+ *   state?: string,
+ *   readOnly?: boolean,
+ *   globalReadOnly?: boolean,
+ *   enableOpenApi?: boolean,
+ *   disabledTools?: string[],
+ *   collapsedSections?: Record<string, boolean>,
  * }} data
  * @returns {string}
  */
@@ -217,236 +241,350 @@ export function renderDbDashboardView(data) {
   const status = data.status || {};
   const dbSvcList = Array.isArray(data.services) ? data.services : [];
   const dbSvc = dbSvcList.find((sv) => sv.id === 'db');
-  const dbState = typeof status.state === 'string' ? status.state : dbSvc?.state;
-  const isPaused = Boolean(data.proxy?.paused ?? status.paused);
+  const svcEnabled = typeof data.enabled === 'boolean' ? data.enabled : Boolean(dbCfg.enabled);
+  const dbState =
+    typeof data.state === 'string'
+      ? data.state
+      : typeof status.state === 'string'
+        ? status.state
+        : typeof dbSvc?.state === 'string'
+          ? dbSvc.state
+          : svcEnabled
+            ? 'running'
+            : 'stopped';
+  const isPaused = Boolean(data.paused ?? data.proxy?.paused ?? status.paused);
+  const svcStatusText = isPaused
+    ? 'STOPPED'
+    : !svcEnabled
+      ? 'DISABLED'
+      : dbState === 'running'
+        ? 'RUNNING'
+        : String(dbState).toUpperCase();
   const connections = Array.isArray(status.connections) ? status.connections : [];
+  const enabledCount = connections.filter((c) => c.enabled !== false).length;
+  const healthyCount = connections.filter((c) => c.health?.lastTestOk === true).length;
+  const failingCount = connections.filter((c) => c.health?.lastTestOk === false).length;
   const dbHasIssue = Boolean(
-    dbCfg.enabled &&
-    ((dbState && dbState !== 'running') ||
-      dbSvc?.lastError ||
-      status.lastError ||
-      connections.some((c) => c.health?.lastTestOk === false))
+    svcEnabled && (dbState !== 'running' || dbSvc?.lastError || status.lastError || failingCount > 0)
   );
-  const globalReadOnly = Boolean(settings.readOnlyMode);
-  const effectiveReadOnly = Boolean(dbCfg.readOnly || globalReadOnly);
-  const collapsed = settings.dashboardCollapsedSections || {};
+  const globalReadOnly = Boolean(data.globalReadOnly ?? settings.readOnlyMode);
+  const serviceReadOnly = Boolean(dbCfg.readOnly);
+  const effectiveReadOnly = Boolean(data.readOnly || serviceReadOnly || globalReadOnly);
+  const enableOpenApi = Boolean(data.enableOpenApi ?? dbCfg.enableOpenApi);
+  const openApiUrl =
+    data.urls && typeof data.urls === 'object' && typeof data.urls.openApiUrl === 'string'
+      ? data.urls.openApiUrl
+      : null;
+  const collapsed = data.collapsedSections ?? settings.dashboardCollapsedSections ?? {};
   const setupDismissed = resolvePageSetupDismissed(settings, 'db');
   const setupStepStates = settings.dashboardSetupSteps || {};
   const tel = /** @type {Record<string, any>} */ (status.telemetry || {});
   const tools = /** @type {Array<{ name: string, category?: string, readOnlyAllowed?: boolean, active?: boolean }>} */ (
     Array.isArray(data.tools) ? data.tools : []
   );
-  const disabledTools = Array.isArray(dbCfg.disabledTools) ? dbCfg.disabledTools : [];
+  const disabledTools = Array.isArray(data.disabledTools)
+    ? data.disabledTools
+    : Array.isArray(dbCfg.disabledTools)
+      ? dbCfg.disabledTools
+      : [];
+  const availableCount = tools.filter((t) => t.active !== false).length;
   const auditEntries = /** @type {Array<Record<string, unknown>>} */ (Array.isArray(data.audit) ? data.audit : []);
+  const pageMetaJson = JSON.stringify({ connections }).replace(/</g, '\\u003c');
 
   const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'db');
 
-  const setupHtml = renderSetupSection({
-    pageId: 'db',
-    setupDismissed,
-    setupSteps: setupStepStates,
-    subtitle:
-      'Inspect SQLite, PostgreSQL, and MySQL schemas, run bounded read-only queries, and gate writes via ApprovalQueue.',
-    steps: [
-      {
-        id: 'db-enable',
-        title: '1. Enable Local DB',
-        descriptionHtml: 'Turn on the Local DB service in Overview or the sidebar.',
-        autoDone: Boolean(dbCfg.enabled),
-      },
-      {
-        id: 'db-add-conn',
-        title: '2. Add a database connection',
-        descriptionHtml: 'Register a local SQLite file, PostgreSQL, or MySQL connection (read-only by default).',
-        links: [{ href: '#sec-db-connections', label: 'Connections' }],
-        autoDone: connections.length > 0,
-      },
-      {
-        id: 'db-test-conn',
-        title: '3. Verify connectivity',
-        descriptionHtml: 'Click Test on any connection to verify read-only access.',
-        autoDone: connections.some((c) => c.health?.lastTestOk === true),
-      },
-    ],
-  });
-
-  const overviewHtml = `
-    <details id="sec-db-overview" class="section"${sectionOpenAttr(collapsed, 'sec-db-overview')}>
-      <summary class="section-summary"><h2>Overview &amp; Security Posture</h2></summary>
-      <div class="section-body">
-        <div class="kpi-grid">
-          <div class="kpi">
-            <div class="kpi-label">Service Status</div>
-            <div class="kpi-value"><span class="pill ${dbCfg.enabled ? 'ok' : ''}">${dbCfg.enabled ? 'Running' : 'Stopped'}</span></div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Access Mode</div>
-            <div class="kpi-value"><span class="pill ${effectiveReadOnly ? 'warn' : 'info'}">${effectiveReadOnly ? 'Read-Only' : 'Read-First (Approval Writes)'}</span></div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Connections</div>
-            <div class="kpi-value">${connections.length} <span class="muted">(${connections.filter((c) => c.enabled).length} enabled)</span></div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Default Limits</div>
-            <div class="kpi-value mono">${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s</div>
-          </div>
-        </div>
-        <div class="controls mt-12">
-          <label class="toggle">
-            <input type="checkbox" data-autosave-key="services.db.enabled" ${dbCfg.enabled ? 'checked' : ''} />
-            <span>Enable Local DB Service</span>
-          </label>
-          <label class="toggle">
-            <input type="checkbox" data-autosave-key="services.db.readOnly" ${effectiveReadOnly ? 'checked' : ''} ${globalReadOnly ? 'disabled title="Controlled by Global Read-Only Mode"' : ''} />
-            <span>Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
-          </label>
-          ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi: Boolean(dbCfg.enableOpenApi), openApiUrl: null })}
-          <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">Self-Repair</button>
-        </div>
-      </div>
-    </details>`;
-
-  const connectionsHtml = `
-    <details id="sec-db-connections" class="section"${sectionOpenAttr(collapsed, 'sec-db-connections')}>
-      <summary class="section-summary"><h2>Database Connections (${connections.length})</h2></summary>
-      <div class="section-body">
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Connection</th>
-                <th>Driver</th>
-                <th>Policy</th>
-                <th>Limits</th>
-                <th>Health</th>
-                <th class="text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>${renderDbConnectionRowsHtml(connections)}</tbody>
-          </table>
-        </div>
-
-        <h3 class="mt-16">Add / Update Connection</h3>
-        <form id="db-add-form" class="form-grid mt-8">
-          <label>
-            <span>Connection ID (slug)</span>
-            <input id="db-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="analytics-sqlite" />
-          </label>
-          <label>
-            <span>Display Name</span>
-            <input id="db-name" type="text" placeholder="Local Analytics DB" />
-          </label>
-          <label>
-            <span>Driver</span>
-            <select id="db-driver">
-              <option value="sqlite">SQLite (built-in node:sqlite)</option>
-              <option value="postgres">PostgreSQL (pg)</option>
-              <option value="mysql">MySQL / MariaDB (mysql2)</option>
-            </select>
-          </label>
-          <div id="db-sqlite-fields">
-            <label>
-              <span>SQLite File Path</span>
-              <input id="db-filepath" type="text" placeholder="/path/to/app.db" />
-            </label>
-          </div>
-          <div id="db-net-fields" class="hidden">
-            <label>
-              <span>Host</span>
-              <input id="db-host" type="text" placeholder="127.0.0.1" />
-            </label>
-            <label>
-              <span>Port</span>
-              <input id="db-port" type="number" min="1" max="65535" value="5432" />
-            </label>
-            <label>
-              <span>Database</span>
-              <input id="db-database" type="text" placeholder="mydb" />
-            </label>
-            <label>
-              <span>Username</span>
-              <input id="db-username" type="text" placeholder="readonly_user" />
-            </label>
-            <label>
-              <span>Password (write-only)</span>
-              <input id="db-password" type="password" autocomplete="new-password" placeholder="Stored in encrypted vault" />
-            </label>
-            <label>
-              <span>Or Connection String (write-only)</span>
-              <input id="db-dsn" type="password" autocomplete="new-password" placeholder="postgres://..." />
-            </label>
-            <label class="toggle">
-              <input id="db-ssl" type="checkbox" />
-              <span>Require TLS / SSL</span>
-            </label>
-          </div>
-          <label>
-            <span>Max Rows (1–1000)</span>
-            <input id="db-max-rows" type="number" min="1" max="1000" value="${dbCfg.defaultMaxRows}" />
-          </label>
-          <label>
-            <span>Timeout (ms)</span>
-            <input id="db-timeout-ms" type="number" min="1000" max="30000" value="${dbCfg.defaultTimeoutMs}" />
-          </label>
-          <label>
-            <span>Blocked Tables (comma-separated)</span>
-            <input id="db-blocked-tables" type="text" placeholder="users_secrets, audit_tokens" />
-          </label>
-          <label>
-            <span>Redacted Columns (comma-separated)</span>
-            <input id="db-redacted-columns" type="text" placeholder="password_hash, api_key, ssn" />
-          </label>
-          <label class="toggle">
-            <input id="db-allow-writes" type="checkbox" />
-            <span>Allow Approval-Gated Writes (db_execute)</span>
-          </label>
-          <div class="controls">
-            <button type="submit" class="btn primary">Save Connection</button>
-          </div>
-        </form>
-      </div>
-    </details>`;
-
-  const toolsHtml = `
-    <details id="sec-db-tools" class="section"${sectionOpenAttr(collapsed, 'sec-db-tools')}>
-      <summary class="section-summary"><h2>MCP Tools</h2></summary>
-      <div class="section-body">
-        ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
-      </div>
-    </details>`;
-
-  const telemetryHtml = renderTelemetrySection({
-    sectionId: 'sec-db-telemetry',
-    collapsedMap: collapsed,
-    totalRequests: tel.totalRequests ?? 0,
-    sampleCount: tel.sampleCount ?? 0,
-    p50Ms: tel.p50Ms ?? 0,
-    p95Ms: tel.p95Ms ?? 0,
-    metrics: [
-      { label: 'Queries', value: tel.queries ?? 0 },
-      { label: 'Writes', value: tel.writes ?? 0 },
-      { label: 'Exports', value: tel.exports ?? 0 },
-      { label: 'Writes Blocked', value: tel.writesBlocked ?? 0 },
-    ],
-    topTools: tel.topTools,
-  });
-
-  const auditHtml = renderAuditSection({
-    serviceId: 'db',
-    sectionId: 'sec-db-audit',
-    collapsedMap: collapsed,
-    auditEntries,
-    clearBtnId: 'btn-clear-db-audit',
-  });
-
   const bodyHtml = `
-    ${setupHtml}
-    ${overviewHtml}
-    ${connectionsHtml}
-    ${toolsHtml}
-    ${telemetryHtml}
-    ${auditHtml}
+    ${renderSetupSection({
+      pageId: 'db',
+      setupDismissed,
+      setupSteps: setupStepStates,
+      subtitle:
+        'Inspect SQLite, PostgreSQL, and MySQL schemas, run bounded read-only queries, and gate writes via ApprovalQueue.',
+      steps: [
+        {
+          id: 'db-enable',
+          title: '1. Enable Local DB',
+          descriptionHtml: 'Turn on the Local DB service in Overview below when you are ready to inspect databases.',
+          autoDone: svcEnabled,
+        },
+        {
+          id: 'db-add-conn',
+          title: '2. Add a database connection',
+          descriptionHtml: 'Register a local SQLite file, PostgreSQL, or MySQL connection (read-only by default).',
+          links: [{ href: '#sec-db-connections', label: 'Connections' }],
+          autoDone: connections.length > 0,
+        },
+        {
+          id: 'db-test-conn',
+          title: '3. Verify connectivity',
+          descriptionHtml: 'Click Test on any connection to verify read-only access.',
+          autoDone: healthyCount > 0,
+        },
+      ],
+    })}
+
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-db-overview"${sectionOpenAttr(collapsed, 'sec-db-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid mb-0">
+            <div class="card overview-card">
+              <h2>Security Posture</h2>
+              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'READ-FIRST'}</div>
+              <div class="meta">Approval-Gated Writes • Tools: ${availableCount} • Defaults: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s</div>
+              <div class="controls">
+                <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local DB (blocks SQL writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Service Status</h2>
+              <div class="metric">${escapeHtml(svcStatusText)}</div>
+              <div class="controls">
+                <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="db" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">Quick Restart</button>
+                <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">Self-Repair</button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>Connections</h2>
+              <div class="metric">${enabledCount} / ${connections.length}</div>
+              <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount}</div>
+              <div class="controls">
+                <a class="btn" href="#sec-db-connections">Manage Connections</a>
+              </div>
+            </div>
+            ${renderExtraToolsCardHtml(data.extraTools)}
+          </div>
+        </div>
+      </details>
+    </div>
+
+    ${renderTelemetrySection({
+      sectionId: 'sec-db-telemetry',
+      collapsedMap: collapsed,
+      totalRequests: tel.totalRequests ?? 0,
+      sampleCount: tel.sampleCount ?? 0,
+      p50Ms: tel.p50Ms ?? 0,
+      p95Ms: tel.p95Ms ?? 0,
+      metrics: [
+        { label: 'Queries', value: tel.queriesRun ?? 0 },
+        { label: 'Writes', value: tel.writesExecuted ?? 0 },
+        { label: 'Exports', value: tel.exportsRun ?? 0 },
+        { label: 'Writes Blocked', value: tel.writesBlocked ?? 0 },
+        { label: 'Approvals Requested', value: tel.approvalsRequested ?? 0 },
+      ],
+      topTools: tel.topTools,
+    })}
+
+    <div id="sec-db-connections" class="card section">
+      <details class="sec-details" data-section-id="sec-db-connections"${sectionOpenAttr(collapsed, 'sec-db-connections')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Database Connections (${connections.length})</span>
+        </summary>
+        <div class="sec-body">
+          <script id="db-page-meta" type="application/json">${pageMetaJson}</script>
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Database Connections">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-xl">Connection</th>
+                  <th class="nowrap">Driver</th>
+                  <th class="nowrap">Policy</th>
+                  <th class="col-md">Limits</th>
+                  <th class="nowrap">Health</th>
+                  <th class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody>${renderDbConnectionRowsHtml(connections)}</tbody>
+            </table>
+          </div>
+
+          <div id="db-editor-panel" class="subpanel mt-10">
+            <div class="svc-subpanel-header">
+              <div class="subpanel-title">Add / Edit Connection</div>
+              <div class="controls">
+                <button type="button" class="btn" data-action="db-form-reset">New Blank</button>
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="db-id">Connection ID (slug)</label>
+                <input id="db-id" type="text" data-no-autosave="true" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="analytics-sqlite" />
+              </div>
+              <div class="field">
+                <label for="db-name">Display Name</label>
+                <input id="db-name" type="text" data-no-autosave="true" placeholder="Local Analytics DB" />
+              </div>
+              <div class="field">
+                <label for="db-driver">Driver</label>
+                <select id="db-driver" data-no-autosave="true">
+                  <option value="sqlite">SQLite (built-in node:sqlite)</option>
+                  <option value="postgres">PostgreSQL (pg)</option>
+                  <option value="mysql">MySQL / MariaDB (mysql2)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="db-sqlite-fields" class="row mt-10">
+              <div class="field">
+                <label for="db-filepath">SQLite File Path</label>
+                <input id="db-filepath" type="text" data-no-autosave="true" placeholder="/path/to/app.db" />
+              </div>
+            </div>
+
+            <div id="db-net-fields" class="hidden">
+              <div class="row mt-10">
+                <div class="field">
+                  <label for="db-host">Host</label>
+                  <input id="db-host" type="text" data-no-autosave="true" placeholder="127.0.0.1" />
+                </div>
+                <div class="field">
+                  <label for="db-port">Port</label>
+                  <input id="db-port" type="number" min="1" max="65535" data-no-autosave="true" value="5432" />
+                </div>
+                <div class="field">
+                  <label for="db-database">Database</label>
+                  <input id="db-database" type="text" data-no-autosave="true" placeholder="mydb" />
+                </div>
+                <div class="field">
+                  <label for="db-username">Username</label>
+                  <input id="db-username" type="text" data-no-autosave="true" placeholder="readonly_user" />
+                </div>
+              </div>
+              <div class="row mt-10">
+                <div class="field">
+                  <label for="db-password">Password (write-only)</label>
+                  <input id="db-password" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Stored in encrypted vault" />
+                </div>
+                <div class="field">
+                  <label for="db-dsn">Or Connection String (write-only)</label>
+                  <input id="db-dsn" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="postgres://..." />
+                </div>
+                <div class="field">
+                  <div class="toggle-list">
+                    <div class="toggle-field">
+                      <label class="toggle-row" for="db-ssl">
+                        <span class="toggle-title">Require TLS / SSL</span>
+                        <span class="switch"><input id="db-ssl" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="row mt-10">
+              <div class="field">
+                <label for="db-max-rows">Max Rows (1–1000)</label>
+                <input id="db-max-rows" type="number" min="1" max="1000" data-no-autosave="true" value="${dbCfg.defaultMaxRows}" />
+              </div>
+              <div class="field">
+                <label for="db-timeout-ms">Timeout (ms)</label>
+                <input id="db-timeout-ms" type="number" min="1000" max="30000" data-no-autosave="true" value="${dbCfg.defaultTimeoutMs}" />
+              </div>
+              <div class="field">
+                <label for="db-blocked-tables">Blocked Tables (comma-separated)</label>
+                <input id="db-blocked-tables" type="text" data-no-autosave="true" placeholder="users_secrets, audit_tokens" />
+              </div>
+              <div class="field">
+                <label for="db-redacted-columns">Redacted Columns (comma-separated)</label>
+                <input id="db-redacted-columns" type="text" data-no-autosave="true" placeholder="password_hash, api_key, ssn" />
+              </div>
+            </div>
+
+            <div class="row mt-10">
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="db-allow-writes">
+                      <span class="toggle-title">Allow Approval-Gated Writes (db_execute)</span>
+                      <span class="switch"><input id="db-allow-writes" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="controls mt-10">
+              <button type="button" class="btn primary" data-action="db-save">Save Connection</button>
+            </div>
+          </div>
+
+          <div id="db-secrets-panel" class="subpanel mt-10">
+            <div class="subpanel-title">Credentials &amp; Secrets</div>
+            <div class="field-desc">Select a PostgreSQL or MySQL connection ID to update stored credentials. Values are write-only and never displayed.</div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="db-secret-id">Connection ID</label>
+                <input id="db-secret-id" type="text" data-no-autosave="true" placeholder="e.g. prod-replica" />
+              </div>
+              <div class="field">
+                <label for="db-secret-password">Password (write-only)</label>
+                <input id="db-secret-password" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
+              <div class="field">
+                <label for="db-secret-dsn">Connection String (write-only)</label>
+                <input id="db-secret-dsn" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
+            </div>
+            <div class="controls mt-10">
+              <button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-db-security" class="card section">
+      <details class="sec-details" data-section-id="sec-db-security"${sectionOpenAttr(collapsed, 'sec-db-security')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Limits</span>
+        </summary>
+        <div class="sec-body">
+          <div class="row">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-db-readonly">
+                    <span class="toggle-title">Service Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
+                    <span class="switch"><input id="set-db-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only Mode."' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks SQL write tools across all database connections while keeping schema inspection and bounded SELECT queries available.</div>
+                </div>
+                ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi, openApiUrl })}
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-db-max-rows">Default Max Rows (1–1000)</label>
+              <input id="set-db-max-rows" type="number" min="1" max="1000" data-autosave-key="defaultMaxRows" value="${dbCfg.defaultMaxRows}" />
+              <label for="set-db-timeout-ms" class="mt-10">Default Timeout (ms)</label>
+              <input id="set-db-timeout-ms" type="number" min="1000" max="30000" data-autosave-key="defaultTimeoutMs" value="${dbCfg.defaultTimeoutMs}" />
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-db-tools" class="card section">
+      <details class="sec-details" data-section-id="sec-db-tools"${sectionOpenAttr(collapsed, 'sec-db-tools')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Per-Tool Access</span>
+        </summary>
+        <div class="sec-body">
+          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
+        </div>
+      </details>
+    </div>
+
+    ${renderAuditSection({
+      serviceId: 'db',
+      sectionId: 'sec-db-audit',
+      collapsedMap: collapsed,
+      auditEntries,
+      clearBtnId: 'btn-clear-db-audit',
+    })}
   `;
 
   const scriptHtml = renderServiceClientScript({
@@ -458,12 +596,196 @@ export function renderDbDashboardView(data) {
     auditEntries,
     refreshSectionIds: [
       'sec-setup',
-      'sec-db-overview',
-      'sec-db-connections',
-      'sec-db-tools',
+      'sec-overview',
       'sec-db-telemetry',
+      'sec-db-connections',
+      'sec-db-security',
+      'sec-db-tools',
       'sec-db-audit',
     ],
+    helperJs: `
+      function blurActiveInSection(sectionId) {
+        const sec = document.getElementById(sectionId);
+        const active = document.activeElement;
+        if (
+          sec &&
+          active instanceof HTMLElement &&
+          sec.contains(active) &&
+          (active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement)
+        ) {
+          active.blur();
+        }
+      }
+      if (typeof window.lmcpInitCollapsibleSections === 'function') {
+        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsed).replace(/</g, '\\u003c')});
+      }
+    `,
+    extraActionsJs: `
+      if (action === 'db-form-reset') {
+        if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
+        return;
+      }
+      if (action === 'db-edit') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpDbHelpers) window.lmcpDbHelpers.populateById(cid);
+        return;
+      }
+      if (action === 'db-secret') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpDbHelpers) window.lmcpDbHelpers.focusSecretEditor(cid);
+        return;
+      }
+      if (action === 'db-save') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const chk = (id) => {
+          const el = document.getElementById(id);
+          return Boolean(el && 'checked' in el && el.checked);
+        };
+        const drv = val('db-driver') || 'sqlite';
+        const payload = {
+          id: val('db-id'),
+          name: val('db-name'),
+          driver: drv,
+          allowWrites: chk('db-allow-writes'),
+          maxRows: Number(val('db-max-rows') || ${dbCfg.defaultMaxRows}),
+          timeoutMs: Number(val('db-timeout-ms') || ${dbCfg.defaultTimeoutMs}),
+          blockedTables: val('db-blocked-tables'),
+          redactedColumns: val('db-redacted-columns'),
+        };
+        if (drv === 'sqlite') {
+          payload.filePath = val('db-filepath');
+        } else {
+          payload.host = val('db-host');
+          payload.port = Number(val('db-port') || (drv === 'mysql' ? 3306 : 5432));
+          payload.database = val('db-database');
+          payload.username = val('db-username');
+          payload.ssl = chk('db-ssl');
+          const pwEl = document.getElementById('db-password');
+          const pw = pwEl && 'value' in pwEl ? String(pwEl.value) : '';
+          const dsn = val('db-dsn');
+          if (pw || dsn) {
+            payload.secrets = {};
+            if (pw) payload.secrets.password = pw;
+            if (dsn) payload.secrets.connectionString = dsn;
+          }
+        }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/db/connections', payload);
+          if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
+          window.showToast('Saved database connection "' + payload.id + '"', { type: 'success' });
+          blurActiveInSection('sec-db-connections');
+          await refreshView();
+        } catch (err) {
+          window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'db-save-secrets') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const id = val('db-secret-id');
+        if (!id) {
+          window.showToast('Enter a Connection ID first.', { type: 'error' });
+          return;
+        }
+        const pwEl = document.getElementById('db-secret-password');
+        const pw = pwEl && 'value' in pwEl ? String(pwEl.value) : '';
+        const dsn = val('db-secret-dsn');
+        const secrets = {};
+        if (pw) secrets.password = pw;
+        if (dsn) secrets.connectionString = dsn;
+        if (Object.keys(secrets).length === 0) {
+          window.showToast('Enter a password or connection string to update.', { type: 'error' });
+          return;
+        }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/db/secrets', { id, secrets });
+          ['db-secret-password', 'db-secret-dsn'].forEach((fid) => {
+            const el = document.getElementById(fid);
+            if (el && 'value' in el) el.value = '';
+          });
+          window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
+          blurActiveInSection('sec-db-connections');
+          await refreshView();
+        } catch (err) {
+          window.showToast('Secret update failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'db-test') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        if (!id) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const res = await window.lmcpPostJson('/api/db/test', { id });
+          window.showToast('Connected: ' + (res.version || 'OK') + ' (' + (res.latencyMs || 0) + 'ms)', { type: 'success' });
+        } catch (err) {
+          window.showToast('Test failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          blurActiveInSection('sec-db-connections');
+          await refreshView();
+        }
+        return;
+      }
+      if (action === 'db-toggle') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        const nextEnabled = btn.getAttribute('data-enabled') === 'true';
+        if (!id) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/db/toggle', { id, enabled: nextEnabled });
+          window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + id, { type: 'success' });
+          blurActiveInSection('sec-db-connections');
+          await refreshView();
+        } catch (err) {
+          window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'db-delete') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        const label = btn.getAttribute('data-conn-name') || id;
+        if (!id) return;
+        const ok = await window.lmcpConfirm({
+          title: 'Delete Connection',
+          message: 'Permanently delete database connection "' + label + '"?',
+          confirmLabel: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/db/delete', { id });
+          window.showToast('Deleted ' + id, { type: 'success' });
+          blurActiveInSection('sec-db-connections');
+          await refreshView();
+        } catch (err) {
+          window.showToast('Delete failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+    `,
+  });
+
+  const widgetsScript = renderDbWidgetsScript({
+    defaultMaxRows: dbCfg.defaultMaxRows,
+    defaultTimeoutMs: dbCfg.defaultTimeoutMs,
   });
 
   return renderDashboardShell({
@@ -472,7 +794,7 @@ export function renderDbDashboardView(data) {
     navItems: buildServiceNavItems(/** @type {any[]} */ (data.services ?? []), isPaused),
     topbarActionsHtml,
     bodyHtml,
-    scriptHtml: `${scriptHtml}\n${renderDbClientScript()}`,
+    scriptHtml: `${scriptHtml}\n${widgetsScript}`,
     paused: isPaused,
   });
 }

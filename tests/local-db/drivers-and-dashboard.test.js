@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
+import vm from 'node:vm';
 import { renderDbDashboardView } from '../../src/local-db/dashboard-view.js';
 import {
   __setMysqlModuleForTest,
@@ -498,8 +499,18 @@ describe('Local DB dashboard view rendering branches', () => {
       settings: { services: { db: { enabled: false, readOnly: false } } },
     });
     assert.ok(emptyHtml.includes('No database connections configured yet'));
-    assert.ok(emptyHtml.includes('Stopped'));
-    assert.ok(emptyHtml.includes('Read-First (Approval Writes)'));
+    assert.ok(emptyHtml.includes('DISABLED'));
+    assert.ok(emptyHtml.includes('READ-FIRST'));
+    assert.equal(emptyHtml.includes('data-autosave-key="services.db.'), false);
+    assert.equal(emptyHtml.includes('lmcpPrompt('), false);
+    assert.ok(emptyHtml.includes('data-autosave-key="readOnly"'));
+    assert.ok(emptyHtml.includes('data-autosave-key="defaultMaxRows"'));
+    assert.ok(emptyHtml.includes('data-autosave-key="defaultTimeoutMs"'));
+    assert.ok(emptyHtml.includes('data-section-id="sec-db-overview"'));
+    assert.ok(emptyHtml.includes('data-section-id="sec-db-connections"'));
+    assert.ok(emptyHtml.includes('data-section-id="sec-db-security"'));
+    assert.ok(emptyHtml.includes('data-section-id="sec-db-tools"'));
+    assert.ok(emptyHtml.includes('type="password" autocomplete="new-password"'));
 
     const richHtml = renderDbDashboardView({
       status: {
@@ -544,21 +555,28 @@ describe('Local DB dashboard view rendering branches', () => {
           sampleCount: 12,
           p50Ms: 4,
           p95Ms: 18,
-          queries: 10,
-          writes: 1,
-          exports: 1,
-          writesBlocked: 0,
+          queriesRun: 10,
+          writesExecuted: 1,
+          exportsRun: 1,
+          writesBlocked: 2,
+          approvalsRequested: 3,
         },
+      },
+      urls: {
+        openApiUrl: 'http://127.0.0.1:8931/db/openapi.json',
       },
       settings: {
         readOnlyMode: true,
         services: { db: { enabled: true, readOnly: false, enableOpenApi: true, disabledTools: ['db_execute'] } },
       },
-      services: [{ id: 'db', name: 'Local DB', enabled: true, running: true }],
+      services: [{ id: 'db', name: 'Local DB', enabled: true, state: 'running' }],
+      extraTools: [{ name: 'db_helper', title: 'Helper', category: 'combo', active: true }],
       tools: [{ name: 'db_query', category: 'read', readOnlyAllowed: true, active: true }],
       audit: [{ ts: '2026-01-01T00:00:00Z', tool: 'db_query', status: 'ok' }],
     });
 
+    assert.ok(richHtml.includes('RUNNING'));
+    assert.ok(richHtml.includes('READ-ONLY'));
     assert.ok(richHtml.includes('Healthy'));
     assert.ok(richHtml.includes('Failing'));
     assert.ok(richHtml.includes('Untested'));
@@ -569,5 +587,17 @@ describe('Local DB dashboard view rendering branches', () => {
     assert.ok(richHtml.includes('Disabled'));
     assert.ok(richHtml.includes('(Global ON)'));
     assert.ok(richHtml.includes('Set Secret'));
+    assert.ok(richHtml.includes('data-action="db-edit"'));
+    assert.ok(richHtml.includes('http://127.0.0.1:8931/db/openapi.json'));
+    assert.ok(richHtml.includes('Approvals Requested'));
+    assert.ok(richHtml.includes('db_helper'));
+    assert.match(richHtml, /<div class="meta">Queries<\/div>\s*<div class="metric">10<\/div>/);
+    const scripts = [...richHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].filter(
+      (m) => !/type="application\/json"/i.test(m[0])
+    );
+    assert.ok(scripts.length > 0);
+    for (const m of scripts) {
+      assert.doesNotThrow(() => new vm.Script(m[1], { filename: 'db-dashboard.inline.js' }));
+    }
   });
 });

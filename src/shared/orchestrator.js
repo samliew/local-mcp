@@ -1559,15 +1559,34 @@ export class LocalBrowserMcpOrchestrator {
           return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
         },
         getDbDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          const status = this.dbService.getStatus();
           return {
             services: this.registry.list().map((svc) => svc.getStatus()),
-            status: this.dbService.getStatus(),
+            status,
+            enabled: this.dbService.enabled,
+            state: this.dbService.state,
+            readOnly: this.dbService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            enableOpenApi: Boolean(s.services?.db?.enableOpenApi),
+            disabledTools: Array.from(this.dbService.disabledTools),
             settings: this.settingsStore.getPublic(),
             tools: this.dbService.listRegisteredTools(),
+            extraTools: this.dbService.getExtraToolsStatus(),
             audit: this.auditLog
               .getRecent(80)
               .filter((e) => String(e.transport) === 'db' || String(e.toolName || '').startsWith('db_')),
             pendingApprovals: this.approvalQueue.getPending(),
+            urls: {
+              sharedPublicMcp: allUrls.sharedPublicMcp,
+              sharedLocalMcp: allUrls.sharedLocalMcp,
+              openApiUrl: allUrls.dbOpenApiUrl,
+            },
+            proxy: this.proxy.getStats(),
+            collapsedSections: s.dashboardCollapsedSections ?? {},
+            paused: this.proxy.isPaused(),
           };
         },
         updateDbSettings: async (patch) => {
@@ -3304,6 +3323,7 @@ export class LocalBrowserMcpOrchestrator {
       desktopOpenApiUrl: `${openApiOrigin}/desktop/openapi.json${tokenSuffix}`,
       downloadOpenApiUrl: `${openApiOrigin}/download/openapi.json${tokenSuffix}`,
       connectorOpenApiUrl: `${openApiOrigin}/connector/openapi.json${tokenSuffix}`,
+      dbOpenApiUrl: `${openApiOrigin}/db/openapi.json${tokenSuffix}`,
     };
   }
 
