@@ -11,7 +11,9 @@ import { createBatchTools } from '../../src/local-folder/tools/batch-tools.js';
  * @param {string} rootDir
  */
 function makeFolderCtx(rootDir) {
-  const mounts = new MountManager([{ name: 'work', path: rootDir, readOnly: false }]);
+  const mounts = new MountManager([
+    { name: 'work', rootPath: rootDir, readOnly: false, addedAt: new Date().toISOString() },
+  ]);
   return {
     mounts,
     getSecurity: () => ({
