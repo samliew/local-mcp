@@ -170,12 +170,16 @@ describe('fs-tools branch coverage', () => {
       const readBatch = await /** @type {any} */ (byName.get('read_files')).handler(
         {
           mount: mount.name,
-          files: [{ path: 'src/app.js' }, { path: 'src/missing.js' }],
-          maxTotalChars: 2000,
+          paths: [
+            'src/app.js',
+            { path: 'src/app.js', startLine: 0 },
+            { path: 'src/app.js', startLine: 3, endLine: 1 },
+            { path: 'src/missing.js' },
+          ],
         },
         ctx
       );
-      assert.equal(readBatch.files.length, 2);
+      assert.equal(readBatch.files.length, 4);
 
       const outline = await /** @type {any} */ (byName.get('file_outline')).handler(
         { mount: mount.name, path: 'src/app.js' },

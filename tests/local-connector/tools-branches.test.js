@@ -14,6 +14,7 @@ import { DEFAULT_CONNECTOR_SETTINGS } from '../../src/shared/settings-store.js';
  *   serviceReadOnly?: boolean,
  *   rateLimitPerMin?: number,
  *   httpHandler?: (req: Record<string, unknown>) => Promise<Record<string, unknown>>,
+ *   webhookHandler?: (req: Record<string, unknown>) => Promise<Record<string, unknown>>,
  *   disableOnGetCount?: number,
  * }} [opts]
  */
@@ -62,9 +63,14 @@ function makeConnectorHarness(opts = {}) {
         status: 200,
         headers: { 'content-type': 'application/json' },
         body: { ok: true },
+        bytes: 12,
         truncated: false,
         durationMs: 5,
       };
+    },
+    executeWebhookSend: async (/** @type {Record<string, unknown>} */ req) => {
+      if (opts.webhookHandler) return opts.webhookHandler(req);
+      return { ok: true, status: 204, durationMs: 4 };
     },
   });
 
@@ -173,7 +179,7 @@ describe('LocalConnector tools branch coverage', () => {
     assert.ok(h.metrics.includes('approvalRequested'));
   });
 
-  it('covers connector_paginate next-link and cursor edge cases plus unknown connection errors', async () => {
+  it('covers connection_paginate link_header, json_next_url, origin mismatch, byte cap, and abort', async () => {
     const conn = {
       id: 'gh',
       name: 'GitHub',
@@ -186,34 +192,67 @@ describe('LocalConnector tools branch coverage', () => {
       blockedPaths: [],
       actions: [],
     };
-    let pageCalls = 0;
+    const hookConn = { ...conn, id: 'hook', kind: 'webhook' };
+
+    // 1. json_cursor + link_header with rel="next"
+    let mode = 'cursor';
+    let callIdx = 0;
     const h = makeConnectorHarness({
-      connections: [conn],
+      connections: [conn, hookConn],
       httpHandler: async () => {
-        pageCalls += 1;
-        if (pageCalls === 1) {
+        callIdx += 1;
+        if (mode === 'cursor') {
+          if (callIdx === 1) {
+            return {
+              ok: true,
+              status: 200,
+              headers: {},
+              body: { meta: { next_cursor: 'c2' }, data: [1] },
+              bytes: 30,
+            };
+          }
+          return { ok: true, status: 200, headers: {}, body: { meta: {}, data: [2] }, bytes: 20 };
+        }
+        if (mode === 'link_ok') {
+          if (callIdx === 1) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { link: '<https://api.example.com/items?page=2>; rel="next"' },
+              body: [1],
+              bytes: 20,
+            };
+          }
+          return { ok: true, status: 200, headers: {}, body: [2], bytes: 20 };
+        }
+        if (mode === 'link_bad_origin') {
           return {
             ok: true,
             status: 200,
-            headers: { link: '<https://api.example.com/items?page=2>; rel="prev"' },
-            body: { meta: { next_cursor: 'c2' }, data: [1] },
-            truncated: false,
-            durationMs: 3,
+            headers: { link: '<https://evil.example.org/items?page=2>; rel="next"' },
+            body: [1],
+            bytes: 20,
           };
         }
-        return {
-          ok: true,
-          status: 200,
-          headers: {},
-          body: { meta: {}, data: [2] },
-          truncated: false,
-          durationMs: 3,
-        };
+        if (mode === 'next_url_ok') {
+          if (callIdx === 1) {
+            return { ok: true, status: 200, headers: {}, body: { next: '/items?page=2' }, bytes: 20 };
+          }
+          return { ok: true, status: 200, headers: {}, body: {}, bytes: 20 };
+        }
+        if (mode === 'next_url_bad_origin') {
+          return { ok: true, status: 200, headers: {}, body: { next: 'https://evil.example.org/p2' }, bytes: 20 };
+        }
+        throw new Error('Response body exceeded maxBytes limit');
       },
     });
 
     const pagTool = /** @type {any} */ (h.byName.get('connection_paginate'));
-    const res = await pagTool.handler(
+
+    await assert.rejects(() => pagTool.handler({ connectionId: 'missing', path: '/items' }, {}), /not found/i);
+    await assert.rejects(() => pagTool.handler({ connectionId: 'hook', path: '/items' }, {}), /not an API connection/i);
+
+    const resCursor = await pagTool.handler(
       {
         connectionId: 'gh',
         path: '/items',
@@ -224,13 +263,186 @@ describe('LocalConnector tools branch coverage', () => {
       },
       {}
     );
-    assert.equal(res.pageCount, 2);
+    assert.equal(resCursor.pageCount, 2);
 
-    // Unknown connection
-    await assert.rejects(
-      () =>
-        /** @type {any} */ (h.byName.get('connection_call_api')).handler({ connectionId: 'missing', path: '/' }, {}),
-      /not found/i
+    mode = 'link_ok';
+    callIdx = 0;
+    const resLink = await pagTool.handler(
+      { connectionId: 'gh', path: '/items', nextMode: 'link_header', maxPages: 3 },
+      {}
     );
+    assert.equal(resLink.pageCount, 2);
+
+    mode = 'link_bad_origin';
+    await assert.rejects(
+      () => pagTool.handler({ connectionId: 'gh', path: '/items', nextMode: 'link_header', maxPages: 3 }, {}),
+      /does not match connection origin/i
+    );
+
+    mode = 'next_url_ok';
+    callIdx = 0;
+    const resNextUrl = await pagTool.handler(
+      { connectionId: 'gh', path: '/items', nextMode: 'json_next_url', maxPages: 3 },
+      {}
+    );
+    assert.equal(resNextUrl.pageCount, 2);
+
+    mode = 'next_url_bad_origin';
+    await assert.rejects(
+      () => pagTool.handler({ connectionId: 'gh', path: '/items', nextMode: 'json_next_url', maxPages: 3 }, {}),
+      /does not match connection origin/i
+    );
+
+    mode = 'exceeded';
+    const resCap = await pagTool.handler({ connectionId: 'gh', path: '/items', maxTotalBytes: 2048 }, {});
+    assert.equal(resCap.truncated, true);
+
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => pagTool.handler({ connectionId: 'gh', path: '/items' }, { signal: ac.signal }),
+      /cancelled/i
+    );
+  });
+
+  it('covers connection_graphql, connection_batch_call, connection_webhook_send, saved actions, and OAuth status/start', async () => {
+    const apiConn = {
+      id: 'api',
+      name: 'API',
+      enabled: true,
+      kind: 'rest',
+      baseUrl: 'https://api.example.com',
+      auth: { type: 'none' },
+      readOnly: false,
+      allowWriteMethods: true,
+      requireApproval: 'never',
+      allowedPaths: ['/**'],
+      blockedPaths: [],
+      actions: [
+        {
+          id: 'get-item',
+          name: 'Get Item',
+          method: 'GET',
+          pathTemplate: '/items/{id}',
+          defaultHeaders: { 'X-App': '1' },
+        },
+        {
+          id: 'create-item',
+          name: 'Create Item',
+          method: 'POST',
+          pathTemplate: '/items',
+          defaultHeaders: { 'Content-Type': 'text/plain' },
+        },
+      ],
+    };
+    const oauthConn = {
+      ...apiConn,
+      id: 'oauth-api',
+      auth: { type: 'oauth2', oauth2: { scopes: ['read'], grant: 'authorization_code' } },
+      secrets: { accessToken: 'tok', refreshToken: 'ref', expiresAt: Date.now() - 1000 },
+    };
+    const hookConn = {
+      ...apiConn,
+      id: 'hook',
+      kind: 'webhook',
+    };
+
+    const h = makeConnectorHarness({ connections: [apiConn, oauthConn, hookConn] });
+
+    // connection_graphql
+    const gqlRes = await /** @type {any} */ (h.byName.get('connection_graphql')).handler(
+      {
+        connectionId: 'api',
+        path: '/graphql',
+        query: 'query { viewer { id } }',
+        operationName: 'Viewer',
+        timeoutMs: 2000,
+        maxResponseBytes: 4096,
+      },
+      {}
+    );
+    assert.equal(gqlRes.status, 200);
+
+    // connection_batch_call (raw body, JSON body, missing conn, webhook conn, stopOnError)
+    const batchRes = await /** @type {any} */ (h.byName.get('connection_batch_call')).handler(
+      {
+        concurrency: 2,
+        stopOnError: false,
+        calls: [
+          { connectionId: 'api', method: 'GET', path: '/a' },
+          {
+            connectionId: 'api',
+            method: 'POST',
+            path: '/b',
+            body: 'raw-text',
+            headers: { 'Content-Type': 'text/plain' },
+          },
+          { connectionId: 'api', method: 'POST', path: '/c', body: { k: 1 } },
+          { connectionId: 'missing', method: 'GET', path: '/d' },
+          { connectionId: 'hook', method: 'GET', path: '/e' },
+        ],
+      },
+      {}
+    );
+    assert.equal(batchRes.total, 5);
+    assert.equal(batchRes.results[3].ok, false);
+    assert.equal(batchRes.results[4].ok, false);
+
+    // connection_batch_call with stopOnError + byte cap
+    const stopBatch = await /** @type {any} */ (h.byName.get('connection_batch_call')).handler(
+      {
+        concurrency: 1,
+        stopOnError: true,
+        calls: [
+          { connectionId: 'missing', method: 'GET', path: '/x' },
+          { connectionId: 'api', method: 'GET', path: '/y' },
+        ],
+      },
+      {}
+    );
+    assert.match(String(stopBatch.results[1].error), /Skipped/i);
+
+    // connection_webhook_send (non-webhook error, raw, template)
+    const hookTool = /** @type {any} */ (h.byName.get('connection_webhook_send'));
+    await assert.rejects(() => hookTool.handler({ connectionId: 'missing' }, {}), /not found/i);
+    await assert.rejects(() => hookTool.handler({ connectionId: 'api' }, {}), /not a webhook connection/i);
+    const whRes = await hookTool.handler(
+      { connectionId: 'hook', mode: 'template', event: 'job_completed', title: 'Done', summary: 'All set' },
+      {}
+    );
+    assert.equal(whRes.ok, true);
+
+    // connection_action_list & connection_action_run
+    const listAct = await /** @type {any} */ (h.byName.get('connection_action_list')).handler(
+      { connectionId: 'api' },
+      {}
+    );
+    assert.equal(listAct.count, 2);
+
+    const runAct = /** @type {any} */ (h.byName.get('connection_action_run'));
+    await assert.rejects(() => runAct.handler({ connectionId: 'hook', actionId: 'get-item' }, {}), /not an API/i);
+    await assert.rejects(() => runAct.handler({ connectionId: 'api', actionId: 'nope' }, {}), /not found/i);
+    const actGet = await runAct.handler(
+      { connectionId: 'api', actionId: 'get-item', params: { id: 7 }, query: { full: true } },
+      {}
+    );
+    assert.equal(actGet.status, 200);
+    const actPostRaw = await runAct.handler({ connectionId: 'api', actionId: 'create-item', body: 'hello' }, {});
+    assert.equal(actPostRaw.status, 200);
+    const actPostJson = await runAct.handler({ connectionId: 'api', actionId: 'create-item', body: { a: 1 } }, {});
+    assert.equal(actPostJson.status, 200);
+
+    // connection_oauth_status & connection_oauth_start
+    const oauthStatus = /** @type {any} */ (h.byName.get('connection_oauth_status'));
+    const stOAuth = await oauthStatus.handler({ connectionId: 'oauth-api' }, {});
+    assert.equal(stOAuth.connected, true);
+    assert.equal(stOAuth.expired, true);
+    const stNone = await oauthStatus.handler({ connectionId: 'api' }, {});
+    assert.equal(stNone.connected, false);
+
+    const oauthStart = /** @type {any} */ (h.byName.get('connection_oauth_start'));
+    await assert.rejects(() => oauthStart.handler({ connectionId: 'api' }, {}), /does not use OAuth 2.0/i);
+    const started = await oauthStart.handler({ connectionId: 'oauth-api' }, {});
+    assert.match(started.authorizeUrl, /connect=oauth-api/);
   });
 });
