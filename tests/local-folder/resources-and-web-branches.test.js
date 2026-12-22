@@ -38,10 +38,10 @@ describe('local-folder resources and web-tools branch coverage', () => {
       });
 
       const mounts = new MountManager();
-      const mount = mounts.addMount(tmpDir, { name: 'proj', readOnly: false });
+      const mount = mounts.addMount(tmpDir, { readOnly: false });
 
       const listed = await listAllResources(mounts);
-      assert.ok(listed.some((r) => r.name === 'proj/hello.md'));
+      assert.ok(listed.some((r) => r.name === `${mount.name}/hello.md`));
       assert.equal(
         listed.some((r) => r.name.includes('.env')),
         false
@@ -69,13 +69,13 @@ describe('local-folder resources and web-tools branch coverage', () => {
       await assert.rejects(() => readResourceContents(mounts, buildResourceUri(mount.name, '.env')), /Secret|Blocked/i);
 
       // completeArgument branches: mount, unknown arg, path at root, path in subdir, missing dir
-      assert.deepEqual(await completeArgument(mounts, 'mount', 'pr'), ['proj']);
+      assert.deepEqual(await completeArgument(mounts, 'mount', mount.name.slice(0, 2)), [mount.name]);
       assert.deepEqual(await completeArgument(mounts, 'other', 'x'), []);
-      const rootComp = await completeArgument(mounts, 'path', 'h', { mount: 'proj' });
+      const rootComp = await completeArgument(mounts, 'path', 'h', { mount: mount.name });
       assert.deepEqual(rootComp, ['hello.md']);
-      const subComp = await completeArgument(mounts, 'path', 'sub/i', { mount: 'proj' });
+      const subComp = await completeArgument(mounts, 'path', 'sub/i', { mount: mount.name });
       assert.deepEqual(subComp, ['sub/icon.png']);
-      const missComp = await completeArgument(mounts, 'path', 'nope/x', { mount: 'proj' });
+      const missComp = await completeArgument(mounts, 'path', 'nope/x', { mount: mount.name });
       assert.deepEqual(missComp, []);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });

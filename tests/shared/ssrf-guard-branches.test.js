@@ -68,31 +68,36 @@ describe('ssrf-guard branch coverage', () => {
   });
 
   it('covers validateOutboundUrl protocol, credential, blocked host, DNS failure, and private/public IP branches', async () => {
-    await assert.rejects(() => validateOutboundUrl('not a url'), /Invalid URL/i);
-    await assert.rejects(() => validateOutboundUrl('ftp://example.com/a'), /Disallowed URL protocol|scheme/i);
-    await assert.rejects(() => validateOutboundUrl('https://user:pass@example.com/a'), /credentials/i);
-    await assert.rejects(() => validateOutboundUrl('http://localhost/a'), /private|loopback|blocked|local/i);
-    await assert.rejects(() => validateOutboundUrl('http://169.254.169.254/latest'), /metadata|private|blocked/i);
+    assert.equal((await validateOutboundUrl('not a url')).ok, false);
+    assert.equal((await validateOutboundUrl('ftp://example.com/a')).ok, false);
+    assert.equal((await validateOutboundUrl('https://user:pass@example.com/a')).ok, false);
+    assert.equal((await validateOutboundUrl('http://localhost/a')).ok, false);
+    assert.equal((await validateOutboundUrl('http://169.254.169.254/latest')).ok, false);
 
-    await assert.rejects(
-      () =>
-        validateOutboundUrl('https://empty.example.com', {
+    assert.equal(
+      (
+        await validateOutboundUrl('https://empty.example.com', {
           lookupFn: /** @type {any} */ (async () => []),
-        }),
-      /DNS|resolve/i
+        })
+      ).ok,
+      false
     );
 
-    await assert.rejects(
-      () =>
-        validateOutboundUrl('https://private.example.com', {
+    assert.equal(
+      (
+        await validateOutboundUrl('https://private.example.com', {
           lookupFn: /** @type {any} */ (async () => [{ address: '10.0.0.5', family: 4 }]),
-        }),
-      /private|blocked/i
+        })
+      ).ok,
+      false
     );
 
     const ok = await validateOutboundUrl('https://public.example.com/path', {
       lookupFn: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
     });
-    assert.equal(ok.pinned.address, '93.184.216.34');
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.resolvedIps[0].address, '93.184.216.34');
+    }
   });
 });
