@@ -55,7 +55,7 @@ function makeConnectorHarness(opts = {}) {
   });
 
   const httpClient = /** @type {any} */ ({
-    request: async (/** @type {Record<string, unknown>} */ req) => {
+    executeRequest: async (/** @type {Record<string, unknown>} */ req) => {
       if (opts.httpHandler) return opts.httpHandler(req);
       return {
         ok: true,
@@ -119,7 +119,7 @@ describe('LocalConnector tools branch coverage', () => {
       auth: { type: 'none' },
       readOnly: false,
       allowWriteMethods: true,
-      requireApprovalForWrites: true,
+      requireApproval: 'writes',
       allowedPaths: ['/**'],
       blockedPaths: [],
       rateLimitPerMin: 1,
