@@ -10,7 +10,7 @@ import { renderDownloadDashboardView } from '../../src/local-download/dashboard-
  * @returns {import('../../src/shared/service-plugin.js').ServiceHealthStatus}
  */
 function makeSvc(overrides = {}) {
-  return /** @type {import('../../src/shared/service-plugin.js').ServiceHealthStatus} */ ({
+  return /** @type {any} */ ({
     id: 'download',
     name: 'Local Download',
     enabled: true,
