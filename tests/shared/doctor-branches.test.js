@@ -171,7 +171,9 @@ describe('Doctor diagnostics branch coverage', () => {
         assert.equal(res3.checks.find((c) => c.name === 'Task Agent LLM Runners')?.status, 'warn');
         assert.equal(res3.checks.find((c) => c.name === 'Browser CDP Endpoint')?.status, 'pass');
         const mcCheck = res3.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
-        assert.ok(mcCheck?.detail.includes('agent=installed'));
+        assert.ok(
+          mcCheck?.detail.includes(process.platform === 'win32' ? 'agent=installer-cached' : 'agent=installed')
+        );
 
         // 4. MeshCentral invalid loginKey + missing agent + corrupt config.json
         await writeFile(loginKeyPath, 'bad-key');
