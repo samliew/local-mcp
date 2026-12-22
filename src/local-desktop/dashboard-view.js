@@ -420,6 +420,7 @@ function renderDesktopWidgetsScript(opts) {
  *   telemetry?: {
  *     totalRequests?: number,
  *     clipboardReads?: number,
+ *     inputActions?: number,
  *     clipboardWrites?: number,
  *     screenshotsCaptured?: number,
  *     remoteSessionsCreated?: number,

@@ -56,7 +56,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
     });
 
     await assert.rejects(
-      () => svc.callTool('terminal_exec', { command: 'whoami', elevated: true }, { grantedScopes: ['terminal:write'] }),
+      () => svc.callTool('terminal_exec', { command: 'whoami', elevated: true }, { scopes: ['terminal:write'] }),
       /Elevated Terminal execution is disabled/i
     );
   });
@@ -80,7 +80,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
 
     // 1. Elevated one-shot exec
     const execRes = /** @type {Record<string, unknown>} */ (
-      await svc.callTool('terminal_exec', { command: 'whoami', elevated: true }, { grantedScopes: ['terminal:write'] })
+      await svc.callTool('terminal_exec', { command: 'whoami', elevated: true }, { scopes: ['terminal:write'] })
     );
     assert.equal(execRes.exitCode, 0);
     assert.equal(execRes.elevated, true);
@@ -92,7 +92,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
 
     // 2. Elevated interactive PTY session create + write + killElevatedSessions
     const sess = /** @type {Record<string, unknown>} */ (
-      await svc.callTool('terminal_create', { elevated: true }, { grantedScopes: ['terminal:write'] })
+      await svc.callTool('terminal_create', { elevated: true }, { scopes: ['terminal:write'] })
     );
     assert.equal(sess.backend, 'elevated-pipe');
     assert.equal(sess.elevated, true);
@@ -102,7 +102,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
       await svc.callTool(
         'terminal_write',
         { sessionId: String(sess.id), input: 'dir\n', waitMs: 40 },
-        { grantedScopes: ['terminal:write'] }
+        { scopes: ['terminal:write'] }
       )
     );
     assert.match(String(writeRes.output), /ECHO:dir/);
@@ -133,7 +133,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
     });
 
     await assert.rejects(
-      () => svc.callTool('terminal_exec', { command: 'whoami', elevated: true }, { grantedScopes: ['terminal:write'] }),
+      () => svc.callTool('terminal_exec', { command: 'whoami', elevated: true }, { scopes: ['terminal:write'] }),
       /Elevated Terminal access was disabled while awaiting approval/i
     );
   });
@@ -143,7 +143,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
     let failWrites = false;
     const helper = createFakeElevatedHelper();
     const origReq = helper.request.bind(helper);
-    helper.request = async (method, params) => {
+    helper.request = async (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params) => {
       if (method === 'terminal.pty.write' && failWrites) {
         helper.isActive = false;
         throw new Error('Elevated worker disconnected');
@@ -159,14 +159,14 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
     aq.on('requested', (item) => aq.decide(item.id, true));
 
     const sess = /** @type {Record<string, unknown>} */ (
-      await svc.callTool('terminal_create', { elevated: true }, { grantedScopes: ['terminal:write'] })
+      await svc.callTool('terminal_create', { elevated: true }, { scopes: ['terminal:write'] })
     );
     failWrites = true;
     const res = /** @type {Record<string, unknown>} */ (
       await svc.callTool(
         'terminal_write',
         { sessionId: String(sess.id), input: 'echo test\n', waitMs: 40 },
-        { grantedScopes: ['terminal:write'] }
+        { scopes: ['terminal:write'] }
       )
     );
     assert.match(String(res.output), /elevated terminal write error/i);

@@ -59,7 +59,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.ok(!visibleOff.includes('desktop_input_batch'));
 
     const cursorRes = /** @type {Record<string, unknown>} */ (
-      await svc.callTool('desktop_cursor_position', {}, { grantedScopes: ['desktop:read'] })
+      await svc.callTool('desktop_cursor_position', {}, { scopes: ['desktop:read'] })
     );
     assert.equal(cursorRes.x, 100);
     assert.equal(cursorRes.backend, 'mock-input');
@@ -126,7 +126,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
             { kind: 'keyboard', action: 'type', text: 'secret-text' },
           ],
         },
-        { grantedScopes: ['desktop:write'] }
+        { scopes: ['desktop:write'] }
       )
     );
     assert.equal(res.ok, true);
@@ -153,7 +153,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     });
 
     await assert.rejects(
-      () => svc.callTool('desktop_mouse', { action: 'click', x: 50, y: 50 }, { grantedScopes: ['desktop:write'] }),
+      () => svc.callTool('desktop_mouse', { action: 'click', x: 50, y: 50 }, { scopes: ['desktop:write'] }),
       /Desktop input was disabled while awaiting approval/i
     );
   });

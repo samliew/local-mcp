@@ -273,7 +273,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       assert.equal(helper.getStatus().method, 'none');
     } finally {
       await helper.shutdown();
-      await workerRuntime?.stop();
+      await /** @type {any} */ (workerRuntime)?.stop();
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
@@ -418,7 +418,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       assert.equal(exitReason, 'parent_exited');
     } finally {
       await helper.shutdown();
-      await workerRuntime?.stop();
+      await /** @type {any} */ (workerRuntime)?.stop();
       await rm(tmpDir, { recursive: true, force: true });
     }
 
@@ -453,11 +453,10 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
         installCalls += 1;
         installed = true;
         return {
-          installed: true,
+          ok: true,
           taskName: 'LocalMCP-ElevatedWorker',
           policyPath: 'C:\\ProgramData\\local-mcp\\worker-policy.json',
           maxCapabilities: ['desktop.input', 'desktop.window', 'desktop.meshagent'],
-          allowElevatedTerminal: false,
         };
       },
       customLaunchFn: async () => ({ ok: false, errorKind: 'cancelled', stderr: 'simulated' }),

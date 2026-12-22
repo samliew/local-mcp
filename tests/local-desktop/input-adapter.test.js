@@ -39,6 +39,7 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
       bindings: {
         ensureDpiAware: () => {},
         getCursorPos: () => ({ x: 100, y: 200 }),
+        setCursorPos: () => true,
         getVirtualBounds: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
         sendInput: (inputs) => {
           sent.push(...inputs);
@@ -66,6 +67,7 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
       bindings: {
         ensureDpiAware: () => {},
         getCursorPos: () => ({ x: 0, y: 0 }),
+        setCursorPos: () => true,
         getVirtualBounds: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
         sendInput: () => 0,
       },
@@ -215,7 +217,7 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
         y: curY,
         virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 },
       }),
-      mouseMove: async (x, y) => {
+      mouseMove: async (/** @type {number} */ x, /** @type {number} */ y) => {
         moveCount += 1;
         log.push(`move:${x},${y}`);
         if (moveCount === 2) {
@@ -226,16 +228,16 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
           curY = y;
         }
       },
-      mouseButton: async (b, p) => {
+      mouseButton: async (/** @type {string} */ b, /** @type {string} */ p) => {
         log.push(`btn:${b}:${p}`);
       },
-      mouseScroll: async (n) => {
+      mouseScroll: async (/** @type {number} */ n) => {
         log.push(`scroll:${n}`);
       },
-      keyboardKey: async (k, p) => {
+      keyboardKey: async (/** @type {string} */ k, /** @type {string} */ p) => {
         log.push(`key:${k}:${p}`);
       },
-      keyboardType: async (t) => {
+      keyboardType: async (/** @type {string} */ t) => {
         log.push(`type:${t}`);
       },
     };

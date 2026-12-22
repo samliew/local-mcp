@@ -164,7 +164,7 @@ export function renderSharedDashboardView(state) {
               ? (() => {
                   const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
                   const svcRo = Boolean(
-                    state.settings.readOnlyMode ||
+                    state.settings?.readOnlyMode ||
                     (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
                   );
                   return `

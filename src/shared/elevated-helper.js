@@ -357,7 +357,7 @@ export class ElevatedHelper extends EventEmitter {
         (!taskStatus.installed || !desiredCaps.every((c) => taskStatus.maxCapabilities.includes(c)))
       ) {
         await this._installTaskFn({
-          includeTerminal: Boolean(opts.includeTerminalInPolicy || desiredServices.has('terminal')),
+          allowElevatedTerminal: Boolean(opts.includeTerminalInPolicy || desiredServices.has('terminal')),
           nodePath: this._nodeBin,
           workerScriptPath: this._workerScriptPath,
           platform: this._platform,
