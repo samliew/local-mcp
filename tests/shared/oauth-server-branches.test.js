@@ -37,7 +37,7 @@ describe('OAuthServer branch coverage', () => {
         allowedScopes: ['download:read'],
       });
 
-      const rateLimiter = new RateLimiter({ maxAttempts: 10, windowMs: 60_000, blockMs: 60_000 });
+      const rateLimiter = new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 });
       const oauth = new OAuthServer({
         oauthFile: path.join(tmpDir, 'oauth.json'),
         keyring,

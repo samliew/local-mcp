@@ -23,9 +23,10 @@ import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
 function makeHarness(opts = {}) {
   const settings = {
     ...DEFAULT_DOWNLOAD_SETTINGS,
-    allowedDirs: [],
+    allowedDownloadDirs: [],
     allowTorrents: true,
-    allowVideoDownloads: true,
+    allowMediaInspect: true,
+    allowMediaDownload: true,
     blockInternalUrls: false,
     redactUrlsInAudit: true,
     minFreeDiskBytes: 0,
@@ -103,18 +104,21 @@ function makeHarness(opts = {}) {
     getIpcClient: () => ipcClient,
     getCliClient: () => cliClient,
     getManager: () => manager,
-    getLookupFn: () => async () => [{ address: '93.184.216.34', family: 4 }],
-    getProbeFn: () => async (/** @type {string} */ url) =>
-      opts.probeResult ?? {
-        finalUrl: url,
-        status: 200,
-        contentDisposition: "attachment; filename*=UTF-8''report%202026.pdf",
-        contentType: 'application/pdf',
-        contentLength: 4096,
-        acceptRanges: 'bytes',
-        etag: '"etag-1"',
-        lastModified: 'Mon, 01 Dec 2026 00:00:00 GMT',
-      },
+    getLookupFn: () => /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+    getProbeFn: () =>
+      /** @type {any} */ (
+        async (/** @type {string} */ url) =>
+          opts.probeResult ?? {
+            finalUrl: url,
+            status: 200,
+            contentDisposition: "attachment; filename*=UTF-8''report%202026.pdf",
+            contentType: 'application/pdf',
+            contentLength: 4096,
+            acceptRanges: 'bytes',
+            etag: '"etag-1"',
+            lastModified: 'Mon, 01 Dec 2026 00:00:00 GMT',
+          }
+      ),
   });
 
   const byName = new Map(tools.map((t) => [t.name, t]));
@@ -144,7 +148,7 @@ describe('LocalDownload tools branch coverage', () => {
 
     try {
       const h = makeHarness({
-        settingsOverrides: { allowedDirs: [tmpDir], allowTorrents: true },
+        settingsOverrides: { allowedDownloadDirs: [tmpDir], allowTorrents: true },
       });
 
       const vidRes = await /** @type {any} */ (h.byName.get('download_inspect_video')).handler(
@@ -286,7 +290,7 @@ describe('LocalDownload tools branch coverage', () => {
     try {
       // Fallback ID lookup when add() does not return id
       const hFallback = makeHarness({
-        settingsOverrides: { allowedDirs: [tmpDir] },
+        settingsOverrides: { allowedDownloadDirs: [tmpDir] },
         addReturnsId: false,
       });
       const res = await /** @type {any} */ (hFallback.byName.get('download_and_wait')).handler(
@@ -299,7 +303,7 @@ describe('LocalDownload tools branch coverage', () => {
       // Abort with pause_on_abort=true triggers ipc.act('pause', [id])
       const ac = new AbortController();
       const hAbort = makeHarness({
-        settingsOverrides: { allowedDirs: [tmpDir] },
+        settingsOverrides: { allowedDownloadDirs: [tmpDir] },
       });
       setTimeout(() => ac.abort(), 5);
       await assert.rejects(

@@ -17,7 +17,7 @@ import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
 function makeFolderHarness(rootDir, opts = {}) {
   const mounts = new MountManager();
   const mount = mounts.addMount(rootDir, { readOnly: opts.readOnly ?? false });
-  const snapshots = new SnapshotStore(path.join(rootDir, '.snapshots-test.db'));
+  const snapshots = new SnapshotStore({ dbPath: path.join(rootDir, '.snapshots-test.db') });
   const tools = createFsTools();
   const byName = new Map(tools.map((t) => [t.name, t]));
   const ctx = {
