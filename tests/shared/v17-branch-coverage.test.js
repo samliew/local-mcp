@@ -403,8 +403,8 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       () => validateDuckDbSqlPolicy("SELECT * FROM read_json_auto('/tmp/a.json')", { allowMountedFiles: false }),
       /Mounted file functions.*disabled/i
     );
-    assert.throws(() => resolveSafeDuckDbPath(''), /required|empty/i);
-    assert.throws(() => resolveSafeDuckDbPath('bad\0path.duckdb'), /NUL/i);
+    assert.throws(() => resolveSafeDuckDbPath(''), /missing filePath/i);
+    assert.throws(() => resolveSafeDuckDbPath('bad\0path.duckdb'), /forbidden control characters/i);
 
     // Semantic index pure helpers
     assert.equal(classifyIndexableFile('Dockerfile'), 'text');
@@ -815,7 +815,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       status: { serviceId: 'automation', name: 'Local Automation', enabled: false, state: 'stopped', readOnly: false },
       workflows: [],
       schedules: [],
-      runs: [
+      recentRuns: [
         {
           runId: 'r-run',
           workflowId: 'wf-1',
@@ -855,7 +855,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.ok(stoppedHtml.includes('Running WF'));
 
     // buildDraftMacroFromAuditCalls edge cases
-    assert.equal(buildDraftMacroFromAuditCalls([]).workflow.steps.length, 0);
+    assert.throws(() => buildDraftMacroFromAuditCalls([]), /at least 2/i);
     const draft = buildDraftMacroFromAuditCalls([
       { service: 'folder', toolName: 'read_file', argsSummary: '{"path":"a.txt"}' },
       { toolName: 'bad_no_dot', argsSummary: '{}' },
