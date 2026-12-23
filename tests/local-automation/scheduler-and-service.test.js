@@ -414,7 +414,8 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
       const toggleOk = /** @type {any} */ (
         await call('automation_schedule_toggle', { id: 'multi-types', enabled: true })
       );
-      assert.ok(toggleOk.result.content[0].text.includes('"enabled": true'));
+      assert.equal(toggleOk.result.isError, false);
+      assert.equal(store.get('multi-types')?.schedule?.enabled, true);
 
       const toggleMiss = /** @type {any} */ (
         await call('automation_schedule_toggle', { id: 'disabled-wf', enabled: true })

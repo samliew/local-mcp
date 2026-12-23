@@ -304,7 +304,7 @@ describe('createSemanticSearchTools parameter normalization', () => {
         return { results: [], total: 0 };
       },
       getStatus: () => ({ mounts: [], enabled: true }),
-      rebuild: async (/** @type {any} */ opts) => {
+      rebuildAll: async (/** @type {any} */ opts) => {
         calls.push(['rebuild', opts]);
         return { ok: true };
       },
