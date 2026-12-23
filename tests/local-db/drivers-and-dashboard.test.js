@@ -548,7 +548,7 @@ describe('Local DB dashboard view rendering branches', () => {
     assert.ok(emptyHtml.includes('data-section-id="sec-db-overview"'));
     assert.ok(emptyHtml.includes('data-section-id="sec-db-connections"'));
     assert.ok(emptyHtml.includes('data-section-id="sec-db-security"'));
-    assert.ok(emptyHtml.includes('data-section-id="sec-db-tools"'));
+    assert.ok(emptyHtml.includes('Per-Tool Access'));
     assert.ok(emptyHtml.includes('type="password" autocomplete="new-password"'));
 
     const richHtml = renderDbDashboardView({
@@ -624,7 +624,7 @@ describe('Local DB dashboard view rendering branches', () => {
     assert.ok(richHtml.includes('No Secret'));
     assert.ok(richHtml.includes('Read + Write (Approval)'));
     assert.ok(richHtml.includes('Disabled'));
-    assert.ok(richHtml.includes('(Global ON)'));
+    assert.ok(richHtml.includes('Locked ON by Global Read-Only on the Shared Dashboard.'));
     assert.ok(richHtml.includes('Set Secret'));
     assert.ok(richHtml.includes('data-action="db-edit"'));
     assert.ok(richHtml.includes('http://127.0.0.1:8931/db/openapi.json'));

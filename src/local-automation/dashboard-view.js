@@ -9,6 +9,7 @@
  *   `renderOpenApiToggleHtml`, `renderToolTogglesHtml`, `renderExtraToolsCardHtml`,
  *   `renderAuditSection`, `renderServiceClientScript`, `lmcpConfirm`, and `lmcpPostJson`.
  */
+import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -173,7 +174,7 @@ function renderWorkflowRowsHtml(workflows) {
         <td class="nowrap">${schedPill}</td>
         <td class="nowrap"><span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span></td>
         <td class="text-right nowrap">
-          <div class="controls">
+          <div class="controls mt-0">
             <button type="button" class="btn" data-action="wf-dry-run" data-wf-id="${escapeHtml(id)}">Dry Run</button>
             <button type="button" class="btn primary" data-action="wf-run" data-wf-id="${escapeHtml(id)}">Run</button>
             <button type="button" class="btn" data-action="wf-edit" data-wf-id="${escapeHtml(id)}">Edit</button>
@@ -200,6 +201,10 @@ function renderScheduleRowsHtml(schedules) {
       const name = String(s.workflowName || id);
       const active = Boolean(s.active);
       const allowWrite = Boolean(s.allowUnattendedWrite);
+      const nextRunTs = renderLocalTimestampAttrs(s.nextRun ? String(s.nextRun) : '', {
+        mode: 'datetime',
+        emptyText: '—',
+      });
       return `<tr>
         <td><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></td>
         <td class="mono nowrap">${escapeHtml(String(s.cron || ''))}</td>
@@ -208,7 +213,7 @@ function renderScheduleRowsHtml(schedules) {
           <span class="pill ${active ? 'ok' : ''}">${active ? 'Active' : 'Paused'}</span>
           ${allowWrite ? '<span class="pill warn">Unattended Write</span>' : '<span class="pill info">Read-Only Guard</span>'}
         </td>
-        <td class="mono nowrap">${s.nextRun ? escapeHtml(String(s.nextRun).slice(0, 19).replace('T', ' ')) : '—'}</td>
+        <td class="mono nowrap"${nextRunTs.attrs}>${nextRunTs.text}</td>
         <td class="text-right nowrap">
           <button type="button" class="btn" data-action="sched-toggle" data-wf-id="${escapeHtml(id)}" data-enabled="${s.enabled ? 'false' : 'true'}">${s.enabled ? 'Pause' : 'Enable'}</button>
         </td>
@@ -230,16 +235,16 @@ function renderRunsRowsHtml(activeRuns, recentRuns) {
   }
   const activeHtml = active.map((r) => {
     const runId = String(r.runId || '');
+    const startedTs = renderLocalTimestampAttrs(r.startedAt ? String(r.startedAt) : '', {
+      mode: 'datetime',
+      emptyText: '—',
+    });
     return `<tr>
       <td class="mono">${escapeHtml(runId.slice(0, 8))}</td>
       <td><strong>${escapeHtml(String(r.workflowName || r.workflowId || ''))}</strong></td>
       <td><span class="pill info">${escapeHtml(String(r.trigger || 'manual'))}</span></td>
       <td><span class="pill warn">Running</span></td>
-      <td class="mono nowrap">${escapeHtml(
-        String(r.startedAt || '')
-          .slice(0, 19)
-          .replace('T', ' ')
-      )}</td>
+      <td class="mono nowrap"${startedTs.attrs}>${startedTs.text}</td>
       <td class="text-right nowrap">
         <button type="button" class="btn danger" data-action="run-cancel" data-run-id="${escapeHtml(runId)}">Cancel</button>
       </td>
@@ -248,16 +253,16 @@ function renderRunsRowsHtml(activeRuns, recentRuns) {
   const recentHtml = recent.map((r) => {
     const status = String(r.status || 'completed');
     const pillClass = status === 'completed' ? 'ok' : status === 'failed' ? 'err' : 'warn';
+    const startedTs = renderLocalTimestampAttrs(r.startedAt ? String(r.startedAt) : '', {
+      mode: 'datetime',
+      emptyText: '—',
+    });
     return `<tr>
       <td class="mono">${escapeHtml(String(r.runId || '').slice(0, 8))}</td>
       <td><strong>${escapeHtml(String(r.workflowName || r.workflowId || ''))}</strong></td>
       <td><span class="pill">${escapeHtml(String(r.trigger || 'manual'))}</span></td>
       <td><span class="pill ${pillClass}">${escapeHtml(status)}</span></td>
-      <td class="mono nowrap">${escapeHtml(
-        String(r.startedAt || '')
-          .slice(0, 19)
-          .replace('T', ' ')
-      )}</td>
+      <td class="mono nowrap"${startedTs.attrs}>${startedTs.text}</td>
       <td class="mono text-right nowrap">${Number(r.durationMs || 0)} ms</td>
     </tr>`;
   });
@@ -273,15 +278,25 @@ function renderRunsRowsHtml(activeRuns, recentRuns) {
 export function renderAutomationDashboardView(data) {
   const settings = /** @type {Record<string, any>} */ (data.settings ?? {});
   const autoCfg = mergeAutomationSettings(settings.services?.automation, DEFAULT_AUTOMATION_SETTINGS);
-  const globalReadOnly = Boolean(settings.readOnlyMode);
+  const globalReadOnly = Boolean(data.globalReadOnly ?? settings.readOnlyMode);
   const serviceReadOnly = Boolean(autoCfg.readOnly);
   const effectiveReadOnly = globalReadOnly || serviceReadOnly;
-  const isPaused = Boolean(data.paused);
+  const isPaused = Boolean(data.paused || data.proxy?.paused);
   const status = /** @type {Record<string, any>} */ (data.status ?? {});
-  const svcEnabled = Boolean(autoCfg.enabled);
-  const svcState = String(status.state ?? (svcEnabled ? 'running' : 'stopped'));
-  const svcStatusText = isPaused ? 'PAUSED' : svcState.toUpperCase();
-  const collapsed = /** @type {Record<string, boolean>} */ (settings.dashboardCollapsedSections ?? {});
+  const svcEnabled = Boolean(data.enabled ?? autoCfg.enabled);
+  const svcState = String(status.state ?? data.state ?? (svcEnabled ? 'running' : 'stopped'));
+  const svcStatusText = !svcEnabled ? 'DISABLED' : isPaused ? 'STOPPED' : svcState.toUpperCase();
+  const autoSvcList = Array.isArray(data.services)
+    ? /** @type {import('../shared/service-plugin.js').ServiceHealthStatus[]} */ (data.services)
+    : [];
+  const autoSvc = autoSvcList.find((sv) => sv.id === 'automation');
+  const autoHasIssue = Boolean(
+    svcEnabled &&
+    (svcState !== 'running' || (autoSvc && autoSvc.state !== 'running') || autoSvc?.lastError || status.lastError)
+  );
+  const collapsed = /** @type {Record<string, boolean>} */ (
+    data.collapsedSections ?? settings.dashboardCollapsedSections ?? {}
+  );
   const setupDismissed = resolvePageSetupDismissed(settings, 'automation');
   const setupStepStates = /** @type {Record<string, 'pending' | 'done' | 'skipped'>} */ (
     settings.dashboardSetupSteps ?? {}
@@ -308,16 +323,14 @@ export function renderAutomationDashboardView(data) {
   const recentToolCalls = /** @type {Array<Record<string, unknown>>} */ (
     Array.isArray(data.recentToolCalls) ? data.recentToolCalls : []
   );
-  const enableOpenApi = Boolean(autoCfg.enableOpenApi);
-  const openApiUrl = String(data.openApiUrl ?? '');
+  const enableOpenApi = Boolean(data.enableOpenApi ?? autoCfg.enableOpenApi);
+  const openApiUrl = String(data.urls?.openApiUrl ?? data.openApiUrl ?? '');
   const tel = /** @type {Record<string, any>} */ (status.telemetry || {});
   const pageMetaJson = JSON.stringify({ workflows, recentToolCalls }).replace(/</g, '\\u003c');
 
   const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'automation');
 
   const bodyHtml = `
-    <script id="automation-page-meta" type="application/json">${pageMetaJson}</script>
-
     ${renderSetupSection({
       pageId: 'automation',
       setupDismissed,
@@ -371,7 +384,7 @@ export function renderAutomationDashboardView(data) {
                 <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="automation" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">Quick Restart</button>
                 <button type="button" class="btn danger" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">Full Restart</button>
-                <button type="button" class="btn" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">Self-Repair</button>
+                <button type="button" class="btn${autoHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">Self-Repair</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -408,7 +421,8 @@ export function renderAutomationDashboardView(data) {
           <span class="summary-left"><span class="chevron">▾</span>Workflows &amp; Macro Tools (${workflows.length})</span>
         </summary>
         <div class="sec-body">
-          <div id="sec-automation-workflows-table" class="table-wrap">
+          <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
+            <script id="automation-page-meta" type="application/json">${pageMetaJson}</script>
             <table>
               <thead>
                 <tr>
@@ -426,42 +440,46 @@ export function renderAutomationDashboardView(data) {
             </table>
           </div>
 
-          <h3 class="mt-16">Create or Edit Workflow (YAML / JSON)</h3>
-          <div class="field">
-            <label for="wf-editor-format">Format</label>
-            <select id="wf-editor-format">
-              <option value="yaml" selected>YAML</option>
-              <option value="json">JSON</option>
-            </select>
+          <div class="subpanel mt-10">
+            <div class="subpanel-title">Create or Edit Workflow (YAML / JSON)</div>
+            <div class="field mt-8">
+              <label for="wf-editor-format">Format</label>
+              <select id="wf-editor-format" data-no-autosave="true">
+                <option value="yaml" selected>YAML</option>
+                <option value="json">JSON</option>
+              </select>
+            </div>
+            <div class="field mt-8">
+              <label for="wf-editor-source">Workflow Definition</label>
+              <textarea id="wf-editor-source" class="mono" rows="12" data-no-autosave="true">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
+            </div>
+            <div class="controls">
+              <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
+            </div>
+            <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
           </div>
-          <div class="field">
-            <label for="wf-editor-source">Workflow Definition</label>
-            <textarea id="wf-editor-source" class="mono" rows="12">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
-          </div>
-          <div class="controls">
-            <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
-          </div>
-          <pre id="wf-output-preview" class="code-block mono mt-10">Dry-run and execution results will appear here.</pre>
 
-          <h3 class="mt-16">Audit-to-Macro Builder</h3>
-          <div class="field-desc">Select 2 or more recent successful tool calls from any service and click <strong>Save as Macro</strong> to pre-fill a draft workflow above.</div>
-          <div class="table-wrap mt-10">
-            <table>
-              <thead>
-                <tr>
-                  <th>Pick</th>
-                  <th>Service</th>
-                  <th>Tool</th>
-                  <th>Arguments Summary</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${renderAuditMacroRowsHtml(recentToolCalls)}
-              </tbody>
-            </table>
-          </div>
-          <div class="controls mt-10">
-            <button type="button" class="btn" data-action="wf-from-audit">Save as Macro</button>
+          <div class="subpanel mt-10">
+            <div class="subpanel-title">Audit-to-Macro Builder</div>
+            <div class="field-desc">Select 2 or more recent successful tool calls from any service and click <strong>Save as Macro</strong> to pre-fill a draft workflow above.</div>
+            <div id="sec-automation-audit-macro" class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="Recent Tool Calls for Macro Builder">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Pick</th>
+                    <th>Service</th>
+                    <th>Tool</th>
+                    <th>Arguments Summary</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${renderAuditMacroRowsHtml(recentToolCalls)}
+                </tbody>
+              </table>
+            </div>
+            <div class="controls mt-10">
+              <button type="button" class="btn" data-action="wf-from-audit">Save as Macro</button>
+            </div>
           </div>
         </div>
       </details>
@@ -473,7 +491,7 @@ export function renderAutomationDashboardView(data) {
           <span class="summary-left"><span class="chevron">▾</span>Cron Schedules (${schedules.length})</span>
         </summary>
         <div class="sec-body">
-          <div class="table-wrap">
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Cron Schedules">
             <table>
               <thead>
                 <tr>
@@ -481,7 +499,7 @@ export function renderAutomationDashboardView(data) {
                   <th>Cron</th>
                   <th>Timezone</th>
                   <th>State</th>
-                  <th>Next Run (UTC)</th>
+                  <th>Next Run</th>
                   <th class="text-right">Actions</th>
                 </tr>
               </thead>
@@ -500,7 +518,7 @@ export function renderAutomationDashboardView(data) {
           <span class="summary-left"><span class="chevron">▾</span>Active &amp; Recent Runs (${activeRuns.length} active / ${recentRuns.length} recent)</span>
         </summary>
         <div class="sec-body">
-          <div class="table-wrap">
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active and Recent Workflow Runs">
             <table>
               <thead>
                 <tr>
@@ -508,7 +526,7 @@ export function renderAutomationDashboardView(data) {
                   <th>Workflow</th>
                   <th>Trigger</th>
                   <th>Status</th>
-                  <th>Started (UTC)</th>
+                  <th>Started</th>
                   <th class="text-right">Duration / Action</th>
                 </tr>
               </thead>
@@ -524,29 +542,19 @@ export function renderAutomationDashboardView(data) {
     <div id="sec-automation-security" class="card section">
       <details class="sec-details" data-section-id="sec-automation-security"${sectionOpenAttr(collapsed, 'sec-automation-security')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Security &amp; OpenAPI Settings</span>
+          <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
           <div class="toggle-list">
             <div class="toggle-field">
               <label class="toggle-row" for="set-automation-readonly">
-                <span class="toggle-title">Service Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
+                <span class="toggle-title">Read-Only Mode</span>
                 <span class="switch"><input id="set-automation-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
               </label>
-              <div class="field-desc">Blocks all workflow write steps and unattended cron writes while keeping read-only DAGs and dry-runs available.</div>
+              <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks all workflow write steps and unattended cron writes while keeping read-only DAGs and dry-runs available.</div>
             </div>
-            ${renderOpenApiToggleHtml({ serviceId: 'automation', enableOpenApi, openApiUrl })}
           </div>
-        </div>
-      </details>
-    </div>
-
-    <div id="sec-automation-tools" class="card section">
-      <details class="sec-details" data-section-id="sec-automation-tools"${sectionOpenAttr(collapsed, 'sec-automation-tools')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Per-Tool Access</span>
-        </summary>
-        <div class="sec-body">
+          ${renderOpenApiToggleHtml({ serviceId: 'automation', enableOpenApi, openApiUrl })}
           ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
         </div>
       </details>
@@ -573,10 +581,10 @@ export function renderAutomationDashboardView(data) {
       'sec-overview',
       'sec-automation-telemetry',
       'sec-automation-workflows-table',
+      'sec-automation-audit-macro',
       'sec-automation-schedules',
       'sec-automation-runs',
       'sec-automation-security',
-      'sec-automation-tools',
       'sec-automation-audit',
     ],
     helperJs: `
@@ -588,9 +596,6 @@ export function renderAutomationDashboardView(data) {
       function showWfOutput(obj) {
         const pre = document.getElementById('wf-output-preview');
         if (pre) pre.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
-      }
-      if (typeof window.lmcpInitCollapsibleSections === 'function') {
-        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsed).replace(/</g, '\\u003c')});
       }
     `,
     extraActionsJs: `
@@ -612,6 +617,7 @@ export function renderAutomationDashboardView(data) {
           });
           if (!ok) return;
         }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           const res = await window.lmcpPostJson('/api/automation/workflows', { source, format });
           showWfOutput(res);
@@ -619,6 +625,8 @@ export function renderAutomationDashboardView(data) {
           await refreshView();
         } catch (err) {
           window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -684,7 +692,7 @@ export function renderAutomationDashboardView(data) {
               }
               lines.push('    args: ' + JSON.stringify(st.args));
             }
-            textarea.value = lines.join('\n') + '\n';
+            textarea.value = lines.join('\\n') + '\\n';
           }
           textarea.focus();
           window.showToast('Draft macro loaded into editor. Review and click Save Workflow.', { type: 'success' });
@@ -708,17 +716,21 @@ export function renderAutomationDashboardView(data) {
       }
       if (action === 'wf-dry-run') {
         const wfId = btn.getAttribute('data-wf-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           const res = await window.lmcpPostJson('/api/automation/workflows/dry-run', { id: wfId });
           showWfOutput(res);
           window.showToast('Dry run complete.', { type: 'success' });
         } catch (err) {
           window.showToast('Dry run failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
       if (action === 'wf-run') {
         const wfId = btn.getAttribute('data-wf-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           const res = await window.lmcpPostJson('/api/automation/workflows/run', { id: wfId });
           showWfOutput(res);
@@ -726,6 +738,8 @@ export function renderAutomationDashboardView(data) {
           await refreshView();
         } catch (err) {
           window.showToast('Run failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
@@ -739,35 +753,44 @@ export function renderAutomationDashboardView(data) {
           danger: true,
         });
         if (!ok) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/automation/workflows/delete', { id: wfId });
           window.showToast('Deleted workflow ' + wfId, { type: 'success' });
           await refreshView();
         } catch (err) {
           window.showToast('Delete failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
       if (action === 'sched-toggle') {
         const wfId = btn.getAttribute('data-wf-id') || '';
         const enabled = btn.getAttribute('data-enabled') === 'true';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/automation/schedules/toggle', { id: wfId, enabled });
           window.showToast((enabled ? 'Enabled' : 'Paused') + ' schedule for ' + wfId, { type: 'success' });
           await refreshView();
         } catch (err) {
           window.showToast('Schedule toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }
       if (action === 'run-cancel') {
         const runId = btn.getAttribute('data-run-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/automation/runs/cancel', { runId });
           window.showToast('Cancel signal sent.', { type: 'success' });
           await refreshView();
         } catch (err) {
           window.showToast('Cancel failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
         return;
       }

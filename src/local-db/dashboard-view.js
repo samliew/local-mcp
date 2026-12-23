@@ -73,7 +73,7 @@ function renderDbConnectionRowsHtml(connections) {
         <td class="mono nowrap">max ${Number(c.maxRows || 200)} rows / ${Math.round(Number(c.timeoutMs || 10000) / 1000)}s</td>
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
-          <div class="controls">
+          <div class="controls mt-0">
             <button type="button" class="btn" data-action="db-test" data-conn-id="${escapeHtml(id)}" data-tooltip="Run a read-only connectivity check.">Test</button>
             <button type="button" class="btn" data-action="db-edit" data-conn-id="${escapeHtml(id)}" data-tooltip="Load this connection into the editor.">Edit</button>
             <button type="button" class="btn" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable' : 'Enable'}</button>
@@ -308,7 +308,7 @@ export function renderDbDashboardView(data) {
       setupDismissed,
       setupSteps: setupStepStates,
       subtitle:
-        'Inspect SQLite, PostgreSQL, and MySQL schemas, run bounded read-only queries, and gate writes via ApprovalQueue.',
+        'Inspect SQLite, DuckDB, PostgreSQL, MySQL, and Redis schemas, run bounded read-only queries, and gate writes via ApprovalQueue.',
       steps: [
         {
           id: 'db-enable',
@@ -319,7 +319,8 @@ export function renderDbDashboardView(data) {
         {
           id: 'db-add-conn',
           title: '2. Add a database connection',
-          descriptionHtml: 'Register a local SQLite file, PostgreSQL, or MySQL connection (read-only by default).',
+          descriptionHtml:
+            'Register a local SQLite/DuckDB file, PostgreSQL, MySQL, or Redis connection (read-only by default).',
           links: [{ href: '#sec-db-connections', label: 'Connections' }],
           autoDone: connections.length > 0,
         },
@@ -414,7 +415,7 @@ export function renderDbDashboardView(data) {
           <div id="db-editor-panel" class="subpanel mt-10">
             <div class="svc-subpanel-header">
               <div class="subpanel-title">Add / Edit Connection</div>
-              <div class="controls">
+              <div class="controls mt-0">
                 <button type="button" class="btn" data-action="db-form-reset">New Blank</button>
               </div>
             </div>
@@ -547,7 +548,7 @@ export function renderDbDashboardView(data) {
 
           <div id="db-secrets-panel" class="subpanel mt-10">
             <div class="subpanel-title">Credentials &amp; Secrets</div>
-            <div class="field-desc">Select a PostgreSQL or MySQL connection ID to update stored credentials. Values are write-only and never displayed.</div>
+            <div class="field-desc">Select a PostgreSQL, MySQL, or Redis connection ID to update stored credentials. Values are write-only and never displayed.</div>
             <div class="row mt-10">
               <div class="field">
                 <label for="db-secret-id">Connection ID</label>
@@ -573,7 +574,7 @@ export function renderDbDashboardView(data) {
     <div id="sec-db-security" class="card section">
       <details class="sec-details" data-section-id="sec-db-security"${sectionOpenAttr(collapsed, 'sec-db-security')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Limits</span>
+          <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
           <div class="row">
@@ -581,12 +582,11 @@ export function renderDbDashboardView(data) {
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-db-readonly">
-                    <span class="toggle-title">Service Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
+                    <span class="toggle-title">Read-Only Mode</span>
                     <span class="switch"><input id="set-db-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Blocks SQL write tools across all database connections while keeping schema inspection and bounded SELECT queries available.</div>
+                  <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks SQL write tools across all database connections while keeping schema inspection and bounded SELECT queries available.</div>
                 </div>
-                ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi, openApiUrl })}
               </div>
             </div>
             <div class="field">
@@ -596,16 +596,7 @@ export function renderDbDashboardView(data) {
               <input id="set-db-timeout-ms" type="number" min="1000" max="30000" data-autosave-key="defaultTimeoutMs" value="${dbCfg.defaultTimeoutMs}" />
             </div>
           </div>
-        </div>
-      </details>
-    </div>
-
-    <div id="sec-db-tools" class="card section">
-      <details class="sec-details" data-section-id="sec-db-tools"${sectionOpenAttr(collapsed, 'sec-db-tools')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Per-Tool Access</span>
-        </summary>
-        <div class="sec-body">
+          ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi, openApiUrl })}
           ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
         </div>
       </details>
@@ -633,7 +624,6 @@ export function renderDbDashboardView(data) {
       'sec-db-telemetry',
       'sec-db-connections',
       'sec-db-security',
-      'sec-db-tools',
       'sec-db-audit',
     ],
     helperJs: `
@@ -648,9 +638,6 @@ export function renderDbDashboardView(data) {
         ) {
           active.blur();
         }
-      }
-      if (typeof window.lmcpInitCollapsibleSections === 'function') {
-        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsed).replace(/</g, '\\u003c')});
       }
     `,
     extraActionsJs: `

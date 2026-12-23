@@ -1096,10 +1096,12 @@ export class DashboardServer {
           sendHtml(res, 501, renderDisabledServiceHtml('Local Connector service'));
           return;
         }
+        const connectorState = await this._controller.getConnectorDashboardState();
         const html = renderConnectorDashboardView(
-          /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ (
-            await this._controller.getConnectorDashboardState()
-          )
+          /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ ({
+            dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
+            ...connectorState,
+          })
         );
         sendHtml(res, 200, html);
         return;

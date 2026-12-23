@@ -216,7 +216,7 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-rate-limit', String(conn.rateLimitPerMin || 60));
         setVal('conn-notes', conn.notes || '');
         setVal('conn-mcp-command', conn.command || '');
-        setVal('conn-mcp-args', Array.isArray(conn.args) ? conn.args.join('\n') : '');
+        setVal('conn-mcp-args', Array.isArray(conn.args) ? conn.args.join('\\n') : '');
         setVal('conn-mcp-cwd', conn.cwd || '');
         setVal('conn-mcp-allowlist', Array.isArray(conn.allowedTools) ? conn.allowedTools.join(', ') : '');
         setVal('conn-mcp-blocklist', Array.isArray(conn.blockedTools) ? conn.blockedTools.join(', ') : '');
@@ -278,7 +278,7 @@ function renderConnectorWidgetsScript(opts) {
         const authType = authEl && 'value' in authEl ? String(authEl.value) : 'none';
         const show = (id, visible) => {
           const el = document.getElementById(id);
-          if (el) el.style.display = visible ? '' : 'none';
+          if (el) el.classList.toggle('hidden', !visible);
         };
         const isMcpStdio = kind === 'mcp-stdio';
         const isMcp = isMcpStdio || kind === 'mcp-http';
@@ -361,13 +361,17 @@ export function renderConnectorDashboardView(state) {
     /** @type {{ dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> } | undefined} */ (
       state.userSettings
     )?.dashboardSetupSteps ?? {};
-  const effectiveRo = Boolean(state.readOnly || state.globalReadOnly);
+  const serviceReadOnly = Boolean(connSettings.readOnly);
+  const effectiveRo = Boolean(serviceReadOnly || state.readOnly || state.globalReadOnly);
   const svcEnabled = Boolean(state.enabled);
-  const svcStatusText = svcEnabled
-    ? state.state === 'running'
-      ? 'RUNNING'
-      : String(state.state || 'STOPPED').toUpperCase()
-    : 'DISABLED';
+  const isPaused = Boolean(state.paused || /** @type {any} */ (state.proxy)?.paused);
+  const svcStatusText = !svcEnabled
+    ? 'DISABLED'
+    : isPaused
+      ? 'STOPPED'
+      : state.state === 'running'
+        ? 'RUNNING'
+        : String(state.state || 'STOPPED').toUpperCase();
   const connSvcList = Array.isArray(state.services)
     ? /** @type {import('../shared/service-plugin.js').ServiceHealthStatus[]} */ (state.services)
     : [];
@@ -459,7 +463,7 @@ export function renderConnectorDashboardView(state) {
               <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
               <div class="meta">Origin Lock: ON • Self-Port &amp; IMDS Guard: ON • Tools: ${availableCount}</div>
               <div class="controls">
-                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
             </div>
             <div class="card overview-card">
@@ -467,7 +471,7 @@ export function renderConnectorDashboardView(state) {
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick">Quick Restart</button>
+                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick" data-tooltip="Reload Local Connector settings and connections.">Quick Restart</button>
                 <button type="button" class="btn danger" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">Full Restart</button>
                 <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">Self-Repair</button>
               </div>
@@ -650,7 +654,7 @@ export function renderConnectorDashboardView(state) {
               </div>
             </div>
 
-            <div id="conn-mcp-fields" class="mt-10" style="display:none">
+            <div id="conn-mcp-fields" class="mt-10 hidden">
               <div id="conn-mcp-stdio-fields" class="row mt-10">
                 <div class="field">
                   <label for="conn-mcp-command">Command (executable name or path)</label>
@@ -819,7 +823,7 @@ export function renderConnectorDashboardView(state) {
           <div class="field-desc">Federate external <code>mcp-stdio</code> or <code>mcp-http</code> MCP servers through Local Connector with policy allow/blocklists, Read-Only Mode, and Approval Queue guardrails.</div>
           ${
             federatedServers.length === 0
-              ? '<div class="empty mt-10">No external MCP servers configured. Add a connection with kind <code>mcp-stdio</code> or <code>mcp-http</code> above.</div>'
+              ? '<p class="muted mt-10">No external MCP servers configured. Add a connection with kind <code>mcp-stdio</code> or <code>mcp-http</code> above.</p>'
               : `<div class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="External MCP Servers">
                   <table>
                     <thead>
@@ -838,7 +842,7 @@ export function renderConnectorDashboardView(state) {
                           const sid = String(srv.connectionId || srv.id || '');
                           const st = String(srv.status || srv.state || 'idle');
                           const badge =
-                            st === 'connected' ? 'ok' : st === 'connecting' ? 'warn' : st === 'error' ? 'bad' : '';
+                            st === 'connected' ? 'ok' : st === 'connecting' ? 'warn' : st === 'error' ? 'err' : '';
                           return `<tr>
                             <td>
                               <div><strong>${escapeHtml(String(srv.name || sid))}</strong></div>
@@ -907,7 +911,7 @@ export function renderConnectorDashboardView(state) {
     <div id="sec-connector-security" class="card section">
       <details class="sec-details" data-section-id="sec-connector-security"${sectionOpenAttr(collapsed, 'sec-connector-security')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Limits</span>
+          <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
           <div class="row">
@@ -915,12 +919,11 @@ export function renderConnectorDashboardView(state) {
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-conn-readonly">
-                    <span class="toggle-title">Service Read-Only Mode</span>
-                    <span class="switch"><input id="set-conn-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    <span class="toggle-title">Read-Only Mode</span>
+                    <span class="switch"><input id="set-conn-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Blocks POST/PUT/PATCH/DELETE, GraphQL mutations, and webhooks while allowing GET and GraphQL queries.</div>
+                  <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks POST/PUT/PATCH/DELETE, GraphQL mutations, and webhooks while allowing GET and GraphQL queries.</div>
                 </div>
-                ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
               </div>
             </div>
             <div class="field">
@@ -934,16 +937,7 @@ export function renderConnectorDashboardView(state) {
               <input id="set-conn-rate" type="number" min="1" max="6000" data-autosave-key="defaultRateLimitPerMin" value="${connSettings.defaultRateLimitPerMin}" />
             </div>
           </div>
-        </div>
-      </details>
-    </div>
-
-    <div id="sec-connector-tools" class="card section">
-      <details class="sec-details" data-section-id="sec-connector-tools"${sectionOpenAttr(collapsed, 'sec-connector-tools')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Per-Tool Access</span>
-        </summary>
-        <div class="sec-body">
+          ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
           ${renderToolTogglesHtml(tools, disabledTools, effectiveRo)}
         </div>
       </details>
@@ -980,8 +974,8 @@ export function renderConnectorDashboardView(state) {
       'sec-overview',
       'sec-connector-telemetry',
       'sec-connector-connections',
+      'sec-connector-mcp',
       'sec-connector-security',
-      'sec-connector-tools',
       'sec-connector-agent',
       'sec-connector-audit',
     ],
@@ -997,9 +991,6 @@ export function renderConnectorDashboardView(state) {
         ) {
           active.blur();
         }
-      }
-      if (typeof window.lmcpInitCollapsibleSections === 'function') {
-        window.lmcpInitCollapsibleSections(${JSON.stringify(collapsed).replace(/</g, '\\u003c')});
       }
     `,
     extraActionsJs: `
@@ -1074,7 +1065,7 @@ export function renderConnectorDashboardView(state) {
           ...(isMcpStdio
             ? {
                 command: val('conn-mcp-command'),
-                args: val('conn-mcp-args').split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+                args: val('conn-mcp-args').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean),
                 cwd: val('conn-mcp-cwd') || undefined,
               }
             : {}),
