@@ -3,7 +3,7 @@
   "name": "io.github.samliew/local-mcp",
   "title": "Local MCP",
   "description": "Extensible multi-service local MCP gateway with OAuth 2.1, keyring, tunnels, and dashboard.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "websiteUrl": "https://samliew.github.io/local-mcp/",
   "repository": {
     "url": "https://github.com/samliew/local-mcp",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@samliew/local-mcp",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {
