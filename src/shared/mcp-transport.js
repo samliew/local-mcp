@@ -127,7 +127,16 @@ export class McpSseSessionManager {
    * @param {{ owner?: string, onClose?: () => void }} [opts]
    */
   add(sessionId, res, req, opts = {}) {
+    const prevRes = this._clients.get(sessionId);
     this.remove(sessionId);
+    if (prevRes && prevRes !== res && !prevRes.writableEnded && !prevRes.destroyed) {
+      try {
+        if (typeof prevRes.destroy === 'function') prevRes.destroy();
+        else prevRes.end();
+      } catch {
+        // Ignore close errors.
+      }
+    }
     this._clients.set(sessionId, res);
     if (opts.owner !== undefined) {
       this._owners.set(sessionId, opts.owner);
@@ -193,7 +202,8 @@ export class McpSseSessionManager {
       this.remove(sessionId);
       if (res && !res.writableEnded && !res.destroyed) {
         try {
-          res.end();
+          if (typeof res.destroy === 'function') res.destroy();
+          else res.end();
         } catch {
           // Ignore close errors.
         }
@@ -221,7 +231,8 @@ export class McpSseSessionManager {
         this.remove(sessionId);
         if (!res.writableEnded && !res.destroyed) {
           try {
-            res.end();
+            if (typeof res.destroy === 'function') res.destroy();
+            else res.end();
           } catch {
             // Ignore close errors.
           }
@@ -245,7 +256,8 @@ export class McpSseSessionManager {
       this.remove(sessionId);
       if (res && !res.writableEnded && !res.destroyed) {
         try {
-          res.end();
+          if (typeof res.destroy === 'function') res.destroy();
+          else res.end();
         } catch {
           // Ignore close errors.
         }

@@ -170,6 +170,13 @@ export function validateArchiveEntryPath(rawPath) {
     if (seg.includes(':')) {
       return { safe: false, normalized: withoutTrailingSlash, reason: `Colon/ADS character in "${raw}" is blocked.` };
     }
+    if (/[. ]$/.test(seg)) {
+      return {
+        safe: false,
+        normalized: withoutTrailingSlash,
+        reason: `Trailing dot or space in "${seg}" ("${raw}") is blocked.`,
+      };
+    }
     if (WINDOWS_RESERVED_RE.test(seg)) {
       return {
         safe: false,

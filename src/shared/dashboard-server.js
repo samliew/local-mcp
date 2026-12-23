@@ -1,6 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -40,6 +40,51 @@ const DASHBOARD_HTML_CSP =
 
 /** @type {string | null} */
 let cachedPackageVersion = null;
+
+/** @type {Map<string, { mtimeMs: number, size: number, body: Buffer, etag: string }>} */
+const staticAssetCache = new Map();
+
+/**
+ * Serves a built static dashboard asset with mtime-validated in-memory caching and `ETag` / `304` support.
+ *
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {string} filePath
+ * @param {string} contentType
+ * @param {string} missingError
+ */
+async function serveCachedStaticAsset(req, res, filePath, contentType, missingError) {
+  try {
+    const st = await stat(filePath);
+    let entry = staticAssetCache.get(filePath);
+    if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+      const body = await readFile(filePath);
+      const hash = crypto.createHash('sha256').update(body).digest('hex').slice(0, 16);
+      entry = { mtimeMs: st.mtimeMs, size: st.size, body, etag: `"${hash}"` };
+      staticAssetCache.set(filePath, entry);
+    }
+    const ifNoneMatch = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : '';
+    if (ifNoneMatch === entry.etag) {
+      res.writeHead(304, {
+        etag: entry.etag,
+        'cache-control': 'no-cache',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': contentType,
+      'content-length': String(entry.body.byteLength),
+      etag: entry.etag,
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(entry.body);
+  } catch {
+    sendJson(res, 404, { error: missingError });
+  }
+}
 
 /**
  * Reads and caches the Local MCP package version from `package.json`.
@@ -880,66 +925,46 @@ export class DashboardServer {
         }
       }
       if (method === 'GET' && pathname === '/assets/common.css') {
-        try {
-          const css = await readFile(COMMON_CSS_PATH, 'utf8');
-          res.writeHead(200, {
-            'content-type': 'text/css; charset=utf-8',
-            'content-length': String(Buffer.byteLength(css)),
-            'cache-control': 'no-cache',
-            'x-content-type-options': 'nosniff',
-          });
-          res.end(css);
-        } catch {
-          sendJson(res, 404, { error: 'common.css not found. Run npm run build.' });
-        }
+        await serveCachedStaticAsset(
+          req,
+          res,
+          COMMON_CSS_PATH,
+          'text/css; charset=utf-8',
+          'common.css not found. Run npm run build.'
+        );
         return;
       }
 
       if (method === 'GET' && pathname === '/assets/xterm.css') {
-        try {
-          const css = await readFile(XTERM_CSS_PATH, 'utf8');
-          res.writeHead(200, {
-            'content-type': 'text/css; charset=utf-8',
-            'content-length': String(Buffer.byteLength(css)),
-            'cache-control': 'no-cache',
-            'x-content-type-options': 'nosniff',
-          });
-          res.end(css);
-        } catch {
-          sendJson(res, 404, { error: 'xterm.css not found. Run npm run build.' });
-        }
+        await serveCachedStaticAsset(
+          req,
+          res,
+          XTERM_CSS_PATH,
+          'text/css; charset=utf-8',
+          'xterm.css not found. Run npm run build.'
+        );
         return;
       }
 
       if (method === 'GET' && pathname === '/assets/xterm.bundle.js') {
-        try {
-          const js = await readFile(XTERM_BUNDLE_PATH, 'utf8');
-          res.writeHead(200, {
-            'content-type': 'application/javascript; charset=utf-8',
-            'content-length': String(Buffer.byteLength(js)),
-            'cache-control': 'no-cache',
-            'x-content-type-options': 'nosniff',
-          });
-          res.end(js);
-        } catch {
-          sendJson(res, 404, { error: 'xterm.bundle.js not found. Run npm run build.' });
-        }
+        await serveCachedStaticAsset(
+          req,
+          res,
+          XTERM_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'xterm.bundle.js not found. Run npm run build.'
+        );
         return;
       }
 
       if (method === 'GET' && pathname === '/assets/idiomorph.bundle.js') {
-        try {
-          const js = await readFile(IDIOMORPH_BUNDLE_PATH, 'utf8');
-          res.writeHead(200, {
-            'content-type': 'application/javascript; charset=utf-8',
-            'content-length': String(Buffer.byteLength(js)),
-            'cache-control': 'no-cache',
-            'x-content-type-options': 'nosniff',
-          });
-          res.end(js);
-        } catch {
-          sendJson(res, 404, { error: 'idiomorph.bundle.js not found. Run npm run build.' });
-        }
+        await serveCachedStaticAsset(
+          req,
+          res,
+          IDIOMORPH_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'idiomorph.bundle.js not found. Run npm run build.'
+        );
         return;
       }
 

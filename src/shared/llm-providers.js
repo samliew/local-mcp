@@ -492,7 +492,33 @@ export class LlmProviderRouter {
     const { signal, cleanup } = createTimeoutAbortSignal(this._probeTimeoutMs);
     try {
       const res = await this._fetch(url, { method: 'GET', headers, redirect: 'manual', signal });
-      const text = (await res.text()).slice(0, 512 * 1024);
+      const maxBytes = 512 * 1024;
+      let text = '';
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let totalBytes = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const remaining = maxBytes - totalBytes;
+            if (value.byteLength >= remaining) {
+              text += decoder.decode(value.subarray(0, remaining), { stream: false });
+              await reader.cancel().catch(() => {});
+              break;
+            }
+            totalBytes += value.byteLength;
+            text += decoder.decode(value, { stream: true });
+          }
+          text += decoder.decode();
+        } finally {
+          reader.releaseLock();
+        }
+      } else {
+        text = (await res.text()).slice(0, maxBytes);
+      }
       if (!res.ok) {
         return { ok: false, status: res.status, json: null, error: `HTTP ${res.status}` };
       }

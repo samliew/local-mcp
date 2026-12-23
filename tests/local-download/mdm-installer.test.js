@@ -252,6 +252,8 @@ describe('Local Download Phase 1: cross-platform safe archive helper (archive.js
     assert.equal(validateArchiveEntryPath('C:\\Windows\\system32\\cmd.exe').safe, false);
     assert.equal(validateArchiveEntryPath('\\\\server\\share\\a.txt').safe, false);
     assert.equal(validateArchiveEntryPath('sub/CON.txt').safe, false);
+    assert.equal(validateArchiveEntryPath('sub/con ').safe, false);
+    assert.equal(validateArchiveEntryPath('sub/file.').safe, false);
 
     const gnuFile = parseTarVerboseLine('-rwxr-xr-x root/root 1048576 2026-12-15 06:00 mdm/misterdownloadmanager');
     assert.deepEqual(gnuFile, { type: 'file', size: 1048576, rawPath: 'mdm/misterdownloadmanager' });

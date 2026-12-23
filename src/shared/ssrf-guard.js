@@ -679,14 +679,14 @@ export async function pinnedFetch(rawUrl, options = {}) {
       } catch (err) {
         lastIpErr = err instanceof Error ? err : new Error(String(err));
         const code = /** @type {{ code?: string }} */ (lastIpErr).code;
+        const isIdempotentMethod = currentMethod === 'GET' || currentMethod === 'HEAD' || currentMethod === 'OPTIONS';
         const isConnectErr =
           code === 'ECONNREFUSED' ||
           code === 'EHOSTUNREACH' ||
           code === 'ENETUNREACH' ||
-          code === 'ETIMEDOUT' ||
-          code === 'ECONNRESET' ||
           code === 'ENOTFOUND' ||
-          code === 'EAI_AGAIN';
+          code === 'EAI_AGAIN' ||
+          (isIdempotentMethod && (code === 'ETIMEDOUT' || code === 'ECONNRESET'));
         if (!isConnectErr || options.signal?.aborted) {
           break;
         }
@@ -923,6 +923,7 @@ async function pinnedHttpProbe(targetUrl, pinned, method, headers, timeoutMs, si
  *   timeoutMs: number,
  *   maxRedirects: number,
  *   headers: Record<string, string>,
+ *   stripAuthHeaders?: string[],
  *   lookupFn?: typeof lookup,
  *   signal?: AbortSignal,
  *   requestFn?: PinnedProbeRequestFn,
@@ -980,7 +981,7 @@ async function walkPinnedProbe(rawUrl, method, opts) {
         throw new Error(`Too many redirects (>${opts.maxRedirects})`);
       }
       if (res.crossOrigin) {
-        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders);
+        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders, opts.stripAuthHeaders);
       }
       currentUrl = res.redirect;
       continue;
@@ -1010,6 +1011,7 @@ async function walkPinnedProbe(rawUrl, method, opts) {
  *   timeoutMs?: number,
  *   maxRedirects?: number,
  *   headers?: Record<string, string>,
+ *   stripAuthHeaders?: string[],
  *   lookupFn?: typeof lookup,
  *   signal?: AbortSignal,
  *   requestFn?: PinnedProbeRequestFn,
@@ -1027,6 +1029,7 @@ export async function pinnedProbe(rawUrl, options = {}) {
     timeoutMs,
     maxRedirects,
     headers: baseHeaders,
+    stripAuthHeaders: options.stripAuthHeaders,
     lookupFn: options.lookupFn,
     signal: options.signal,
     requestFn: options.requestFn,
@@ -1048,6 +1051,7 @@ export async function pinnedProbe(rawUrl, options = {}) {
     timeoutMs,
     maxRedirects,
     headers: rangeHeaders,
+    stripAuthHeaders: options.stripAuthHeaders,
     lookupFn: options.lookupFn,
     signal: options.signal,
     requestFn: options.requestFn,

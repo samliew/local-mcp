@@ -53,11 +53,50 @@ function normaliseCell(val) {
  * @param {number} timeoutMs
  * @returns {DatabaseSync}
  */
+const SQLITE_SYNC_SLICE_MS = 250;
+
+/**
+ * Checks whether an error indicates SQLite lock contention (`SQLITE_BUSY` / locked database).
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isSqliteBusyError(err) {
+  const code = /** @type {{ code?: string, errstr?: string }} */ (err)?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return code === 'ERR_SQLITE_ERROR' && /database(?: table)? is locked|SQLITE_BUSY/i.test(msg);
+}
+
+/**
+ * Runs a short synchronous SQLite operation with bounded per-attempt `busy_timeout`
+ * and async retry yields so lock contention never stalls the Node.js event loop for seconds.
+ *
+ * @template T
+ * @param {number | undefined} timeoutMs
+ * @param {() => T} fn
+ * @returns {Promise<T>}
+ */
+async function runWithBusyRetry(timeoutMs, fn) {
+  const budgetMs = Math.max(SQLITE_SYNC_SLICE_MS, Math.min(30_000, Math.round(timeoutMs || 10_000)));
+  const deadline = Date.now() + budgetMs;
+  while (true) {
+    try {
+      return fn();
+    } catch (err) {
+      if (!isSqliteBusyError(err) || Date.now() >= deadline) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
 function openReadOnlyDb(filePath, timeoutMs) {
   const canonical = resolveSafeSqlitePath(filePath);
   const db = new DatabaseSync(canonical, { readOnly: true });
   db.exec('PRAGMA query_only = ON;');
-  db.exec(`PRAGMA busy_timeout = ${Math.max(1000, Math.min(30_000, Math.round(timeoutMs || 10_000)))};`);
+  const sliceMs = Math.min(SQLITE_SYNC_SLICE_MS, Math.max(50, Math.round(timeoutMs || 10_000)));
+  db.exec(`PRAGMA busy_timeout = ${sliceMs};`);
   return db;
 }
 
@@ -164,31 +203,33 @@ export async function describeSqliteTable(conn, tableName) {
  * @returns {Promise<{ columns: string[], rows: Array<Record<string, unknown>>, truncated: boolean }>}
  */
 export async function querySqlite(conn, sql, params, maxRows) {
-  const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
-  try {
-    const stmt = db.prepare(sql);
-    const bound = Array.isArray(params) ? params : [];
-    /** @type {Array<Record<string, unknown>>} */
-    const rows = [];
-    let truncated = false;
-    const iter = stmt.iterate(.../** @type {any[]} */ (bound));
-    for (const rawRow of iter) {
-      if (rows.length >= maxRows) {
-        truncated = true;
-        break;
+  return runWithBusyRetry(conn.timeoutMs, () => {
+    const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
+    try {
+      const stmt = db.prepare(sql);
+      const bound = Array.isArray(params) ? params : [];
+      /** @type {Array<Record<string, unknown>>} */
+      const rows = [];
+      let truncated = false;
+      const iter = stmt.iterate(.../** @type {any[]} */ (bound));
+      for (const rawRow of iter) {
+        if (rows.length >= maxRows) {
+          truncated = true;
+          break;
+        }
+        /** @type {Record<string, unknown>} */
+        const obj = {};
+        for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (rawRow))) {
+          obj[k] = normaliseCell(v);
+        }
+        rows.push(obj);
       }
-      /** @type {Record<string, unknown>} */
-      const obj = {};
-      for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (rawRow))) {
-        obj[k] = normaliseCell(v);
-      }
-      rows.push(obj);
+      const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+      return { columns, rows, truncated };
+    } finally {
+      db.close();
     }
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-    return { columns, rows, truncated };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /**
@@ -225,37 +266,40 @@ export async function explainSqlite(conn, sql, params) {
  * @returns {Promise<{ changes: number, lastInsertRowid: number | string | null }>}
  */
 export async function executeSqliteWrite(conn, sql, params) {
-  const canonical = resolveSafeSqlitePath(conn.filePath);
-  const db = new DatabaseSync(canonical);
-  try {
-    db.exec(`PRAGMA busy_timeout = ${Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)))};`);
-    db.exec('BEGIN IMMEDIATE;');
+  return runWithBusyRetry(conn.timeoutMs, () => {
+    const canonical = resolveSafeSqlitePath(conn.filePath);
+    const db = new DatabaseSync(canonical);
     try {
-      const stmt = db.prepare(sql);
-      const bound = Array.isArray(params) ? params : [];
-      const res = stmt.run(.../** @type {any[]} */ (bound));
-      db.exec('COMMIT;');
-      const rowid =
-        res.lastInsertRowid === undefined || res.lastInsertRowid === null
-          ? null
-          : typeof res.lastInsertRowid === 'bigint'
-            ? Number.isSafeInteger(Number(res.lastInsertRowid))
-              ? Number(res.lastInsertRowid)
-              : res.lastInsertRowid.toString()
-            : Number(res.lastInsertRowid);
-      return {
-        changes: Number(res.changes ?? 0),
-        lastInsertRowid: rowid,
-      };
-    } catch (err) {
+      const sliceMs = Math.min(SQLITE_SYNC_SLICE_MS, Math.max(50, Math.round(conn.timeoutMs || 10_000)));
+      db.exec(`PRAGMA busy_timeout = ${sliceMs};`);
+      db.exec('BEGIN IMMEDIATE;');
       try {
-        db.exec('ROLLBACK;');
-      } catch {
-        // ignore rollback error
+        const stmt = db.prepare(sql);
+        const bound = Array.isArray(params) ? params : [];
+        const res = stmt.run(.../** @type {any[]} */ (bound));
+        db.exec('COMMIT;');
+        const rowid =
+          res.lastInsertRowid === undefined || res.lastInsertRowid === null
+            ? null
+            : typeof res.lastInsertRowid === 'bigint'
+              ? Number.isSafeInteger(Number(res.lastInsertRowid))
+                ? Number(res.lastInsertRowid)
+                : res.lastInsertRowid.toString()
+              : Number(res.lastInsertRowid);
+        return {
+          changes: Number(res.changes ?? 0),
+          lastInsertRowid: rowid,
+        };
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore rollback error
+        }
+        throw err;
       }
-      throw err;
+    } finally {
+      db.close();
     }
-  } finally {
-    db.close();
-  }
+  });
 }

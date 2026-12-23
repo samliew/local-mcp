@@ -173,9 +173,16 @@ export class GatewayServer {
 
     const methodUpper = (req.method || 'GET').toUpperCase();
     const acceptHeader = String(req.headers.accept || '').toLowerCase();
+    const isSsePath =
+      pathname === '/sse' ||
+      pathname.startsWith('/sse/') ||
+      pathname === '/mcp' ||
+      /^\/[^/]+\/(?:sse|mcp)$/.test(pathname);
     const isSseStream =
       methodUpper === 'GET' &&
-      (pathname === '/sse' || pathname.startsWith('/sse/') || acceptHeader.includes('text/event-stream'));
+      (pathname === '/sse' ||
+        pathname.startsWith('/sse/') ||
+        (isSsePath && acceptHeader.includes('text/event-stream')));
     if (!isSseStream) {
       req.setTimeout(120_000, () => {
         if (!res.headersSent) {

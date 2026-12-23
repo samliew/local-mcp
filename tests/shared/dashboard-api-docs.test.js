@@ -30,9 +30,8 @@ function extractDashboardApiRoutes(source) {
   }
 
   // Regex routes: `method === 'GET' ? /^\/api\/...$/.exec(pathname)`
-  const regexRe =
-    /method\s*===\s*'(GET|POST|DELETE|PUT|PATCH)'\s*\?\s*\/\^(\\\/api\\\/[^$]+)\$\/\.exec\(pathname\)/g;
-  for (const m of source.matchAll(regexRe)) {
+  const re = /method\s*===\s*'(GET|POST|DELETE|PUT|PATCH)'\s*\?\s*\/\^(\\\/api\\\/[^$]+)\$\/\.exec\(pathname\)/g;
+  for (const m of source.matchAll(re)) {
     const method = m[1];
     const normalized = m[2]
       .replace(/\\\//g, '/')
