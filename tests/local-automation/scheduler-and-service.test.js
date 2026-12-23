@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { renderAutomationDashboardView } from '../../src/local-automation/dashboard-view.js';
+import {
+  buildDraftMacroFromAuditCalls,
+  renderAutomationDashboardView,
+} from '../../src/local-automation/dashboard-view.js';
 import { CronScheduler } from '../../src/local-automation/scheduler.js';
 import { LocalAutomationService } from '../../src/local-automation/service.js';
 import { WorkflowRunner } from '../../src/local-automation/workflow-runner.js';
@@ -156,5 +159,72 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('builds draft macro YAML/JSON from 2+ audit tool calls and renders Audit-to-Macro Builder', () => {
+    assert.throws(
+      () =>
+        buildDraftMacroFromAuditCalls([
+          { service: 'folder', toolName: 'folder_list' },
+          { service: 'automation', toolName: 'automation_workflow_list' },
+          { service: 'automation', toolName: 'macro_daily' },
+        ]),
+      /at least 2/i
+    );
+
+    const yamlDraft = buildDraftMacroFromAuditCalls(
+      [
+        { service: 'folder', toolName: 'folder_list', argsSummary: '{"path":"."}' },
+        { service: 'db', toolName: 'db_query', argsSummary: '{"sql":"SELECT 1"}' },
+      ],
+      { id: 'My Audit Macro!', name: 'Repo + DB Check', format: 'yaml' }
+    );
+    assert.equal(yamlDraft.workflow.id, 'my-audit-macro-');
+    assert.equal(yamlDraft.workflow.exposeAsTool, true);
+    assert.equal(yamlDraft.workflow.steps.length, 2);
+    assert.deepEqual(yamlDraft.workflow.steps[0].dependsOn, []);
+    assert.deepEqual(yamlDraft.workflow.steps[1].dependsOn, ['step_1']);
+    assert.ok(yamlDraft.source.includes('folder_list'));
+    assert.ok(yamlDraft.source.includes('db_query'));
+
+    const jsonDraft = buildDraftMacroFromAuditCalls(
+      [
+        { service: 'folder', toolName: 'folder_list' },
+        { service: 'connector', toolName: 'connector_request' },
+      ],
+      { id: 'json-macro', format: 'json' }
+    );
+    const parsed = JSON.parse(jsonDraft.source);
+    assert.equal(parsed.id, 'json-macro');
+    assert.equal(parsed.steps.length, 2);
+
+    const html = renderAutomationDashboardView({
+      settings: { services: { automation: DEFAULT_AUTOMATION_SETTINGS } },
+      status: { serviceId: 'automation', name: 'Local Automation', enabled: true, state: 'running' },
+      workflows: [],
+      schedules: [],
+      activeRuns: [],
+      recentRuns: [],
+      recentToolCalls: [
+        {
+          timestamp: '2026-12-23T08:00:00.000Z',
+          service: 'folder',
+          toolName: 'folder_list',
+          argsSummary: '{"path":"."}',
+        },
+        {
+          timestamp: '2026-12-23T08:01:00.000Z',
+          service: 'db',
+          toolName: 'db_query',
+          argsSummary: '{"sql":"SELECT 1"}',
+        },
+      ],
+      tools: [],
+      services: [],
+    });
+    assert.ok(html.includes('Audit-to-Macro Builder'));
+    assert.ok(html.includes('wf-from-audit'));
+    assert.ok(html.includes('folder_list'));
+    assert.ok(html.includes('db_query'));
   });
 });

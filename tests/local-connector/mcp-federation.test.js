@@ -458,4 +458,21 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       await server.stop();
     }
   });
+
+  it('exposes federatedServers in connector_app_get_state and renders federated card in Connector MCP App panel', async () => {
+    const appState = parseToolResult(
+      await service.callTool('connector_app_get_state', {}, { scopes: ['connector:read'] })
+    );
+    assert.ok(Array.isArray(appState.federatedServers));
+    assert.equal(appState.federatedServers.length, 1);
+    assert.equal(appState.federatedServers[0].connectionId, 'github-mcp');
+    assert.equal(appState.federatedServers[0].kind, 'mcp-stdio');
+
+    const panelHtml = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'local-connector', 'mcp-app', 'panel.html'),
+      'utf8'
+    );
+    assert.ok(panelHtml.includes('federated-card'));
+    assert.ok(panelHtml.includes('connector_mcp_refresh'));
+  });
 });

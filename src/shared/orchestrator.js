@@ -1771,6 +1771,23 @@ export class LocalBrowserMcpOrchestrator {
                   String(e.toolName || '').startsWith('automation_') ||
                   String(e.toolName || '').startsWith('macro_')
               ),
+            recentToolCalls: this.auditLog
+              .getRecent(80)
+              .filter(
+                (e) =>
+                  e.outcome === 'allowed' &&
+                  e.toolName &&
+                  !String(e.toolName).startsWith('automation_') &&
+                  !String(e.toolName).startsWith('macro_')
+              )
+              .slice(0, 25)
+              .map((e, idx) => ({
+                id: String(e.id || `call-${idx}`),
+                ts: String(e.timestamp || ''),
+                service: String(e.transport || 'browser'),
+                toolName: String(e.toolName || ''),
+                argsSummary: String(e.argsSummary || ''),
+              })),
             pendingApprovals: this.approvalQueue.getPending(),
             openApiUrl: allUrls.automationOpenApiUrl,
             urls: {

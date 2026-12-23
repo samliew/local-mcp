@@ -26,6 +26,18 @@ import {
  */
 
 /**
+ * @typedef {Object} ConnectorPanelFederatedServer
+ * @property {string} connectionId
+ * @property {string} [name]
+ * @property {string} [kind]
+ * @property {boolean} [enabled]
+ * @property {string} [status]
+ * @property {string | null} [lastError]
+ * @property {number} [toolCount]
+ * @property {number} [allowedToolCount]
+ */
+
+/**
  * @typedef {Object} ConnectorPanelState
  * @property {boolean} [isLocalhost]
  * @property {string} [toolProfile]
@@ -35,6 +47,7 @@ import {
  * @property {string} [activeTab]
  * @property {{ maxResponseBytes?: number, timeoutMs?: number, defaultRateLimitPerMin?: number }} [settings]
  * @property {ConnectorPanelConnection[]} [connections]
+ * @property {ConnectorPanelFederatedServer[]} [federatedServers]
  */
 
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
@@ -161,11 +174,87 @@ function render(st) {
     }
   }
 
+  const federatedServers = Array.isArray(st.federatedServers) ? st.federatedServers : [];
+  const fedCard = $('federated-card');
+  const fedWrap = $('federated-wrap');
+  if (fedCard && fedWrap) {
+    clearEl(fedWrap);
+    if (federatedServers.length === 0) {
+      fedCard.classList.add('hidden');
+    } else {
+      fedCard.classList.remove('hidden');
+      fedWrap.className = '';
+      const fedTbody = el('tbody');
+      for (const srv of federatedServers) {
+        const statusStr = String(srv.status || 'idle').toLowerCase();
+        const statusClass =
+          statusStr === 'connected'
+            ? 'badge ok'
+            : statusStr === 'error'
+              ? 'badge err'
+              : statusStr === 'disabled'
+                ? 'badge warn'
+                : 'badge';
+        const allowedTools = Number(srv.allowedToolCount ?? srv.toolCount ?? 0);
+        const totalTools = Number(srv.toolCount ?? 0);
+        const refreshBtn = el(
+          'button',
+          {
+            type: 'button',
+            className: 'sm',
+            disabled: !srv.enabled || !mutable,
+            onclick: async () => {
+              if (!callServerTool) return;
+              try {
+                await callServerTool('connector_mcp_refresh', { connectionId: srv.connectionId });
+                showToast(`Refreshed tools for ${srv.connectionId}`);
+                await refreshState();
+              } catch (err) {
+                showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            },
+          },
+          ['Refresh Tools']
+        );
+        fedTbody.appendChild(
+          el('tr', {}, [
+            el('td', {}, [
+              el('div', {}, [String(srv.name || srv.connectionId)]),
+              el('div', { className: 'mono conn-sub' }, [srv.connectionId]),
+            ]),
+            el('td', { className: 'mono' }, [String(srv.kind || 'mcp-http')]),
+            el('td', {}, [el('span', { className: statusClass }, [statusStr.toUpperCase()])]),
+            el('td', { className: 'mono' }, [`${allowedTools} / ${totalTools}`]),
+            el('td', {}, [el('div', { className: 'actions' }, [refreshBtn])]),
+          ])
+        );
+      }
+      fedWrap.appendChild(
+        el('table', {}, [
+          el('thead', {}, [
+            el('tr', {}, [
+              el('th', {}, ['Server']),
+              el('th', {}, ['Transport']),
+              el('th', {}, ['Status']),
+              el('th', {}, ['Tools']),
+              el('th', {}, ['Actions']),
+            ]),
+          ]),
+          fedTbody,
+        ])
+      );
+    }
+  }
+
+  const connectedFedCount = federatedServers.filter((s) => String(s.status || '').toLowerCase() === 'connected').length;
   const kpi = $('safety-kpi');
   if (kpi) {
     clearEl(kpi);
     appendKv(kpi, 'Connections', `${enabledCount} / ${connections.length} enabled`);
     appendKv(kpi, 'Healthy', String(healthyCount));
+    if (federatedServers.length > 0) {
+      appendKv(kpi, 'External MCP', `${connectedFedCount} / ${federatedServers.length} connected`);
+    }
     appendKv(kpi, 'Mode', st.readOnly ? 'Read-Only' : 'Writable');
   }
 

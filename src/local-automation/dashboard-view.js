@@ -26,6 +26,7 @@ import {
   mergeAutomationSettings,
   resolvePageSetupDismissed,
 } from '../shared/settings-store.js';
+import { serializeWorkflowDocument } from './schema.js';
 
 const SAMPLE_WORKFLOW_YAML = `id: daily-health-check
 name: Daily Health Check
@@ -40,6 +41,102 @@ steps:
       path: "."
     readOnlyHint: true
 `;
+
+/**
+ * Converts 2+ recent successful audit log tool calls into a pre-filled draft
+ * workflow document with placeholder inputs and sequential `dependsOn` steps.
+ *
+ * @param {Array<{ service?: string, toolName?: string, argsSummary?: string }>} calls
+ * @param {{ id?: string, name?: string, format?: 'yaml' | 'json' }} [opts]
+ * @returns {{ workflow: import('./schema.js').WorkflowDefinition, source: string }}
+ */
+export function buildDraftMacroFromAuditCalls(calls, opts = {}) {
+  const validCalls = (Array.isArray(calls) ? calls : []).filter(
+    (c) =>
+      c &&
+      typeof c.toolName === 'string' &&
+      c.toolName.trim().length > 0 &&
+      !c.toolName.startsWith('automation_') &&
+      !c.toolName.startsWith('macro_')
+  );
+  if (validCalls.length < 2) {
+    throw new Error('Select at least 2 recent successful tool calls to build a macro workflow.');
+  }
+  const id = String(opts.id || 'audit-macro-' + Date.now().toString(36))
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .slice(0, 48);
+  const name = String(opts.name || 'Saved Audit Macro').trim() || 'Saved Audit Macro';
+  const format = opts.format === 'json' ? 'json' : 'yaml';
+  /** @type {ReadonlyArray<import('./schema.js').WorkflowStep['service']>} */
+  const allowedServices = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db'];
+  /** @type {Array<import('./schema.js').WorkflowStep>} */
+  const steps = validCalls.slice(0, 20).map((c, idx) => {
+    const stepId = `step_${idx + 1}`;
+    const rawSvc = String(c.service || 'folder').trim();
+    /** @type {import('./schema.js').WorkflowStep['service']} */
+    const service = allowedServices.includes(/** @type {any} */ (rawSvc))
+      ? /** @type {import('./schema.js').WorkflowStep['service']} */ (rawSvc)
+      : 'folder';
+    const tool = String(c.toolName || '').trim();
+    return {
+      id: stepId,
+      service,
+      tool,
+      args: /** @type {Record<string, unknown>} */ (idx === 0 ? { target: '{{ inputs.target }}' } : {}),
+      dependsOn: idx > 0 ? [`step_${idx}`] : [],
+      onError: 'fail',
+      retries: 0,
+      timeoutMs: 30_000,
+    };
+  });
+  /** @type {import('./schema.js').WorkflowDefinition} */
+  const workflow = {
+    id,
+    name,
+    description: `Generated from ${steps.length} recent audit tool calls. Review args and inputs before saving.`,
+    enabled: true,
+    exposeAsTool: true,
+    inputs: {
+      target: {
+        type: 'string',
+        description: 'Primary input value for this macro',
+        required: false,
+        default: '',
+      },
+    },
+    steps,
+  };
+  return {
+    workflow,
+    source: serializeWorkflowDocument(workflow, format),
+  };
+}
+
+/**
+ * @param {Array<Record<string, unknown>>} recentToolCalls
+ * @returns {string}
+ */
+function renderAuditMacroRowsHtml(recentToolCalls) {
+  const list = Array.isArray(recentToolCalls) ? recentToolCalls : [];
+  if (list.length === 0) {
+    return `<tr><td colspan="4" class="muted">No recent successful tool calls recorded yet. Run tools across services, then select 2+ calls here to generate a macro.</td></tr>`;
+  }
+  return list
+    .map((c, idx) => {
+      const callId = String(c.id || `call-${idx}`);
+      const svc = String(c.service || 'browser');
+      const tool = String(c.toolName || '');
+      const summary = String(c.argsSummary || '').slice(0, 100);
+      return `<tr>
+        <td><input type="checkbox" class="audit-macro-check" value="${escapeHtml(callId)}" aria-label="Select ${escapeHtml(tool)}" /></td>
+        <td><span class="pill">${escapeHtml(svc)}</span></td>
+        <td class="mono">${escapeHtml(tool)}</td>
+        <td class="mono muted">${escapeHtml(summary || '—')}</td>
+      </tr>`;
+    })
+    .join('\n');
+}
 
 /**
  * @param {Array<Record<string, unknown>>} workflows
@@ -208,10 +305,13 @@ export function renderAutomationDashboardView(data) {
       : [];
   const availableCount = tools.filter((t) => t.active !== false).length;
   const auditEntries = /** @type {Array<Record<string, unknown>>} */ (Array.isArray(data.audit) ? data.audit : []);
+  const recentToolCalls = /** @type {Array<Record<string, unknown>>} */ (
+    Array.isArray(data.recentToolCalls) ? data.recentToolCalls : []
+  );
   const enableOpenApi = Boolean(autoCfg.enableOpenApi);
   const openApiUrl = String(data.openApiUrl ?? '');
   const tel = /** @type {Record<string, any>} */ (status.telemetry || {});
-  const pageMetaJson = JSON.stringify({ workflows }).replace(/</g, '\\u003c');
+  const pageMetaJson = JSON.stringify({ workflows, recentToolCalls }).replace(/</g, '\\u003c');
 
   const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'automation');
 
@@ -341,6 +441,27 @@ export function renderAutomationDashboardView(data) {
             <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
           </div>
           <pre id="wf-output-preview" class="code-block mono mt-10">Dry-run and execution results will appear here.</pre>
+
+          <h3 class="mt-16">Audit-to-Macro Builder</h3>
+          <div class="field-desc">Select 2 or more recent successful tool calls from any service and click <strong>Save as Macro</strong> to pre-fill a draft workflow above.</div>
+          <div class="table-wrap mt-10">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pick</th>
+                  <th>Service</th>
+                  <th>Tool</th>
+                  <th>Arguments Summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${renderAuditMacroRowsHtml(recentToolCalls)}
+              </tbody>
+            </table>
+          </div>
+          <div class="controls mt-10">
+            <button type="button" class="btn" data-action="wf-from-audit">Save as Macro</button>
+          </div>
         </div>
       </details>
     </div>
@@ -460,8 +581,8 @@ export function renderAutomationDashboardView(data) {
     helperJs: `
       function readAutoMeta() {
         const el = document.getElementById('automation-page-meta');
-        if (!el || !el.textContent) return { workflows: [] };
-        try { return JSON.parse(el.textContent); } catch { return { workflows: [] }; }
+        if (!el || !el.textContent) return { workflows: [], recentToolCalls: [] };
+        try { return JSON.parse(el.textContent); } catch { return { workflows: [], recentToolCalls: [] }; }
       }
       function showWfOutput(obj) {
         const pre = document.getElementById('wf-output-preview');
@@ -497,6 +618,73 @@ export function renderAutomationDashboardView(data) {
           await refreshView();
         } catch (err) {
           window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+        return;
+      }
+      if (action === 'wf-from-audit') {
+        const checks = Array.from(document.querySelectorAll('input.audit-macro-check:checked'));
+        if (checks.length < 2) {
+          window.showToast('Select at least 2 recent tool calls to build a macro.', { type: 'error' });
+          return;
+        }
+        const meta = readAutoMeta();
+        const byId = new Map((meta.recentToolCalls || []).map((c) => [String(c.id || ''), c]));
+        const picked = checks.map((cb) => byId.get(cb.value)).filter(Boolean);
+        if (picked.length < 2) {
+          window.showToast('Selected tool calls are no longer available.', { type: 'error' });
+          return;
+        }
+        const formatSel = document.getElementById('wf-editor-format');
+        const fmt = formatSel && 'value' in formatSel ? String(formatSel.value) : 'yaml';
+        const draftId = 'audit-macro-' + Date.now().toString(36);
+        const steps = picked.slice(0, 20).map((c, idx) => ({
+          id: 'step_' + (idx + 1),
+          service: String(c.service || 'folder'),
+          tool: String(c.toolName || ''),
+          args: idx === 0 ? { target: '{{ inputs.target }}' } : {},
+          dependsOn: idx > 0 ? ['step_' + idx] : [],
+        }));
+        const draftObj = {
+          id: draftId,
+          name: 'Saved Audit Macro',
+          description: 'Generated from ' + steps.length + ' recent audit calls. Review args before saving.',
+          enabled: true,
+          exposeAsTool: true,
+          inputs: { target: { type: 'string', description: 'Primary input value', required: false, default: '' } },
+          steps,
+        };
+        const textarea = document.getElementById('wf-editor-source');
+        if (textarea && 'value' in textarea) {
+          if (fmt === 'json') {
+            textarea.value = JSON.stringify(draftObj, null, 2);
+          } else {
+            const lines = [
+              'id: ' + draftObj.id,
+              'name: ' + draftObj.name,
+              'description: ' + JSON.stringify(draftObj.description),
+              'enabled: true',
+              'exposeAsTool: true',
+              'inputs:',
+              '  target:',
+              '    type: string',
+              '    description: Primary input value',
+              '    required: false',
+              '    default: ""',
+              'steps:',
+            ];
+            for (const st of steps) {
+              lines.push('  - id: ' + st.id);
+              lines.push('    service: ' + st.service);
+              lines.push('    tool: ' + st.tool);
+              if (st.dependsOn.length > 0) {
+                lines.push('    dependsOn: [' + st.dependsOn.join(', ') + ']');
+              }
+              lines.push('    args: ' + JSON.stringify(st.args));
+            }
+            textarea.value = lines.join('\n') + '\n';
+          }
+          textarea.focus();
+          window.showToast('Draft macro loaded into editor. Review and click Save Workflow.', { type: 'success' });
         }
         return;
       }

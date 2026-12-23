@@ -70,7 +70,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `list_directories`, `get_file_info`, `batch_stat` |
-| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search`, `folder_index_status`, `folder_index_rebuild`, `folder_semantic_search` |
+| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search`, `semantic_search`, `index_status`, `index_rebuild` |
 | Structured data & PDF | `data_inspect`, `data_query` (SQL over CSV/TSV/JSONL/XLSX/Parquet), `pdf_inspect_form`, `pdf_fill_form`, `pdf_merge`, `pdf_stamp` |
 | Code intelligence | `file_outline`, `read_symbol`, `ast_search`, `ast_replace` |
 | Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `batch_file_ops`, `create_directory`, `move_file`, `delete_file` |
@@ -115,7 +115,7 @@ Cross-cutting:
 | Connections & presets | `connections_list`, `connection_get`, `connection_presets_list`, `connection_add` (non-secret, `ApprovalQueue`), `connection_update`, `connection_delete`, `connection_toggle`, `connection_webhook_add`, `connection_test` |
 | API, GraphQL & webhooks | `connection_call_api`, `connection_graphql`, `connection_paginate`, `connection_batch_call`, `connection_webhook_send` |
 | Saved Actions & OAuth 2.0 | `connection_action_list`, `connection_action_run`, `connection_oauth_status`, `connection_oauth_start` |
-| External MCP Federation | `connector_mcp_servers_list`, `connector_mcp_server_connect`, `connector_mcp_server_disconnect`, `connector_mcp_tools_list`, `connector_mcp_call_tool` |
+| External MCP Federation | `connector_mcp_list`, `connector_mcp_inspect`, `connector_mcp_refresh`, `connector_mcp_call`, plus dynamic `mcp_<slug>_<toolName>` tools |
 | MCP App Panel | `connector_open_panel`, `connector_app_get_state` |
 | 🤖 Task agent | `connector_run_task` (`ApprovalQueue` gated) |
 
@@ -124,15 +124,14 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Read & inspect | `db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain` |
-| Write, Redis & export | `db_execute` (`allowWrites` + `ApprovalQueue` SQL preview), `db_export` (CSV/JSON to `local-folder` mount), `db_redis_command` (read-only allowlist by default; writes require `allowWrites` + `ApprovalQueue`) |
+| Write, Redis & export | `db_execute` (`allowWrites` + `ApprovalQueue` SQL preview), `db_export` (CSV/JSON to `local-folder` mount), `db_redis_scan` (bounded read-only key scan), `db_redis_command` (read-only allowlist by default; writes require `allowWrites` + `ApprovalQueue`) |
 | MCP App Panel | `db_open_panel`, `db_app_get_state` |
 
 ### Local Automation
 
 | Group | Tools |
 | --- | --- |
-| Workflows & schedules | `automation_workflow_list`, `automation_workflow_get`, `automation_workflow_save` (`ApprovalQueue`), `automation_workflow_delete` (`ApprovalQueue`), `automation_workflow_run` |
-| Run history | `automation_run_list`, `automation_run_get` |
+| Workflows & schedules | `automation_workflow_list`, `automation_workflow_dry_run`, `automation_workflow_run`, `automation_workflow_history`, `automation_schedule_list`, `automation_schedule_toggle`, plus dynamic `macro_<id>` tools |
 | MCP App Panel | `automation_open_panel`, `automation_app_get_state` |
 
 ## Configuring LLMs for Task Agents
@@ -249,7 +248,7 @@ Run `node bin/local-mcp.js help` for the full list.
 | Command | Purpose |
 | --- | --- |
 | `init` | Interactive onboarding wizard to pick services, folders, auth, tunnel & client config. |
-| `client-config` | Generate or print MCP client JSON configs (Claude Desktop, Cursor, VS Code, Windsurf, Cline, Antigravity). |
+| `client-config` | Generate or print MCP client JSON configs (Claude Desktop, Cursor, Windsurf, VS Code, Antigravity, generic). |
 | `start` (default) | Launch Playwright, gateway, dashboard, and Funnel. |
 | `status` | Show live status. |
 | `doctor` | Diagnose environment, Playwright, sharp, Tailscale, ports. |
@@ -292,8 +291,8 @@ Runtime data lives in `~/.local-mcp/` (override with `--data-dir`).
 | `meshcentral/` | Isolated MeshCentral runtime (`meshcentral-data/config.json`, owner-only `mcp-loginkey.txt`, `meshcentral-files/`, `meshcentral-backups/`, `installers/`). |
 | `download/data/` | Isolated Mister Download Manager runtime (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers). |
 | `bin/` | Optional `cloudflared` and managed `mdm/` portable sidecar binaries (`npm run setup:mdm`). |
-| `semantic-index/` | Optional Local Folder Orama BM25 + vector search snapshots (`0600`). |
-| `automation/` | Local Automation workflow definitions (`workflows.json`) and bounded run history (`runs.json`). |
+| `cache/folder-index/` | Optional Local Folder Orama BM25 JSON snapshots and binary `.vec` embedding sidecars (`0600`). |
+| `automation/workflows/` | Local Automation YAML/JSON workflow definitions (`0600`; run history stored in SQLite `workflow_runs`). |
 
 Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.json` > defaults.
 

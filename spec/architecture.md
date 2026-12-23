@@ -154,28 +154,31 @@
 |   |   |-- dashboard-view.js       # `/connector` dashboard view (Connections, External MCP Servers, Presets, OAuth 2.0, Saved Actions, Security, Task Agent, Audit)
 |   |   |-- http-client.js          # Origin-locked HTTP/GraphQL/webhook client with cross-origin auth-header stripping & secret scrubbing
 |   |   |-- mcp-app/                # Local Connector MCP App (`app.js`, `template.html`, `panel.html`)
-|   |   |-- mcp-client-manager.js   # External MCP server federation manager (Streamable HTTP + opt-in stdio, SSRF/allowlist guards, tool proxying)
+|   |   |-- mcp-federation.js       # `McpFederationManager` (`mcp-stdio` & `mcp-http`, SSRF/self-federation guards, `ProcessRegistry`, idle teardown)
+|   |   |-- mcp-federation-tools.js # `connector_mcp_list/inspect/refresh/call` & dynamic `mcp_<slug>_<toolName>` projection
 |   |   |-- oauth.js                # OAuth 2.0 PKCE S256 & Client Credentials flow manager with single-flight refresh
 |   |   |-- policy.js               # Path-traversal & GraphQL fail-closed mutation detection, cached glob allowlists & bounded `TokenBucketLimiter`
 |   |   |-- presets.js              # 12 built-in service connector presets
 |   |   |-- service.js              # `LocalConnectorService` (`extends McpServiceBase`, disabled by default)
 |   |   |-- task-agent.js           # Autonomous `connector_run_task` LLM sub-agent
-|   |   `-- tools.js                # Zod-validated MCP tools (HTTP/GraphQL/webhooks, Saved Actions, OAuth & `connector_mcp_*` federation)
+|   |   `-- tools.js                # Zod-validated MCP tools (HTTP/GraphQL/webhooks, Saved Actions & OAuth)
 |   |-- local-db/
 |   |   |-- connection-store.js     # Named SQLite/PostgreSQL/MySQL/DuckDB/Redis profiles, `blockedTables`, `redactedColumns` & write-only secrets
 |   |   |-- dashboard-view.js       # `/db` dashboard view (Connections, Safety Limits, Tools, Telemetry, Audit)
 |   |   |-- drivers/                # `driver-manager.js`, `sqlite-driver.js`, `postgres-driver.js`, `mysql-driver.js`, lazy `duckdb-driver.js` & `redis-driver.js`
 |   |   |-- mcp-app/                # Local DB MCP App (`app.js`, `template.html`, `panel.html`)
 |   |   |-- service.js              # `LocalDbService` (`extends McpServiceBase`, disabled by default)
-|   |   `-- tools.js                # 9 Zod-validated MCP tools (`db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain`, `db_execute`, `db_export`, `db_redis_command`)
+|   |   `-- tools.js                # 10 Zod-validated MCP tools (`db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain`, `db_execute`, `db_export`, `db_redis_scan`, `db_redis_command`)
 |   `-- local-automation/
-|       |-- cron-scheduler.js       # `croner`-backed cron scheduler with timezone support, overlap prevention & kill-switch pause gating
-|       |-- dashboard-view.js       # `/automation` dashboard view (Workflows, Run History, Safety Limits, Tools, Telemetry, Audit)
+|       |-- dashboard-view.js       # `/automation` dashboard view (Workflows, Audit-to-Macro Builder, Cron Schedules, Active & Recent Runs, Security, Tools, Audit)
 |       |-- mcp-app/                # Local Automation MCP App (`app.js`, `template.html`, `panel.html`)
+|       |-- scheduler.js            # `croner`-backed cron scheduler with timezone support, `lastScheduledSlot` dedupe & fail-closed unattended write gating
+|       |-- schema.js               # Zod schemas and YAML/JSON workflow parser/serializer
 |       |-- service.js              # `LocalAutomationService` (`extends McpServiceBase`, disabled by default)
-|       |-- tools.js                # 7 Zod-validated MCP tools (`automation_workflow_list/get/save/delete/run`, `automation_run_list/get`)
-|       |-- workflow-runner.js      # Topological DAG executor with `{{steps.<id>.output}}` interpolation, conditions & per-step approval/read-only enforcement
-|       `-- workflow-store.js       # Atomic `0o600` workflow definitions (`workflows.json`) and bounded run history (`runs.json`)
+|       |-- template-engine.js      # Safe `{{ inputs.* }}` / `{{ steps.* }}` / `{{ trigger.* }}` evaluator (no `eval`, prototype-pollution blocked)
+|       |-- tools.js                # 8 Zod-validated MCP tools (`automation_workflow_list/dry_run/run/history`, `automation_schedule_list/toggle`, panel tools) + dynamic `macro_<id>`
+|       |-- workflow-runner.js      # Topological DAG executor with static scope-union preflight, aggregated `ApprovalQueue` & unforgeable in-process grants
+|       `-- workflow-store.js       # Atomic `0o600` YAML/JSON workflows under `automation/workflows/` + SQLite `workflow_runs` in `AuditStore`
 `-- tests/
     |-- helpers/                    # Shared test utilities (`test-utils.js`)
     |-- shared/                     # Shared gateway, auth, UI, Command Palette, onboarding, client-config, TUI, tunnel & orchestrator suites
@@ -213,8 +216,8 @@
 - `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, `meshcentral-files/`, and `meshcentral-backups/`).
 - `bin/mdm/`: Managed portable Mister Download Manager binaries (`misterdownloadmanager[.exe]`, `misterdownloadmanager-cli[.exe]`, `version.json`).
 - `download/data/`: Isolated Mister Download Manager runtime state (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers).
-- `semantic-index/`: Optional Local Folder Orama BM25 + vector search snapshots (`<mountId>.json`, `0o600`).
-- `automation/`: Local Automation workflow definitions (`workflows.json`, `0o600`) and bounded execution history (`runs.json`, `0o600`).
+- `cache/folder-index/`: Optional Local Folder Orama BM25 JSON snapshots and binary `.vec` embedding sidecars (`<mountHash>.json` / `.vec`, `0o600`).
+- `automation/workflows/`: Local Automation YAML/JSON workflow definitions (`0o600`; bounded execution history stored in SQLite `workflow_runs` in `AuditStore`).
 
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).
