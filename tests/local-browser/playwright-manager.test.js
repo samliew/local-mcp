@@ -12,23 +12,7 @@ import {
   PlaywrightManager,
   quoteWindowsCmdArg,
 } from '../../src/local-browser/playwright-manager.js';
-
-/**
- * Reserves an available ephemeral loopback port cleanly.
- *
- * @returns {Promise<number>}
- */
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
+import { getFreePort } from '../helpers/test-utils.js';
 
 describe('PlaywrightManager hardening and lifecycle', () => {
   it('builds safe Playwright args, blocks unsafe overrides, and hardens Windows cmd quoting', () => {

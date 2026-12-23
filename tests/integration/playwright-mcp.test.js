@@ -1,31 +1,13 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
-
-/**
- * Allocates an ephemeral free loopback TCP port.
- *
- * @returns {Promise<number>}
- */
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = addr && typeof addr === 'object' ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
+import { getFreePort } from '../helpers/test-utils.js';
 
 /**
  * Parses an MCP HTTP response body that may be `application/json` or `text/event-stream`.

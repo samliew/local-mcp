@@ -834,29 +834,39 @@ describe('diagnoseAndFixRemoteDesktop', () => {
     assert.equal(winAlreadyRunning.checks.find((c) => c.id === 'remote_agent')?.status, 'fixed');
 
     // posix (linux): inactive service -> sudo -n requires password -> action_required with systemctl start command
-    const posixInactive = await diagnoseAndFixRemoteDesktop({
-      ...healthyOpts({
-        platform: /** @type {NodeJS.Platform} */ ('linux'),
-        execFileFn: async (/** @type {string} */ file) => {
-          if (file === 'systemctl') return { stdout: 'inactive\n', stderr: '' };
-          if (file === 'sudo') {
-            throw Object.assign(new Error('sudo: a password is required'), {
-              code: 1,
-              stderr: 'sudo: a password is required',
-            });
-          }
-          return { stdout: '', stderr: '' };
-        },
-        installAgentFn: async () => ({
-          ok: false,
-          statusCode: 409,
-          reason: 'manual_elevation_required',
-          error: 'Run with sudo.',
+    const prevDisplay = process.env.DISPLAY;
+    const prevWayland = process.env.WAYLAND_DISPLAY;
+    delete process.env.DISPLAY;
+    delete process.env.WAYLAND_DISPLAY;
+    let posixInactive;
+    try {
+      posixInactive = await diagnoseAndFixRemoteDesktop({
+        ...healthyOpts({
+          platform: /** @type {NodeJS.Platform} */ ('linux'),
+          execFileFn: async (/** @type {string} */ file) => {
+            if (file === 'systemctl') return { stdout: 'inactive\n', stderr: '' };
+            if (file === 'sudo') {
+              throw Object.assign(new Error('sudo: a password is required'), {
+                code: 1,
+                stderr: 'sudo: a password is required',
+              });
+            }
+            return { stdout: '', stderr: '' };
+          },
+          installAgentFn: async () => ({
+            ok: false,
+            statusCode: 409,
+            reason: 'manual_elevation_required',
+            error: 'Run with sudo.',
+          }),
         }),
-      }),
-      manager: createMockManager(),
-      client: createMockClient([]),
-    });
+        manager: createMockManager(),
+        client: createMockClient([]),
+      });
+    } finally {
+      if (prevDisplay !== undefined) process.env.DISPLAY = prevDisplay;
+      if (prevWayland !== undefined) process.env.WAYLAND_DISPLAY = prevWayland;
+    }
     assert.equal(posixInactive.checks.find((c) => c.id === 'remote_agent')?.status, 'action_required');
     assert.match(posixInactive.manualCommand ?? '', /systemctl start '?meshagent'?/i);
 

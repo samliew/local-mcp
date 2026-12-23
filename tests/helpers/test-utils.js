@@ -1,5 +1,8 @@
 // @ts-check
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 
 /**
  * Allocates an ephemeral loopback TCP port on `127.0.0.1`.
@@ -16,6 +19,25 @@ export function getFreePort() {
       srv.close((err) => (err ? reject(err) : resolve(port)));
     });
   });
+}
+
+/**
+ * Creates a canonicalized temporary directory (`realpath(mkdtemp(...))`) so Windows
+ * 8.3 short paths (`RUNNER~1`) match `realpathSync()` checks, and optionally registers
+ * cleanup on the `node:test` TestContext.
+ *
+ * @param {string} [prefix]
+ * @param {{ after?: (fn: () => Promise<void> | void) => void }} [t]
+ * @returns {Promise<string>}
+ */
+export async function createTempDir(prefix = 'lmcp-test-', t) {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
+  if (t && typeof t.after === 'function') {
+    t.after(async () => {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+  }
+  return dir;
 }
 
 /**

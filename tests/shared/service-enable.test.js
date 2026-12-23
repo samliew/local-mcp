@@ -39,7 +39,7 @@ test('renderDashboardShell adds data-nav-badge and updates service picker badges
     ],
     bodyHtml: '<p>Body</p>',
   });
-  assert.match(html, /data-nav-badge="desktop">RUNNING<\/span>/);
+  assert.match(html, /data-nav-badge="desktop"[^>]*data-tooltip="Local Desktop: RUNNING"/);
   assert.match(html, /data-nav-badge="/);
 });
 
@@ -85,8 +85,8 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
       audit: [],
     })
   );
-  assert.match(sharedHtml, /data-nav-badge="desktop">DISABLED<\/span>/);
-  assert.match(sharedHtml, /data-nav-badge="terminal">RUNNING<\/span>/);
+  assert.match(sharedHtml, /data-nav-badge="desktop"[^>]*>[\s\S]*?DISABLED<\/span>/);
+  assert.match(sharedHtml, /data-nav-badge="terminal"[^>]*data-tooltip="Local Terminal: RUNNING"/);
   assert.match(sharedHtml, /data-service-card="desktop"[\s\S]*?<span class="pill warn">DISABLED<\/span>/);
   assert.match(sharedHtml, /data-service-card="terminal"[\s\S]*?<span class="pill ok">RUNNING<\/span>/);
 
@@ -111,7 +111,7 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
     })
   );
   assert.match(desktopHtml, /<h2>Service Status<\/h2>\s*<div class="metric">DISABLED<\/div>/);
-  assert.match(desktopHtml, /data-nav-badge="desktop">DISABLED<\/span>/);
+  assert.match(desktopHtml, /data-nav-badge="desktop"[^>]*>[\s\S]*?DISABLED<\/span>/);
 
   const terminalHtml = renderTerminalDashboardView(
     /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ ({
@@ -134,7 +134,7 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
     })
   );
   assert.match(terminalHtml, /<h2>Service Status<\/h2>\s*<div class="metric">RUNNING<\/div>/);
-  assert.match(terminalHtml, /data-nav-badge="terminal">RUNNING<\/span>/);
+  assert.match(terminalHtml, /data-nav-badge="terminal"[^>]*data-tooltip="Local Terminal: RUNNING"/);
 });
 
 test('resolveServiceStatusPill and Shared dashboard show READ-ONLY (warn) when running in read-only mode', () => {
@@ -190,8 +190,14 @@ test('resolveServiceStatusPill and Shared dashboard show READ-ONLY (warn) when r
     })
   );
 
-  assert.match(sharedHtml, /<span class="pill ok" data-nav-badge="folder">RUNNING<\/span>/);
-  assert.match(sharedHtml, /<span class="pill warn" data-nav-badge="terminal">READ-ONLY<\/span>/);
+  assert.match(
+    sharedHtml,
+    /data-nav-badge="folder"[^>]*data-tooltip="Local Folder: RUNNING"[^>]*><span class="nav-status-dot dot-ok"/
+  );
+  assert.match(
+    sharedHtml,
+    /data-nav-badge="terminal"[^>]*>[\s\S]*?<span class="nav-status-tag warn">READ-ONLY<\/span>/
+  );
   assert.match(sharedHtml, /data-service-card="folder"[\s\S]*?<span class="pill ok">RUNNING<\/span>/);
   assert.match(sharedHtml, /data-service-card="terminal"[\s\S]*?<span class="pill warn">READ-ONLY<\/span>/);
 });

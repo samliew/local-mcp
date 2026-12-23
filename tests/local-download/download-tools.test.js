@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -21,6 +21,7 @@ import {
   validateCustomHeaders,
   validateDownloadFilename,
   validateDownloadUrl,
+  validateMagnetUrl,
 } from '../../src/local-download/policy.js';
 import { LocalDownloadService } from '../../src/local-download/service.js';
 import { createDownloadTaskAgentTools } from '../../src/local-download/task-agent.js';
@@ -29,6 +30,7 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
 import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
+import { z } from 'zod';
 
 /**
  * Builds a minimal mock `MdmIpcClient` + `MdmManager` harness for testing all 19 tools.
@@ -1114,3 +1116,1121 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
     assert.equal(delRes.results[0].deletedFiles, true);
   });
 });
+
+// Merged from tests/local-download/policy-branches.test.js
+{
+  const PUBLIC_LOOKUP = /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]);
+  const PRIVATE_LOOKUP = /** @type {any} */ (async () => [{ address: '127.0.0.1', family: 4 }]);
+  const EMPTY_LOOKUP = /** @type {any} */ (async () => []);
+  const FAIL_LOOKUP = /** @type {any} */ (
+    async () => {
+      throw new Error('ENOTFOUND');
+    }
+  );
+
+  describe('local-download policy branch coverage', () => {
+    it('covers validateMagnetUrl across valid v1/v2, whitespace, length, protocol, missing/invalid xt', () => {
+      assert.equal(validateMagnetUrl('').ok, false);
+      assert.equal(validateMagnetUrl('magnet:?xt=urn:btih:abc def').ok, false);
+      assert.equal(validateMagnetUrl(`magnet:?xt=urn:btih:${'a'.repeat(8200)}`).ok, false);
+      assert.equal(validateMagnetUrl('not a url').ok, false);
+      assert.equal(validateMagnetUrl('https://example.com').ok, false);
+      assert.equal(validateMagnetUrl('magnet:?dn=noxt').ok, false);
+      assert.equal(validateMagnetUrl('magnet:?xt=urn:btih:short').ok, false);
+      assert.equal(validateMagnetUrl('magnet:?xt=urn:btmh:short').ok, false);
+      assert.equal(validateMagnetUrl('magnet:?xt=urn:sha1:1234').ok, false);
+
+      assert.equal(validateMagnetUrl(`magnet:?xt=urn:btih:${'a'.repeat(40)}`).ok, true);
+      assert.equal(validateMagnetUrl(`magnet:?xt=urn:btih:${'A'.repeat(32)}`).ok, true);
+      assert.equal(validateMagnetUrl(`magnet:?xt=urn:btmh:1220${'b'.repeat(64)}`).ok, true);
+    });
+
+    it('covers validateDownloadUrl for magnet, ftp/ftps, disallowed protocols, redirects, and credentials', async () => {
+      assert.equal((await validateDownloadUrl('bad url\n', {})).ok, false);
+      assert.equal((await validateDownloadUrl('not-a-url', {})).ok, false);
+      assert.equal((await validateDownloadUrl('https://user:pass@example.com/a', {})).ok, false);
+      assert.equal(
+        (await validateDownloadUrl(`magnet:?xt=urn:btih:${'a'.repeat(40)}`, { allowTorrents: false })).ok,
+        false
+      );
+      assert.equal(
+        (await validateDownloadUrl(`magnet:?xt=urn:btih:${'a'.repeat(40)}`, { allowTorrents: true })).ok,
+        true
+      );
+
+      // FTP disabled, internal host, private IP, DNS failures, and public success
+      assert.equal((await validateDownloadUrl('ftp://example.com/a.zip', { allowFtp: false })).ok, false);
+      assert.equal((await validateDownloadUrl('ftp://localhost/a.zip', { allowFtp: true })).ok, false);
+      assert.equal((await validateDownloadUrl('ftp://host.ts.net/a.zip', { allowFtp: true })).ok, false);
+      assert.equal((await validateDownloadUrl('ftp://127.0.0.1/a.zip', { allowFtp: true })).ok, false);
+      assert.equal(
+        (await validateDownloadUrl('ftp://example.com/a.zip', { allowFtp: true }, { lookupFn: PRIVATE_LOOKUP })).ok,
+        false
+      );
+      assert.equal(
+        (await validateDownloadUrl('ftp://example.com/a.zip', { allowFtp: true }, { lookupFn: EMPTY_LOOKUP })).ok,
+        false
+      );
+      assert.equal(
+        (await validateDownloadUrl('ftp://example.com/a.zip', { allowFtp: true }, { lookupFn: FAIL_LOOKUP })).ok,
+        false
+      );
+      assert.equal(
+        (await validateDownloadUrl('ftps://example.com/a.zip', { allowFtp: true }, { lookupFn: PUBLIC_LOOKUP })).ok,
+        true
+      );
+
+      // Unsupported protocol
+      assert.equal(
+        (await validateDownloadUrl('file:///etc/passwd', { allowFtp: true, allowTorrents: true })).ok,
+        false
+      );
+
+      // Redirect resolution branches
+      const badProtoRedirect = await validateDownloadUrl(
+        'https://example.com/file.zip',
+        {},
+        {
+          lookupFn: PUBLIC_LOOKUP,
+          resolveRedirects: true,
+          probeFn: /** @type {any} */ (async () => ({ finalUrl: 'ftp://example.com/file.zip' })),
+        }
+      );
+      assert.equal(badProtoRedirect.ok, false);
+
+      const credRedirect = await validateDownloadUrl(
+        'https://example.com/file.zip',
+        {},
+        {
+          lookupFn: PUBLIC_LOOKUP,
+          resolveRedirects: true,
+          probeFn: /** @type {any} */ (async () => ({ finalUrl: 'https://u:p@example.com/file.zip' })),
+        }
+      );
+      assert.equal(credRedirect.ok, false);
+
+      const probeFail = await validateDownloadUrl(
+        'https://example.com/file.zip',
+        {},
+        {
+          lookupFn: PUBLIC_LOOKUP,
+          resolveRedirects: true,
+          probeFn: /** @type {any} */ (
+            async () => {
+              throw new Error('redirect failed');
+            }
+          ),
+        }
+      );
+      assert.equal(probeFail.ok, false);
+
+      const probeOk = await validateDownloadUrl(
+        'https://example.com/file.zip',
+        {},
+        {
+          lookupFn: PUBLIC_LOOKUP,
+          resolveRedirects: true,
+          probeFn: /** @type {any} */ (async () => ({ finalUrl: 'https://cdn.example.com/file.zip', status: 200 })),
+        }
+      );
+      assert.equal(probeOk.ok, true);
+    });
+
+    it('covers validateCustomHeaders, validateDownloadFilename, checkMinFreeDisk, and audit sanitization', async () => {
+      assert.equal((await validateCustomHeaders({}, {})).ok, true);
+      assert.equal(
+        (await validateCustomHeaders({ referer: 'https://example.com' }, { allowCustomHeaders: false })).ok,
+        false
+      );
+      assert.equal(
+        (await validateCustomHeaders({ referer: 'https://example.com\r\nX: 1' }, { allowCustomHeaders: true })).ok,
+        false
+      );
+      assert.equal(
+        (
+          await validateCustomHeaders(
+            { referer: 'http://127.0.0.1/bad' },
+            { allowCustomHeaders: true },
+            { lookupFn: PUBLIC_LOOKUP }
+          )
+        ).ok,
+        false
+      );
+      assert.equal((await validateCustomHeaders({ user_agent: 'bad\nua' }, { allowCustomHeaders: true })).ok, false);
+      assert.equal(
+        (await validateCustomHeaders({ user_agent: 'a'.repeat(513) }, { allowCustomHeaders: true })).ok,
+        false
+      );
+      assert.equal(
+        (
+          await validateCustomHeaders(
+            { referer: 'https://example.com/ref', user_agent: 'CustomUA/1.0' },
+            { allowCustomHeaders: true },
+            { lookupFn: PUBLIC_LOOKUP }
+          )
+        ).ok,
+        true
+      );
+
+      // Filename checks
+      assert.equal(validateDownloadFilename(undefined).ok, true);
+      assert.equal(validateDownloadFilename('bad\x00name.txt').ok, false);
+      assert.equal(validateDownloadFilename('a/b.txt').ok, false);
+      assert.equal(validateDownloadFilename('..').ok, false);
+      assert.equal(validateDownloadFilename('.hidden').ok, false);
+      assert.equal(validateDownloadFilename('foo:bar.txt').ok, false);
+      assert.equal(validateDownloadFilename('CON.txt').ok, false);
+      assert.equal(validateDownloadFilename('a'.repeat(201)).ok, false);
+      assert.equal(validateDownloadFilename('report_2026.pdf').ok, true);
+
+      // Free disk floor
+      assert.equal(checkMinFreeDisk(100, { minFreeDiskBytes: 0 }).ok, true);
+      assert.equal(checkMinFreeDisk(100, { minFreeDiskBytes: 1024 * 1024 * 10 }).ok, false);
+      assert.equal(checkMinFreeDisk(1024 * 1024 * 50, { minFreeDiskBytes: 1024 * 1024 * 10 }).ok, true);
+
+      // URL audit redaction
+      assert.equal(sanitizeUrlForAudit(''), '');
+      assert.equal(
+        sanitizeUrlForAudit('magnet:?xt=urn:btih:123&tr=secret'),
+        'magnet:?xt=urn:btih:123&[REDACTED_PARAMS]'
+      );
+      assert.equal(sanitizeUrlForAudit('magnet:?dn=only'), 'magnet:?[REDACTED_PARAMS]');
+      assert.match(
+        sanitizeUrlForAudit('https://user:pass@example.com/p?tok=1#sec'),
+        /\[REDACTED_QUERY\]#\[REDACTED_HASH\]/
+      );
+      assert.match(sanitizeUrlForAudit('https://example.com/p#sec'), /#\[REDACTED_HASH\]/);
+      assert.match(sanitizeUrlForAudit('not a valid url?tok=1#h'), /\?\[REDACTED_QUERY\]#\[REDACTED_HASH\]/);
+      assert.match(sanitizeUrlForAudit('not a valid url#onlyhash'), /#\[REDACTED_HASH\]/);
+
+      // sanitizeDownloadArgsForAudit
+      assert.deepEqual(sanitizeDownloadArgsForAudit({ url: 'https://a.com?x=1' }, { redactUrlsInAudit: false }), {
+        url: 'https://a.com?x=1',
+      });
+      const cleaned = /** @type {any} */ (
+        sanitizeDownloadArgsForAudit({
+          url: 'https://a.com/f?secret=1',
+          urls: ['https://b.com/g?k=2', { url: 'https://c.com/h?k=3' }],
+          task: 'Download https://d.com/x?tok=9 now',
+          nested: { referer: 'https://e.com/?r=1' },
+        })
+      );
+      assert.match(cleaned.url, /\[REDACTED_QUERY\]/);
+      assert.match(cleaned.urls[0], /\[REDACTED_QUERY\]/);
+      assert.match(cleaned.task, /\[REDACTED_QUERY\]/);
+      assert.match(cleaned.nested.referer, /\[REDACTED_QUERY\]/);
+    });
+
+    it('covers resolveAllowedDownloadRoots, resolveAllowedDownloadDir, and resolveAllowedDownloadFile', async () => {
+      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-dlpol-')));
+      try {
+        const subDir = path.join(tmpDir, 'downloads');
+        const filePath = path.join(tmpDir, 'sample.zip');
+        await writeFile(filePath, 'zip-bytes', 'utf8');
+
+        const settings = {
+          defaultDownloadDir: tmpDir,
+          allowedDownloadDirs: [tmpDir],
+        };
+
+        const roots = resolveAllowedDownloadRoots(settings);
+        assert.equal(roots.defaultDir, tmpDir);
+        assert.equal(roots.roots.length, 1);
+
+        assert.equal(resolveAllowedDownloadDir('', settings).ok, true);
+        assert.equal(resolveAllowedDownloadDir('sub\x00dir', settings).ok, false);
+        assert.equal(resolveAllowedDownloadDir('\\\\server\\share', settings).ok, false);
+        assert.equal(resolveAllowedDownloadDir('sub', settings).ok, true);
+        assert.equal(resolveAllowedDownloadDir(subDir, settings).ok, true);
+        assert.equal(resolveAllowedDownloadDir('/etc', settings).ok, false);
+
+        // File checks: empty, UNC, missing, directory, valid file, outside root, symlink
+        assert.equal(resolveAllowedDownloadFile('', settings).ok, false);
+        assert.equal(resolveAllowedDownloadFile('//server/share/a', settings).ok, false);
+        assert.equal(resolveAllowedDownloadFile(path.join(tmpDir, 'nope.zip'), settings).ok, false);
+        assert.equal(resolveAllowedDownloadFile(tmpDir, settings).ok, false);
+        assert.equal(resolveAllowedDownloadFile(filePath, settings).ok, true);
+
+        if (process.platform !== 'win32') {
+          const linkPath = path.join(tmpDir, 'link.zip');
+          await symlink(filePath, linkPath);
+          assert.equal(resolveAllowedDownloadFile(linkPath, settings).ok, false);
+        }
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
+}
+
+// Merged from tests/local-download/task-agent-branches.test.js
+{
+  describe('local-download task-agent branch coverage', () => {
+    /**
+     * Builds a mock harness for `download_run_task`.
+     *
+     * @param {{ readOnly?: boolean, hasLlm?: boolean, disabled?: string[], toolCalls?: Array<{ name: string, arguments: Record<string, unknown> }> }} [opts]
+     */
+    function makeHarness(opts = {}) {
+      let readOnly = opts.readOnly ?? false;
+      let disabled = new Set(opts.disabled ?? []);
+      let turn = 0;
+
+      const llmRouter =
+        opts.hasLlm === false
+          ? null
+          : /** @type {any} */ ({
+              completeWithFallback: async () => {
+                turn += 1;
+                const planned = opts.toolCalls?.[turn - 1];
+                if (planned) {
+                  return {
+                    text: '',
+                    toolCalls: [{ id: `tc_${turn}`, name: planned.name, arguments: planned.arguments }],
+                    providerId: 'mock',
+                    providerName: 'Mock',
+                    kind: 'local',
+                    model: 'mock-1',
+                    latencyMs: 5,
+                  };
+                }
+                return {
+                  text: 'All done.',
+                  toolCalls: [],
+                  providerId: 'mock',
+                  providerName: 'Mock',
+                  kind: 'local',
+                  model: 'mock-1',
+                  latencyMs: 5,
+                };
+              },
+            });
+
+      const toolsMap = new Map();
+      toolsMap.set('download_status', {
+        name: 'download_status',
+        description: 'Status',
+        inputSchema: { type: 'object', properties: {} },
+        zodSchema: z.object({}).strict(),
+        handler: async () => ({ sidecarState: 'running' }),
+      });
+      toolsMap.set('download_add', {
+        name: 'download_add',
+        description: 'Add',
+        inputSchema: { type: 'object', properties: { url: { type: 'string' } } },
+        zodSchema: z.object({ url: z.string().min(1) }),
+        handler: async (/** @type {any} */ a, /** @type {any} */ c) => {
+          const appr = await c.requestApproval('download_add', {
+            url: a.url,
+            protocol: a.url.startsWith('magnet:') ? 'magnet:' : 'https:',
+          });
+          if (!appr.approved) throw new Error(`Inner denied: ${appr.reason}`);
+          return { ok: true, id: 1 };
+        },
+      });
+      toolsMap.set('download_video', {
+        name: 'download_video',
+        description: 'Video',
+        inputSchema: { type: 'object', properties: { url: { type: 'string' } } },
+        handler: async (/** @type {any} */ a, /** @type {any} */ c) => {
+          const appr = await c.requestApproval('download_video', { url: a.url });
+          return { ok: appr.approved };
+        },
+      });
+
+      const tools = createDownloadTaskAgentTools({
+        getLlmRouter: () => llmRouter,
+        getTaskAgentSettings: () => /** @type {any} */ ({ timeoutMs: 10_000, llmTimeoutMs: 5_000, maxSteps: 10 }),
+        getReadOnly: () => readOnly,
+        getDisabledTools: () => disabled,
+        getToolsMap: () => /** @type {any} */ (toolsMap),
+        buildContext: () => ({}),
+      });
+      return {
+        runTask: /** @type {any} */ (tools[0]),
+        setReadOnly: (/** @type {boolean} */ v) => {
+          readOnly = v;
+        },
+        setDisabled: (/** @type {string[]} */ list) => {
+          disabled = new Set(list);
+        },
+      };
+    }
+
+    it('covers Read-Only, missing LLM, empty task, approval denial, and TOCTOU Read-Only flip', async () => {
+      const hRo = makeHarness({ readOnly: true });
+      await assert.rejects(() => hRo.runTask.handler({ task: 'check' }, {}), /Read-Only/i);
+
+      const hNoLlm = makeHarness({ hasLlm: false });
+      await assert.rejects(() => hNoLlm.runTask.handler({ task: 'check' }, {}), /not configured/i);
+
+      const h = makeHarness();
+      await assert.rejects(() => h.runTask.handler({ task: '   ' }, {}), /task is required/i);
+      await assert.rejects(() => h.runTask.handler({ task: 'check' }, {}), /approval queue is required/i);
+      await assert.rejects(
+        () =>
+          h.runTask.handler({ task: 'check' }, { requestApproval: async () => ({ approved: false, reason: 'no' }) }),
+        /Approval denied.*no/
+      );
+
+      // TOCTOU: Read-Only enabled during approval
+      await assert.rejects(
+        () =>
+          h.runTask.handler(
+            { task: 'check' },
+            {
+              requestApproval: async () => {
+                h.setReadOnly(true);
+                return { approved: true };
+              },
+            }
+          ),
+        /now in Read-Only mode/i
+      );
+    });
+
+    it('covers inner tool loop: permitted, Zod validation failure, non-permitted, disabled, high-risk vs low-risk approval', async () => {
+      const h = makeHarness({
+        disabled: ['download_pause'],
+        toolCalls: [
+          { name: 'download_status', arguments: {} },
+          { name: 'download_add', arguments: { url: 'https://example.com/a.zip' } },
+          { name: 'download_add', arguments: { url: 'magnet:?xt=urn:btih:1234' } },
+          { name: 'download_video', arguments: { url: 'https://example.com/v' } },
+          { name: 'download_add', arguments: { url: '' } },
+          { name: 'download_remove', arguments: { ids: [1] } },
+          { name: 'download_pause', arguments: { ids: [1] } },
+          { name: 'download_list', arguments: {} },
+        ],
+      });
+
+      const res = await h.runTask.handler(
+        { task: 'Run download workflow', maxSteps: 12 },
+        {
+          requestApproval: async () => ({ approved: true }),
+          reportProgress: () => {},
+        }
+      );
+      assert.equal(res.summary, 'All done.');
+      assert.ok(res.steps >= 1);
+    });
+  });
+}
+
+// Merged from tests/local-download/tools-branches.test.js
+{
+  /**
+   * Creates a configurable mock harness for testing `createDownloadTools` edge branches.
+   *
+   * @param {{
+   *   settingsOverrides?: Partial<typeof DEFAULT_DOWNLOAD_SETTINGS>,
+   *   managerState?: 'running' | 'stopped' | 'error',
+   *   managerError?: string | null,
+   *   downloads?: Array<Record<string, unknown>>,
+   *   free?: number,
+   *   addReturnsId?: boolean,
+   *   probeResult?: Record<string, unknown> | null,
+   *   listThrows?: boolean,
+   *   actThrowsOn?: string,
+   * }} [opts]
+   */
+  function makeHarness(opts = {}) {
+    const settings = {
+      ...DEFAULT_DOWNLOAD_SETTINGS,
+      allowedDownloadDirs: [],
+      allowTorrents: true,
+      allowMediaInspect: true,
+      allowMediaDownload: true,
+      allowArchiveExtract: true,
+      blockInternalUrls: false,
+      redactUrlsInAudit: true,
+      minFreeDiskBytes: 0,
+      ...(opts.settingsOverrides ?? {}),
+    };
+    /** @type {Array<Record<string, unknown>>} */
+    const downloads = [...(opts.downloads ?? [])];
+    /** @type {Array<{ action: string, ids: number[] }>} */
+    const actions = [];
+    let nextId = 500;
+    let listCalls = 0;
+
+    const ipcClient = /** @type {any} */ ({
+      list: async () => {
+        listCalls += 1;
+        if (opts.listThrows) throw new Error('IPC offline');
+        return {
+          downloads: downloads.map((d) => ({ ...d })),
+          speed: 2048,
+          queues: ['main'],
+          categories: ['General'],
+          free: opts.free ?? 10 * 1024 * 1024 * 1024,
+        };
+      },
+      add: async (/** @type {Record<string, unknown>} */ params) => {
+        const id = nextId++;
+        downloads.push({
+          id,
+          url: params.url,
+          name: params.name || 'file.bin',
+          dir: params.dir || '/tmp',
+          path: path.join(String(params.dir || '/tmp'), String(params.name || 'file.bin')),
+          status: 'Downloading',
+          size: 1000,
+          downloaded: 250,
+          speed: 256,
+          category: params.category || '',
+          queue: params.queue || 'main',
+          exists: true,
+          error: null,
+        });
+        return opts.addReturnsId === false ? { ok: true } : { ok: true, id };
+      },
+      act: async (/** @type {string} */ action, /** @type {number[]} */ ids) => {
+        if (opts.actThrowsOn && action === opts.actThrowsOn) {
+          throw new Error(`act failed for ${action}`);
+        }
+        actions.push({ action, ids });
+        return { done: ids, skipped: [] };
+      },
+      queueControl: async (/** @type {string} */ action, /** @type {string | undefined} */ queue) => ({
+        ok: true,
+        action,
+        queue: queue ?? 'default',
+      }),
+    });
+
+    const cliClient = /** @type {any} */ ({
+      videoInfo: async (/** @type {string} */ url) => ({
+        title: 'Sample Video',
+        url,
+        duration: 120,
+        formats: [],
+      }),
+      playlistInfo: async (/** @type {string} */ url) => [{ id: 'v1', title: 'Track 1', url }],
+      torrentInfo: async (/** @type {string} */ source) => ({
+        name: 'ubuntu.iso',
+        source,
+        infoHash: 'abc123',
+        totalSize: 4096,
+        files: [],
+      }),
+      videoGet: async (
+        /** @type {string} */ url,
+        /** @type {Record<string, unknown>} */ _args,
+        /** @type {{ onProgress?: (ev: Record<string, unknown>) => void }} */ callOpts
+      ) => {
+        callOpts?.onProgress?.({ percent: 25, note: 'Fetching metadata' });
+        callOpts?.onProgress?.({ percent: 50, message: 'Downloading stream' });
+        callOpts?.onProgress?.({ percent: 75, event: 'muxing' });
+        callOpts?.onProgress?.({});
+        return { file: 'video.mp4', source: url };
+      },
+    });
+
+    const manager = /** @type {any} */ ({
+      getSnapshot: () => ({
+        state: opts.managerState ?? 'running',
+        lastError: opts.managerError ?? null,
+      }),
+    });
+
+    const tools = createDownloadTools({
+      getSettings: () => /** @type {any} */ (settings),
+      getIpcClient: () => ipcClient,
+      getCliClient: () => cliClient,
+      getManager: () => manager,
+      getLookupFn: () => /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+      getProbeFn: () =>
+        /** @type {any} */ (
+          async (/** @type {string} */ url) =>
+            opts.probeResult ?? {
+              finalUrl: url,
+              status: 200,
+              contentDisposition: "attachment; filename*=UTF-8''report%202026.pdf",
+              contentType: 'application/pdf',
+              contentLength: 4096,
+              acceptRanges: 'bytes',
+              etag: '"etag-1"',
+              lastModified: 'Mon, 01 Dec 2026 00:00:00 GMT',
+            }
+        ),
+    });
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    return { byName, downloads, actions, getListCalls: () => listCalls, settings };
+  }
+
+  describe('LocalDownload tools branch coverage', () => {
+    it('covers requireRunningIpc stopped state with and without lastError', async () => {
+      const h1 = makeHarness({ managerState: 'stopped', managerError: 'crash on boot' });
+      await assert.rejects(
+        () => /** @type {any} */ (h1.byName.get('download_wait_for')).handler({ ids: [1] }, {}),
+        /crash on boot/
+      );
+
+      const h2 = makeHarness({ managerState: 'stopped', managerError: null });
+      await assert.rejects(
+        () => /** @type {any} */ (h2.byName.get('download_wait_for')).handler({ ids: [1] }, {}),
+        /not running/i
+      );
+    });
+
+    it('covers download_inspect_video (video & playlist), download_inspect_torrent, and download_probe_url', async () => {
+      const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-br-'));
+      const tmpDir = await realpath(rawTmp);
+      const torrentFile = path.join(tmpDir, 'sample.torrent');
+      await writeFile(torrentFile, Buffer.from('d4:infoe', 'utf8'));
+
+      try {
+        const h = makeHarness({
+          settingsOverrides: { allowedDownloadDirs: [tmpDir], allowTorrents: true },
+        });
+
+        const vidRes = await /** @type {any} */ (h.byName.get('download_inspect_video')).handler(
+          { url: 'https://example.com/watch?v=1&token=secret', mode: 'video' },
+          {}
+        );
+        assert.equal(vidRes.mode, 'video');
+        assert.equal(vidRes.title, 'Sample Video');
+
+        const plRes = await /** @type {any} */ (h.byName.get('download_inspect_video')).handler(
+          { url: 'https://example.com/playlist?list=1', mode: 'playlist', from: 1, count: 5 },
+          {}
+        );
+        assert.equal(plRes.mode, 'playlist');
+        assert.equal(plRes.count, 1);
+
+        // Torrent disabled guard
+        const hDisabled = makeHarness({ settingsOverrides: { allowTorrents: false } });
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (hDisabled.byName.get('download_inspect_torrent')).handler(
+              { source: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567' },
+              {}
+            ),
+          /disabled/i
+        );
+
+        // Torrent invalid extension
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_inspect_torrent')).handler({ source: 'readme.txt' }, {}),
+          /magnet: URI or a \.torrent file/i
+        );
+
+        // Torrent magnet success
+        const magRes = await /** @type {any} */ (h.byName.get('download_inspect_torrent')).handler(
+          { source: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=test' },
+          {}
+        );
+        assert.equal(magRes.name, 'ubuntu.iso');
+
+        // Torrent local file success
+        const fileRes = await /** @type {any} */ (h.byName.get('download_inspect_torrent')).handler(
+          { source: torrentFile },
+          {}
+        );
+        assert.equal(fileRes.name, 'ubuntu.iso');
+
+        // Probe URL with UTF-8 Content-Disposition & disk fit
+        const probeUtf8 = await /** @type {any} */ (h.byName.get('download_probe_url')).handler(
+          { url: 'https://example.com/files/report.pdf?sig=secret' },
+          {}
+        );
+        assert.equal(probeUtf8.suggestedFilename, 'report 2026.pdf');
+        assert.equal(probeUtf8.resumable, true);
+        assert.equal(probeUtf8.fitsOnDisk, true);
+
+        // Probe URL with plain filename and no contentLength
+        const hPlain = makeHarness({
+          probeResult: {
+            finalUrl: 'https://example.com/archive.tar.gz',
+            status: 200,
+            contentDisposition: 'attachment; filename="archive.tar.gz"',
+            contentType: 'application/gzip',
+            contentLength: null,
+            acceptRanges: '',
+            etag: null,
+            lastModified: null,
+          },
+        });
+        const probePlain = await /** @type {any} */ (hPlain.byName.get('download_probe_url')).handler(
+          { url: 'https://example.com/archive.tar.gz' },
+          {}
+        );
+        assert.equal(probePlain.suggestedFilename, 'archive.tar.gz');
+        assert.equal(probePlain.resumable, false);
+        assert.equal(probePlain.fitsOnDisk, null);
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('covers download_wait_for completion, missing ID, progress reporting, timeout, and abort', async () => {
+      /** @type {Array<string | undefined>} */
+      const progressMsgs = [];
+      const h = makeHarness({
+        downloads: [
+          { id: 1, name: 'ok.zip', url: 'https://example.com/ok.zip', status: 'Complete', size: 100, downloaded: 100 },
+        ],
+      });
+
+      const waitOk = await /** @type {any} */ (h.byName.get('download_wait_for')).handler(
+        { ids: [1, 999], timeout_ms: 1000, poll_interval_ms: 500 },
+        {
+          reportProgress: (/** @type {number} */ _p, /** @type {number} */ _t, /** @type {string} */ m) =>
+            progressMsgs.push(m),
+        }
+      );
+      assert.equal(waitOk.completed, true);
+      assert.equal(waitOk.allSucceeded, false);
+      assert.equal(waitOk.downloads[1].status, 'Missing');
+      assert.equal(progressMsgs.length, 1);
+
+      // Timeout branch
+      const hSlow = makeHarness({
+        downloads: [
+          {
+            id: 2,
+            name: 'slow.zip',
+            url: 'https://example.com/slow.zip',
+            status: 'Downloading',
+            size: 1000,
+            downloaded: 10,
+          },
+        ],
+      });
+      const timedOut = await /** @type {any} */ (hSlow.byName.get('download_wait_for')).handler(
+        { ids: [2], timeout_ms: 10, poll_interval_ms: 10 },
+        {}
+      );
+      assert.equal(timedOut.timedOut, true);
+      assert.equal(timedOut.completed, false);
+
+      // Already aborted signal
+      const ac = new AbortController();
+      ac.abort();
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (hSlow.byName.get('download_wait_for')).handler(
+            { ids: [2], timeout_ms: 1000, poll_interval_ms: 500 },
+            { signal: ac.signal }
+          ),
+        /aborted/i
+      );
+    });
+
+    it('covers download_and_wait unresolved ID fallback and pause_on_abort', async () => {
+      const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-aw-'));
+      const tmpDir = await realpath(rawTmp);
+      try {
+        // Fallback ID lookup when add() does not return id
+        const hFallback = makeHarness({
+          settingsOverrides: { allowedDownloadDirs: [tmpDir] },
+          addReturnsId: false,
+        });
+        const res = await /** @type {any} */ (hFallback.byName.get('download_and_wait')).handler(
+          { url: 'https://example.com/test.bin', dir: tmpDir, timeout_ms: 20, poll_interval_ms: 10 },
+          {}
+        );
+        assert.equal(res.timedOut, true);
+        assert.equal(res.id, 500);
+
+        // Abort with pause_on_abort=true triggers ipc.act('pause', [id])
+        const ac = new AbortController();
+        const hAbort = makeHarness({
+          settingsOverrides: { allowedDownloadDirs: [tmpDir] },
+        });
+        setTimeout(() => ac.abort(), 5);
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (hAbort.byName.get('download_and_wait')).handler(
+              {
+                url: 'https://example.com/abort.bin',
+                dir: tmpDir,
+                timeout_ms: 5000,
+                poll_interval_ms: 200,
+                pause_on_abort: true,
+              },
+              { signal: ac.signal }
+            ),
+          /aborted/i
+        );
+        assert.equal(hAbort.actions.length, 1);
+        assert.equal(hAbort.actions[0].action, 'pause');
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('covers download_video guards, statfs fallback, approval, and progress events', async () => {
+      const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-vid-'));
+      const tmpDir = await realpath(rawTmp);
+      try {
+        const hDisabled = makeHarness({ settingsOverrides: { allowMediaDownload: false } });
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (hDisabled.byName.get('download_video')).handler(
+              { url: 'https://example.com/v.mp4' },
+              {}
+            ),
+          /disabled/i
+        );
+
+        const hApproval = makeHarness({
+          settingsOverrides: { allowedDownloadDirs: [tmpDir], requireApprovalForAdd: true },
+          listThrows: true,
+        });
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (hApproval.byName.get('download_video')).handler(
+              { url: 'https://example.com/v.mp4', dir: tmpDir },
+              {}
+            ),
+          /approval queue is required/i
+        );
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (hApproval.byName.get('download_video')).handler(
+              { url: 'https://example.com/v.mp4', dir: tmpDir },
+              { requestApproval: async () => ({ approved: false, reason: 'nope' }) }
+            ),
+          /Approval denied.*nope/
+        );
+
+        /** @type {string[]} */
+        const notes = [];
+        const ok = await /** @type {any} */ (hApproval.byName.get('download_video')).handler(
+          {
+            url: 'https://example.com/v.mp4?token=secret',
+            dir: tmpDir,
+            quality: '720p',
+            format: 'best',
+            name: 'clip.mp4',
+            subs: 'en',
+            auto_subs: true,
+            embed_subs: true,
+            split_chapters: false,
+            container: 'mp4',
+          },
+          {
+            requestApproval: async () => ({ approved: true }),
+            reportProgress: (/** @type {number} */ _p, /** @type {number} */ _t, /** @type {string} */ m) =>
+              notes.push(m),
+          }
+        );
+        assert.equal(ok.ok, true);
+        assert.deepEqual(notes, ['Fetching metadata', 'Downloading stream', 'muxing', 'Downloading media...']);
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('covers download_inspect_archive and download_extract_archive validation guards', async () => {
+      const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-arc-'));
+      const tmpDir = await realpath(rawTmp);
+      const archivePath = path.join(tmpDir, 'pack.zip');
+      await writeFile(archivePath, Buffer.from('PK\x05\x06' + '\x00'.repeat(18), 'binary'));
+
+      try {
+        const h = makeHarness({
+          settingsOverrides: { allowedDownloadDirs: [tmpDir], allowArchiveExtract: true },
+          downloads: [
+            { id: 1, status: 'Downloading', path: archivePath, exists: true },
+            { id: 2, status: 'Complete', path: archivePath, exists: false },
+            { id: 3, status: 'Complete', path: archivePath, exists: true },
+          ],
+        });
+
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_inspect_archive')).handler({ id: 99 }, {}),
+          /not found/i
+        );
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_inspect_archive')).handler({ id: 1 }, {}),
+          /not complete/i
+        );
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_inspect_archive')).handler({ id: 2 }, {}),
+          /does not exist/i
+        );
+
+        const hNoExt = makeHarness({ settingsOverrides: { allowArchiveExtract: false } });
+        await assert.rejects(
+          () => /** @type {any} */ (hNoExt.byName.get('download_extract_archive')).handler({ id: 1 }, {}),
+          /disabled/i
+        );
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 99 }, {}),
+          /not found/i
+        );
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 1 }, {}),
+          /not complete/i
+        );
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 2 }, {}),
+          /does not exist/i
+        );
+        await assert.rejects(
+          () => /** @type {any} */ (h.byName.get('download_extract_archive')).handler({ id: 3 }, {}),
+          /approval queue is required/i
+        );
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (h.byName.get('download_extract_archive')).handler(
+              { id: 3 },
+              { requestApproval: async () => ({ approved: false, reason: 'blocked' }) }
+            ),
+          /Approval denied.*blocked/
+        );
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('covers download_probe_batch and download_control_batch edge branches', async () => {
+      const h = makeHarness({
+        probeResult: {
+          finalUrl: 'https://example.com/a.bin',
+          status: 200,
+          contentDisposition: null,
+          contentType: 'application/octet-stream',
+          contentLength: null,
+          acceptRanges: 'none',
+          etag: null,
+          lastModified: null,
+        },
+        actThrowsOn: 'start',
+      });
+
+      const probeRes = await /** @type {any} */ (h.byName.get('download_probe_batch')).handler(
+        { urls: ['https://example.com/a.bin', 'not-a-valid-url'], concurrency: 2 },
+        {}
+      );
+      assert.equal(probeRes.okCount, 1);
+      assert.equal(probeRes.failedCount, 1);
+      assert.equal(probeRes.hasUnknownSize, true);
+
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (h.byName.get('download_control_batch')).handler(
+            { operations: [{ action: 'remove', ids: [1], delete_files: true }] },
+            {}
+          ),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (h.byName.get('download_control_batch')).handler(
+            { operations: [{ action: 'remove', ids: [1], delete_files: true }] },
+            { requestApproval: async () => ({ approved: false, reason: 'denied' }) }
+          ),
+        /Approval denied.*denied/
+      );
+
+      const batchRes = await /** @type {any} */ (h.byName.get('download_control_batch')).handler(
+        {
+          operations: [
+            { action: 'pause', ids: [1] },
+            { action: 'resume', ids: [2] },
+            { action: 'remove', ids: [3], pause_first: true, delete_files: true },
+          ],
+        },
+        { requestApproval: async () => ({ approved: true }) }
+      );
+      assert.equal(batchRes.succeeded, 2);
+      assert.equal(batchRes.failed, 1);
+      assert.equal(batchRes.results[2].deletedFiles, true);
+    });
+
+    it('covers download_status, download_list filters, download_add guards, pause, resume, remove, and queue_control', async () => {
+      const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-core-'));
+      const tmpDir = await realpath(rawTmp);
+      try {
+        const sampleDownloads = [
+          {
+            id: 1,
+            name: 'a.zip',
+            url: 'https://example.com/a.zip?token=1',
+            status: 'Downloading',
+            category: 'Docs',
+            queue: 'main',
+            size: 100,
+            downloaded: 50,
+            speed: 10,
+          },
+          {
+            id: 2,
+            name: 'b.zip',
+            url: 'https://example.com/b.zip',
+            status: 'Queued',
+            category: 'Media',
+            queue: 'night',
+            size: 200,
+            downloaded: 0,
+            speed: 0,
+          },
+          {
+            id: 3,
+            name: 'c.zip',
+            url: 'https://example.com/c.zip',
+            status: 'Stopped',
+            category: 'Docs',
+            queue: 'main',
+            size: 300,
+            downloaded: 100,
+            speed: 0,
+          },
+          {
+            id: 4,
+            name: 'd.zip',
+            url: 'https://example.com/d.zip',
+            status: 'Complete',
+            category: 'Docs',
+            queue: 'main',
+            size: 400,
+            downloaded: 400,
+            speed: 0,
+          },
+          {
+            id: 5,
+            name: 'e.zip',
+            url: 'https://example.com/e.zip',
+            status: 'Error',
+            category: 'Docs',
+            queue: 'main',
+            size: 500,
+            downloaded: 0,
+            speed: 0,
+            error: 'timeout',
+          },
+        ];
+        const h = makeHarness({
+          downloads: sampleDownloads,
+          settingsOverrides: { allowedDownloadDirs: [tmpDir], redactUrlsInAudit: false },
+        });
+
+        // download_status across all 5 buckets
+        const st = await /** @type {any} */ (h.byName.get('download_status')).handler({}, {});
+        assert.equal(st.counts.total, 5);
+        assert.equal(st.counts.downloading, 1);
+        assert.equal(st.counts.queued, 1);
+        assert.equal(st.counts.stopped, 1);
+        assert.equal(st.counts.complete, 1);
+        assert.equal(st.counts.error, 1);
+
+        // download_status when IPC throws & when stopped
+        const hOffline = makeHarness({ listThrows: true });
+        const stOff = await /** @type {any} */ (hOffline.byName.get('download_status')).handler({}, {});
+        assert.equal(stOff.counts.total, 0);
+
+        // download_list with all filter combinations
+        const listTool = /** @type {any} */ (h.byName.get('download_list'));
+        const f1 = await listTool.handler(
+          { id: 1, status: 'Downloading', category: 'docs', queue: 'main', search: 'a.zip', limit: 10 },
+          {}
+        );
+        assert.equal(f1.returned, 1);
+        assert.equal(f1.downloads[0].url, 'https://example.com/a.zip?token=1');
+
+        // download_add guards: invalid filename, invalid URL, low disk, approval required
+        const addTool = /** @type {any} */ (h.byName.get('download_add'));
+        await assert.rejects(
+          () => addTool.handler({ url: 'https://example.com/x.bin', dir: tmpDir, name: '../evil' }, {}),
+          /filename|invalid|traversal/i
+        );
+        await assert.rejects(() => addTool.handler({ url: 'ftp://', dir: tmpDir }, {}), /Invalid|URL/i);
+
+        const hDisk = makeHarness({
+          free: 10,
+          settingsOverrides: { allowedDownloadDirs: [tmpDir], minFreeDiskBytes: 1000 },
+        });
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (hDisk.byName.get('download_add')).handler(
+              { url: 'https://example.com/x.bin', dir: tmpDir },
+              {}
+            ),
+          /disk|free/i
+        );
+
+        const hApprove = makeHarness({
+          addReturnsId: false,
+          settingsOverrides: { allowedDownloadDirs: [tmpDir], requireApprovalForAdd: true },
+        });
+        const addAppr = /** @type {any} */ (hApprove.byName.get('download_add'));
+        await assert.rejects(
+          () => addAppr.handler({ url: 'https://example.com/x.bin', dir: tmpDir }, {}),
+          /approval queue is required/i
+        );
+        await assert.rejects(
+          () =>
+            addAppr.handler(
+              { url: 'https://example.com/x.bin', dir: tmpDir },
+              { requestApproval: async () => ({ approved: false, reason: 'no' }) }
+            ),
+          /Approval denied.*no/
+        );
+        const added = await addAppr.handler(
+          {
+            url: 'https://example.com/x.bin',
+            dir: tmpDir,
+            name: 'x.bin',
+            category: 'Docs',
+            queue: 'main',
+            checksum: 'sha256:abc',
+            later: true,
+          },
+          { requestApproval: async () => ({ approved: true }) }
+        );
+        assert.equal(added.ok, true);
+        assert.equal(added.queued, true);
+        assert.ok(typeof added.id === 'number');
+
+        // download_pause (all=true, empty ids, explicit ids) & download_resume
+        const pauseTool = /** @type {any} */ (h.byName.get('download_pause'));
+        const pausedAll = await pauseTool.handler({ all: true }, {});
+        assert.deepEqual(pausedAll.done, [1]);
+        const hEmpty = makeHarness({ downloads: [] });
+        const pausedEmpty = await /** @type {any} */ (hEmpty.byName.get('download_pause')).handler({ all: true }, {});
+        assert.deepEqual(pausedEmpty.done, []);
+
+        const resumed = await /** @type {any} */ (h.byName.get('download_resume')).handler({ ids: [2, 3] }, {});
+        assert.deepEqual(resumed.done, [2, 3]);
+
+        // download_remove (delete_files false, delete_files true missing/denied/approved + pause_first)
+        const rmTool = /** @type {any} */ (h.byName.get('download_remove'));
+        const rmSoft = await rmTool.handler({ ids: [4], pause_first: true }, {});
+        assert.equal(rmSoft.deletedFiles, false);
+        await assert.rejects(() => rmTool.handler({ ids: [4], delete_files: true }, {}), /approval queue is required/i);
+        await assert.rejects(
+          () =>
+            rmTool.handler({ ids: [4], delete_files: true }, { requestApproval: async () => ({ approved: false }) }),
+          /Approval denied/i
+        );
+        const rmHard = await rmTool.handler(
+          { ids: [4], delete_files: true },
+          { requestApproval: async () => ({ approved: true }) }
+        );
+        assert.equal(rmHard.deletedFiles, true);
+
+        // download_queue_control (start blocked in Read-Only, stop allowed in Read-Only, start allowed normally)
+        const qTool = /** @type {any} */ (h.byName.get('download_queue_control'));
+        await assert.rejects(
+          () => qTool.handler({ action: 'start', queue: 'main' }, { getSecurity: () => ({ readOnly: true }) }),
+          /Read-Only/i
+        );
+        const qStop = await qTool.handler({ action: 'stop' }, { getSecurity: () => ({ readOnly: true }) });
+        assert.equal(qStop.action, 'stop_queue');
+        const qStart = await qTool.handler(
+          { action: 'start', queue: 'night' },
+          { getSecurity: () => ({ readOnly: false }) }
+        );
+        assert.equal(qStart.action, 'start_queue');
+        assert.equal(qStart.queue, 'night');
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
+}

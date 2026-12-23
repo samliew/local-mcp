@@ -1,9 +1,8 @@
 // @ts-check
-// @ts-check
 import assert from 'node:assert/strict';
-import { waitFor } from '../helpers/test-utils.js';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { waitFor } from '../helpers/test-utils.js';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -181,7 +180,11 @@ test('resources: list, templates, read, secret guard, completion and subscriptio
     listChanged += 1;
   });
   await client.subscribeResource({ uri: aUri });
-  await new Promise((r) => setTimeout(r, 300)); // let the GET /mcp SSE stream attach
+  await waitFor(() => svc._sseManager.size > 0, {
+    timeoutMs: 3000,
+    intervalMs: 15,
+    message: 'SSE stream did not attach',
+  });
   await writeFile(path.join(dir, 'a.js'), 'export const x = 2;\n', 'utf8');
   await waitFor(() => updated.length > 0, {
     timeoutMs: 4000,
@@ -192,7 +195,7 @@ test('resources: list, templates, read, secret guard, completion and subscriptio
   await client.unsubscribeResource({ uri: aUri });
   assert.equal(svc._subscriptions.size, 0);
 
-  const extra = await mkdtemp(path.join(os.tmpdir(), 'lmcp-extra-'));
+  const extra = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-extra-')));
   t.after(() => rm(extra, { recursive: true, force: true }));
   svc.mounts.addMount(extra, { readOnly: true });
   await waitFor(() => listChanged > 0, {
@@ -222,7 +225,7 @@ test('prompts: list, get with validation, and prompt argument completion', async
 });
 
 test('logging: setLevel filters notifications/message pushed over the server SSE stream', async (t) => {
-  const { client, mountName } = await connectSdkClient(t);
+  const { client, mountName, svc } = await connectSdkClient(t);
   assert.ok(client.getServerCapabilities()?.logging);
   const { LoggingMessageNotificationSchema } = await import('@modelcontextprotocol/sdk/types.js');
   /** @type {Array<{ level: string, data: unknown }>} */
@@ -230,9 +233,12 @@ test('logging: setLevel filters notifications/message pushed over the server SSE
   client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => {
     logs.push({ level: n.params.level, data: n.params.data });
   });
-  await new Promise((r) => setTimeout(r, 300)); // let the GET /mcp SSE stream attach
+  await waitFor(() => svc._sseManager.size > 0, {
+    timeoutMs: 3000,
+    intervalMs: 15,
+    message: 'SSE stream did not attach',
+  });
   await client.callTool({ name: 'find_files', arguments: { mount: mountName, pattern: 'a' } });
-  await new Promise((r) => setTimeout(r, 200));
   assert.equal(logs.length, 0, 'debug logs suppressed at default info level');
 
   await client.setLoggingLevel('debug');
