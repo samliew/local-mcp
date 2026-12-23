@@ -1,6 +1,7 @@
 // @ts-check
 // @ts-check
 import assert from 'node:assert/strict';
+import { waitFor } from '../helpers/test-utils.js';
 import http from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -182,7 +183,11 @@ test('resources: list, templates, read, secret guard, completion and subscriptio
   await client.subscribeResource({ uri: aUri });
   await new Promise((r) => setTimeout(r, 300)); // let the GET /mcp SSE stream attach
   await writeFile(path.join(dir, 'a.js'), 'export const x = 2;\n', 'utf8');
-  for (let i = 0; i < 40 && updated.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  await waitFor(() => updated.length > 0, {
+    timeoutMs: 4000,
+    intervalMs: 25,
+    message: 'resources/updated not received',
+  });
   assert.ok(updated.includes(aUri), 'resources/updated received');
   await client.unsubscribeResource({ uri: aUri });
   assert.equal(svc._subscriptions.size, 0);
@@ -190,7 +195,11 @@ test('resources: list, templates, read, secret guard, completion and subscriptio
   const extra = await mkdtemp(path.join(os.tmpdir(), 'lmcp-extra-'));
   t.after(() => rm(extra, { recursive: true, force: true }));
   svc.mounts.addMount(extra, { readOnly: true });
-  for (let i = 0; i < 40 && listChanged === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  await waitFor(() => listChanged > 0, {
+    timeoutMs: 4000,
+    intervalMs: 25,
+    message: 'resources/list_changed not received',
+  });
   assert.ok(listChanged >= 1, 'resources/list_changed received');
 });
 
@@ -228,12 +237,20 @@ test('logging: setLevel filters notifications/message pushed over the server SSE
 
   await client.setLoggingLevel('debug');
   await client.callTool({ name: 'find_files', arguments: { mount: mountName, pattern: 'a' } });
-  for (let i = 0; i < 30 && logs.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  await waitFor(() => logs.length > 0, {
+    timeoutMs: 3000,
+    intervalMs: 25,
+    message: 'debug log notification not received',
+  });
   assert.ok(logs.some((l) => l.level === 'debug' && /find_files ok/.test(String(l.data))));
 
   logs.length = 0;
   await client.callTool({ name: 'read_file', arguments: { mount: mountName, path: 'missing.txt' } });
-  for (let i = 0; i < 30 && logs.length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+  await waitFor(() => logs.length > 0, {
+    timeoutMs: 3000,
+    intervalMs: 25,
+    message: 'error log notification not received',
+  });
   assert.ok(logs.some((l) => l.level === 'error' && /read_file failed/.test(String(l.data))));
 });
 

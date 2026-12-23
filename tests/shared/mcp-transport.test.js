@@ -113,4 +113,52 @@ describe('mcp-transport', () => {
     ok.emitter.emit('close');
     assert.equal(closedCount, 1);
   });
+
+  it('destroys replaced streams on add() and drops backpressured clients exceeding 1 MiB', () => {
+    const mgr = new McpSseSessionManager({ keepaliveIntervalMs: 60_000 });
+    let destroyedFirst = false;
+    const first = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      writableLength: 0,
+      write: () => true,
+      end: () => {},
+      destroy() {
+        destroyedFirst = true;
+        this.destroyed = true;
+      },
+    });
+    const second = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      writableLength: 0,
+      write: () => true,
+      end: () => {},
+      destroy() {
+        this.destroyed = true;
+      },
+    });
+    mgr.add('dup', /** @type {any} */ (first));
+    mgr.add('dup', /** @type {any} */ (second));
+    assert.equal(destroyedFirst, true);
+    assert.equal(mgr.get('dup'), second);
+
+    let destroyedSlow = false;
+    const slow = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      writableLength: 2 * 1024 * 1024,
+      write: () => true,
+      end: () => {},
+      destroy() {
+        destroyedSlow = true;
+        this.destroyed = true;
+      },
+    });
+    mgr.add('slow', /** @type {any} */ (slow));
+    assert.equal(mgr.sendFrame('slow', ': ping\n\n'), false);
+    assert.equal(destroyedSlow, true);
+    assert.equal(mgr.has('slow'), false);
+    mgr.closeAll();
+  });
 });

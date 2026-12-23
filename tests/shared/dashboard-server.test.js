@@ -1068,6 +1068,24 @@ describe('DashboardServer', () => {
       const missingAsset = await rawReq(localPort, 'GET', '/assets/does-not-exist.css', hostHeader);
       assert.equal(missingAsset.statusCode, 404);
 
+      const css1 = await rawReq(localPort, 'GET', '/assets/common.css', hostHeader);
+      assert.equal(css1.statusCode, 200);
+      assert.ok(typeof css1.headers.etag === 'string' && css1.headers.etag.length > 0);
+      const css304 = await rawReq(localPort, 'GET', '/assets/common.css', {
+        ...hostHeader,
+        'if-none-match': String(css1.headers.etag),
+      });
+      assert.equal(css304.statusCode, 304);
+      assert.equal(css304.body, '');
+
+      for (const disabledRoute of ['/folder', '/terminal', '/desktop', '/download', '/connector', '/db']) {
+        const res501 = await rawReq(localPort, 'GET', disabledRoute, hostHeader);
+        assert.equal(res501.statusCode, 501);
+        assert.match(String(res501.headers['content-type'] || ''), /text\/html/i);
+        assert.match(res501.body, /<!DOCTYPE html>/i);
+        assert.match(res501.body, /href="\/"/);
+      }
+
       const notFound = await rawReq(localPort, 'GET', '/no-such-route', hostHeader);
       assert.equal(notFound.statusCode, 404);
     } finally {

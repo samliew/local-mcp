@@ -499,6 +499,32 @@ describe('SQLite driver edge branches', () => {
         () => executeSqliteWrite(conn, "INSERT INTO items (id, label) VALUES (4, 'a')", /** @type {any} */ (null)),
         /UNIQUE/
       );
+
+      // Verify runWithBusyRetry recovers cleanly when a concurrent write lock releases briefly
+      const locker = new DatabaseSync(dbPath);
+      locker.exec('BEGIN IMMEDIATE;');
+      const releaseTimer = setTimeout(() => {
+        try {
+          locker.exec('ROLLBACK;');
+        } finally {
+          locker.close();
+        }
+      }, 80);
+      try {
+        const retried = await executeSqliteWrite(
+          { ...conn, timeoutMs: 2000 },
+          "INSERT INTO items (id, label) VALUES (5, 'retried')",
+          []
+        );
+        assert.equal(retried.changes, 1);
+      } finally {
+        clearTimeout(releaseTimer);
+        try {
+          locker.close();
+        } catch {
+          // Already closed
+        }
+      }
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
