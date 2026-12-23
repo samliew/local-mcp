@@ -17,17 +17,20 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 ## Steps
 
 1. **Keep styles in `common.scss` and rebuild bundles.** Put all dashboard CSS in `src/shared/css/common.scss` (never inline `<style>` overrides in view modules). Keep `font-weight <= 500`, `font-size >= 12px`, `color-scheme: dark` on `:root`, and WCAG AA contrast on `.btn.primary` and `.btn.danger:hover`. Run `npm run build` whenever `common.scss` or any `mcp-app/` source changes so `build:check` passes in CI.
+   - **Mobile (`<=640px`) & touch hygiene:** Keep the single-row sticky topbar compact, avoid double-padding on `.sec-body`, keep mobile inputs at `16px` (prevents iOS Safari auto-zoom), and expand hit areas under `@media (pointer: coarse)`.
+   - **Icons, tooltips, color & de-pilling:** Use `src/shared/dashboard-icons.js` (`renderIconButton`) for icon-only table row actions (`.btn-icon`) and responsive card/section buttons (icon+label on desktop, icon-only on `<=640px`). Rely on the shell's universal top-layer `popover="hint"` tooltip engine (`[title]` / `[data-tooltip]` on hover, `:focus-visible`, and touch-hold). Use per-service `--svc-accent` colors, status-tinted `.overview-card.status-{ok,warn,err}`, `.btn-danger-hover` for routine destructive actions, `.nav-status-dot` in the nav picker, inline `.lock-hint` (`Loopback only`/`RO`) on locked controls, a 1-line compact `<details>` Setup Guide, and flat `.tool-toggle-grid` (retaining `.pill.disabled` on disabled items).
 2. **Preserve Idiomorph morph state.** Dashboard refreshes use `window.Idiomorph.morph` via `refreshView()`. Any client-populated widget inside a refreshed section must:
 
    - Listen to `lmcp:view-refreshed` and re-hydrate if needed.
    - Include `el.children.length > 0` in signature-cache early returns so DOM replacement never leaves empty containers.
    - Preserve open `<dialog open>` modals and multiple `<details>` states across morphs.
+   - Skip morphing or restore focus on active inputs/checkboxes inside refreshed sections, and keep `refreshSectionIds` complete for every dynamic card.
 
 3. **Follow shared client helper conventions:**
 
    - Use `window.lmcpPostJson` for POST calls, `window.lmcpConfirm` / `window.lmcpPrompt` instead of native `confirm()`/`prompt()`, `window.lmcpCopyWithToast(text, { successMessage, errorMessage })` for copy buttons (never pass a raw string as the 2nd arg — it is silently ignored), and `renderLocalTimestampAttrs()` / `window.lmcpLocalizeTimestamps` for timestamps.
    - For confirm-gated checkboxes, set `data-no-autosave="true"` (never `data-autosave-key`), prompt only on `false -> true`, revert `.checked` on cancel, and roll back dependent controls if the POST fails.
-   - Double-escape regex character classes (`\s+`, `\d`) inside JS template literals that emit inline `<script>` tags.
+   - Double-escape regex character classes (`\\s+`, `\\d`) and newline literals (`\\n`, `/\\r?\\n/`) inside JS template literals that emit inline `<script>` tags, and verify with `node --test tests/shared/dashboard-script-syntax.test.js`.
 
 4. **Enforce MCP App panel safety.** Never use `innerHTML` in any `src/*/mcp-app/app.js` panel (use DOM builders from `src/shared/mcp-app-shell.js`). Restrict mutating controls via `canMutate()` (same-machine `localhost`, Read-Only OFF, non-`readonly` key profile). Keep `mcp-app-base.css` dark-mode fallback and input styles intact.
 5. **Maintain API catalog and CSP parity.** Whenever adding or removing a `/api/*` route in `dashboard-server.js`, update `src/shared/api-docs-catalog.js` in lockstep (enforced by CI route-parity tests) and send all HTML responses (including error pages) through `sendHtml()` so CSP headers are never dropped.
@@ -35,5 +38,6 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 ## Gotchas
 
 - **Stale bundled HTML/CSS:** Editing `common.scss` or `mcp-app/app.js` without running `npm run build` fails `npm run build:check` in CI.
-- **Hidden `readonly` pill state:** Every sub-service (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`) must compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable its Read-Only toggle when Global Read-Only is ON, and mark disabled tools with `.pill.disabled`.
+- **Hidden `readonly` pill state:** Every sub-service (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`, `automation`) must compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable its Read-Only toggle when Global Read-Only is ON, and mark disabled tools with `.pill tool-toggle-item disabled` (preserving `.pill.disabled`).
 - **Browser SSE transport filtering:** Use an allowlist check (`tr && tr !== 'browser'`) rather than a hardcoded service blocklist when filtering audit events on `/browser`.
+- **Inline `<script>` template escaping:** Unescaped `\n` inside single-quoted strings or `/\r?\n/` in JS template literals compiles in Node but throws a browser `SyntaxError`. Always keep `tests/shared/dashboard-script-syntax.test.js` green.
