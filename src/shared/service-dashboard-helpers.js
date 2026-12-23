@@ -521,7 +521,7 @@ export function renderExtraToolsCardHtml(extraTools) {
  */
 export function renderReopenSetupButton(setupDismissed, pageId = '') {
   const pageAttr = pageId ? ` data-setup-page="${escapeHtml(pageId)}"` : '';
-  return `<button type="button" class="btn" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} data-tooltip="Show the Setup Guide." style="${setupDismissed ? '' : 'display:none;'}">Setup Guide</button>`;
+  return `<button type="button" class="btn btn-small" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} aria-label="Show Setup Guide" data-tooltip="Show the Setup Guide." style="${setupDismissed ? '' : 'display:none;'}"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span class="btn-label-hide-sm">Setup Guide</span></button>`;
 }
 
 /**
@@ -547,6 +547,7 @@ export function renderReopenSetupButton(setupDismissed, pageId = '') {
 
 /**
  * Renders the dismissible Setup Guide section for dashboard pages.
+ * Defaults to a compact 1-line progress bar that expands on demand.
  *
  * @param {{
  *   pageId?: string,
@@ -601,15 +602,18 @@ export function renderSetupSection(opts) {
     .join('\n');
 
   return `<section id="sec-setup" class="card setup-card${opts.setupDismissed ? ' hidden' : ''}"${pageAttr}>
-      <div class="row setup-header">
-        <div>
-          <span class="summary-left">Getting Started — Setup Guide</span>
-          <span id="setup-progress" class="pill setup-progress-pill">${doneCount} / ${totalCount}</span>
-          <div class="setup-subtitle">${opts.subtitle}</div>
-        </div>
-        <button type="button" class="btn" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide Setup Guide. You can reopen it anytime from the top bar.">Hide</button>
-      </div>
-      <div${listIdAttr} class="setup-steps">${stepsHtml}</div>
+      <details class="setup-compact-details">
+        <summary class="setup-compact-summary">
+          <span class="setup-compact-left">
+            <span class="chevron" aria-hidden="true">▾</span>
+            <span class="summary-left">Getting Started — Setup Guide</span>
+            <span id="setup-progress" class="pill ${doneCount === totalCount && totalCount > 0 ? 'ok' : ''} setup-progress-pill">${doneCount} / ${totalCount}</span>
+          </span>
+          <button type="button" class="btn btn-small" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide Setup Guide. You can reopen it anytime from the top bar.">Hide</button>
+        </summary>
+        <div class="setup-subtitle mt-6">${opts.subtitle}</div>
+        <div${listIdAttr} class="setup-steps mt-8">${stepsHtml}</div>
+      </details>
     </section>`;
 }
 
@@ -808,15 +812,15 @@ export function renderToolTogglesHtml(
         .map((t) => {
           const blocked = (readOnly && g.key !== 'read' && !t.readOnlyAllowed) || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
-          return `<label class="pill${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
+          return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
             <span class="switch switch-sm"><input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
         .join('\n');
-      return `<div class="subpanel" style="margin-top:10px;">
+      return `<div class="subpanel mt-10">
         <div class="subpanel-title">${escapeHtml(g.label)} (${items.length})</div>
-        <div class="row">${chips}</div>
+        <div class="tool-toggle-grid">${chips}</div>
       </div>`;
     })
     .filter(Boolean)
@@ -1543,7 +1547,7 @@ export function renderServiceClientScript(opts) {
               ) {
                 continue;
               }
-              if (id === 'sec-setup') {
+              if (curEl.className !== nextEl.className) {
                 curEl.className = nextEl.className;
               }
               const curDets = curEl.querySelectorAll('details');

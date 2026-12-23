@@ -132,7 +132,7 @@ export function renderFolderDashboardView(state) {
   const semMounts = state.semanticIndex?.mounts ?? [];
   const semRowsHtml =
     semMounts.length > 0
-      ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>Mount</th><th>Files</th><th>Chunks</th><th>Vectors</th><th>Updated</th></tr></thead><tbody>${semMounts
+      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table><thead><tr><th>Mount</th><th>Files</th><th>Chunks</th><th>Vectors</th><th>Updated</th></tr></thead><tbody>${semMounts
           .map(
             (m) =>
               `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td>${m.lastUpdatedAt ? escapeHtml(m.lastUpdatedAt) : 'Not indexed'}</td></tr>`

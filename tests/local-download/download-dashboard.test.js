@@ -492,7 +492,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
           audit: [],
         })
       );
-      assert.match(sharedHtml, /<span class="pill warn" data-nav-badge="download">NOT INSTALLED<\/span>/);
+      assert.match(sharedHtml, /data-nav-badge="download"[\s\S]*?dot-warn[\s\S]*?NOT INSTALLED/);
       assert.match(sharedHtml, /data-service-card="download"[\s\S]*?<span class="pill warn">NOT INSTALLED<\/span>/);
       assert.match(sharedHtml, /id="overview-services-count">0 \/ 1</);
 

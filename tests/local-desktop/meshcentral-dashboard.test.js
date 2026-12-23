@@ -850,7 +850,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
             audit: [],
           })
         );
-        assert.match(sharedHtml, /<span class="pill ok" data-nav-badge="desktop">RUNNING<\/span>/);
+        assert.match(sharedHtml, /data-nav-badge="desktop"[^>]*RUNNING[^>]*><span class="nav-status-dot dot-ok"/);
         assert.match(sharedHtml, /data-service-card="desktop"[\s\S]*?<span class="pill ok">RUNNING<\/span>/);
         assert.match(sharedHtml, /id="overview-services-count">1 \/ 1</);
 

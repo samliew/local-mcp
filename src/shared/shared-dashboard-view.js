@@ -1,6 +1,7 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
+import { ICONS } from './dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -156,15 +157,14 @@ export function renderSharedDashboardView(state) {
     .map((s) => {
       const { text: statusText, pillClass } = resolveServiceStatusPill(s, isPaused);
       const svcHasIssue = s.enabled !== false && s.state !== 'running';
-      return `<div class="card" data-service-card="${escapeHtml(s.id)}">
+      return `<div class="card svc-card" data-service="${escapeHtml(s.id)}" data-service-card="${escapeHtml(s.id)}">
         <h2>
-          <span>${escapeHtml(s.name)}</span>
+          <a class="svc-card-link" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open ${escapeHtml(s.name)} dashboard"><span>${escapeHtml(s.name)}</span>${ICONS.chevronRight}</a>
           <span class="pill ${pillClass}">${escapeHtml(statusText)}</span>
         </h2>
-        <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Total Requests: ${s.totalRequests ?? 0} • Active Sessions: ${s.activeSessions ?? 0}</div>
-        <div class="row mt-10">
-          <a class="btn primary" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open this service's dedicated dashboard page.">Open Dashboard</a>
-          <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
+        <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Requests: ${s.totalRequests ?? 0} • Sessions: ${s.activeSessions ?? 0}</div>
+        <div class="row mt-8">
+          <button type="button" class="btn btn-small" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
           </button>${
             isWindows && (s.id === 'desktop' || s.id === 'terminal')
@@ -174,24 +174,30 @@ export function renderSharedDashboardView(state) {
                     state.settings?.readOnlyMode ||
                     (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
                   );
-                  const elevAttr = svcRo
-                    ? ' disabled title="Blocked while Read-Only Mode is ON."'
+                  const elevTooltip = svcRo
+                    ? 'Blocked while Read-Only Mode is ON.'
                     : !isSameMachine
-                      ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."'
-                      : ` data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only)."`;
+                      ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
+                      : `Enable or disable Administrator (Elevated) access for ${s.name} (loopback only).`;
+                  const elevDisabled = svcRo || !isSameMachine;
+                  const lockHint = !isSameMachine
+                    ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevTooltip)}">${ICONS.lock} Loopback only</span>`
+                    : svcRo
+                      ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevTooltip)}">${ICONS.lock} RO</span>`
+                      : '';
                   return `
-          <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevAttr}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>`;
+          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-small${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>${lockHint}</span>`;
                 })()
               : ''
           }
         </div>
         <div class="row mt-8">
-          <button type="button" class="btn${s.enabled ? ' danger' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" data-tooltip="Enable or disable this MCP service.">
-            ${s.enabled ? 'Disable' : 'Enable'}
+          <button type="button" class="btn btn-small${s.enabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
+            ${ICONS.power}<span class="btn-label-hide-sm">${s.enabled ? 'Disable' : 'Enable'}</span>
           </button>
-          <button type="button" class="btn" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" data-tooltip="Reload this service's handler without restarting the daemon.">Quick Restart</button>
-          <button type="button" class="btn danger" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" data-tooltip="Fully stop and restart this service process.">Full Restart</button>
-          <button type="button" class="btn${svcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${escapeHtml(s.id)}" data-tooltip="Run diagnostics and auto-repair for this service.">Self-Repair</button>
+          <button type="button" class="btn btn-small" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" aria-label="Quick Restart ${escapeHtml(s.name)}" data-tooltip="Reload this service's handler without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+          <button type="button" class="btn btn-small btn-danger-hover" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" aria-label="Full Restart ${escapeHtml(s.name)}" data-tooltip="Fully stop and restart this service process.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+          <button type="button" class="btn btn-small${svcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${escapeHtml(s.id)}" aria-label="Self-Repair ${escapeHtml(s.name)}" data-tooltip="Run diagnostics and auto-repair for this service.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
         </div>
       </div>`;
     })
@@ -329,67 +335,63 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${readOnlyMode ? 'status-warn' : 'status-ok'}">
               <h2>Security Posture</h2>
               <div class="metric" id="overview-sec-posture">${readOnlyMode ? 'READ-ONLY' : 'STANDARD'}</div>
-              <div class="meta">Overrides write tools across all enabled MCP services</div>
               <div class="controls">
                 <button type="button" class="btn ${readOnlyMode ? 'warn' : ''}" id="btn-overview-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
-                  Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}
+                  ${ICONS.shield}<span>Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}</span>
                 </button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${isPaused ? 'status-err' : 'status-ok'}">
               <h2>
                 <span>Access Gateway</span>
                 <span id="overview-proxy-status"><span class="pill ${isPaused ? 'err' : 'ok'}">${isPaused ? 'STOPPED' : 'ACTIVE'}</span></span>
               </h2>
               <div class="meta" id="overview-proxy-requests">Total requests: ${totalRequests}</div>
-              <div class="field-desc" style="margin-top:6px;">Handles sign-in and enforces global security rules for AI services.</div>
               <div class="controls">
                 <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately pause or resume all incoming requests from AI services.">
-                  ${isPaused ? 'Resume Access' : 'Pause Access'}
+                  ${isPaused ? ICONS.play : ICONS.pause}<span>${isPaused ? 'Resume Access' : 'Pause Access'}</span>
                 </button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${tunnelOnline ? 'status-ok' : ''}">
               <h2>
                 <span>Tailscale Funnel</span>
                 <span id="overview-tunnel-status"><span class="pill ${tunnelStatusPillClass}">${tunnelStatusLabel}</span></span>
               </h2>
               <div class="meta mono" id="overview-tunnel-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</div>
-              <div class="mt-6" id="overview-tunnel-health"${isQuickTunnel && tunnelHealthState ? '' : ' hidden'}>
-                ${isQuickTunnel && tunnelHealthState ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
+              <div class="mt-6" id="overview-tunnel-health"${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? '' : ' hidden'}>
+                ${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
               </div>
-              <div class="field-desc" style="margin-top:6px;">Connects enabled services to cloud AI services over HTTPS.</div>
               <div class="controls">
-                <button type="button" class="btn ${tunnelOnline ? 'danger' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
+                <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
                   ${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}
                 </button>
                 <button type="button" class="btn" id="btn-regenerate-tunnel" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
-                  Regenerate
+                  ${ICONS.refresh}<span class="btn-label-hide-sm">Regenerate</span>
                 </button>
               </div>
             </div>
             <div class="card overview-card">
               <h2>Master Controls</h2>
-              <div class="field-desc" style="margin-top:6px;">Rebuild assets, restart the daemon, or run automated health checks and repairs.</div>
               <div class="controls">
                 <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
-                  Restart Local MCP
+                  ${ICONS.refreshCcw}<span>Restart Local MCP</span>
                 </button>
                 <button type="button" class="btn${runRepairWarn ? ' warn' : ''}" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
-                  Run Self-Repair
+                  ${ICONS.wrench}<span>Run Self-Repair</span>
                 </button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${state.services.some((s) => s.enabled !== false && s.state !== 'running') ? 'status-warn' : 'status-ok'}">
               <h2>Active Services</h2>
               <div class="metric" id="overview-services-count">${activeServicesCount} / ${state.services.length}</div>
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">Quick Restart All</button>
-                <button type="button" class="btn danger" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">Full Restart All</button>
+                <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart All</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart All</span></button>
               </div>
             </div>
             <div class="card overview-card">
@@ -828,7 +830,12 @@ export function renderSharedDashboardView(state) {
             if (cur.querySelector('dialog[open]')) {
               continue;
             }
-            if (activeEl && cur.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+            if (
+              activeEl &&
+              cur.contains(activeEl) &&
+              (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT') &&
+              (activeEl.tagName !== 'INPUT' || (activeEl.type !== 'checkbox' && activeEl.type !== 'radio'))
+            ) {
               continue;
             }
             const curDetails = cur.querySelectorAll('details');

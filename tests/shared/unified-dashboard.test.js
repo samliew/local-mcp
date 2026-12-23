@@ -189,8 +189,8 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.doesNotMatch(sharedHtml, /<th>Outcome<\/th>/);
   assert.match(sharedHtml, /Pause Access/);
   assert.match(sharedHtml, /Enable Public Access/);
-  assert.match(sharedHtml, /Handles sign-in and enforces global security rules for AI services\./);
-  assert.match(sharedHtml, /Connects enabled services to cloud AI services over HTTPS\./);
+  assert.match(sharedHtml, /class="card overview-card status-ok"/);
+  assert.match(sharedHtml, /<body data-service="shared">/);
   assert.match(browserHtml, /id="btn-browser-toggle"/);
   assert.match(browserHtml, /id="btn-browser-quick-restart"/);
   assert.match(browserHtml, /id="btn-browser-full-restart"/);

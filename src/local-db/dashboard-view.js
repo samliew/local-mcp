@@ -9,6 +9,7 @@
  *   `renderOpenApiToggleHtml`, `renderToolTogglesHtml`, `renderExtraToolsCardHtml`,
  *   `renderAuditSection`, `renderServiceClientScript`, `lmcpConfirm`, and `lmcpPostJson`.
  */
+import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -74,11 +75,11 @@ function renderDbConnectionRowsHtml(connections) {
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
           <div class="controls mt-0">
-            <button type="button" class="btn" data-action="db-test" data-conn-id="${escapeHtml(id)}" data-tooltip="Run a read-only connectivity check.">Test</button>
-            <button type="button" class="btn" data-action="db-edit" data-conn-id="${escapeHtml(id)}" data-tooltip="Load this connection into the editor.">Edit</button>
-            <button type="button" class="btn" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable' : 'Enable'}</button>
-            ${!isFileDriver ? `<button type="button" class="btn" data-action="db-secret" data-conn-id="${escapeHtml(id)}" data-tooltip="Update write-only password or connection string.">Set Secret</button>` : ''}
-            <button type="button" class="btn danger" data-action="db-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}">Delete</button>
+            <button type="button" class="btn btn-icon" data-action="db-test" data-conn-id="${escapeHtml(id)}" aria-label="Test ${escapeHtml(name)}" data-tooltip="Run a read-only connectivity check.">${ICONS.zap}</button>
+            <button type="button" class="btn btn-icon" data-action="db-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Load this connection into the editor.">${ICONS.pencil}</button>
+            <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
+            ${!isFileDriver ? `<button type="button" class="btn btn-icon" data-action="db-secret" data-conn-id="${escapeHtml(id)}" aria-label="Set Secret for ${escapeHtml(name)}" data-tooltip="Set Secret — Update write-only password or connection string.">${ICONS.key}</button>` : ''}
+            <button type="button" class="btn btn-icon btn-danger-hover" data-action="db-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete connection">${ICONS.trash}</button>
           </div>
         </td>
       </tr>`;
@@ -340,7 +341,7 @@ export function renderDbDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'READ-FIRST'}</div>
               <div class="meta">Approval-Gated Writes • Tools: ${availableCount} • Defaults: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s</div>
@@ -348,14 +349,14 @@ export function renderDbDashboardView(data) {
                 <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local DB (blocks SQL writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="db" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="db" data-mode="full" data-tooltip="Fully stop and restart the Local DB service.">Full Restart</button>
-                <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">Self-Repair</button>
+                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="db" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="db" data-mode="full" data-tooltip="Fully stop and restart the Local DB service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
+                <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
               </div>
             </div>
             <div class="card overview-card">

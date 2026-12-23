@@ -10,6 +10,7 @@
  *   `renderAuditSection`, `renderServiceClientScript`, `lmcpConfirm`, and `lmcpPostJson`.
  */
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
+import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -175,10 +176,10 @@ function renderWorkflowRowsHtml(workflows) {
         <td class="nowrap"><span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span></td>
         <td class="text-right nowrap">
           <div class="controls mt-0">
-            <button type="button" class="btn" data-action="wf-dry-run" data-wf-id="${escapeHtml(id)}">Dry Run</button>
-            <button type="button" class="btn primary" data-action="wf-run" data-wf-id="${escapeHtml(id)}">Run</button>
-            <button type="button" class="btn" data-action="wf-edit" data-wf-id="${escapeHtml(id)}">Edit</button>
-            <button type="button" class="btn danger" data-action="wf-delete" data-wf-id="${escapeHtml(id)}" data-wf-name="${escapeHtml(name)}">Delete</button>
+            <button type="button" class="btn btn-icon" data-action="wf-dry-run" data-wf-id="${escapeHtml(id)}" aria-label="Dry Run ${escapeHtml(name)}" data-tooltip="Dry Run — preview execution layers and write steps">${ICONS.zap}</button>
+            <button type="button" class="btn btn-icon primary" data-action="wf-run" data-wf-id="${escapeHtml(id)}" aria-label="Run ${escapeHtml(name)}" data-tooltip="Run workflow">${ICONS.play}</button>
+            <button type="button" class="btn btn-icon" data-action="wf-edit" data-wf-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit workflow">${ICONS.pencil}</button>
+            <button type="button" class="btn btn-icon btn-danger-hover" data-action="wf-delete" data-wf-id="${escapeHtml(id)}" data-wf-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete workflow">${ICONS.trash}</button>
           </div>
         </td>
       </tr>`;
@@ -369,7 +370,7 @@ export function renderAutomationDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'APPROVAL-GATED'}</div>
               <div class="meta">Fail-Closed Cron Writes • Tools: ${availableCount} • Static Scope Preflight</div>
@@ -377,14 +378,14 @@ export function renderAutomationDashboardView(data) {
                 <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Automation (blocks write steps and unattended cron writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="automation" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">Full Restart</button>
-                <button type="button" class="btn${autoHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">Self-Repair</button>
+                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="automation" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
+                <button type="button" class="btn${autoHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
               </div>
             </div>
             <div class="card overview-card">

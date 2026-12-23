@@ -8,6 +8,7 @@
  * - Write-only `type="password"` secret inputs (never echo stored secret values).
  * - Client widgets listen to `lmcp:view-refreshed` and show error toasts on every failed `fetch()`.
  */
+import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -62,7 +63,7 @@ function renderConnectionRowsHtml(connections) {
           ? `<span class="pill ok">Healthy</span>`
           : lastTestOk === false
             ? `<span class="pill err" title="${escapeHtml(String(health.lastError || 'Test failed'))}">Failing</span>`
-            : `<span class="pill">Untested</span>`;
+            : `<span class="muted">Untested</span>`;
 
       let authLabel = authType;
       if (kind === 'webhook') {
@@ -80,31 +81,28 @@ function renderConnectionRowsHtml(connections) {
           <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></div>
           <div class="field-desc mono">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}</div>
         </td>
-        <td class="nowrap">
-          <span class="pill">${escapeHtml(preset)}</span>
-          <span class="pill">${escapeHtml(kind)}</span>
-        </td>
+        <td class="nowrap muted mono">${escapeHtml(preset)} · ${escapeHtml(kind)}</td>
         <td class="mono">${escapeHtml(authLabel)}</td>
         <td class="nowrap">
-          <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
+          ${enabled ? `<span class="muted" data-conn-status="${escapeHtml(id)}">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}">Disabled</span>`}
           ${readOnly ? '<span class="pill warn">RO</span>' : ''}
-          <span class="pill">Appr: ${escapeHtml(approval)}</span>
-          ${actionsCount > 0 ? `<span class="pill info">${actionsCount} act</span>` : ''}
+          ${approval && approval !== 'writes' ? `<span class="muted">· ${escapeHtml(approval)}</span>` : ''}
+          ${actionsCount > 0 ? `<span class="muted">· ${actionsCount} act</span>` : ''}
         </td>
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
           <div class="controls mt-0">
-            <button type="button" class="btn" data-action="conn-test" data-conn-id="${escapeHtml(id)}" data-tooltip="Run a read-only connectivity check.">Test</button>
+            <button type="button" class="btn btn-icon" data-action="conn-test" data-conn-id="${escapeHtml(id)}" aria-label="Test ${escapeHtml(name)}" data-tooltip="Test connectivity">${ICONS.zap}</button>
             ${
               authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials'
                 ? oauthConnected
-                  ? `<button type="button" class="btn warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
-                  : `<button type="button" class="btn primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
+                  ? `<button type="button" class="btn btn-small warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
+                  : `<button type="button" class="btn btn-small primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
                 : ''
             }
-            <button type="button" class="btn" data-action="conn-edit" data-conn-id="${escapeHtml(id)}">Edit</button>
-            <button type="button" class="btn" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable' : 'Enable'}</button>
-            <button type="button" class="btn danger" data-action="conn-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}">Delete</button>
+            <button type="button" class="btn btn-icon" data-action="conn-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit connection">${ICONS.pencil}</button>
+            <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
+            <button type="button" class="btn btn-icon btn-danger-hover" data-action="conn-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete connection">${ICONS.trash}</button>
           </div>
         </td>
       </tr>`;
@@ -458,7 +456,7 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-ok'}">
               <h2>Security Posture</h2>
               <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
               <div class="meta">Origin Lock: ON • Self-Port &amp; IMDS Guard: ON • Tools: ${availableCount}</div>
@@ -466,14 +464,14 @@ export function renderConnectorDashboardView(state) {
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick" data-tooltip="Reload Local Connector settings and connections.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">Full Restart</button>
-                <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">Self-Repair</button>
+                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick" data-tooltip="Reload Local Connector settings and connections.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
+                <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
               </div>
             </div>
             <div class="card overview-card">

@@ -279,7 +279,7 @@ describe('Shared Dashboard View', () => {
     assert.ok(!html.includes('Local MCP (Shared)'));
 
     // Service telemetry rendered without Endpoint/Connector URL
-    assert.match(html, /data-service-telemetry="browser"[^>]*>Total Requests: 0 • Active Sessions: 0</);
+    assert.match(html, /data-service-telemetry="browser"[^>]*>Requests: 0 • Sessions: 0</);
 
     // Connection section placed before OAuth Clients and Master Keyring,
     // with Tunnel & Auth (#sec-tunnel-link) at the start of Connection

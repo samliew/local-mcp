@@ -127,8 +127,17 @@ export function renderDashboardShell(options) {
     .map((item) => {
       const isActive = item.id === options.activeId;
       const badgeClass = item.badgeClass ? ` ${escapeHtml(item.badgeClass)}` : '';
+      const dotClass =
+        item.badgeClass === 'ok'
+          ? 'dot-ok'
+          : item.badgeClass === 'warn'
+            ? 'dot-warn'
+            : item.badgeClass === 'err' || item.badgeClass === 'error'
+              ? 'dot-err'
+              : 'dot-muted';
+      const showTextTag = item.badge && !/^(RUNNING|ACTIVE)$/i.test(item.badge);
       const badgeHtml = item.badge
-        ? `<span class="pill${badgeClass}" data-nav-badge="${escapeHtml(item.id)}">${escapeHtml(item.badge)}</span>`
+        ? `<span class="nav-status-wrap" data-nav-badge="${escapeHtml(item.id)}" data-tooltip="${escapeHtml(item.label)}: ${escapeHtml(item.badge)}"><span class="nav-status-dot ${dotClass}" aria-hidden="true"></span>${showTextTag ? `<span class="nav-status-tag${badgeClass}">${escapeHtml(item.badge)}</span>` : ''}</span>`
         : '';
       return `<a class="brand-menu-item${isActive ? ' active' : ''}" href="${escapeHtml(item.href)}" role="menuitem">
         <span>${escapeHtml(item.label)}</span>
@@ -145,7 +154,7 @@ export function renderDashboardShell(options) {
   <title>${escapeHtml(options.title)} — Local MCP</title>
   <link rel="stylesheet" href="/assets/common.css" />${extraCss}
 </head>
-<body>
+<body data-service="${escapeHtml(options.activeId || 'shared')}">
   <div class="container">
     <header class="topbar">
       <div class="brand-switcher">
@@ -168,7 +177,7 @@ export function renderDashboardShell(options) {
       </div>
       <div class="topbar-actions">
         ${renderCommandPaletteTriggerHtml()}
-        <span class="pill" id="shell-sse-pill" role="status" aria-live="polite"><span id="shell-sse-label">Connecting…</span></span>${topbarActions}
+        <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>${topbarActions}
       </div>
     </header>
     <main>
@@ -190,10 +199,10 @@ export function renderDashboardShell(options) {
       </div>
       <div class="row">
         <div id="lmcp-diff-mode-toggle" class="row" style="display:none;">
-          <button type="button" class="btn btn-sm primary" data-diff-mode="split">Side-by-Side</button>
-          <button type="button" class="btn btn-sm" data-diff-mode="unified">Unified</button>
+          <button type="button" class="btn btn-small primary" data-diff-mode="split">Side-by-Side</button>
+          <button type="button" class="btn btn-small" data-diff-mode="unified">Unified</button>
         </div>
-        <button type="button" class="btn btn-sm" id="lmcp-diff-close-btn">Close</button>
+        <button type="button" class="btn btn-small" id="lmcp-diff-close-btn">Close</button>
       </div>
     </div>
     <div id="lmcp-diff-body" class="lmcp-diff-body" tabindex="0"></div>
@@ -204,7 +213,7 @@ export function renderDashboardShell(options) {
   </dialog>
   ${renderCommandPaletteHtml()}
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" role="tooltip"></div>
+  <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" popover="hint" role="tooltip"></div>
   <script>
     (function () {
       const btn = document.getElementById('brand-switcher-btn');
@@ -1079,45 +1088,76 @@ ${getAuditClientScript()}
         });
       })();
 
-      // Global long-press (~450ms) custom tooltip for all buttons
+      // Universal styled tooltip for [title] and [data-tooltip] (mouseover, focus, touch-hold)
       (function initLongPressTooltips() {
         let pressTimer = null;
+        let hoverTimer = null;
         let hideTimer = null;
-        let activeBtn = null;
+        let activeEl = null;
+        let lastClosedAt = 0;
         let startX = 0;
         let startY = 0;
         let suppressClickTarget = null;
         let suppressClickUntil = 0;
+        const TOOLTIP_SELECTOR = '[data-tooltip], [title]';
 
-        function getTooltipText(el) {
-          if (!el) return '';
+        function promoteTitle(el) {
+          if (!el || !(el instanceof Element)) return '';
           const explicit = el.getAttribute('data-tooltip');
           if (explicit) return explicit;
           const titleAttr = el.getAttribute('title');
           if (titleAttr) {
             el.setAttribute('data-tooltip', titleAttr);
             el.removeAttribute('title');
+            if ((el.tagName === 'BUTTON' || el.tagName === 'A') && !el.getAttribute('aria-label') && !(el.textContent || '').trim()) {
+              el.setAttribute('aria-label', titleAttr);
+            }
             return titleAttr;
           }
+          return '';
+        }
+
+        function getTooltipText(el, allowFallback) {
+          const promoted = promoteTitle(el);
+          if (promoted) return promoted;
+          if (!allowFallback || !el) return '';
           const aria = el.getAttribute('aria-label');
           if (aria) return aria;
           return (el.textContent || '').replace(/\\s+/g, ' ').trim();
         }
 
-        function hideTooltip() {
-          clearTimeout(hideTimer);
-          const tip = document.getElementById('lmcp-longpress-tooltip');
-          if (tip) tip.classList.remove('show');
+        function findTooltipTarget(target, allowBtnFallback) {
+          if (!(target instanceof Element)) return null;
+          const explicit = target.closest(TOOLTIP_SELECTOR);
+          if (explicit) return explicit;
+          return allowBtnFallback ? target.closest('button, .btn') : null;
         }
 
-        function showTooltipFor(btn) {
+        function hideTooltip() {
+          clearTimeout(hoverTimer);
+          clearTimeout(hideTimer);
+          hoverTimer = null;
           const tip = document.getElementById('lmcp-longpress-tooltip');
-          const text = getTooltipText(btn);
+          if (!tip) return;
+          const wasOpen = tip.classList.contains('show');
+          tip.classList.remove('show');
+          if (typeof tip.hidePopover === 'function') {
+            try { tip.hidePopover(); } catch {}
+          }
+          if (wasOpen) lastClosedAt = Date.now();
+        }
+
+        function showTooltipFor(el, allowFallback) {
+          const tip = document.getElementById('lmcp-longpress-tooltip');
+          const text = getTooltipText(el, allowFallback);
           if (!tip || !text) return;
           clearTimeout(hideTimer);
           tip.textContent = text;
+          if (typeof tip.showPopover === 'function') {
+            try { tip.showPopover(); } catch {}
+          }
           tip.classList.add('show');
-          const rect = btn.getBoundingClientRect();
+          const rect = el.getBoundingClientRect();
           const tipRect = tip.getBoundingClientRect();
           let left = rect.left + rect.width / 2 - tipRect.width / 2;
           left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
@@ -1132,36 +1172,75 @@ ${getAuditClientScript()}
             clearTimeout(pressTimer);
             pressTimer = null;
           }
-          activeBtn = null;
+          activeEl = null;
         }
 
+        // Desktop mouseover (with 220ms delay, 0ms warm-start when scrubbing toolbars)
+        document.addEventListener('pointerover', (ev) => {
+          if (ev.pointerType === 'touch') return;
+          const tip = document.getElementById('lmcp-longpress-tooltip');
+          if (tip && ev.target instanceof Node && tip.contains(ev.target)) {
+            clearTimeout(hideTimer);
+            return;
+          }
+          const target = findTooltipTarget(ev.target, false);
+          if (!target) return;
+          promoteTitle(target);
+          clearTimeout(hoverTimer);
+          clearTimeout(hideTimer);
+          const delay = Date.now() - lastClosedAt < 300 ? 0 : 220;
+          hoverTimer = setTimeout(() => {
+            hoverTimer = null;
+            showTooltipFor(target, false);
+          }, delay);
+        });
+
+        document.addEventListener('pointerout', (ev) => {
+          if (ev.pointerType === 'touch') return;
+          const target = findTooltipTarget(ev.target, false);
+          if (!target) return;
+          const rel = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
+          const tip = document.getElementById('lmcp-longpress-tooltip');
+          if (rel && (target.contains(rel) || (tip && tip.contains(rel)))) return;
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+          clearTimeout(hideTimer);
+          hideTimer = setTimeout(hideTooltip, 120);
+        });
+
+        // Keyboard focus
         document.addEventListener('focusin', (ev) => {
-          const row = ev.target instanceof Element ? ev.target.closest('.synthetic-tool-row[data-tooltip]') : null;
-          if (row) showTooltipFor(row);
+          const target = findTooltipTarget(ev.target, false);
+          if (target) showTooltipFor(target, false);
         });
         document.addEventListener('focusout', (ev) => {
-          const row = ev.target instanceof Element ? ev.target.closest('.synthetic-tool-row[data-tooltip]') : null;
-          if (row) hideTooltip();
+          const target = findTooltipTarget(ev.target, false);
+          if (target) hideTooltip();
         });
+
+        // Mobile touch-hold (~400ms)
         document.addEventListener('pointerdown', (ev) => {
           if (ev.button && ev.button !== 0) return;
-          if (ev.pointerType !== 'touch') return;
-          const btn = ev.target instanceof Element ? ev.target.closest('button, .btn') : null;
-          if (!btn) {
+          if (ev.pointerType !== 'touch') {
+            hideTooltip();
+            return;
+          }
+          const target = findTooltipTarget(ev.target, true);
+          if (!target) {
             hideTooltip();
             return;
           }
           clearPress();
-          activeBtn = btn;
+          activeEl = target;
           startX = ev.clientX;
           startY = ev.clientY;
           pressTimer = setTimeout(() => {
             pressTimer = null;
-            if (!activeBtn) return;
-            suppressClickTarget = activeBtn;
+            if (!activeEl) return;
+            suppressClickTarget = activeEl;
             suppressClickUntil = Date.now() + 900;
-            showTooltipFor(activeBtn);
-          }, 450);
+            showTooltipFor(activeEl, true);
+          }, 400);
         });
 
         document.addEventListener('pointermove', (ev) => {
