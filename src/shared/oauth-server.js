@@ -239,6 +239,8 @@ export class OAuthServer {
     this.authCodes = new Map();
     /** @type {Map<string, { clientId: string, response: Record<string, unknown>, expiresAt: number }>} */
     this._recentRefreshRotations = new Map();
+    /** @type {Map<string, { clientId: string, promise: Promise<Record<string, unknown>> }>} */
+    this._inFlightRefreshRotations = new Map();
     /** @type {Promise<void>} */
     this._persistQueue = Promise.resolve();
     this._lastUsedPersistAt = 0;
@@ -1102,6 +1104,24 @@ export class OAuthServer {
       if (grantType === 'refresh_token') {
         const refreshToken = params.refresh_token || '';
         const now = Date.now();
+        const inFlight = this._inFlightRefreshRotations.get(refreshToken);
+        if (inFlight) {
+          if (params.client_id && params.client_id !== inFlight.clientId) {
+            this.rateLimiter?.recordFailure(clientIp);
+            recordTokenFailure(400, 'OAuth refresh_token failed: client_id mismatch');
+            this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });
+            return true;
+          }
+          try {
+            const issued = await inFlight.promise;
+            this.rateLimiter?.recordSuccess(clientIp);
+            this._sendJson(res, 200, issued);
+          } catch (err) {
+            recordTokenFailure(500, `OAuth refresh_token failed: ${err instanceof Error ? err.message : String(err)}`);
+            this._sendJson(res, 500, { error: 'server_error', error_description: 'Token refresh failed' });
+          }
+          return true;
+        }
         const rec = this.refreshTokens.get(refreshToken);
         if (!rec || rec.expiresAt <= now) {
           if (rec) this.refreshTokens.delete(refreshToken);
@@ -1144,12 +1164,19 @@ export class OAuthServer {
         }
         this.refreshTokens.delete(refreshToken);
         this.rateLimiter?.recordSuccess(clientIp);
-        const issued = await this._issueTokenPair(rec.clientId, grantedScopes, rec.resource, {
+        const rotationPromise = this._issueTokenPair(rec.clientId, grantedScopes, rec.resource, {
           allowedServices: rec.allowedServices,
           toolProfile: rec.toolProfile,
           allowedTools: rec.allowedTools,
           dynamicTools: rec.dynamicTools,
         });
+        this._inFlightRefreshRotations.set(refreshToken, { clientId: rec.clientId, promise: rotationPromise });
+        let issued;
+        try {
+          issued = await rotationPromise;
+        } finally {
+          this._inFlightRefreshRotations.delete(refreshToken);
+        }
         capMap(this._recentRefreshRotations, MAX_REFRESH_TOKENS);
         this._recentRefreshRotations.set(refreshToken, {
           clientId: rec.clientId,

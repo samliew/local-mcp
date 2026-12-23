@@ -36,7 +36,14 @@ const WIN_SYSTEM_SEGMENTS = new Set(['windows', 'program files', 'program files 
 export function validateMountPathSafety(candidatePath, opts = {}) {
   const platform = opts.platform ?? process.platform;
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  const homeDir = pathApi.resolve(opts.homeDir ?? os.homedir());
+  let homeDir = pathApi.resolve(opts.homeDir ?? os.homedir());
+  if (!opts.skipRealpath && platform === process.platform) {
+    try {
+      homeDir = realpathSync.native(homeDir);
+    } catch {
+      // Keep resolved homeDir if realpath fails (e.g., synthetic test path)
+    }
+  }
   const raw = String(candidatePath ?? '').trim();
   if (!raw || raw.includes('\0')) {
     return { safe: false, resolvedPath: '', reason: 'Invalid or empty directory path.' };

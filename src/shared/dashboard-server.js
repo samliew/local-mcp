@@ -543,7 +543,6 @@ async function readJsonBody(req) {
     timedOut = true;
     req.destroy(new Error('Request body read timed out'));
   }, 10_000);
-  timer.unref?.();
   try {
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);

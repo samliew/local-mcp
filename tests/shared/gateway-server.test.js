@@ -173,6 +173,7 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
       oauth,
       rateLimiter,
       getPublicBaseUrl: () => 'https://sam-pc.pigeon-adelie.ts.net',
+      isOpenApiEnabled: (svcId) => svcId === 'folder',
       isPaused: () => paused,
     });
     const port = await gateway.start();
@@ -258,6 +259,24 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
     assert.match(
       wrongOAuthScope.headers.get('www-authenticate') || '',
       /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource\/mcp"/
+    );
+
+    // OAuth token with allowedServices restriction returns 403 when none of the target plugins match
+    const restrictedOAuthTok = await oauth._issueTokenPair('lmcp_client_test', ['folder:read', 'browser:read'], null, {
+      allowedServices: ['nonexistent-service'],
+    });
+    const deniedSvcRes = await fetch(`${base}/mcp`, {
+      headers: { authorization: `Bearer ${restrictedOAuthTok.access_token}` },
+    });
+    assert.equal(deniedSvcRes.status, 403);
+    assert.match((await deniedSvcRes.json()).error, /not authorized/i);
+
+    // REST/OpenAPI 401 advertises root /.well-known/oauth-protected-resource (never duplicating serviceId)
+    const rest401 = await fetch(`${base}/folder/openapi.json`);
+    assert.equal(rest401.status, 401);
+    assert.match(
+      rest401.headers.get('www-authenticate') || '',
+      /resource_metadata="https:\/\/sam-pc\.pigeon-adelie\.ts\.net\/\.well-known\/oauth-protected-resource"/
     );
 
     // GatewayServer sets 300s keepAliveTimeout / 305s headersTimeout and exposes Mcp-Protocol-Version on CORS

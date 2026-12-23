@@ -694,4 +694,72 @@ describe('OAuthServer branch coverage', () => {
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  it('deduplicates concurrent refresh_token rotations while persist() is in flight', async () => {
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-race-')));
+    /** @type {http.Server | null} */
+    let server = null;
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    const rateLimiter = new RateLimiter({ maxFailures: 5, windowMs: 60_000, lockoutMs: 60_000 });
+    const oauth = new OAuthServer({
+      oauthFile: path.join(tmpDir, 'oauth.json'),
+      keyring,
+      rateLimiter,
+    });
+    try {
+      await keyring.ensure();
+      await oauth.load();
+      const initial = await oauth._issueTokenPair('lmcp_client_race', ['browser:read'], null);
+      const origPersist = oauth.persist.bind(oauth);
+      oauth.persist = async () => {
+        await new Promise((r) => setTimeout(r, 40));
+        return origPersist();
+      };
+
+      server = http.createServer((req, res) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1');
+        void oauth.handleRequest(req, res, url, { publicBaseUrl: 'https://example.ts.net' }).then((handled) => {
+          if (!handled) {
+            res.writeHead(404);
+            res.end();
+          }
+        });
+      });
+      await new Promise((resolve) => server?.listen(0, '127.0.0.1', () => resolve(undefined)));
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: String(initial.refresh_token),
+        client_id: 'lmcp_client_race',
+      });
+      const [resA, resB] = await Promise.all([
+        fetch(`${base}/oauth/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body,
+        }),
+        fetch(`${base}/oauth/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body,
+        }),
+      ]);
+      assert.equal(resA.status, 200);
+      assert.equal(resB.status, 200);
+      const jsonA = await resA.json();
+      const jsonB = await resB.json();
+      assert.equal(jsonA.access_token, jsonB.access_token);
+      assert.equal(jsonA.refresh_token, jsonB.refresh_token);
+    } finally {
+      if (server) {
+        await new Promise((resolve) => server?.close(() => resolve(undefined)));
+      }
+      await oauth.flush();
+      await keyring.flush();
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });

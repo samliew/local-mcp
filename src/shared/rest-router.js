@@ -163,6 +163,7 @@ export class RestRouter {
       scopes: plugin.scopes.filter((s) => auth.scopes.includes(s)),
       keyId: auth.keyId,
       clientId: auth.clientId,
+      allowedServices: auth.allowedServices ?? null,
       pathToken: auth.pathToken,
       isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
     };
@@ -272,6 +273,7 @@ export class RestRouter {
       scopes: plugin.scopes.filter((s) => auth.scopes.includes(s)),
       keyId: auth.keyId,
       clientId: auth.clientId,
+      allowedServices: auth.allowedServices ?? null,
       pathToken: auth.pathToken,
       isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
     };

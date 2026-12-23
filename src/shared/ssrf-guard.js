@@ -248,7 +248,6 @@ async function lookupWithTimeout(hostname, lookupFn = lookup) {
     timer = setTimeout(() => {
       reject(new Error(`DNS lookup timed out after ${DNS_TIMEOUT_MS}ms for "${hostname}"`));
     }, DNS_TIMEOUT_MS);
-    timer.unref();
   });
   try {
     return await Promise.race([lookupFn(hostname, { all: true, verbatim: true }), timeoutPromise]);
@@ -542,7 +541,6 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
   const deadlineTimer = setTimeout(() => {
     ac.abort(new Error(`Request timed out after ${timeoutMs}ms`));
   }, timeoutMs);
-  deadlineTimer.unref?.();
 
   try {
     const res = await pool.request({
@@ -842,7 +840,6 @@ async function pinnedHttpProbe(targetUrl, pinned, method, headers, timeoutMs, si
   const deadlineTimer = setTimeout(() => {
     ac.abort(new Error(`Request timed out after ${timeoutMs}ms`));
   }, timeoutMs);
-  deadlineTimer.unref?.();
 
   try {
     const res = requestFn

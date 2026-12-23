@@ -133,7 +133,6 @@ function sleepWithSignal(ms, signal) {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       reject(new Error('Request cancelled.'));

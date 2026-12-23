@@ -103,4 +103,21 @@ describe('sql-guard', () => {
     const pgJson = validateReadOnlySql("SELECT data #> '{a,b}' FROM docs", { dialect: 'postgres' });
     assert.equal(pgJson.ok, true);
   });
+
+  it('blocks MySQL backslash-escape string breakout and INTO OUTFILE / INTO DUMPFILE in read-only mode', () => {
+    const escapedBreakout = validateReadOnlySql("SELECT '\\''; DROP TABLE users -- '", { dialect: 'mysql' });
+    assert.equal(escapedBreakout.ok, false);
+
+    const escapedOutfile = validateReadOnlySql("SELECT '\\'' INTO OUTFILE '/tmp/pwn' -- '", { dialect: 'mysql' });
+    assert.equal(escapedOutfile.ok, false);
+
+    const outfile = validateReadOnlySql("SELECT 'data' INTO OUTFILE '/tmp/out.txt'", { dialect: 'mysql' });
+    assert.equal(outfile.ok, false);
+
+    const dumpfile = validateReadOnlySql("SELECT 'data' INTO DUMPFILE '/tmp/out.bin'", { dialect: 'mysql' });
+    assert.equal(dumpfile.ok, false);
+
+    const legitEscaped = validateReadOnlySql("SELECT 'it\\'s ok' AS greeting", { dialect: 'mysql' });
+    assert.equal(legitEscaped.ok, true);
+  });
 });

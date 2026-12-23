@@ -177,6 +177,7 @@ export class GatewayServer {
       pathname === '/sse' ||
       pathname.startsWith('/sse/') ||
       pathname === '/mcp' ||
+      pathname.startsWith('/mcp/') ||
       /^\/[^/]+\/(?:sse|mcp)$/.test(pathname);
     const isSseStream =
       methodUpper === 'GET' &&
@@ -357,10 +358,13 @@ export class GatewayServer {
     }
 
     const resourceEndpoint = cleanSubPath === '/messages' ? '/sse' : cleanSubPath;
+    const isRestResource = resourceEndpoint.endsWith('/openapi.json') || resourceEndpoint.endsWith('/call');
     const origin = this._resolveOrigin(req);
-    const resourceMetadataUrl = serviceId
-      ? `${origin}/.well-known/oauth-protected-resource/${serviceId}${resourceEndpoint}`
-      : `${origin}/.well-known/oauth-protected-resource${resourceEndpoint}`;
+    const resourceMetadataUrl = isRestResource
+      ? `${origin}/.well-known/oauth-protected-resource`
+      : serviceId
+        ? `${origin}/.well-known/oauth-protected-resource/${serviceId}${resourceEndpoint}`
+        : `${origin}/.well-known/oauth-protected-resource${resourceEndpoint}`;
 
     /** @type {string | null} */
     let pathToken = null;
@@ -424,8 +428,42 @@ export class GatewayServer {
         );
         return null;
       }
-      const matchedScopes = oauthRes.record.scopes.filter((s) => allTargetScopes.includes(s));
-      const hasAnyPluginScope = plugins.some((p) => p.scopes.some((s) => matchedScopes.includes(s)));
+      const allowedServices = oauthRes.record.allowedServices ?? null;
+      const permittedPlugins = allowedServices ? plugins.filter((p) => allowedServices.includes(p.id)) : plugins;
+      if (permittedPlugins.length === 0) {
+        this._auditLog?.record(
+          {
+            clientIp,
+            httpMethod: req.method || 'GET',
+            transport: 'gateway',
+            path: this.keyring.redact(pathname),
+            rpcMethod: null,
+            toolName: null,
+            argsSummary: null,
+            statusCode: 403,
+            durationMs: 0,
+            outcome: 'denied',
+            note: 'OAuth token not authorized for target service',
+          },
+          this.keyring.keys.map((k) => k.secret).filter(Boolean)
+        );
+        sendJson(
+          res,
+          403,
+          {
+            error: serviceId
+              ? `OAuth token is not authorized for service "${serviceId}".`
+              : 'OAuth token is not authorized for any enabled service.',
+          },
+          {
+            'www-authenticate': `Bearer resource_metadata="${resourceMetadataUrl}", error="insufficient_scope", scope="${allTargetScopes.join(' ')}"`,
+          }
+        );
+        return null;
+      }
+      const permittedScopes = Array.from(new Set(permittedPlugins.flatMap((p) => p.scopes)));
+      const matchedScopes = oauthRes.record.scopes.filter((s) => permittedScopes.includes(s));
+      const hasAnyPluginScope = permittedPlugins.some((p) => p.scopes.some((s) => matchedScopes.includes(s)));
       if (!hasAnyPluginScope) {
         this._auditLog?.record(
           {
@@ -461,7 +499,7 @@ export class GatewayServer {
         method: 'oauth',
         scopes: matchedScopes,
         clientId: oauthRes.record.clientId,
-        allowedServices: oauthRes.record.allowedServices ?? null,
+        allowedServices,
         ...(oauthRes.record.toolProfile !== undefined ? { toolProfile: oauthRes.record.toolProfile } : {}),
         ...(oauthRes.record.allowedTools !== undefined ? { allowedTools: oauthRes.record.allowedTools } : {}),
         ...(oauthRes.record.dynamicTools !== undefined ? { dynamicTools: Boolean(oauthRes.record.dynamicTools) } : {}),

@@ -40,6 +40,8 @@ const FORBIDDEN_READ_KEYWORDS = new Set([
   'USE',
   'LOCK',
   'UNLOCK',
+  'OUTFILE',
+  'DUMPFILE',
 ]);
 
 const DESTRUCTIVE_DDL_KEYWORDS = new Set(['DROP', 'TRUNCATE', 'ALTER', 'ATTACH', 'DETACH', 'GRANT', 'REVOKE']);
@@ -170,10 +172,14 @@ export function lexSql(sql, options = {}) {
       continue;
     }
 
-    // Single-quoted string literal
+    // Single-quoted string literal (MySQL default mode supports backslash escapes like \')
     if (ch === "'") {
       i += 1;
       while (i < src.length) {
+        if (isMysql && src[i] === '\\' && i + 1 < src.length) {
+          i += 2;
+          continue;
+        }
         if (src[i] === "'" && src[i + 1] === "'") {
           i += 2;
           continue;
@@ -188,11 +194,15 @@ export function lexSql(sql, options = {}) {
       continue;
     }
 
-    // Double-quoted or backtick-quoted identifier
+    // Double-quoted or backtick-quoted identifier (MySQL default mode treats "..." as string with \ escapes)
     if (ch === '"' || ch === '`') {
       const quote = ch;
       i += 1;
       while (i < src.length) {
+        if (isMysql && quote === '"' && src[i] === '\\' && i + 1 < src.length) {
+          i += 2;
+          continue;
+        }
         if (src[i] === quote && src[i + 1] === quote) {
           i += 2;
           continue;

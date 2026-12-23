@@ -459,7 +459,6 @@ export class WorkflowRunner {
     const totalTimer = setTimeout(() => {
       runController.abort(new Error(`Workflow "${workflow.id}" exceeded ${this._totalTimeoutMs}ms total timeout.`));
     }, this._totalTimeoutMs);
-    if (typeof totalTimer.unref === 'function') totalTimer.unref();
 
     const onCallerAbort = () => runController.abort(opts.signal?.reason ?? new Error('Caller aborted workflow run.'));
     if (opts.signal) {
@@ -571,7 +570,6 @@ export class WorkflowRunner {
                 const stepTimer = setTimeout(() => {
                   stepAbort.abort(new Error(`Step "${step.id}" timed out after ${stepTimeout}ms.`));
                 }, stepTimeout);
-                if (typeof stepTimer.unref === 'function') stepTimer.unref();
 
                 try {
                   const rawResult = await this._dispatchTool(step.service, step.tool, interpolatedArgs, {
