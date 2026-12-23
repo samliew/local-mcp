@@ -211,7 +211,17 @@ describe('DashboardServer browser profile and CDP launcher routes', () => {
       assert.ok(calls.includes('states-export:chrome:work-auth:true'));
       assert.ok(calls.includes('states-delete:chrome:work-auth'));
 
-      const badDelete = await requestJson(port, 'DELETE', '/api/browser/profiles/%E0%A4%A', null, origin);
+      const restDel = await requestJson(port, 'DELETE', '/api/browser/profiles/work?engine=chrome', null, {
+        ...origin,
+        'content-type': 'application/json',
+      });
+      assert.equal(restDel.status, 200);
+      assert.equal(restDel.json.deleted, true);
+
+      const badDelete = await requestJson(port, 'DELETE', '/api/browser/profiles/%E0%A4%A', null, {
+        ...origin,
+        'content-type': 'application/json',
+      });
       assert.equal(badDelete.status, 400);
     } finally {
       await server.stop();

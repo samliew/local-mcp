@@ -675,8 +675,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
         destroyed: false,
         destroy() {
           destroyed = true;
-          this.destroyed = true;
-          this.emit('close');
+          fakeSock.destroyed = true;
+          fakeSock.emit('close');
         },
         write() {},
       });

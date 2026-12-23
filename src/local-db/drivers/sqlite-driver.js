@@ -46,13 +46,6 @@ function normaliseCell(val) {
   return val;
 }
 
-/**
- * Opens a read-only `DatabaseSync` connection with `PRAGMA query_only = ON`.
- *
- * @param {string} filePath
- * @param {number} timeoutMs
- * @returns {DatabaseSync}
- */
 const SQLITE_SYNC_SLICE_MS = 250;
 
 /**
@@ -91,6 +84,13 @@ async function runWithBusyRetry(timeoutMs, fn) {
   }
 }
 
+/**
+ * Opens a read-only `DatabaseSync` connection with `PRAGMA query_only = ON`.
+ *
+ * @param {string} filePath
+ * @param {number} timeoutMs
+ * @returns {DatabaseSync}
+ */
 function openReadOnlyDb(filePath, timeoutMs) {
   const canonical = resolveSafeSqlitePath(filePath);
   const db = new DatabaseSync(canonical, { readOnly: true });

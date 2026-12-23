@@ -1,6 +1,6 @@
 // @ts-check
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
-import { $, appendKv, setBadge } from '../../shared/mcp-app-shell.js';
+import { $, appendKv, canMutate, setBadge } from '../../shared/mcp-app-shell.js';
 
 /**
  * @typedef {Object} StepTraceItem
@@ -199,12 +199,15 @@ function renderServerState(state) {
     dashUrlEl.textContent = state.dashboardUrl;
   }
 
+  const canToggleReadOnly = canMutate({ ...state, readOnlyMode: false, readOnly: false });
   const isLocal = Boolean(state.isLocalhost);
   const noteEl = $('operator-controls-note');
   if (noteEl) {
-    noteEl.textContent = isLocal
+    noteEl.textContent = canToggleReadOnly
       ? 'Connected from same-machine localhost — operator controls enabled here and on the dashboard: '
-      : 'Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard: ';
+      : isLocal
+        ? 'Operator controls are locked by Global Read-Only Mode or a read-only access key: '
+        : 'Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard: ';
   }
   const actionsEl = $('operator-controls-actions');
   if (actionsEl) {
@@ -214,8 +217,12 @@ function renderServerState(state) {
   if (toggleBtn) {
     const lockedByGlobal = Boolean(state.globalReadOnly && state.readOnlyMode);
     toggleBtn.textContent = state.readOnlyMode ? 'Disable Read-Only Mode' : 'Enable Read-Only Mode';
-    toggleBtn.disabled = lockedByGlobal;
-    toggleBtn.title = lockedByGlobal ? 'Global Read-Only Mode is active.' : '';
+    toggleBtn.disabled = !canToggleReadOnly;
+    toggleBtn.title = lockedByGlobal
+      ? 'Locked ON by Global Read-Only on the Shared Dashboard.'
+      : !canToggleReadOnly
+        ? 'Mutating operator controls are disabled for this session.'
+        : '';
   }
 
   const statusKpis = $('status-kpis');
@@ -470,7 +477,13 @@ $('btn-refresh')?.addEventListener('click', () => {
 });
 
 $('btn-toggle-readonly')?.addEventListener('click', async () => {
-  if (!app.getHostCapabilities()?.serverTools || !currentServerState?.isLocalhost) return;
+  if (
+    !app.getHostCapabilities()?.serverTools ||
+    !currentServerState ||
+    !canMutate({ ...currentServerState, readOnlyMode: false, readOnly: false })
+  ) {
+    return;
+  }
   const btn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-readonly'));
   if (btn) btn.disabled = true;
   try {

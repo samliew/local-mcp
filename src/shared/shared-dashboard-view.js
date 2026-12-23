@@ -1596,6 +1596,14 @@ export function renderSharedDashboardView(state) {
                 window.showToast('Webhook target added', { type: 'success' });
                 await refreshSharedView();
               } else if (action === 'remove-webhook') {
+                const confirmed = await window.lmcpConfirm({
+                  title: 'Remove Webhook Target',
+                  message: 'Remove this webhook target from notifications?',
+                  confirmLabel: 'Remove',
+                  cancelLabel: 'Cancel',
+                  danger: true,
+                });
+                if (!confirmed) return;
                 const targetId = el.getAttribute('data-webhook-id') || '';
                 const nextTargets = (cur.targets || []).filter((t) => t.id !== targetId);
                 await window.lmcpPostJson('/api/shared/settings', { webhooks: { targets: nextTargets } });

@@ -965,7 +965,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           : [];
         const readOnly = Boolean(state?.settings?.readOnlyMode || state?.settings?.services?.browser?.readOnly);
         const sig = JSON.stringify({ tools, disabledList, readOnly });
-        if (sig === lastBrowserToolsKey) return;
+        if (sig === lastBrowserToolsKey && (tools.length === 0 || host.children.length > 0)) return;
         lastBrowserToolsKey = sig;
         if (!tools.length) {
           host.replaceChildren();
@@ -1019,7 +1019,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const sortedItems = [...items].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
         const sig = JSON.stringify(sortedItems.map((t) => [t.name, t.injected, t.category, t.reason]));
-        if (sig === lastSyntheticToolsKey) return;
+        if (sig === lastSyntheticToolsKey && listEl.children.length > 0) return;
         lastSyntheticToolsKey = sig;
         const typeLabels = { combo: 'Helper', agent: 'Task Agent' };
         const wrap = document.createElement('div');

@@ -549,7 +549,7 @@ export function renderDbDashboardView(data) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-db-readonly">
                     <span class="toggle-title">Service Read-Only Mode ${globalReadOnly ? '(Global ON)' : ''}</span>
-                    <span class="switch"><input id="set-db-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only Mode."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-db-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks SQL write tools across all database connections while keeping schema inspection and bounded SELECT queries available.</div>
                 </div>

@@ -579,6 +579,34 @@ async function readJsonBody(req) {
  * @param {unknown} data
  */
 /**
+ * Renders a styled HTML error page when a disabled service dashboard route is visited in a browser.
+ *
+ * @param {string} serviceName
+ * @returns {string}
+ */
+function renderDisabledServiceHtml(serviceName) {
+  const safeName = escapeHtml(serviceName);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeName} — Not Enabled | Local MCP</title>
+  <link rel="stylesheet" href="/assets/common.css" />
+</head>
+<body>
+  <main class="container">
+    <section class="card">
+      <h1>${safeName} is not enabled</h1>
+      <p class="muted">This service is currently disabled in your Local MCP configuration. Enable it from the Shared Dashboard or restart with the service enabled.</p>
+      <p><a class="btn primary" href="/">Back to Shared Dashboard</a></p>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
+/**
  * Sends a UTF-8 HTML response with strict dashboard CSP and anti-clickjacking headers.
  *
  * @param {http.ServerResponse} res
@@ -992,7 +1020,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/folder') {
         if (!this._controller.getFolderDashboardState) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          sendHtml(res, 501, renderDisabledServiceHtml('Local Folder service'));
           return;
         }
         const html = renderFolderDashboardView(
@@ -1006,7 +1034,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/terminal') {
         if (!this._controller.getTerminalDashboardState) {
-          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+          sendHtml(res, 501, renderDisabledServiceHtml('Local Terminal service'));
           return;
         }
         const html = renderTerminalDashboardView(
@@ -1022,7 +1050,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/desktop') {
         if (!this._controller.getDesktopDashboardState) {
-          sendJson(res, 501, { error: 'Local Desktop service is not enabled.' });
+          sendHtml(res, 501, renderDisabledServiceHtml('Local Desktop service'));
           return;
         }
         const html = renderDesktopDashboardView(
@@ -1038,7 +1066,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/download') {
         if (!this._controller.getDownloadDashboardState) {
-          sendJson(res, 501, { error: 'Local Download service is not enabled.' });
+          sendHtml(res, 501, renderDisabledServiceHtml('Local Download service'));
           return;
         }
         const html = renderDownloadDashboardView(
@@ -1052,7 +1080,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/connector') {
         if (!this._controller.getConnectorDashboardState) {
-          sendJson(res, 501, { error: 'Local Connector service is not enabled.' });
+          sendHtml(res, 501, renderDisabledServiceHtml('Local Connector service'));
           return;
         }
         const html = renderConnectorDashboardView(
@@ -1066,7 +1094,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/db') {
         if (!this._controller.getDbDashboardState) {
-          sendJson(res, 501, { error: 'Local DB service is not enabled.' });
+          sendHtml(res, 501, renderDisabledServiceHtml('Local DB service'));
           return;
         }
         const html = renderDbDashboardView(

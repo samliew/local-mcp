@@ -113,9 +113,23 @@ export function renderApiDocsParts() {
     if (ep.method === 'GET') {
       return 'curl -sS "' + url + '"';
     }
+    const method = ep.method || 'POST';
+    if (method === 'DELETE' && !ep.requestExample) {
+      return 'curl -sS -X DELETE -H "Content-Type: application/json" -H "Origin: ' + origin + '" "' + url + '"';
+    }
     const body = JSON.stringify(ep.requestExample && typeof ep.requestExample === 'object' ? ep.requestExample : {});
     const safeBody = body.replace(/'/g, "'\\\\''");
-    return 'curl -sS -X POST -H "Content-Type: application/json" -H "Origin: ' + origin + '" -d \\'' + safeBody + '\\' "' + url + '"';
+    return (
+      'curl -sS -X ' +
+      method +
+      ' -H "Content-Type: application/json" -H "Origin: ' +
+      origin +
+      '" -d \\'' +
+      safeBody +
+      '\\' "' +
+      url +
+      '"'
+    );
   }
 
   async function copyToClipboard(text, label) {
@@ -172,7 +186,16 @@ export function renderApiDocsParts() {
     details.className = 'apidocs-item';
     details.dataset.endpointId = ep.id;
 
-    const methodClass = ep.method === 'POST' ? 'method-post' : 'method-get';
+    const methodClass =
+      ep.method === 'POST'
+        ? 'method-post'
+        : ep.method === 'DELETE'
+          ? 'method-delete'
+          : ep.method === 'PUT'
+            ? 'method-put'
+            : ep.method === 'PATCH'
+              ? 'method-patch'
+              : 'method-get';
     const summary = document.createElement('summary');
     summary.className = 'apidocs-summary';
     summary.innerHTML =
