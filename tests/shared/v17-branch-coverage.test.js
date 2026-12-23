@@ -40,6 +40,7 @@ import {
 } from '../../src/local-db/drivers/driver-manager.js';
 import { resolveSafeDuckDbPath, validateDuckDbSqlPolicy } from '../../src/local-db/drivers/duckdb-driver.js';
 import {
+  MountSemanticIndex,
   chunkFileContent,
   classifyIndexableFile,
   computeMountHash,
@@ -1471,6 +1472,76 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       );
       await assert.rejects(() => mgr.ensureConnected('boom'), /exceeded max restarts/i);
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exercises MountSemanticIndex watcher/flush/drop and McpFederationManager refresh/call missing branches', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v17-semidx-'));
+    const dataDir = path.join(tmpDir, 'data');
+    const mountRoot = path.join(tmpDir, 'mount');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(mountRoot, { recursive: true });
+    fs.writeFileSync(path.join(mountRoot, 'alpha.md'), '# Alpha\nSemantic search test document.\n', 'utf8');
+    fs.writeFileSync(path.join(mountRoot, '.env'), 'SECRET=123\n', 'utf8');
+    fs.writeFileSync(path.join(mountRoot, 'image.png'), 'binary', 'utf8');
+    fs.writeFileSync(path.join(mountRoot, '.gitignore'), 'ignored.md\n', 'utf8');
+    fs.writeFileSync(path.join(mountRoot, 'ignored.md'), 'should ignore\n', 'utf8');
+
+    const idx = new MountSemanticIndex({
+      cacheDir: dataDir,
+      getMounts: () => [{ name: 'testm', rootPath: mountRoot, readOnly: true, addedAt: new Date().toISOString() }],
+      getSettings: () => ({
+        enabled: true,
+        embeddingsMode: 'none',
+        embeddingModel: 'none',
+        maxFilesPerMount: 100,
+        maxFileBytes: 1024 * 1024,
+        maxIndexBytes: 10 * 1024 * 1024,
+        chunkChars: 600,
+        chunkOverlap: 100,
+        maxChunksPerFile: 200,
+      }),
+      getSecretGuardEnabled: () => true,
+      watchDebounceMs: 20,
+    });
+    try {
+      await idx.rebuildMount('testm');
+      // Exercise handleWatcherChange + _flushPendingUpdates (create/update/delete/SecretGuard/gitignore/non-indexable)
+      fs.writeFileSync(path.join(mountRoot, 'beta.md'), '# Beta\nSecond document.\n', 'utf8');
+      idx.handleWatcherChange({
+        mountName: 'testm',
+        rootPath: mountRoot,
+        events: [
+          { type: 'create', relPath: 'beta.md' },
+          { type: 'update', relPath: 'alpha.md' },
+          { type: 'delete', relPath: 'gone.md' },
+          { type: 'create', relPath: '.env' },
+          { type: 'create', relPath: 'ignored.md' },
+          { type: 'create', relPath: 'image.png' },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Search with glob + plain query
+      const hits = await idx.search({ query: 'document', mount: 'testm', limit: 5 });
+      assert.ok(Array.isArray(hits.results));
+
+      // Unknown mount watcher event & unmounted dropMount
+      idx.handleWatcherChange({ mountName: 'unknown', rootPath: mountRoot, events: [] });
+      idx.handleWatcherChange({ mountName: 'testm', rootPath: mountRoot, unmounted: true, events: [] });
+      await new Promise((r) => setTimeout(r, 40));
+
+      // McpFederationManager missing connection branches for refreshTools & callTool
+      const mgr = new McpFederationManager(
+        /** @type {any} */ ({
+          connectionStore: { get: () => null, list: () => [], recordHealth: () => {} },
+        })
+      );
+      await assert.rejects(() => mgr.refreshTools('missing'), /not found/i);
+      await assert.rejects(() => mgr.callTool('missing', 'tool', {}), /not found/i);
+    } finally {
+      idx.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
