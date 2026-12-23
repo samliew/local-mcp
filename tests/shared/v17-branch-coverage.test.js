@@ -56,6 +56,7 @@ import {
   setRedisClientFactory,
   testRedisConnection,
 } from '../../src/local-db/drivers/redis-driver.js';
+import { runClientConfigCommand } from '../../src/shared/client-config-generator.js';
 import { buildInitSettingsPatch, runInitWizard } from '../../src/shared/init-wizard.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../../src/shared/settings-store.js';
 
@@ -1089,7 +1090,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     const mgr = new McpFederationManager(
       /** @type {any} */ ({
         oauthManager: { getAccessToken: async () => 'oauth-tok-1' },
-        getBlockedLocalPorts: () => [9100],
+        getBlockedLocalPorts: () => new Set([9100]),
         lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
         fetchFn: async (/** @type {any} */ _url, /** @type {any} */ init) => {
           return new Response(JSON.stringify({ headers: init?.headers ?? {} }), { status: 200 });
@@ -1158,7 +1159,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
 
     const mgrSsrf = new McpFederationManager(
       /** @type {any} */ ({
-        getBlockedLocalPorts: () => [],
+        getBlockedLocalPorts: () => new Set(),
         lookupFn: async () => [{ address: '10.0.0.1', family: 4 }],
         fetchFn: async () => new Response('ok', { status: 200 }),
       })
@@ -1334,6 +1335,141 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       const rDup = await sched.executeScheduledWorkflow('wf-throw-notify', new Date('2026-12-23T01:15:00Z'));
       assert.equal(rDup.executed, false);
       assert.match(String(rDup.skippedReason), /Duplicate scheduled slot/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exercises runClientConfigCommand and McpFederationManager ensureConnected/raw-response branches', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v17-ccg-'));
+    try {
+      /** @type {string[]} */
+      const out = [];
+      /** @type {string[]} */
+      const err = [];
+      const targetPath = path.join(tmpDir, 'mcp.json');
+
+      // Preview with redacted token
+      const prevRes = await runClientConfigCommand({
+        client: 'cursor',
+        gatewayPort: 9100,
+        token: 'secret-token-123',
+        write: false,
+        reveal: false,
+        stdout: (m) => out.push(m),
+        stderr: (m) => err.push(m),
+      });
+      assert.equal(prevRes.ok, true);
+      assert.ok(err.some((m) => m.includes('redacted')));
+
+      // Write cancelled by confirmFn
+      const cancelRes = await runClientConfigCommand({
+        client: 'cursor',
+        gatewayPort: 9100,
+        customPath: targetPath,
+        write: true,
+        yes: false,
+        confirmFn: async () => false,
+        stdout: (m) => out.push(m),
+        stderr: (m) => err.push(m),
+      });
+      assert.equal(cancelRes.ok, false);
+      assert.equal(cancelRes.exitCode, 1);
+
+      // Write confirmed to customPath (creates file) then updates with backup
+      const writeRes1 = await runClientConfigCommand({
+        client: 'cursor',
+        gatewayPort: 9100,
+        customPath: targetPath,
+        write: true,
+        yes: true,
+        stdout: (m) => out.push(m),
+        stderr: (m) => err.push(m),
+      });
+      assert.equal(writeRes1.ok, true);
+      assert.equal(fs.existsSync(targetPath), true);
+
+      const writeRes2 = await runClientConfigCommand({
+        client: 'cursor',
+        gatewayPort: 9100,
+        customPath: targetPath,
+        write: true,
+        yes: true,
+        force: true,
+        stdout: (m) => out.push(m),
+        stderr: (m) => err.push(m),
+      });
+      assert.equal(writeRes2.ok, true);
+      assert.ok(writeRes2.backupPath);
+
+      // No default path error (unknown client without --path)
+      await assert.rejects(
+        () =>
+          runClientConfigCommand({
+            client: 'generic',
+            gatewayPort: 9100,
+            write: true,
+            yes: true,
+            stdout: () => {},
+            stderr: () => {},
+          }),
+        /No default config file path/i
+      );
+
+      // McpFederationManager _createGuardedFetch raw object response wrapping (204 & 200)
+      let respMode = '200';
+      const mgr = new McpFederationManager(
+        /** @type {any} */ ({
+          connectionStore: {
+            get: (/** @type {string} */ id) => {
+              if (id === 'disabled') return { id: 'disabled', kind: 'mcp-http', enabled: false };
+              if (id === 'boom') {
+                return {
+                  id: 'boom',
+                  kind: 'mcp-http',
+                  baseUrl: 'https://api.example.com',
+                  enabled: true,
+                  maxRestarts: 0,
+                  secrets: { apiKey: 'top-secret' },
+                };
+              }
+              return null;
+            },
+            recordHealth: () => {},
+          },
+          getBlockedLocalPorts: () => new Set(),
+          lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+          fetchFn: async () => {
+            if (respMode === '204') return { status: 204, headers: { 'x-ok': '1' } };
+            return { status: 200, headers: { 'content-type': 'text/plain', 'x-empty': undefined }, body: 'hi' };
+          },
+          clientFactory: async () => {
+            throw new Error('upstream failed with top-secret');
+          },
+        })
+      );
+
+      const gf = mgr._createGuardedFetch(
+        /** @type {any} */ ({ id: 'gf', baseUrl: 'https://api.example.com', allowPrivate: false })
+      );
+      const r200 = await gf('https://api.example.com/mcp');
+      assert.equal(r200.status, 200);
+      assert.equal(await r200.text(), 'hi');
+      respMode = '204';
+      const r204 = await gf('https://api.example.com/mcp');
+      assert.equal(r204.status, 204);
+
+      // ensureConnected missing, disabled, error-scrub, maxRestarts
+      await assert.rejects(() => mgr.ensureConnected('missing'), /not found/i);
+      await assert.rejects(() => mgr.ensureConnected('disabled'), /disabled/i);
+      await assert.rejects(
+        () => mgr.ensureConnected('boom'),
+        (/** @type {any} */ e) => {
+          assert.ok(!String(e.message).includes('top-secret'));
+          return true;
+        }
+      );
+      await assert.rejects(() => mgr.ensureConnected('boom'), /exceeded max restarts/i);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
