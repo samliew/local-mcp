@@ -2,6 +2,11 @@
 import { escapeHtml, getAuditClientScript } from './audit-formatter.js';
 import { getClipboardClientScript } from './dashboard-clipboard.js';
 import { getDateTimeClientScript } from './dashboard-datetime.js';
+import {
+  getCommandPaletteClientScript,
+  renderCommandPaletteHtml,
+  renderCommandPaletteTriggerHtml,
+} from './dashboard-command-palette.js';
 
 export { escapeHtml };
 
@@ -162,6 +167,7 @@ export function renderDashboardShell(options) {
         </div>
       </div>
       <div class="topbar-actions">
+        ${renderCommandPaletteTriggerHtml()}
         <span class="pill" id="shell-sse-pill" role="status" aria-live="polite"><span id="shell-sse-label">Connecting…</span></span>${topbarActions}
       </div>
     </header>
@@ -196,6 +202,7 @@ export function renderDashboardShell(options) {
       <div class="row" id="lmcp-diff-actions"></div>
     </div>
   </dialog>
+  ${renderCommandPaletteHtml()}
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" role="tooltip"></div>
   <script>
@@ -1432,7 +1439,14 @@ ${getAuditClientScript()}
                     startupDiagnostics = res.diagnostics;
                     renderGlobalDiagnosticsBanner();
                   }
-                  refreshGlobalBanners();
+                  window.__lmcpGetPendingApprovals = function () {
+        return Array.isArray(pendingApprovals) ? pendingApprovals : [];
+      };
+      window.__lmcpRefreshApprovals = function () {
+        refreshGlobalBanners();
+      };
+
+      refreshGlobalBanners();
                   window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
                 },
               });
@@ -1646,6 +1660,7 @@ ${getAuditClientScript()}
           }
           if (Array.isArray(detail.approvals) || Array.isArray(detail.approvalGrants)) {
             renderGlobalApprovalBanner();
+            window.dispatchEvent(new CustomEvent('lmcp:approvals-updated'));
           }
           if (Array.isArray(detail.diagnostics)) {
             startupDiagnostics = detail.diagnostics;
@@ -1976,7 +1991,8 @@ ${getAuditClientScript()}
       });
     })();
   </script>
-  <script src="/assets/idiomorph.bundle.js"></script>${extraScript}
+  <script src="/assets/idiomorph.bundle.js"></script>
+  ${getCommandPaletteClientScript()}${extraScript}
 </body>
 </html>`;
 }

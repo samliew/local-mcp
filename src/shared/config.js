@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'help'} CliCommand
  */
 
 /**
@@ -32,6 +32,15 @@ import {
  * @property {number} tunnelHealthIntervalMs
  * @property {number} tunnelMaxConsecutiveFailures
  * @property {string | null} tunnelSubcommand
+ * @property {string | null} clientConfigTarget
+ * @property {boolean} initYes
+ * @property {boolean} initReset
+ * @property {boolean} clientConfigWrite
+ * @property {boolean} clientConfigReveal
+ * @property {boolean} clientConfigForce
+ * @property {boolean} clientConfigGlobal
+ * @property {string} clientConfigService
+ * @property {string | null} clientConfigPath
  * @property {boolean} enableOpenApi
  * @property {boolean} tui
  * @property {boolean} pickFolder
@@ -142,6 +151,8 @@ const VALID_COMMANDS = new Set([
   'uninstall-startup',
   'tunnel',
   'tui',
+  'init',
+  'client-config',
   'help',
 ]);
 /**
@@ -497,6 +508,17 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   const tunnelMaxConsecutiveFailures = persisted.tunnel?.maxConsecutiveFailures ?? 3;
   /** @type {string | null} */
   let tunnelSubcommand = null;
+  /** @type {string | null} */
+  let clientConfigTarget = null;
+  let initYes = false;
+  let initReset = false;
+  let clientConfigWrite = false;
+  let clientConfigReveal = false;
+  let clientConfigForce = false;
+  let clientConfigGlobal = false;
+  let clientConfigService = 'shared';
+  /** @type {string | null} */
+  let clientConfigPath = null;
   let enableOpenApi = false;
   let tui = false;
   let pickFolder = false;
@@ -511,6 +533,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     idx = 1;
     if (command === 'tunnel' && mainArgs[1] && !mainArgs[1].startsWith('-')) {
       tunnelSubcommand = mainArgs[1];
+      idx = 2;
+    } else if (command === 'client-config' && mainArgs[1] && !mainArgs[1].startsWith('-')) {
+      clientConfigTarget = mainArgs[1];
       idx = 2;
     }
   }
@@ -535,6 +560,32 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '-h':
       case '--help':
         command = 'help';
+        break;
+      case '--yes':
+      case '-y':
+      case '--non-interactive':
+        initYes = true;
+        break;
+      case '--reset':
+        initReset = true;
+        break;
+      case '--write':
+        clientConfigWrite = true;
+        break;
+      case '--reveal':
+        clientConfigReveal = true;
+        break;
+      case '--force':
+        clientConfigForce = true;
+        break;
+      case '--global':
+        clientConfigGlobal = true;
+        break;
+      case '--service':
+        clientConfigService = nextValue(arg);
+        break;
+      case '--path':
+        clientConfigPath = nextValue(arg);
         break;
       case '--no-funnel':
         funnelEnabled = false;
@@ -804,6 +855,15 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     tunnelHealthIntervalMs,
     tunnelMaxConsecutiveFailures,
     tunnelSubcommand,
+    clientConfigTarget,
+    initYes,
+    initReset,
+    clientConfigWrite,
+    clientConfigReveal,
+    clientConfigForce,
+    clientConfigGlobal,
+    clientConfigService,
+    clientConfigPath,
     enableOpenApi,
     tui,
     pickFolder,
@@ -952,6 +1012,8 @@ export function formatHelpText() {
     '  uninstall-startup  Remove Windows login autostart launcher',
     '  tunnel setup       Interactive wizard to configure a Cloudflare Named Tunnel',
     '  tui                Attach the Terminal UI to a running local-mcp daemon',
+    '  init               Interactive onboarding wizard to configure services, mounts, and tunnels',
+    '  client-config [id] Print or merge MCP config for claude-desktop, cursor, windsurf, vscode, antigravity',
     '  help               Show this help message',
     '',
     'Options:',

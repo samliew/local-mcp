@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
 import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
+import { runClientConfigCommand } from '../src/shared/client-config-generator.js';
+import { runInitWizard } from '../src/shared/init-wizard.js';
 import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
 import { forceKillPidIfNameMatches, forceKillPort } from '../src/shared/force-stop.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
@@ -201,6 +203,38 @@ async function main() {
 
   if (config.command === 'help') {
     console.log(formatHelpText());
+    return;
+  }
+
+  if (config.command === 'init') {
+    const store = new SettingsStore(config.configFile);
+    await runInitWizard({
+      config,
+      settingsStore: store,
+      nonInteractive: config.initYes,
+      yes: config.initYes,
+      reset: config.initReset,
+    });
+    return;
+  }
+
+  if (config.command === 'client-config') {
+    const keyring = new KeyringStore(config.keysFile);
+    const { activeKey } = await keyring.ensure();
+    const res = await runClientConfigCommand({
+      client: config.clientConfigTarget ?? 'generic',
+      service: config.clientConfigService,
+      gatewayPort: config.proxyPort,
+      token: activeKey.secret,
+      servicesConfig: /** @type {Record<string, { enabled?: boolean }>} */ (/** @type {unknown} */ (config.services)),
+      write: config.clientConfigWrite,
+      reveal: config.clientConfigReveal,
+      force: config.clientConfigForce,
+      yes: config.initYes,
+      global: config.clientConfigGlobal,
+      customPath: config.clientConfigPath,
+    });
+    if (!res.ok) process.exit(res.exitCode || 1);
     return;
   }
 

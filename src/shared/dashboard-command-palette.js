@@ -1,0 +1,574 @@
+// @ts-check
+/**
+ * Shared Dashboard Command Palette (`Ctrl+K` / `Cmd+K`).
+ *
+ * Mounted in `dashboard-shell.js` outside the Idiomorph-morphed `<main>` container
+ * so live refreshes never close or clear user input.
+ */
+
+/**
+ * @typedef {Object} CommandPaletteItem
+ * @property {string} id
+ * @property {string} label
+ * @property {string} group
+ * @property {string} [keywords]
+ * @property {string} [hint]
+ */
+
+/**
+ * Scores how well `query` matches a command item using token and subsequence matching.
+ * Returns `-1` when the item does not match.
+ *
+ * @param {string} query
+ * @param {{ label: string, group?: string, keywords?: string }} item
+ * @returns {number}
+ */
+export function scoreCommandMatch(query, item) {
+  const q = String(query ?? '')
+    .trim()
+    .toLowerCase();
+  if (!q) return 0;
+
+  const label = String(item.label ?? '').toLowerCase();
+  const group = String(item.group ?? '').toLowerCase();
+  const keywords = String(item.keywords ?? '').toLowerCase();
+  const haystack = `${label} ${keywords} ${group}`.trim();
+
+  if (label === q) return 1000;
+  if (label.startsWith(q)) return 800 - (label.length - q.length);
+  if (keywords.split(/\s+/).includes(q)) return 750;
+
+  const labelIdx = label.indexOf(q);
+  if (labelIdx !== -1) return 600 - labelIdx;
+
+  const hayIdx = haystack.indexOf(q);
+  if (hayIdx !== -1) return 450 - hayIdx;
+
+  // Multi-token AND match across haystack
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((tok) => haystack.includes(tok))) {
+    return 350 - tokens.length * 10;
+  }
+
+  // Ordered subsequence match across label + keywords
+  let qi = 0;
+  let gaps = 0;
+  for (let i = 0; i < haystack.length && qi < q.length; i += 1) {
+    if (haystack[i] === q[qi]) {
+      qi += 1;
+    } else if (qi > 0) {
+      gaps += 1;
+    }
+  }
+  if (qi === q.length) {
+    return Math.max(1, 200 - gaps);
+  }
+  return -1;
+}
+
+/**
+ * Renders the top-bar button that opens the Command Palette.
+ *
+ * @returns {string}
+ */
+export function renderCommandPaletteTriggerHtml() {
+  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-sm cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" title="Open Command Palette (Ctrl+K / Cmd+K)">
+          <span>Search / Actions</span>
+          <kbd class="cmd-kbd">Ctrl+K</kbd>
+        </button>`;
+}
+
+/**
+ * Renders the `<dialog>` element for the Command Palette outside `<main>`.
+ *
+ * @returns {string}
+ */
+export function renderCommandPaletteHtml() {
+  return `<dialog id="lmcp-cmd-palette" class="cmd-palette" aria-label="Command palette">
+    <div class="cmd-palette-header">
+      <input
+        type="text"
+        id="lmcp-cmd-input"
+        class="cmd-palette-input"
+        placeholder="Jump to service, run action, or manage approvals..."
+        autocomplete="off"
+        spellcheck="false"
+        role="combobox"
+        aria-expanded="true"
+        aria-autocomplete="list"
+        aria-controls="lmcp-cmd-list"
+        aria-label="Filter commands"
+      />
+      <button type="button" id="lmcp-cmd-close" class="btn btn-sm" aria-label="Close command palette">Esc</button>
+    </div>
+    <div id="lmcp-cmd-list" class="cmd-palette-list" role="listbox" aria-label="Available commands"></div>
+    <div class="cmd-palette-footer">
+      <span class="cmd-hint"><kbd class="cmd-kbd">↑↓</kbd> Navigate</span>
+      <span class="cmd-hint"><kbd class="cmd-kbd">Enter</kbd> Run</span>
+      <span class="cmd-hint"><kbd class="cmd-kbd">Esc</kbd> Close</span>
+    </div>
+  </dialog>`;
+}
+
+/**
+ * Returns the inline client script that powers the Command Palette.
+ *
+ * @returns {string}
+ */
+export function getCommandPaletteClientScript() {
+  return `<script>
+    (function () {
+      const dlg = document.getElementById('lmcp-cmd-palette');
+      const input = document.getElementById('lmcp-cmd-input');
+      const listEl = document.getElementById('lmcp-cmd-list');
+      const triggerBtn = document.getElementById('lmcp-cmd-trigger');
+      const closeBtn = document.getElementById('lmcp-cmd-close');
+      if (!dlg || !input || !listEl) return;
+
+      const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || '');
+      if (isMac && triggerBtn) {
+        const kbd = triggerBtn.querySelector('.cmd-kbd');
+        if (kbd) kbd.textContent = '⌘K';
+      }
+
+      let prevFocus = null;
+      let activeIndex = 0;
+      let visibleItems = [];
+
+      function scoreMatch(query, item) {
+        const q = String(query || '').trim().toLowerCase();
+        if (!q) return 0;
+        const label = String(item.label || '').toLowerCase();
+        const group = String(item.group || '').toLowerCase();
+        const keywords = String(item.keywords || '').toLowerCase();
+        const haystack = (label + ' ' + keywords + ' ' + group).trim();
+        if (label === q) return 1000;
+        if (label.startsWith(q)) return 800 - (label.length - q.length);
+        if (keywords.split(/\\s+/).includes(q)) return 750;
+        const li = label.indexOf(q);
+        if (li !== -1) return 600 - li;
+        const hi = haystack.indexOf(q);
+        if (hi !== -1) return 450 - hi;
+        const toks = q.split(/\\s+/).filter(Boolean);
+        if (toks.length > 1 && toks.every((t) => haystack.includes(t))) return 350 - toks.length * 10;
+        let qi = 0;
+        let gaps = 0;
+        for (let i = 0; i < haystack.length && qi < q.length; i += 1) {
+          if (haystack[i] === q[qi]) qi += 1;
+          else if (qi > 0) gaps += 1;
+        }
+        return qi === q.length ? Math.max(1, 200 - gaps) : -1;
+      }
+
+      async function handleApprovalAction(id, decision) {
+        try {
+          await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(id) + '/decide', { decision });
+          if (typeof window.showToast === 'function') {
+            window.showToast(decision === 'approve' ? 'Approval granted.' : 'Approval denied.', { type: 'success' });
+          }
+        } catch (err) {
+          const status = err && typeof err.status === 'number' ? err.status : 0;
+          if (status === 404 || status === 409) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Approval was already resolved in another tab or tray.', { type: 'warn' });
+            }
+          } else if (typeof window.showToast === 'function') {
+            window.showToast('Approval action failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        }
+        if (typeof window.__lmcpRefreshApprovals === 'function') {
+          window.__lmcpRefreshApprovals();
+        }
+      }
+
+      function buildItems() {
+        const items = [];
+
+        // 1. Live Pending Approvals
+        const approvals = typeof window.__lmcpGetPendingApprovals === 'function' ? window.__lmcpGetPendingApprovals() : [];
+        if (Array.isArray(approvals)) {
+          for (const ap of approvals) {
+            const id = String(ap.id || '');
+            const summary = String(ap.summary || ap.toolName || id).slice(0, 80);
+            items.push({
+              id: 'ap-approve-' + id,
+              group: 'Pending Approvals',
+              label: 'Approve: ' + summary,
+              keywords: 'approval approve allow ' + (ap.toolName || '') + ' ' + id,
+              hint: ap.serviceId || 'approval',
+              run: () => handleApprovalAction(id, 'approve'),
+            });
+            items.push({
+              id: 'ap-deny-' + id,
+              group: 'Pending Approvals',
+              label: 'Deny: ' + summary,
+              keywords: 'approval deny reject block ' + (ap.toolName || '') + ' ' + id,
+              hint: ap.serviceId || 'approval',
+              run: () => handleApprovalAction(id, 'deny'),
+            });
+          }
+        }
+
+        // 2. Navigation (from top-bar service switcher menu)
+        const navLinks = document.querySelectorAll('#brand-switcher-menu a.brand-menu-item[href]');
+        navLinks.forEach((a) => {
+          const href = a.getAttribute('href') || '/';
+          const textEl = a.querySelector('span');
+          const badgeEl = a.querySelector('.pill');
+          const label = (textEl ? textEl.textContent : a.textContent || href).trim();
+          const badge = badgeEl ? (badgeEl.textContent || '').trim() : '';
+          items.push({
+            id: 'nav-' + href,
+            group: 'Navigation',
+            label: label,
+            keywords: 'go navigate open ' + href.replace(/\\//g, ' ') + ' ' + badge,
+            hint: badge || href,
+            run: () => {
+              window.location.href = href;
+            },
+          });
+        });
+
+        // 3. Operator Controls
+        items.push({
+          id: 'op-readonly',
+          group: 'Operator Controls',
+          label: 'Toggle Global Read-Only Mode',
+          keywords: 'ro read only readonly lock safety kill switch',
+          hint: 'POST /api/settings',
+          run: async () => {
+            try {
+              const res = await fetch('/api/status');
+              const st = await res.json();
+              const current = Boolean(st && st.settings && st.settings.readOnlyMode);
+              const next = !current;
+              const ok =
+                typeof window.lmcpConfirm === 'function'
+                  ? await window.lmcpConfirm({
+                      title: next ? 'Enable Global Read-Only Mode?' : 'Disable Global Read-Only Mode?',
+                      message: next
+                        ? 'All mutating tools across every service will be blocked immediately.'
+                        : 'Mutating tools will be permitted again according to each service policy.',
+                      confirmLabel: next ? 'Enable Read-Only' : 'Disable Read-Only',
+                    })
+                  : true;
+              if (!ok) return;
+              await window.lmcpPostJson('/api/settings', { readOnlyMode: next });
+              if (typeof window.showToast === 'function') {
+                window.showToast(next ? 'Global Read-Only enabled.' : 'Global Read-Only disabled.', { type: 'success' });
+              }
+              window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+            } catch (err) {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Failed to toggle Read-Only: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+              }
+            }
+          },
+        });
+
+        items.push({
+          id: 'op-self-repair',
+          group: 'Operator Controls',
+          label: 'Run Shared Self-Repair',
+          keywords: 'sr repair doctor fix diagnostics heal',
+          hint: 'Diagnostics',
+          run: () => {
+            if (typeof window.lmcpRunSelfRepair === 'function') {
+              void window.lmcpRunSelfRepair({});
+            }
+          },
+        });
+
+        items.push({
+          id: 'op-copy-mcp',
+          group: 'Operator Controls',
+          label: 'Copy Shared Local MCP URL',
+          keywords: 'qr copy url mcp endpoint connector',
+          hint: 'Clipboard',
+          run: async () => {
+            try {
+              const res = await fetch('/api/status');
+              const st = await res.json();
+              const url = st && st.urls && (st.urls.sharedLocalMcp || st.urls.sharedPublicMcp);
+              if (!url) {
+                if (typeof window.showToast === 'function') window.showToast('No MCP URL available.', { type: 'warn' });
+                return;
+              }
+              if (typeof window.lmcpCopyWithToast === 'function') {
+                await window.lmcpCopyWithToast(url, 'Shared MCP URL copied.');
+              }
+            } catch (err) {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Copy failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+              }
+            }
+          },
+        });
+
+        items.push({
+          id: 'op-quick-restart',
+          group: 'Operator Controls',
+          label: 'Quick Restart Services',
+          keywords: 'restart reload refresh services',
+          hint: 'POST /api/restart',
+          run: async () => {
+            const ok =
+              typeof window.lmcpConfirm === 'function'
+                ? await window.lmcpConfirm({
+                    title: 'Quick Restart Services?',
+                    message: 'Reloads running services in-process without rebuilding assets.',
+                    confirmLabel: 'Quick Restart',
+                  })
+                : true;
+            if (!ok) return;
+            await window.lmcpPostJson('/api/restart', { mode: 'quick' });
+            if (typeof window.showToast === 'function') window.showToast('Quick restart triggered.', { type: 'success' });
+          },
+        });
+
+        items.push({
+          id: 'op-full-restart',
+          group: 'Operator Controls',
+          label: 'Full Restart Daemon',
+          keywords: 'full restart reboot daemon rebuild',
+          hint: 'POST /api/restart',
+          run: async () => {
+            const ok =
+              typeof window.lmcpConfirm === 'function'
+                ? await window.lmcpConfirm({
+                    title: 'Full Restart Daemon?',
+                    message: 'Stops and relaunches the full local-mcp daemon.',
+                    confirmLabel: 'Full Restart',
+                    danger: true,
+                  })
+                : true;
+            if (!ok) return;
+            await window.lmcpPostJson('/api/restart', { mode: 'full' });
+            if (typeof window.showToast === 'function') window.showToast('Full restart triggered.', { type: 'warn' });
+          },
+        });
+
+        items.push({
+          id: 'op-tunnel-regen',
+          group: 'Operator Controls',
+          label: 'Regenerate Quick Tunnel URL',
+          keywords: 'tunnel cloudflare regenerate url public',
+          hint: 'POST /api/tunnel/regenerate',
+          run: async () => {
+            const ok =
+              typeof window.lmcpConfirm === 'function'
+                ? await window.lmcpConfirm({
+                    title: 'Regenerate Quick Tunnel?',
+                    message: 'Creates a new public Cloudflare Quick Tunnel URL.',
+                    confirmLabel: 'Regenerate',
+                  })
+                : true;
+            if (!ok) return;
+            await window.lmcpPostJson('/api/tunnel/regenerate', {});
+            if (typeof window.showToast === 'function') window.showToast('Tunnel regeneration requested.', { type: 'success' });
+          },
+        });
+
+        // 4. In-Page Sections
+        const sections = document.querySelectorAll('main section[id], main .card[id]');
+        sections.forEach((sec) => {
+          const id = sec.getAttribute('id');
+          if (!id) return;
+          const heading = sec.querySelector('h2, h3, summary');
+          const label = heading ? (heading.textContent || '').trim() : id;
+          if (!label) return;
+          items.push({
+            id: 'sec-' + id,
+            group: 'On This Page',
+            label: label,
+            keywords: 'section jump scroll ' + id.replace(/[-_]/g, ' '),
+            hint: '#' + id,
+            run: () => {
+              const target = document.getElementById(id);
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            },
+          });
+        });
+
+        return items;
+      }
+
+      function renderList() {
+        const query = input.value;
+        const all = buildItems();
+        const scored = [];
+        for (const item of all) {
+          const s = scoreMatch(query, item);
+          if (s >= 0) scored.push({ item, score: s });
+        }
+        if (query.trim()) {
+          scored.sort((a, b) => b.score - a.score);
+        }
+        visibleItems = scored.map((x) => x.item);
+        if (activeIndex >= visibleItems.length) activeIndex = 0;
+
+        listEl.replaceChildren();
+        if (visibleItems.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'cmd-palette-empty muted';
+          empty.textContent = 'No matching commands.';
+          listEl.appendChild(empty);
+          input.removeAttribute('aria-activedescendant');
+          return;
+        }
+
+        let lastGroup = null;
+        visibleItems.forEach((item, idx) => {
+          if (item.group !== lastGroup) {
+            lastGroup = item.group;
+            const grp = document.createElement('div');
+            grp.className = 'cmd-palette-group';
+            grp.textContent = item.group;
+            listEl.appendChild(grp);
+          }
+          const opt = document.createElement('div');
+          opt.id = 'lmcp-cmd-opt-' + idx;
+          opt.className = 'cmd-palette-item' + (idx === activeIndex ? ' active' : '');
+          opt.setAttribute('role', 'option');
+          opt.setAttribute('aria-selected', idx === activeIndex ? 'true' : 'false');
+
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'cmd-palette-label';
+          labelSpan.textContent = item.label;
+          opt.appendChild(labelSpan);
+
+          if (item.hint) {
+            const hintSpan = document.createElement('span');
+            hintSpan.className = 'cmd-palette-hint muted';
+            hintSpan.textContent = item.hint;
+            opt.appendChild(hintSpan);
+          }
+
+          opt.addEventListener('mouseenter', () => {
+            activeIndex = idx;
+            updateActiveOption();
+          });
+          opt.addEventListener('click', () => {
+            executeItem(item);
+          });
+          listEl.appendChild(opt);
+        });
+        updateActiveOption();
+      }
+
+      function updateActiveOption() {
+        const opts = listEl.querySelectorAll('[role="option"]');
+        opts.forEach((el, idx) => {
+          const isAct = idx === activeIndex;
+          el.classList.toggle('active', isAct);
+          el.setAttribute('aria-selected', isAct ? 'true' : 'false');
+          if (isAct) {
+            input.setAttribute('aria-activedescendant', el.id);
+            el.scrollIntoView({ block: 'nearest' });
+          }
+        });
+      }
+
+      function openPalette() {
+        if (dlg.open) return;
+        prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        input.value = '';
+        activeIndex = 0;
+        renderList();
+        if (typeof dlg.showModal === 'function') dlg.showModal();
+        else dlg.setAttribute('open', '');
+        input.focus();
+      }
+
+      function closePalette() {
+        if (!dlg.open) return;
+        if (typeof dlg.close === 'function') dlg.close();
+        else dlg.removeAttribute('open');
+        if (prevFocus && document.contains(prevFocus)) {
+          prevFocus.focus();
+        } else if (triggerBtn) {
+          triggerBtn.focus();
+        }
+        prevFocus = null;
+      }
+
+      function executeItem(item) {
+        closePalette();
+        if (item && typeof item.run === 'function') {
+          void Promise.resolve(item.run()).catch((err) => {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Command failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          });
+        }
+      }
+
+      function isXtermFocused() {
+        if (window.location.pathname !== '/terminal') return false;
+        const act = document.activeElement;
+        return Boolean(act && act.closest && act.closest('.xterm, .terminal-container, #xterm-container'));
+      }
+
+      document.addEventListener('keydown', (e) => {
+        if ((e.key === 'k' || e.key === 'K') && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+          // On /terminal, yield Ctrl+K to xterm.js when the terminal has focus (Cmd+K still opens palette)
+          if (e.ctrlKey && !e.metaKey && isXtermFocused()) return;
+          e.preventDefault();
+          if (dlg.open) closePalette();
+          else openPalette();
+        }
+      });
+
+      input.addEventListener('input', () => {
+        activeIndex = 0;
+        renderList();
+      });
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (visibleItems.length > 0) {
+            activeIndex = (activeIndex + 1) % visibleItems.length;
+            updateActiveOption();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (visibleItems.length > 0) {
+            activeIndex = (activeIndex - 1 + visibleItems.length) % visibleItems.length;
+            updateActiveOption();
+          }
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          activeIndex = 0;
+          updateActiveOption();
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          activeIndex = Math.max(0, visibleItems.length - 1);
+          updateActiveOption();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const chosen = visibleItems[activeIndex];
+          if (chosen) executeItem(chosen);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closePalette();
+        }
+      });
+
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        closePalette();
+      });
+      dlg.addEventListener('click', (e) => {
+        if (e.target === dlg) closePalette();
+      });
+      if (triggerBtn) triggerBtn.addEventListener('click', openPalette);
+      if (closeBtn) closeBtn.addEventListener('click', closePalette);
+
+      window.addEventListener('lmcp:approvals-updated', () => {
+        if (dlg.open) renderList();
+      });
+      window.lmcpOpenCommandPalette = openPalette;
+    })();
+  </script>`;
+}

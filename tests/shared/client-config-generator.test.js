@@ -1,0 +1,218 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  buildClientConfigPayload,
+  getDefaultClientConfigPath,
+  isPathGitignored,
+  isServiceEnabledInConfig,
+  isWorkspaceLocalConfigPath,
+  parseStrictJsonPreserveSafety,
+  runClientConfigCommand,
+  writeClientConfigFile,
+} from '../../src/shared/client-config-generator.js';
+
+describe('MCP Client Config Generator', () => {
+  it('resolves OS-aware default paths for every supported client', () => {
+    const winClaude = getDefaultClientConfigPath('claude-desktop', {
+      platform: 'win32',
+      homedir: 'C:\\Users\\Sam',
+      env: { APPDATA: 'C:\\Users\\Sam\\AppData\\Roaming' },
+    });
+    assert.ok(winClaude?.includes('Claude'));
+    assert.ok(winClaude?.endsWith('claude_desktop_config.json'));
+
+    const macClaude = getDefaultClientConfigPath('claude-desktop', {
+      platform: 'darwin',
+      homedir: '/Users/sam',
+      env: {},
+    });
+    assert.ok(macClaude?.includes('Application Support'));
+
+    const linuxClaude = getDefaultClientConfigPath('claude-desktop', {
+      platform: 'linux',
+      homedir: '/home/sam',
+      env: { XDG_CONFIG_HOME: '/home/sam/.cfg' },
+    });
+    assert.equal(linuxClaude, path.join('/home/sam/.cfg', 'Claude', 'claude_desktop_config.json'));
+
+    const cursorLocal = getDefaultClientConfigPath('cursor', { cwd: '/repo', global: false });
+    assert.equal(cursorLocal, path.join('/repo', '.cursor', 'mcp.json'));
+    const cursorGlobal = getDefaultClientConfigPath('cursor', { homedir: '/home/sam', global: true });
+    assert.equal(cursorGlobal, path.join('/home/sam', '.cursor', 'mcp.json'));
+
+    assert.ok(getDefaultClientConfigPath('windsurf', { homedir: '/home/sam' })?.includes('windsurf'));
+    assert.ok(getDefaultClientConfigPath('vscode', { cwd: '/repo' })?.endsWith(path.join('.vscode', 'mcp.json')));
+    assert.ok(getDefaultClientConfigPath('antigravity', { homedir: '/home/sam' })?.includes('antigravity'));
+    assert.equal(getDefaultClientConfigPath('generic'), null);
+    assert.throws(() => getDefaultClientConfigPath('unknown-client'), /Unsupported client/);
+  });
+
+  it('builds payloads with redacted vs revealed tokens across clients and services', () => {
+    const secret = 'lmcp_super_secret_token_1234567890';
+    const claudeRedacted = buildClientConfigPayload({
+      client: 'claude-desktop',
+      service: 'shared',
+      gatewayPort: 8932,
+      token: secret,
+      reveal: false,
+    });
+    assert.equal(claudeRedacted.rootKey, 'mcpServers');
+    assert.ok(!claudeRedacted.url.includes(secret));
+
+    const vscodeRevealed = buildClientConfigPayload({
+      client: 'vscode',
+      service: 'folder',
+      gatewayPort: 8932,
+      token: secret,
+      reveal: true,
+    });
+    assert.equal(vscodeRevealed.rootKey, 'servers');
+    assert.equal(vscodeRevealed.serverName, 'local-mcp-folder');
+    assert.ok(vscodeRevealed.url.endsWith(`/folder/mcp/${secret}`));
+
+    const generic = buildClientConfigPayload({
+      client: 'generic',
+      service: 'db',
+      publicBaseUrl: 'https://host.ts.net/',
+      token: secret,
+      reveal: true,
+    });
+    assert.equal(generic.rootKey, 'endpoints');
+    assert.equal(generic.url, `https://host.ts.net/db/mcp/${secret}`);
+
+    assert.throws(() => buildClientConfigPayload({ client: 'bad' }), /Unsupported client/);
+    assert.throws(() => buildClientConfigPayload({ client: 'vscode', service: 'bad' }), /Unsupported service/);
+  });
+
+  it('strips UTF-8 BOM only and fails closed on JSONC comments or trailing commas', () => {
+    const withBom = '\uFEFF{"mcpServers":{"existing":{"url":"http://localhost"}}}';
+    const parsed = parseStrictJsonPreserveSafety(withBom, 'test.json');
+    assert.ok(parsed.mcpServers);
+    assert.deepEqual(parseStrictJsonPreserveSafety('   ', 'empty.json'), {});
+
+    assert.throws(
+      () => parseStrictJsonPreserveSafety('{\n// user comment\n"mcpServers":{}\n}', 'commented.json'),
+      /JSONC comments/
+    );
+    assert.throws(
+      () => parseStrictJsonPreserveSafety('{"mcpServers":{},}', 'trailing.json'),
+      /JSONC comments or trailing commas/
+    );
+    assert.throws(() => parseStrictJsonPreserveSafety('[]', 'array.json'), /top-level JSON object/);
+  });
+
+  it('merges atomically with .bak backup and enforces workspace secret-leak guard', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cc-'));
+    try {
+      const target = path.join(tmp, 'claude_desktop_config.json');
+      await writeFile(target, JSON.stringify({ mcpServers: { other: { url: 'http://other' } } }, null, 2), 'utf8');
+
+      const built = buildClientConfigPayload({
+        client: 'claude-desktop',
+        token: 'lmcp_tok_1234567890',
+        reveal: true,
+      });
+      const res = await writeClientConfigFile({
+        targetPath: target,
+        client: 'claude-desktop',
+        serverName: built.serverName,
+        rootKey: built.rootKey,
+        payload: built.payload,
+        reveal: true,
+      });
+      assert.ok(res.backupPath && res.backupPath.endsWith('.bak'));
+      const merged = JSON.parse(await readFile(target, 'utf8'));
+      assert.ok(merged.mcpServers.other);
+      assert.ok(merged.mcpServers['local-mcp']);
+
+      // Workspace secret-leak guard blocks --write --reveal into non-gitignored .vscode/mcp.json
+      const wsTarget = path.join(tmp, '.vscode', 'mcp.json');
+      assert.equal(isWorkspaceLocalConfigPath(wsTarget), true);
+      const vsBuilt = buildClientConfigPayload({ client: 'vscode', token: 'lmcp_tok_1234567890', reveal: true });
+      await assert.rejects(
+        () =>
+          writeClientConfigFile({
+            targetPath: wsTarget,
+            client: 'vscode',
+            serverName: vsBuilt.serverName,
+            rootKey: vsBuilt.rootKey,
+            payload: vsBuilt.payload,
+            reveal: true,
+            force: false,
+            isGitignoredFn: () => false,
+          }),
+        /non-gitignored workspace config/
+      );
+
+      // Allowed when gitignored or --force
+      const wsRes = await writeClientConfigFile({
+        targetPath: wsTarget,
+        client: 'vscode',
+        serverName: vsBuilt.serverName,
+        rootKey: vsBuilt.rootKey,
+        payload: vsBuilt.payload,
+        reveal: true,
+        force: true,
+        isGitignoredFn: () => false,
+      });
+      assert.equal(wsRes.backupPath, null);
+    } finally {
+      await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('handles runClientConfigCommand print, disabled-service warning, confirm cancel, and gitignore helper', async () => {
+    assert.equal(isServiceEnabledInConfig('shared', { db: { enabled: false } }), true);
+    assert.equal(isServiceEnabledInConfig('db', { db: { enabled: false } }), false);
+    assert.equal(
+      isPathGitignored('/tmp/x', () => ''),
+      true
+    );
+    assert.equal(
+      isPathGitignored('/tmp/x', () => {
+        throw new Error('not ignored');
+      }),
+      false
+    );
+
+    /** @type {string[]} */
+    const out = [];
+    /** @type {string[]} */
+    const err = [];
+    const disabled = await runClientConfigCommand({
+      client: 'vscode',
+      service: 'db',
+      servicesConfig: { db: { enabled: false } },
+      stdout: (l) => out.push(l),
+      stderr: (l) => err.push(l),
+    });
+    assert.equal(disabled.ok, false);
+    assert.equal(disabled.exitCode, 1);
+    assert.match(err[0], /disabled in config\.json/);
+
+    const printed = await runClientConfigCommand({
+      client: 'cursor',
+      service: 'shared',
+      token: 'lmcp_secret_abc1234567',
+      stdout: (l) => out.push(l),
+      stderr: (l) => err.push(l),
+    });
+    assert.equal(printed.ok, true);
+    assert.ok(out[0].includes('"mcpServers"'));
+
+    const cancelled = await runClientConfigCommand({
+      client: 'cursor',
+      write: true,
+      customPath: path.join(os.tmpdir(), 'unused-cursor-mcp.json'),
+      confirmFn: async () => false,
+      stdout: (l) => out.push(l),
+      stderr: (l) => err.push(l),
+    });
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.exitCode, 1);
+  });
+});
