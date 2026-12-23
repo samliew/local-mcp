@@ -131,10 +131,25 @@ export class CronScheduler {
             protect: true,
           },
           () => {
-            void this.executeScheduledWorkflow(wf.id, new Date());
+            void this.executeScheduledWorkflow(wf.id, new Date()).catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              this._state[wf.id] = {
+                ...(this._state[wf.id] ?? {}),
+                lastStatus: 'failed',
+                lastError: msg,
+              };
+              this._saveState();
+            });
           }
         );
         this._jobs.set(wf.id, job);
+        if (wf.schedule.missedRunPolicy === 'run_once') {
+          const prevRun = job.previousRun();
+          const lastRunMs = this._state[wf.id]?.lastRunAt ? Date.parse(String(this._state[wf.id].lastRunAt)) : NaN;
+          if (prevRun && Number.isFinite(lastRunMs) && prevRun.getTime() > lastRunMs) {
+            void this.executeScheduledWorkflow(wf.id, prevRun).catch(() => {});
+          }
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this._state[wf.id] = {
@@ -174,17 +189,19 @@ export class CronScheduler {
       return { executed: false, skippedReason: reason };
     }
 
-    // Immediate abort/skip on Global, Automation, or target-service Read-Only Mode
-    if (this._isReadOnly('automation')) {
-      const reason = `Skipped scheduled run for "${wf.id}": Global or Automation Read-Only Mode is active.`;
-      this._recordSkipped(wf, slotKey, reason);
-      return { executed: false, skippedReason: reason };
-    }
-    for (const step of wf.steps) {
-      if (this._isReadOnly(step.service)) {
-        const reason = `Skipped scheduled run for "${wf.id}": target service "${step.service}" is in Read-Only Mode.`;
+    // Immediate abort/skip on Global, Automation, or target-service Read-Only Mode when the workflow has write steps
+    if (hasWrites) {
+      if (this._isReadOnly('automation')) {
+        const reason = `Skipped scheduled run for "${wf.id}": Global or Automation Read-Only Mode is active.`;
         this._recordSkipped(wf, slotKey, reason);
         return { executed: false, skippedReason: reason };
+      }
+      for (const ws of analysis.writeSteps) {
+        if (this._isReadOnly(ws.service)) {
+          const reason = `Skipped scheduled run for "${wf.id}": target service "${ws.service}" is in Read-Only Mode.`;
+          this._recordSkipped(wf, slotKey, reason);
+          return { executed: false, skippedReason: reason };
+        }
       }
     }
 

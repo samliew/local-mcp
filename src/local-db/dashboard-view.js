@@ -353,6 +353,7 @@ export function renderDbDashboardView(data) {
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="db" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">Quick Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="db" data-mode="full" data-tooltip="Fully stop and restart the Local DB service.">Full Restart</button>
                 <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">Self-Repair</button>
               </div>
             </div>

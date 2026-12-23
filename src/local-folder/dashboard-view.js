@@ -630,6 +630,24 @@ export function renderFolderDashboardView(state) {
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
         
+      document.addEventListener('change', async (ev) => {
+        const el = ev.target;
+        if (!(el instanceof HTMLElement) || el.getAttribute('data-action') !== 'save-semantic-settings') return;
+        const modeEl = document.getElementById('folder-embeddings-mode');
+        const modelEl = document.getElementById('folder-embedding-model');
+        const embeddingsMode = modeEl && 'value' in modeEl ? String(modeEl.value) : 'none';
+        const embeddingModel = modelEl && 'value' in modelEl ? String(modelEl.value).trim() : '';
+        try {
+          await window.lmcpPostJson('/api/folder/security', {
+            semanticSearch: { embeddingsMode, embeddingModel },
+          });
+          window.showToast('Search index settings updated.', { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Failed to save search settings: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+      });
+
       window.addEventListener('lmcp:view-refreshed', () => {
         if (typeof window.lmcpLocalizeTimestamps === 'function') {
           window.lmcpLocalizeTimestamps(document);
@@ -657,16 +675,16 @@ export function renderFolderDashboardView(state) {
             await refreshView();
           }
         } else if (action === 'rebuild-folder-index') {
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
-            if (window.lmcpToast) window.lmcpToast('Rebuilding search index…', 'info');
-            await fetch('/api/folder/index/rebuild', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({}),
-            });
-            if (window.lmcpToast) window.lmcpToast('Search index rebuilt.', 'ok');
+            window.showToast('Rebuilding search index…');
+            await window.lmcpPostJson('/api/folder/index/rebuild', {});
+            window.showToast('Search index rebuilt.', { type: 'success' });
+            await refreshView();
           } catch (err) {
-            if (window.lmcpToast) window.lmcpToast('Failed to rebuild index: ' + (err && err.message ? err.message : String(err)), 'err');
+            window.showToast('Failed to rebuild index: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
           return;
         }

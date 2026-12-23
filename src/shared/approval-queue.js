@@ -1,4 +1,5 @@
 // @ts-check
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -240,9 +241,24 @@ export class ApprovalQueue extends EventEmitter {
     super();
     this._now = now;
     /** @type {Map<string, InternalApprovalItem>} */
+    /** @type {AsyncLocalStorage<{ runId: string, stepId: string }>} */
+    this._workflowGrantAls = new AsyncLocalStorage();
     this._pending = new Map();
     /** @type {Map<string, InternalApprovalGrant>} */
     this._grants = new Map();
+  }
+
+  /**
+   * Executes `fn` within a verified Local Automation workflow approval grant context so
+   * already-approved workflow write steps do not trigger duplicate per-step prompts.
+   *
+   * @template T
+   * @param {{ runId: string, stepId: string }} grant
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  runWithWorkflowGrant(grant, fn) {
+    return this._workflowGrantAls.run(grant, fn);
   }
 
   /**
@@ -267,6 +283,14 @@ export class ApprovalQueue extends EventEmitter {
   requestApproval(request) {
     if (request.signal?.aborted) {
       return Promise.resolve({ approved: false, reason: 'Client disconnected.' });
+    }
+
+    const wfGrant = this._workflowGrantAls.getStore();
+    if (wfGrant && !request.elevated) {
+      return Promise.resolve({
+        approved: true,
+        reason: `Pre-approved by workflow run ${wfGrant.runId} (step ${wfGrant.stepId}).`,
+      });
     }
 
     const scopeKey =

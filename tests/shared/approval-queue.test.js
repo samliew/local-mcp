@@ -197,3 +197,18 @@ describe('ApprovalQueue', () => {
     );
   });
 });
+
+it('ApprovalQueue.runWithWorkflowGrant auto-approves non-elevated requests inside grant context', async () => {
+  const q = new ApprovalQueue();
+  const res = await q.runWithWorkflowGrant({ runId: 'run-123', stepId: 'step_1' }, () =>
+    q.requestApproval({
+      toolName: 'folder_write_file',
+      argsSummary: 'test.txt',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5000,
+    })
+  );
+  assert.equal(res.approved, true);
+  assert.match(res.reason || '', /Pre-approved by workflow run run-123/);
+  assert.equal(q.getPending().length, 0);
+});

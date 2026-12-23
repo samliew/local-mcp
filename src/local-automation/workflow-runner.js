@@ -207,6 +207,12 @@ export class WorkflowRunner {
         }
         return info;
       }
+      // Fail-closed: unknown tools or stopped services cannot self-declare readOnlyHint: true
+      return {
+        isReadOnly: false,
+        requiredScope: `${step.service}:write`,
+        isFederatedUntrusted: step.tool.startsWith('mcp_'),
+      };
     }
     if (step.tool.startsWith('mcp_')) {
       return { isReadOnly: false, requiredScope: `${step.service}:write`, isFederatedUntrusted: true };
@@ -433,6 +439,14 @@ export class WorkflowRunner {
       if (!decision.approved) {
         throw new Error(`Workflow "${workflow.id}" denied by operator: ${decision.reason || 'denied'}`);
       }
+      grantToken = Object.freeze({ runId });
+      WORKFLOW_APPROVAL_GRANTS.set(grantToken, {
+        workflowRunId: runId,
+        allowedStepIds: new Set(analysis.writeSteps.map((w) => w.id)),
+        expiresAt: Date.now() + this._totalTimeoutMs,
+      });
+    } else if (analysis.writeSteps.length > 0 && opts.skipApproval) {
+      // Unattended cron runs that passed allowUnattendedWrite also receive a scoped grant token
       grantToken = Object.freeze({ runId });
       WORKFLOW_APPROVAL_GRANTS.set(grantToken, {
         workflowRunId: runId,

@@ -349,7 +349,7 @@ function extractConnectionSecrets(conn) {
   const out = [];
   const s = conn.secrets;
   if (!s) return out;
-  for (const val of [s.apiKey, s.apiKey, s.password, s.clientSecret, s.accessToken, s.refreshToken]) {
+  for (const val of [s.apiKey, s.password, s.clientSecret, s.webhookUrl, s.accessToken, s.refreshToken]) {
     if (typeof val === 'string' && val.length >= 4) out.push(val);
   }
   if (s.env && typeof s.env === 'object') {
@@ -607,16 +607,26 @@ export class McpFederationManager {
             Object.assign(headers, init.headers);
           }
         }
+        const customApiKeyHeader =
+          conn.auth?.type === 'apiKey' && conn.auth.apiKey?.in === 'header' && conn.auth.apiKey.name
+            ? conn.auth.apiKey.name.toLowerCase()
+            : null;
         if (targetOrigin !== baseOrigin) {
           for (const k of Object.keys(headers)) {
             const lower = k.toLowerCase();
-            if (lower === 'authorization' || lower === 'x-api-key' || lower === 'cookie') {
+            if (
+              lower === 'authorization' ||
+              lower === 'x-api-key' ||
+              lower === 'cookie' ||
+              (customApiKeyHeader && lower === customApiKeyHeader)
+            ) {
               delete headers[k];
             }
           }
         }
-        return /** @type {any} */ (
-          fetchImpl(urlStr, {
+        const stripAuthHeaders = customApiKeyHeader ? [customApiKeyHeader] : undefined;
+        const rawRes = /** @type {any} */ (
+          await fetchImpl(urlStr, {
             method: /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
               String(init?.method || 'GET').toUpperCase()
             ),
@@ -625,8 +635,21 @@ export class McpFederationManager {
             signal: init?.signal ?? undefined,
             allowPrivate,
             lookupFn,
+            stripAuthHeaders,
           })
         );
+        if (rawRes instanceof Response || (rawRes && typeof rawRes.headers?.get === 'function')) {
+          return rawRes;
+        }
+        const status = Number(rawRes?.status) || 200;
+        const respHeaders = new Headers();
+        if (rawRes?.headers && typeof rawRes.headers === 'object') {
+          for (const [k, v] of Object.entries(rawRes.headers)) {
+            if (v !== undefined && v !== null) respHeaders.set(k, String(v));
+          }
+        }
+        const bodyBuf = status === 204 || status === 304 ? null : (rawRes?.body ?? '');
+        return new Response(bodyBuf, { status, headers: respHeaders });
       }
     );
   }
@@ -735,7 +758,24 @@ export class McpFederationManager {
       onToolsListChanged();
     });
 
-    await client.connect(transport);
+    try {
+      await client.connect(transport);
+    } catch (connectErr) {
+      const failedPid = typeof transport.pid === 'number' && transport.pid > 0 ? transport.pid : null;
+      try {
+        await transport.close();
+      } catch {
+        // ignore close errors during failed startup cleanup
+      }
+      if (failedPid) {
+        try {
+          process.kill(failedPid);
+        } catch {
+          // process may already have exited
+        }
+      }
+      throw connectErr;
+    }
 
     const pid = typeof transport.pid === 'number' && transport.pid > 0 ? transport.pid : null;
     if (pid) {
@@ -748,8 +788,13 @@ export class McpFederationManager {
     const stderrStream = transport.stderr;
     if (stderrStream && typeof stderrStream.on === 'function') {
       stderrStream.on('data', (chunk) => {
-        const piece = String(scrubMcpPayload(String(chunk), secrets));
-        stderrBuf = (stderrBuf + piece).slice(-MAX_STDERR_BUFFER_CHARS);
+        try {
+          const bounded = String(chunk).slice(-MAX_STDERR_BUFFER_CHARS * 2);
+          const piece = String(scrubMcpPayload(bounded, secrets));
+          stderrBuf = (stderrBuf + piece).slice(-MAX_STDERR_BUFFER_CHARS);
+        } catch {
+          // Never throw inside a stream 'data' listener
+        }
       });
     }
 
@@ -931,7 +976,7 @@ export class McpFederationManager {
    * @returns {Record<string, unknown>}
    */
   sanitizeArgsForAudit(args) {
-    return sanitizeConnectorArgsForAudit(this._store.getAllSecretValues().length >= 0 ? 'mcp' : 'mcp', args ?? {});
+    return sanitizeConnectorArgsForAudit('mcp', args ?? {});
   }
 
   /**

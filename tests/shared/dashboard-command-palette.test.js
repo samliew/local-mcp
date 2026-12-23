@@ -55,3 +55,8 @@ describe('Dashboard Command Palette', () => {
     assert.ok(mainCloseIdx > 0 && dialogIdx > mainCloseIdx, 'Command palette dialog must live outside <main>');
   });
 });
+
+it('command palette quick restart routes to /api/services/restart-all instead of /api/restart', () => {
+  const script = getCommandPaletteClientScript();
+  assert.match(script, /\/api\/services\/restart-all/);
+});

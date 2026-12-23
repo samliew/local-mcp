@@ -17,8 +17,44 @@ import path from 'node:path';
 import { checkSecretGuard } from '../../local-folder/secret-guard.js';
 import { lexSql, quoteSqliteIdent } from '../../shared/sql-guard.js';
 
-const HARD_BLOCKED_DUCKDB_KEYWORDS = new Set(['ATTACH', 'DETACH', 'COPY', 'EXPORT', 'IMPORT', 'INSTALL', 'LOAD']);
-const MOUNTED_FILE_FUNCTIONS = new Set(['READ_PARQUET', 'READ_CSV_AUTO', 'READ_JSON_AUTO']);
+const HARD_BLOCKED_DUCKDB_KEYWORDS = new Set([
+  'ATTACH',
+  'DETACH',
+  'COPY',
+  'EXPORT',
+  'IMPORT',
+  'INSTALL',
+  'LOAD',
+  'READ_TEXT',
+  'READ_BLOB',
+  'PARQUET_METADATA',
+  'PARQUET_SCHEMA',
+  'PARQUET_FILE_METADATA',
+  'PARQUET_KV_METADATA',
+  'SNIFF_CSV',
+  'SQLITE_SCAN',
+  'SQLITE_ATTACH',
+  'DUCKDB_SECRETS',
+  'WHICH_SECRET',
+  'ICEBERG_SCAN',
+  'DELTA_SCAN',
+]);
+const MOUNTED_FILE_FUNCTIONS = new Set([
+  'READ_PARQUET',
+  'PARQUET_SCAN',
+  'READ_CSV',
+  'READ_CSV_AUTO',
+  'CSV_SCAN',
+  'READ_JSON',
+  'READ_JSON_AUTO',
+  'JSON_SCAN',
+  'READ_NDJSON',
+  'READ_NDJSON_AUTO',
+  'READ_JSON_OBJECTS',
+  'READ_JSON_OBJECTS_AUTO',
+  'READ_NDJSON_OBJECTS',
+  'READ_XLSX',
+]);
 
 /** @type {Map<string, { instance: any, connection: any, filePath: string, connIds: Set<string>, externalAccess: boolean }>} */
 const poolByPath = new Map();
@@ -176,7 +212,10 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
     .replace(/--[^\n]*/g, ' ')
     .replace(/\/\*[\s\S]*?\*\//g, ' ');
 
-  const fnRe = /\b(read_parquet|read_csv_auto|read_json_auto)\s*\(([^)]*)\)/gi;
+  const fnAlternation = Array.from(MOUNTED_FILE_FUNCTIONS)
+    .map((f) => f.toLowerCase())
+    .join('|');
+  const fnRe = new RegExp(`\\b(${fnAlternation})\\s*\\(([^)]*)\\)`, 'gi');
   let matchCount = 0;
   let m;
   while ((m = fnRe.exec(uncommented)) !== null) {

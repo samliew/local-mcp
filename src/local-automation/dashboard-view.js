@@ -370,6 +370,7 @@ export function renderAutomationDashboardView(data) {
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="automation" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">Quick Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">Full Restart</button>
                 <button type="button" class="btn" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">Self-Repair</button>
               </div>
             </div>
@@ -407,7 +408,7 @@ export function renderAutomationDashboardView(data) {
           <span class="summary-left"><span class="chevron">▾</span>Workflows &amp; Macro Tools (${workflows.length})</span>
         </summary>
         <div class="sec-body">
-          <div class="table-wrap">
+          <div id="sec-automation-workflows-table" class="table-wrap">
             <table>
               <thead>
                 <tr>
@@ -571,7 +572,7 @@ export function renderAutomationDashboardView(data) {
       'sec-setup',
       'sec-overview',
       'sec-automation-telemetry',
-      'sec-automation-workflows',
+      'sec-automation-workflows-table',
       'sec-automation-schedules',
       'sec-automation-runs',
       'sec-automation-security',
@@ -629,7 +630,9 @@ export function renderAutomationDashboardView(data) {
         }
         const meta = readAutoMeta();
         const byId = new Map((meta.recentToolCalls || []).map((c) => [String(c.id || ''), c]));
-        const picked = checks.map((cb) => byId.get(cb.value)).filter(Boolean);
+        const picked = checks
+          .map((cb) => byId.get(cb.value))
+          .filter((c) => c && typeof c.toolName === 'string' && !c.toolName.startsWith('automation_') && !c.toolName.startsWith('macro_'));
         if (picked.length < 2) {
           window.showToast('Selected tool calls are no longer available.', { type: 'error' });
           return;
@@ -693,8 +696,12 @@ export function renderAutomationDashboardView(data) {
         const meta = readAutoMeta();
         const wf = (meta.workflows || []).find((w) => w.id === wfId);
         const textarea = document.getElementById('wf-editor-source');
+        const formatSel = document.getElementById('wf-editor-format');
         if (wf && textarea && 'value' in textarea) {
+          const isYaml = Boolean(wf.sourceYaml);
           textarea.value = wf.sourceYaml || JSON.stringify(wf.definition || wf, null, 2);
+          if (formatSel && 'value' in formatSel) formatSel.value = isYaml ? 'yaml' : 'json';
+          if (textarea.scrollIntoView) textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
           textarea.focus();
         }
         return;

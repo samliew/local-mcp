@@ -269,7 +269,7 @@ export function createMcpFederationTools(deps) {
       name: 'connector_mcp_call',
       title: 'Call Federated MCP Tool',
       category: 'write',
-      requiredScope: 'connector:write',
+      requiredScope: 'connector:read',
       readOnlyAllowed: true,
       description:
         'Invoke a tool on a configured external federated MCP server by connectionId and toolName. Enforces Read-Only Mode, allowedTools/blockedTools, rate limits, and ApprovalQueue.',
@@ -307,6 +307,17 @@ export function createMcpFederationTools(deps) {
           args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
             ? /** @type {Record<string, unknown>} */ (args.arguments)
             : {};
+        const fed = getFederation();
+        const cached = fed ? fed.getDiscoveredTools(connectionId) : [];
+        const targetMeta = cached.find((t) => t.upstreamName === toolName);
+        const isUpstreamReadOnly = Boolean(targetMeta?.effectiveReadOnly === true);
+        const callerScopes = /** @type {string[] | undefined} */ (ctx?.authContext?.scopes);
+        if (!isUpstreamReadOnly && Array.isArray(callerScopes) && callerScopes.length > 0) {
+          const hasWriteScope = callerScopes.includes('*') || callerScopes.includes('connector:write');
+          if (!hasWriteScope) {
+            throw new Error(`Scope "connector:write" is required to invoke non-read-only upstream tool "${toolName}".`);
+          }
+        }
         return executeFederatedCall({
           connectionId,
           upstreamToolName: toolName,

@@ -177,6 +177,13 @@ function renderConnectorWidgetsScript(opts) {
           setVal('conn-approval', 'writes');
           setVal('conn-rate-limit', '60');
           setVal('conn-notes', '');
+          setVal('conn-mcp-command', '');
+          setVal('conn-mcp-args', '');
+          setVal('conn-mcp-cwd', '');
+          setVal('conn-mcp-allowlist', '');
+          setVal('conn-mcp-blocklist', '');
+          setVal('conn-mcp-max-tools', '50');
+          setVal('conn-mcp-timeout', '30000');
           setChk('conn-readonly', false);
           setChk('conn-enabled', true);
           setVal('conn-secret-id', '');
@@ -208,6 +215,13 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-approval', conn.requireApproval || 'writes');
         setVal('conn-rate-limit', String(conn.rateLimitPerMin || 60));
         setVal('conn-notes', conn.notes || '');
+        setVal('conn-mcp-command', conn.command || '');
+        setVal('conn-mcp-args', Array.isArray(conn.args) ? conn.args.join('\n') : '');
+        setVal('conn-mcp-cwd', conn.cwd || '');
+        setVal('conn-mcp-allowlist', Array.isArray(conn.allowedTools) ? conn.allowedTools.join(', ') : '');
+        setVal('conn-mcp-blocklist', Array.isArray(conn.blockedTools) ? conn.blockedTools.join(', ') : '');
+        setVal('conn-mcp-max-tools', String(conn.maxTools || 50));
+        setVal('conn-mcp-timeout', String(conn.requestTimeoutMs || 30000));
         setChk('conn-readonly', Boolean(conn.readOnly));
         setChk('conn-enabled', conn.enabled !== false);
         setVal('conn-secret-id', conn.id || '');
@@ -266,8 +280,12 @@ function renderConnectorWidgetsScript(opts) {
           const el = document.getElementById(id);
           if (el) el.style.display = visible ? '' : 'none';
         };
-        const isApi = kind !== 'webhook';
+        const isMcpStdio = kind === 'mcp-stdio';
+        const isMcp = isMcpStdio || kind === 'mcp-http';
+        const isApi = kind !== 'webhook' && !isMcpStdio;
         show('conn-api-fields', isApi);
+        show('conn-mcp-fields', isMcp);
+        show('conn-mcp-stdio-fields', isMcpStdio);
         show('conn-webhook-fields', kind === 'webhook');
         show('conn-apikey-fields', isApi && authType === 'apiKey');
         show('conn-oauth-fields', isApi && authType === 'oauth2');
@@ -450,6 +468,7 @@ export function renderConnectorDashboardView(state) {
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${svcEnabled ? 'Disable' : 'Enable'}</button>
                 <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick">Quick Restart</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">Full Restart</button>
                 <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">Self-Repair</button>
               </div>
             </div>
@@ -530,6 +549,8 @@ export function renderConnectorDashboardView(state) {
                   <option value="rest">REST API</option>
                   <option value="graphql">GraphQL API</option>
                   <option value="webhook">Outbound Webhook</option>
+                  <option value="mcp-stdio">External MCP Server (stdio)</option>
+                  <option value="mcp-http">External MCP Server (HTTP / SSE)</option>
                 </select>
               </div>
               <div class="field">
@@ -626,6 +647,41 @@ export function renderConnectorDashboardView(state) {
                   <option value="ntfy">ntfy</option>
                   <option value="telegram">Telegram</option>
                 </select>
+              </div>
+            </div>
+
+            <div id="conn-mcp-fields" class="mt-10" style="display:none">
+              <div id="conn-mcp-stdio-fields" class="row mt-10">
+                <div class="field">
+                  <label for="conn-mcp-command">Command (executable name or path)</label>
+                  <input id="conn-mcp-command" type="text" data-no-autosave="true" placeholder="e.g. npx or node" />
+                </div>
+                <div class="field">
+                  <label for="conn-mcp-args">Arguments (one per line)</label>
+                  <textarea id="conn-mcp-args" rows="2" data-no-autosave="true" placeholder="-y&#10;@modelcontextprotocol/server-filesystem"></textarea>
+                </div>
+                <div class="field">
+                  <label for="conn-mcp-cwd">Working Directory (optional)</label>
+                  <input id="conn-mcp-cwd" type="text" data-no-autosave="true" placeholder="Optional cwd path" />
+                </div>
+              </div>
+              <div class="row mt-10">
+                <div class="field">
+                  <label for="conn-mcp-allowlist">Allowed Tools (comma-separated, blank = all)</label>
+                  <input id="conn-mcp-allowlist" type="text" data-no-autosave="true" placeholder="read_*, list_*" />
+                </div>
+                <div class="field">
+                  <label for="conn-mcp-blocklist">Blocked Tools (comma-separated)</label>
+                  <input id="conn-mcp-blocklist" type="text" data-no-autosave="true" placeholder="delete_*, drop_*" />
+                </div>
+                <div class="field">
+                  <label for="conn-mcp-max-tools">Max Tools</label>
+                  <input id="conn-mcp-max-tools" type="number" min="1" max="200" data-no-autosave="true" value="50" />
+                </div>
+                <div class="field">
+                  <label for="conn-mcp-timeout">Timeout (ms)</label>
+                  <input id="conn-mcp-timeout" type="number" min="1000" max="300000" data-no-autosave="true" value="30000" />
+                </div>
               </div>
             </div>
 
@@ -971,8 +1027,10 @@ export function renderConnectorDashboardView(state) {
           return Boolean(el && 'checked' in el && el.checked);
         };
         const kind = val('conn-kind') || 'rest';
-        const isApi = kind !== 'webhook';
-        const authType = kind === 'webhook' ? 'none' : (val('conn-auth-type') || 'none');
+        const isMcpStdio = kind === 'mcp-stdio';
+        const isMcp = isMcpStdio || kind === 'mcp-http';
+        const isApi = kind !== 'webhook' && !isMcpStdio;
+        const authType = kind === 'webhook' || isMcpStdio ? 'none' : (val('conn-auth-type') || 'none');
         let auth = { type: authType };
         if (authType === 'apiKey') {
           auth = {
@@ -1013,6 +1071,21 @@ export function renderConnectorDashboardView(state) {
           rateLimitPerMin: Number(val('conn-rate-limit') || 60),
           enabled: chk('conn-enabled'),
           notes: val('conn-notes'),
+          ...(isMcpStdio
+            ? {
+                command: val('conn-mcp-command'),
+                args: val('conn-mcp-args').split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+                cwd: val('conn-mcp-cwd') || undefined,
+              }
+            : {}),
+          ...(isMcp
+            ? {
+                allowedTools: val('conn-mcp-allowlist').split(',').map((s) => s.trim()).filter(Boolean),
+                blockedTools: val('conn-mcp-blocklist').split(',').map((s) => s.trim()).filter(Boolean),
+                maxTools: Number(val('conn-mcp-max-tools') || 50),
+                requestTimeoutMs: Number(val('conn-mcp-timeout') || 30000),
+              }
+            : {}),
         };
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {

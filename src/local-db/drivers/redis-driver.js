@@ -13,6 +13,8 @@
  * - Injectable client factory (`setRedisClientFactory`) enables Docker-free CI testing.
  */
 
+import crypto from 'node:crypto';
+
 export const REDIS_READ_COMMANDS = new Set([
   'PING',
   'DBSIZE',
@@ -270,13 +272,19 @@ function buildRedisOptions(conn) {
  */
 async function acquireRedisClient(conn) {
   const opts = buildRedisOptions(conn);
+  const secretHash = crypto
+    .createHash('sha256')
+    .update(String(opts.connectionString || ''))
+    .update('\0')
+    .update(String(opts.password || ''))
+    .digest('hex')
+    .slice(0, 16);
   const sig = JSON.stringify({
     host: opts.host,
     port: opts.port,
     db: opts.db,
     username: opts.username ?? '',
-    hasPassword: Boolean(opts.password),
-    hasDsn: Boolean(opts.connectionString),
+    secretHash,
     tls: Boolean(opts.tls),
     timeout: opts.commandTimeout,
   });
@@ -303,6 +311,11 @@ async function acquireRedisClient(conn) {
     }
   }
 
+  if (typeof client.on === 'function') {
+    client.on('error', () => {
+      // Prevent unhandled 'error' events from terminating the daemon on transient disconnects
+    });
+  }
   if (typeof client.connect === 'function' && client.status === 'wait') {
     await client.connect();
   }

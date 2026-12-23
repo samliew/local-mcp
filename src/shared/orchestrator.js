@@ -46,6 +46,7 @@ import {
 } from '../local-download/policy.js';
 import { LocalConnectorService } from '../local-connector/service.js';
 import { serializeWorkflowDocument } from '../local-automation/schema.js';
+import { verifyWorkflowApprovalGrant } from '../local-automation/workflow-runner.js';
 import { LocalAutomationService } from '../local-automation/service.js';
 import { LocalDbService } from '../local-db/service.js';
 import { LocalDownloadService } from '../local-download/service.js';
@@ -736,22 +737,27 @@ export class LocalBrowserMcpOrchestrator {
         const target = /** @type {any} */ (this.registry.get(service));
         if (!target) throw new Error(`Target service "${service}" is not registered.`);
         if (!target.enabled) throw new Error(`Target service "${service}" is disabled.`);
-        const rpcRes = await target._dispatchRpc(
-          {
-            jsonrpc: '2.0',
-            id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
-            method: 'tools/call',
-            params: { name: tool, arguments: args },
-          },
-          {
-            method: 'token',
-            scopes: ctx.scopes,
-          },
-          '127.0.0.1',
-          'POST',
-          '/automation',
-          { signal: ctx.signal }
-        );
+        const invoke = () =>
+          target._dispatchRpc(
+            {
+              jsonrpc: '2.0',
+              id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
+              method: 'tools/call',
+              params: { name: tool, arguments: args },
+            },
+            {
+              method: 'token',
+              scopes: ctx.scopes,
+            },
+            '127.0.0.1',
+            'POST',
+            '/automation',
+            { signal: ctx.signal }
+          );
+        const rpcRes =
+          ctx.grantToken && verifyWorkflowApprovalGrant(ctx.grantToken, ctx.workflowRunId, ctx.stepId)
+            ? await this.approvalQueue.runWithWorkflowGrant({ runId: ctx.workflowRunId, stepId: ctx.stepId }, invoke)
+            : await invoke();
         if (rpcRes && typeof rpcRes === 'object' && 'error' in rpcRes && rpcRes.error) {
           const msg = /** @type {any} */ (rpcRes.error).message || JSON.stringify(rpcRes.error);
           throw new Error(String(msg));

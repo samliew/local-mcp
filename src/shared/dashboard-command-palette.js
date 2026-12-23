@@ -310,18 +310,18 @@ export function getCommandPaletteClientScript() {
           group: 'Operator Controls',
           label: 'Quick Restart Services',
           keywords: 'restart reload refresh services',
-          hint: 'POST /api/restart',
+          hint: 'POST /api/services/restart-all',
           run: async () => {
             const ok =
               typeof window.lmcpConfirm === 'function'
                 ? await window.lmcpConfirm({
                     title: 'Quick Restart Services?',
-                    message: 'Reloads running services in-process without rebuilding assets.',
+                    message: 'Reloads running services in-process without restarting the daemon.',
                     confirmLabel: 'Quick Restart',
                   })
                 : true;
             if (!ok) return;
-            await window.lmcpPostJson('/api/restart', { mode: 'quick' });
+            await window.lmcpPostJson('/api/services/restart-all', { mode: 'quick' });
             if (typeof window.showToast === 'function') window.showToast('Quick restart triggered.', { type: 'success' });
           },
         });

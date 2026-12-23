@@ -413,3 +413,30 @@ describe('Local DB DuckDB & Redis Drivers', () => {
     }
   });
 });
+
+it('DuckDB validateDuckDbSqlPolicy blocks read_text/read_blob/sqlite_scan even when allowMountedFiles is true', () => {
+  assert.throws(
+    () =>
+      validateDuckDbSqlPolicy(
+        "SELECT * FROM read_csv_auto('/mounted/ok.csv') UNION ALL SELECT * FROM read_text('/etc/passwd')",
+        { allowMountedFiles: true, mountedRoots: ['/mounted'] }
+      ),
+    /permanently blocked/i
+  );
+  assert.throws(
+    () =>
+      validateDuckDbSqlPolicy("SELECT * FROM read_blob('/etc/passwd')", {
+        allowMountedFiles: true,
+        mountedRoots: ['/mounted'],
+      }),
+    /permanently blocked/i
+  );
+  assert.throws(
+    () =>
+      validateDuckDbSqlPolicy("SELECT * FROM parquet_scan('/etc/passwd')", {
+        allowMountedFiles: true,
+        mountedRoots: ['/mounted'],
+      }),
+    /outside configured Local Folder mounts|blocked/i
+  );
+});
