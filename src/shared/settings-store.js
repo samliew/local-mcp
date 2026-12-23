@@ -358,6 +358,16 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {DownloadServiceSettings} download
  * @property {ConnectorServiceSettings} connector
  * @property {DbServiceSettings} db
+ * @property {AutomationServiceSettings} automation
+ */
+
+/**
+ * @typedef {Object} AutomationServiceSettings
+ * @property {boolean} enabled
+ * @property {boolean} trayEnabled
+ * @property {boolean} readOnly
+ * @property {boolean} [enableOpenApi]
+ * @property {string[]} disabledTools
  */
 
 /**
@@ -643,6 +653,15 @@ export const DEFAULT_DB_SETTINGS = {
   connections: [],
 };
 
+/** @type {AutomationServiceSettings} */
+export const DEFAULT_AUTOMATION_SETTINGS = {
+  enabled: false,
+  trayEnabled: false,
+  readOnly: false,
+  disabledTools: [],
+  enableOpenApi: false,
+};
+
 /** @type {Readonly<FolderSemanticSearchSettings>} */
 export const DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS = Object.freeze({
   enabled: true,
@@ -792,6 +811,10 @@ export const DEFAULT_USER_SETTINGS = {
       disabledTools: [...DEFAULT_DB_SETTINGS.disabledTools],
       connections: [],
     },
+    automation: {
+      ...DEFAULT_AUTOMATION_SETTINGS,
+      disabledTools: [...DEFAULT_AUTOMATION_SETTINGS.disabledTools],
+    },
   },
   browserMode: 'extension',
   browserEngine: 'chrome',
@@ -895,6 +918,7 @@ export const VALID_SETUP_PAGE_IDS = [
   'download',
   'connector',
   'db',
+  'automation',
 ];
 const VALID_SETUP_PAGE_SET = new Set(VALID_SETUP_PAGE_IDS);
 
@@ -1840,6 +1864,41 @@ export function mergeDbSecrets(rawPatch, existing) {
  * @param {DbServiceSettings} base
  * @returns {DbServiceSettings}
  */
+
+/**
+ * Merges and validates `AutomationServiceSettings`.
+ *
+ * @param {unknown} patch
+ * @param {AutomationServiceSettings} [base]
+ * @returns {AutomationServiceSettings}
+ */
+export function mergeAutomationSettings(patch, base = DEFAULT_AUTOMATION_SETTINGS) {
+  /** @type {AutomationServiceSettings} */
+  const next = {
+    enabled: typeof base?.enabled === 'boolean' ? base.enabled : DEFAULT_AUTOMATION_SETTINGS.enabled,
+    trayEnabled: typeof base?.trayEnabled === 'boolean' ? base.trayEnabled : DEFAULT_AUTOMATION_SETTINGS.trayEnabled,
+    readOnly: typeof base?.readOnly === 'boolean' ? base.readOnly : DEFAULT_AUTOMATION_SETTINGS.readOnly,
+    disabledTools: Array.isArray(base?.disabledTools) ? [...base.disabledTools] : [],
+    enableOpenApi:
+      typeof base?.enableOpenApi === 'boolean' ? base.enableOpenApi : DEFAULT_AUTOMATION_SETTINGS.enableOpenApi,
+  };
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return next;
+  const p = /** @type {Record<string, unknown>} */ (patch);
+  if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
+  if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
+  if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
+  if (Array.isArray(p.disabledTools)) {
+    next.disabledTools = Array.from(new Set(p.disabledTools.map((t) => String(t).trim()).filter(Boolean)));
+  }
+  return next;
+}
+
+/**
+ * @param {unknown} patch
+ * @param {DbServiceSettings} base
+ * @returns {DbServiceSettings}
+ */
 export function mergeDbSettings(patch, base) {
   const baseConns = Array.isArray(base?.connections) ? base.connections : [];
   /** @type {DbServiceSettings} */
@@ -2041,6 +2100,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       download: mergeDownloadSettings(base.services?.download, DEFAULT_DOWNLOAD_SETTINGS),
       connector: mergeConnectorSettings(base.services?.connector, DEFAULT_CONNECTOR_SETTINGS),
       db: mergeDbSettings(base.services?.db, DEFAULT_DB_SETTINGS),
+      automation: mergeAutomationSettings(base.services?.automation, DEFAULT_AUTOMATION_SETTINGS),
     },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
@@ -2264,6 +2324,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     }
     if (svcPatch.db && typeof svcPatch.db === 'object' && !Array.isArray(svcPatch.db)) {
       next.services.db = mergeDbSettings(svcPatch.db, next.services.db);
+    }
+    if (svcPatch.automation && typeof svcPatch.automation === 'object') {
+      next.services.automation = mergeAutomationSettings(svcPatch.automation, next.services.automation);
     }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {

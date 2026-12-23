@@ -45,6 +45,8 @@ import {
   validateDownloadUrl,
 } from '../local-download/policy.js';
 import { LocalConnectorService } from '../local-connector/service.js';
+import { serializeWorkflowDocument } from '../local-automation/schema.js';
+import { LocalAutomationService } from '../local-automation/service.js';
 import { LocalDbService } from '../local-db/service.js';
 import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
@@ -694,6 +696,70 @@ export class LocalBrowserMcpOrchestrator {
     });
     this.registry.register(this.connectorService);
     this.registry.register(this.dbService);
+
+    /** @type {LocalAutomationService} */
+    this.automationService = new LocalAutomationService({
+      enabled: initialSettings.services.automation.enabled,
+      trayEnabled: initialSettings.services.automation.trayEnabled,
+      readOnly: initialSettings.services.automation.readOnly,
+      disabledTools: initialSettings.services.automation.disabledTools,
+      dataDir: this.config.dataDir,
+      auditLog: this.auditLog,
+      auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
+      approvalQueue: this.approvalQueue,
+      webhookNotifier: this.webhookNotifier,
+      settingsStore: this.settingsStore,
+      getAutomationSettings: () => this.settingsStore.get().services.automation,
+      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      isServiceReadOnly: (svcId) => {
+        if (!svcId) return false;
+        const target = this.registry.get(svcId);
+        return Boolean(target && 'readOnly' in target && /** @type {any} */ (target).readOnly);
+      },
+      inspectTool: (svcId, toolName) => {
+        const target = this.registry.get(svcId);
+        if (!target || typeof (/** @type {any} */ (target).listRegisteredTools) !== 'function') return null;
+        const list = /** @type {Array<{ name: string, readOnlyAllowed?: boolean, requiredScope?: string }>} */ (
+          /** @type {any} */ (target).listRegisteredTools()
+        );
+        const found = list.find((t) => t.name === toolName);
+        if (!found) return null;
+        const isFed = toolName.startsWith('mcp_');
+        return {
+          isReadOnly: !isFed && Boolean(found.readOnlyAllowed),
+          requiredScope: found.requiredScope || `${svcId}:${found.readOnlyAllowed ? 'read' : 'write'}`,
+          isFederatedUntrusted: isFed,
+        };
+      },
+      dispatchTool: async (service, tool, args, ctx) => {
+        const target = /** @type {any} */ (this.registry.get(service));
+        if (!target) throw new Error(`Target service "${service}" is not registered.`);
+        if (!target.enabled) throw new Error(`Target service "${service}" is disabled.`);
+        const rpcRes = await target._dispatchRpc(
+          {
+            jsonrpc: '2.0',
+            id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
+            method: 'tools/call',
+            params: { name: tool, arguments: args },
+          },
+          {
+            method: 'token',
+            scopes: ctx.scopes,
+          },
+          '127.0.0.1',
+          'POST',
+          '/automation',
+          { signal: ctx.signal }
+        );
+        if (rpcRes && typeof rpcRes === 'object' && 'error' in rpcRes && rpcRes.error) {
+          const msg = /** @type {any} */ (rpcRes.error).message || JSON.stringify(rpcRes.error);
+          throw new Error(String(msg));
+        }
+        return /** @type {any} */ (rpcRes)?.result ?? rpcRes;
+      },
+    });
+    this.registry.register(this.automationService);
 
     /** @type {GatewayServer} */
     this.gateway = new GatewayServer({
@@ -1657,6 +1723,116 @@ export class LocalBrowserMcpOrchestrator {
           return { connection };
         },
         dbTest: async (id) => this.dbService.testConnection(id),
+        getAutomationDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
+          const status = this.automationService.getStatus();
+          const store = this.automationService.getWorkflowStore();
+          const runner = this.automationService.getWorkflowRunner();
+          const scheduler = this.automationService.getScheduler();
+          const workflows = store.list().map((wf) => {
+            const analysis = runner.analyzeWorkflow(wf);
+            return {
+              id: wf.id,
+              name: wf.name,
+              description: wf.description,
+              enabled: wf.enabled,
+              exposeAsTool: wf.exposeAsTool,
+              stepCount: wf.steps.length,
+              writeStepCount: analysis.writeSteps.length,
+              requiredScopes: analysis.requiredScopes,
+              schedule: wf.schedule ?? null,
+              sourceYaml: serializeWorkflowDocument(wf, 'yaml'),
+              definition: wf,
+            };
+          });
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            status,
+            enabled: this.automationService.enabled,
+            state: this.automationService.state,
+            readOnly: this.automationService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
+            enableOpenApi: Boolean(s.services?.automation?.enableOpenApi),
+            disabledTools: Array.from(this.automationService.disabledTools),
+            settings: this.settingsStore.getPublic(),
+            tools: this.automationService.listRegisteredTools(),
+            extraTools: this.automationService.getExtraToolsStatus(),
+            workflows,
+            schedules: scheduler.listSchedules(),
+            activeRuns: runner.getActiveRuns(),
+            recentRuns: store.listRuns({ limit: 30 }),
+            audit: this.auditLog
+              .getRecent(80)
+              .filter(
+                (e) =>
+                  String(e.transport) === 'automation' ||
+                  String(e.toolName || '').startsWith('automation_') ||
+                  String(e.toolName || '').startsWith('macro_')
+              ),
+            pendingApprovals: this.approvalQueue.getPending(),
+            openApiUrl: allUrls.automationOpenApiUrl,
+            urls: {
+              sharedPublicMcp: allUrls.sharedPublicMcp,
+              sharedLocalMcp: allUrls.sharedLocalMcp,
+              openApiUrl: allUrls.automationOpenApiUrl,
+            },
+            proxy: this.proxy.getStats(),
+            collapsedSections: s.dashboardCollapsedSections ?? {},
+            paused: this.proxy.isPaused(),
+          };
+        },
+        updateAutomationSettings: async (patch) => {
+          await this.applySettings({ services: { automation: patch } });
+          return { ok: true, settings: this.settingsStore.getPublic().services.automation };
+        },
+        automationSaveWorkflow: async (payload) => {
+          const store = this.automationService.getWorkflowStore();
+          const format = payload.format === 'json' ? 'json' : 'yaml';
+          const saved = store.upsert(
+            typeof payload.source === 'string' ? payload.source : (payload.workflow ?? payload),
+            { format }
+          );
+          this.automationService.syncWorkflows();
+          return { workflow: saved };
+        },
+        automationDeleteWorkflow: async (id) => {
+          const deleted = this.automationService.getWorkflowStore().delete(id);
+          this.automationService.syncWorkflows();
+          return { deleted, id };
+        },
+        automationDryRunWorkflow: async (id, inputs = {}) => {
+          const wf = this.automationService.getWorkflowStore().get(id);
+          if (!wf) throw new Error(`Workflow "${id}" not found.`);
+          const plan = this.automationService.getWorkflowRunner().dryRun(wf, inputs);
+          return { plan };
+        },
+        automationRunWorkflow: async (id, inputs = {}) => {
+          const wf = this.automationService.getWorkflowStore().get(id);
+          if (!wf) throw new Error(`Workflow "${id}" not found.`);
+          const runner = this.automationService.getWorkflowRunner();
+          const analysis = runner.analyzeWorkflow(wf);
+          const run = await runner.run(wf, {
+            inputs,
+            trigger: 'manual',
+            callerScopes: [...analysis.requiredScopes, 'automation:read', 'automation:write'],
+          });
+          return { run };
+        },
+        automationCancelRun: async (runId) => {
+          const cancelled = this.automationService.getWorkflowRunner().cancelRun(runId);
+          return { cancelled, runId };
+        },
+        automationToggleSchedule: async (id, enabled) => {
+          const store = this.automationService.getWorkflowStore();
+          const wf = store.get(id);
+          if (!wf) throw new Error(`Workflow "${id}" not found.`);
+          if (!wf.schedule) throw new Error(`Workflow "${id}" does not define a schedule.`);
+          const updated = store.updateSchedule(id, { enabled: Boolean(enabled) });
+          this.automationService.syncWorkflows();
+          return { id: updated.id, enabled: Boolean(updated.schedule?.enabled) };
+        },
         connectorDelete: async (id) => {
           await this.connectorService.getConnectionStore().delete(id);
           return { deleted: true, id };
@@ -2292,6 +2468,7 @@ export class LocalBrowserMcpOrchestrator {
             if (serviceId === 'download') cur.download.enabled = enabled;
             if (serviceId === 'connector') cur.connector.enabled = enabled;
             if (serviceId === 'db') cur.db.enabled = enabled;
+            if (serviceId === 'automation') cur.automation.enabled = enabled;
           });
           if (serviceId === 'download') {
             this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -2316,6 +2493,7 @@ export class LocalBrowserMcpOrchestrator {
               if (serviceId === 'download') cur.download.enabled = prevEnabled;
               if (serviceId === 'connector') cur.connector.enabled = prevEnabled;
               if (serviceId === 'db') cur.db.enabled = prevEnabled;
+              if (serviceId === 'automation') cur.automation.enabled = prevEnabled;
             }).catch(() => null);
             if (serviceId === 'download') {
               this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -3183,6 +3361,18 @@ export class LocalBrowserMcpOrchestrator {
         await this.dbService.stop().catch(() => {});
       }
       this.dbService.notifyToolsListChanged();
+
+      this.automationService.enabled = updated.services.automation.enabled;
+      this.automationService.trayEnabled = updated.services.automation.trayEnabled;
+      this.automationService.readOnly = updated.services.automation.readOnly;
+      this.automationService.disabledTools = new Set(updated.services.automation.disabledTools);
+      const autoWasRunning = this.automationService.state !== 'stopped';
+      if (updated.services.automation.enabled && !autoWasRunning) {
+        await this.automationService.start().catch(() => {});
+      } else if (!updated.services.automation.enabled && autoWasRunning) {
+        await this.automationService.stop().catch(() => {});
+      }
+      this.automationService.notifyToolsListChanged();
       this.gateway.getUnifiedMcp().clearBridgeSessions();
     }
 
@@ -3479,6 +3669,7 @@ export class LocalBrowserMcpOrchestrator {
       downloadOpenApiUrl: `${openApiOrigin}/download/openapi.json${tokenSuffix}`,
       connectorOpenApiUrl: `${openApiOrigin}/connector/openapi.json${tokenSuffix}`,
       dbOpenApiUrl: `${openApiOrigin}/db/openapi.json${tokenSuffix}`,
+      automationOpenApiUrl: `${openApiOrigin}/automation/openapi.json${tokenSuffix}`,
     };
   }
 
@@ -3504,7 +3695,9 @@ export class LocalBrowserMcpOrchestrator {
                   ? this.connectorService.readOnly
                   : svcId === 'db'
                     ? this.dbService.readOnly
-                    : Boolean(s.services?.browser?.readOnly),
+                    : svcId === 'automation'
+                      ? this.automationService.readOnly
+                      : Boolean(s.services?.browser?.readOnly),
       serviceState: this.registry.get(svcId)?.getStatus().state,
       funnelActive: tunnelActive,
     }));
@@ -3766,6 +3959,7 @@ export class LocalBrowserMcpOrchestrator {
       download: this.downloadService,
       connector: this.connectorService,
       db: this.dbService,
+      automation: this.automationService,
     };
 
     const runOp = async () => {
@@ -3779,6 +3973,7 @@ export class LocalBrowserMcpOrchestrator {
         downloadService: this.downloadService,
         connectorService: this.connectorService,
         dbService: this.dbService,
+        automationService: this.automationService,
         playwright: this.playwright,
         playwrightManager: this.playwright,
         playwrightPort: this.playwright.options?.port || this.config.playwrightPort,

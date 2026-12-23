@@ -85,7 +85,7 @@ function summarizeParsedJson(toolName, parsed) {
     .trim()
     .toLowerCase();
   const baseTool = rawTool.replace(
-    /^(?:folder|browser|terminal|desktop|download|connection|connections|connector)_/,
+    /^(?:folder|browser|terminal|desktop|download|connection|connections|connector|db|automation|macro)_/,
     ''
   );
 

@@ -1,0 +1,219 @@
+// @ts-check
+/**
+ * Safe template interpolation and predicate evaluator for `Local Automation`.
+ *
+ * Security invariants:
+ * - Zero `eval` or `Function` execution.
+ * - Strict own-property traversal only (`Object.prototype.hasOwnProperty.call`).
+ * - Blocks `__proto__`, `prototype`, and `constructor` segments unconditionally.
+ */
+
+const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+const MUSTACHE_EXACT_RE = /^\{\{\s*([^{}]+?)\s*\}\}$/;
+const MUSTACHE_GLOBAL_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
+const STEP_REF_RE = /\{\{\s*steps\./;
+
+/**
+ * Splits a dotted/bracketed path expression (e.g. `steps.fetch.output.items[0].name`)
+ * into validated segments.
+ *
+ * @param {string} expr
+ * @returns {string[]}
+ */
+export function parsePathExpression(expr) {
+  const raw = String(expr ?? '').trim();
+  if (!raw) return [];
+  const normalized = raw.replace(/\[["']([a-zA-Z0-9_-]+)["']\]/g, '.$1').replace(/\[(\d+)\]/g, '.$1');
+  const parts = normalized.split('.').filter((s) => s.length > 0);
+  for (const seg of parts) {
+    if (FORBIDDEN_SEGMENTS.has(seg)) {
+      throw new Error(`Forbidden prototype property access in expression: "${seg}"`);
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(seg)) {
+      throw new Error(`Invalid path segment "${seg}" in expression "${expr}".`);
+    }
+  }
+  return parts;
+}
+
+/**
+ * Resolves a dotted/indexed path strictly on own properties of `context`.
+ *
+ * @param {Record<string, unknown>} context
+ * @param {string} expr
+ * @returns {unknown}
+ */
+export function resolvePath(context, expr) {
+  const parts = parsePathExpression(expr);
+  if (parts.length === 0) return undefined;
+  /** @type {unknown} */
+  let cur = context;
+  for (const seg of parts) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') {
+      return undefined;
+    }
+    if (Array.isArray(cur)) {
+      if (!/^\d+$/.test(seg)) return undefined;
+      const idx = Number(seg);
+      if (idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(cur, seg)) {
+        return undefined;
+      }
+      cur = /** @type {Record<string, unknown>} */ (cur)[seg];
+    }
+  }
+  return cur;
+}
+
+/**
+ * Deeply interpolates `{{ expr }}` placeholders in strings, arrays, and objects.
+ * When a string is *solely* `{{ expr }}`, its native resolved type (number, boolean, object, array)
+ * is preserved; otherwise embedded placeholders are stringified.
+ *
+ * @param {unknown} value
+ * @param {Record<string, unknown>} context
+ * @param {number} [depth]
+ * @returns {unknown}
+ */
+export function interpolateValue(value, context, depth = 0) {
+  if (depth > 16) {
+    throw new Error('Template interpolation exceeded maximum nesting depth.');
+  }
+  if (typeof value === 'string') {
+    const exact = value.match(MUSTACHE_EXACT_RE);
+    if (exact) {
+      const resolved = resolvePath(context, exact[1]);
+      return resolved === undefined ? '' : resolved;
+    }
+    return value.replace(MUSTACHE_GLOBAL_RE, (_m, expr) => {
+      const resolved = resolvePath(context, expr);
+      if (resolved === undefined || resolved === null) return '';
+      if (typeof resolved === 'object') return JSON.stringify(resolved);
+      return String(resolved);
+    });
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => interpolateValue(item, context, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_SEGMENTS.has(k)) continue;
+      out[k] = interpolateValue(v, context, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Returns true if any string inside `value` references `{{ steps.* }}` dynamic outputs.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function hasDynamicStepReference(value) {
+  if (typeof value === 'string') {
+    return STEP_REF_RE.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasDynamicStepReference(item));
+  }
+  if (value && typeof value === 'object') {
+    return Object.values(value).some((v) => hasDynamicStepReference(v));
+  }
+  return false;
+}
+
+/**
+ * Parses a literal token or resolves a context path inside a predicate.
+ *
+ * @param {string} raw
+ * @param {Record<string, unknown>} context
+ * @returns {unknown}
+ */
+function evalAtom(raw, context) {
+  const token = raw.trim();
+  if (token === 'true') return true;
+  if (token === 'false') return false;
+  if (token === 'null') return null;
+  if (token === 'undefined') return undefined;
+  if (/^-?\d+(\.\d+)?$/.test(token)) return Number(token);
+  if (
+    (token.startsWith("'") && token.endsWith("'") && token.length >= 2) ||
+    (token.startsWith('"') && token.endsWith('"') && token.length >= 2)
+  ) {
+    return token.slice(1, -1);
+  }
+  return resolvePath(context, token);
+}
+
+/**
+ * Evaluates a single comparison or unary `!` clause (no `&&`/`||`).
+ *
+ * @param {string} clause
+ * @param {Record<string, unknown>} context
+ * @returns {boolean}
+ */
+function evalClause(clause, context) {
+  const trimmed = clause.trim();
+  if (!trimmed) return false;
+  const neqIdx = trimmed.indexOf('!=');
+  if (neqIdx !== -1) {
+    const left = evalAtom(trimmed.slice(0, neqIdx), context);
+    const right = evalAtom(trimmed.slice(neqIdx + 2), context);
+    return left !== right;
+  }
+  const eqIdx = trimmed.indexOf('==');
+  if (eqIdx !== -1) {
+    const left = evalAtom(trimmed.slice(0, eqIdx), context);
+    const right = evalAtom(trimmed.slice(eqIdx + 2), context);
+    return left === right;
+  }
+  for (const op of ['>=', '<=', '>', '<']) {
+    const idx = trimmed.indexOf(op);
+    if (idx !== -1) {
+      const left = Number(evalAtom(trimmed.slice(0, idx), context));
+      const right = Number(evalAtom(trimmed.slice(idx + op.length), context));
+      if (Number.isNaN(left) || Number.isNaN(right)) return false;
+      if (op === '>=') return left >= right;
+      if (op === '<=') return left <= right;
+      if (op === '>') return left > right;
+      return left < right;
+    }
+  }
+  if (trimmed.startsWith('!')) {
+    return !evalClause(trimmed.slice(1), context);
+  }
+  return Boolean(evalAtom(trimmed, context));
+}
+
+/**
+ * Evaluates a safe boolean `when` predicate supporting `||`, `&&`, `!`, `==`, and `!=`.
+ *
+ * @param {string | undefined | null} predicate
+ * @param {Record<string, unknown>} context
+ * @returns {boolean}
+ */
+export function evaluatePredicate(predicate, context) {
+  if (predicate === undefined || predicate === null || String(predicate).trim() === '') {
+    return true;
+  }
+  const expr = String(predicate).trim();
+  const orBranches = expr.split('||');
+  for (const orBranch of orBranches) {
+    const andClauses = orBranch.split('&&');
+    let branchOk = true;
+    for (const clause of andClauses) {
+      if (!evalClause(clause, context)) {
+        branchOk = false;
+        break;
+      }
+    }
+    if (branchOk) return true;
+  }
+  return false;
+}

@@ -80,6 +80,13 @@ export const MCP_APP_BUNDLES = [
     outPath: path.join(ROOT_DIR, 'src', 'local-db', 'mcp-app', 'panel.html'),
     injectBaseCss: true,
   },
+  {
+    id: 'local-automation/panel.html',
+    templatePath: path.join(ROOT_DIR, 'src', 'local-automation', 'mcp-app', 'template.html'),
+    entryPath: path.join(ROOT_DIR, 'src', 'local-automation', 'mcp-app', 'app.js'),
+    outPath: path.join(ROOT_DIR, 'src', 'local-automation', 'mcp-app', 'panel.html'),
+    injectBaseCss: true,
+  },
 ];
 
 /** @type {Array<{ src: string, out: string }>} */

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
 import { renderSVG } from 'uqr';
 import { renderConnectorDashboardView } from '../local-connector/dashboard-view.js';
+import { renderAutomationDashboardView } from '../local-automation/dashboard-view.js';
 import { renderDbDashboardView } from '../local-db/dashboard-view.js';
 import { renderDesktopDashboardView } from '../local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../local-download/dashboard-view.js';
@@ -190,6 +191,14 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(id: string) => Promise<Record<string, unknown>>} [dbDelete]
  * @property {(id: string, enabled: boolean) => Promise<Record<string, unknown>>} [dbToggle]
  * @property {(id: string) => Promise<Record<string, unknown>>} [dbTest]
+ * @property {() => Promise<Record<string, unknown>>} [getAutomationDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateAutomationSettings]
+ * @property {(payload: Record<string, unknown>) => Promise<Record<string, unknown>>} [automationSaveWorkflow]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [automationDeleteWorkflow]
+ * @property {(id: string, inputs?: Record<string, unknown>) => Promise<Record<string, unknown>>} [automationDryRunWorkflow]
+ * @property {(id: string, inputs?: Record<string, unknown>) => Promise<Record<string, unknown>>} [automationRunWorkflow]
+ * @property {(runId: string) => Promise<Record<string, unknown>>} [automationCancelRun]
+ * @property {(id: string, enabled: boolean) => Promise<Record<string, unknown>>} [automationToggleSchedule]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSharedSettings]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceEnabled]
  * @property {(serviceId: string, mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartService]
@@ -1103,6 +1112,20 @@ export class DashboardServer {
         }
         const html = renderDbDashboardView(
           /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (await this._controller.getDbDashboardState())
+        );
+        sendHtml(res, 200, html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/automation') {
+        if (!this._controller.getAutomationDashboardState) {
+          sendHtml(res, 501, renderDisabledServiceHtml('Local Automation service'));
+          return;
+        }
+        const html = renderAutomationDashboardView(
+          /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ (
+            await this._controller.getAutomationDashboardState()
+          )
         );
         sendHtml(res, 200, html);
         return;
@@ -3046,6 +3069,135 @@ export class DashboardServer {
           sendJson(res, result.ok === false ? 503 : 200, result);
         } catch (err) {
           sendJson(res, 503, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/automation/state') {
+        if (!this._controller.getAutomationDashboardState) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const state = await this._controller.getAutomationDashboardState();
+        sendJson(res, 200, { ok: true, ...state });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/settings') {
+        if (!this._controller.updateAutomationSettings) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.updateAutomationSettings(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/workflows') {
+        if (!this._controller.automationSaveWorkflow) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.automationSaveWorkflow(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/workflows/delete') {
+        if (!this._controller.automationDeleteWorkflow) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.automationDeleteWorkflow(String(body.id ?? ''));
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/workflows/dry-run') {
+        if (!this._controller.automationDryRunWorkflow) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const inputs =
+            body.inputs && typeof body.inputs === 'object' && !Array.isArray(body.inputs)
+              ? /** @type {Record<string, unknown>} */ (body.inputs)
+              : {};
+          const result = await this._controller.automationDryRunWorkflow(String(body.id ?? ''), inputs);
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/workflows/run') {
+        if (!this._controller.automationRunWorkflow) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const inputs =
+            body.inputs && typeof body.inputs === 'object' && !Array.isArray(body.inputs)
+              ? /** @type {Record<string, unknown>} */ (body.inputs)
+              : {};
+          const result = await this._controller.automationRunWorkflow(String(body.id ?? ''), inputs);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/runs/cancel') {
+        if (!this._controller.automationCancelRun) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.automationCancelRun(String(body.runId ?? ''));
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/automation/schedules/toggle') {
+        if (!this._controller.automationToggleSchedule) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.automationToggleSchedule(String(body.id ?? ''), Boolean(body.enabled));
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
         }
         return;
       }

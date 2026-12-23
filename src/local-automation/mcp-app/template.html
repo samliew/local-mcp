@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Automation</title>
+    <style>
+      /* <!--BASE_CSS--> */
+      .wf-sub {
+        font-size: 12px;
+        color: var(--color-text-secondary, #6b7280);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local Automation</h1>
+        <div class="badges">
+          <span id="badge-status" class="badge">Connecting…</span>
+          <span id="badge-count" class="badge">0 workflows</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="readonly-notice" class="notice hidden" role="status"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Local Automation sections">
+      <button
+        id="tab-btn-workflows"
+        class="tab-btn active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-workflows"
+      >
+        Workflows
+      </button>
+      <button
+        id="tab-btn-schedules"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-schedules"
+        tabindex="-1"
+      >
+        Schedules
+      </button>
+      <button
+        id="tab-btn-runs"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-runs"
+        tabindex="-1"
+      >
+        Recent Runs
+      </button>
+    </nav>
+
+    <section id="panel-workflows" role="tabpanel" aria-labelledby="tab-btn-workflows">
+      <div class="card">
+        <div id="workflows-wrap" class="empty">Loading workflows…</div>
+      </div>
+    </section>
+
+    <section id="panel-schedules" class="hidden" role="tabpanel" aria-labelledby="tab-btn-schedules">
+      <div class="card">
+        <div id="schedules-wrap" class="empty">Loading schedules…</div>
+      </div>
+    </section>
+
+    <section id="panel-runs" class="hidden" role="tabpanel" aria-labelledby="tab-btn-runs">
+      <div class="card">
+        <div id="runs-wrap" class="empty">Loading runs…</div>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>

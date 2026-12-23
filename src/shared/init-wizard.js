@@ -114,7 +114,7 @@ export async function detectEnvironment(opts = {}) {
  */
 export function buildInitSettingsPatch(choices) {
   const enabledSet = new Set(choices.enabledServices);
-  const serviceIds = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db'];
+  const serviceIds = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db', 'automation'];
   /** @type {Record<string, Record<string, unknown>>} */
   const services = {};
 
@@ -249,6 +249,7 @@ export async function runInitWizard(opts) {
       { value: 'download', label: 'Local Download', hint: 'MDM download sidecar' },
       { value: 'connector', label: 'Local Connector', hint: 'Authenticated APIs, webhooks & external MCP' },
       { value: 'db', label: 'Local Database', hint: 'SQLite, PostgreSQL, MySQL, DuckDB, Redis' },
+      { value: 'automation', label: 'Local Automation', hint: 'Cross-service DAG workflows & cron scheduler' },
     ],
     initialValues: ['browser', 'folder'],
     required: true,

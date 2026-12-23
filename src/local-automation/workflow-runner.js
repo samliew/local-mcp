@@ -1,0 +1,664 @@
+// @ts-check
+/**
+ * @typedef {Object} DispatchToolContext
+ * @property {string[]} scopes
+ * @property {AbortSignal} [signal]
+ * @property {string} workflowRunId
+ * @property {string} stepId
+ * @property {object | null} [grantToken]
+ * @property {string} [trigger]
+ */
+
+/** @typedef {(service: string, tool: string, args: Record<string, unknown>, ctx: DispatchToolContext) => Promise<unknown>} DispatchToolFn */
+/** @typedef {(serviceId: string, toolName: string) => StepToolDescriptor | null} InspectToolFn */
+
+/**
+ * Cross-service DAG WorkflowRunner for `Local Automation`.
+ *
+ * Security & execution invariants:
+ * - Static scope-union preflight before any step executes.
+ * - Kahn topological scheduler with `<= 3` parallel branches, max 20 steps,
+ *   per-step timeout (default 30s, max 120s), 5 MiB intermediate payload cap,
+ *   and 5-minute total run timeout.
+ * - Retries (max 2) only allowed for read-only steps.
+ * - Single aggregated `ApprovalQueue` prompt for write steps (highlighting
+ *   dynamic `{{ steps.* }}` interpolated arguments) backed by an unforgeable
+ *   in-process `WeakMap` grant bound to `{ workflowRunId, allowedStepIds, expiresAt }`.
+ * - Post-approval TOCTOU Read-Only Mode re-checks before each write step.
+ * - Forensic `AuditLog` entries tagged with `workflowRunId` and `trigger`.
+ */
+import crypto from 'node:crypto';
+import {
+  DEFAULT_STEP_TIMEOUT_MS,
+  MAX_INTERMEDIATE_PAYLOAD_BYTES,
+  MAX_PARALLEL_BRANCHES,
+  MAX_WORKFLOW_TIMEOUT_MS,
+} from './schema.js';
+import { evaluatePredicate, hasDynamicStepReference, interpolateValue } from './template-engine.js';
+
+/**
+ * Unforgeable in-process approval grant store keyed by an opaque symbol/object token.
+ * External JSON-RPC callers cannot fabricate or serialize this token.
+ * @type {WeakMap<object, { workflowRunId: string, allowedStepIds: Set<string>, expiresAt: number }>}
+ */
+const WORKFLOW_APPROVAL_GRANTS = new WeakMap();
+
+/**
+ * Verifies an in-process workflow approval grant token for a specific step.
+ *
+ * @param {object | null | undefined} grantToken
+ * @param {string} workflowRunId
+ * @param {string} stepId
+ * @returns {boolean}
+ */
+export function verifyWorkflowApprovalGrant(grantToken, workflowRunId, stepId) {
+  if (!grantToken || typeof grantToken !== 'object') return false;
+  const grant = WORKFLOW_APPROVAL_GRANTS.get(grantToken);
+  if (!grant) return false;
+  if (grant.workflowRunId !== workflowRunId) return false;
+  if (Date.now() > grant.expiresAt) return false;
+  return grant.allowedStepIds.has(stepId);
+}
+
+/**
+ * Extracts JSON or text payload from a standard MCP tool result envelope.
+ *
+ * @param {unknown} raw
+ * @returns {unknown}
+ */
+export function unwrapToolOutput(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  if (obj.structuredContent !== undefined) return obj.structuredContent;
+  if (Array.isArray(obj.content) && obj.content.length > 0) {
+    const first = obj.content[0];
+    if (first && typeof first === 'object' && typeof (/** @type {any} */ (first).text) === 'string') {
+      const text = /** @type {string} */ (/** @type {any} */ (first).text);
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    }
+  }
+  return raw;
+}
+
+/**
+ * Computes topological execution layers via Kahn's algorithm.
+ *
+ * @param {import('./schema.js').WorkflowStep[]} steps
+ * @returns {string[][]}
+ */
+export function computeDagLayers(steps) {
+  /** @type {Map<string, number>} */
+  const inDegree = new Map();
+  /** @type {Map<string, string[]>} */
+  const adj = new Map();
+  for (const s of steps) {
+    inDegree.set(s.id, s.dependsOn.length);
+    adj.set(s.id, []);
+  }
+  for (const s of steps) {
+    for (const dep of s.dependsOn) {
+      adj.get(dep)?.push(s.id);
+    }
+  }
+  /** @type {string[][]} */
+  const layers = [];
+  /** @type {string[]} */
+  let current = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) current.push(id);
+  }
+  while (current.length > 0) {
+    layers.push(current);
+    /** @type {string[]} */
+    const next = [];
+    for (const id of current) {
+      for (const child of adj.get(id) ?? []) {
+        const d = (inDegree.get(child) ?? 1) - 1;
+        inDegree.set(child, d);
+        if (d === 0) next.push(child);
+      }
+    }
+    current = next;
+  }
+  return layers;
+}
+
+/**
+ * Checks whether caller scopes satisfy a required scope string.
+ *
+ * @param {string[] | null | undefined} callerScopes
+ * @param {string} requiredScope
+ * @returns {boolean}
+ */
+export function hasScope(callerScopes, requiredScope) {
+  if (!Array.isArray(callerScopes)) return false;
+  if (callerScopes.includes('*')) return true;
+  if (callerScopes.includes(requiredScope)) return true;
+  const [svc, level] = requiredScope.split(':');
+  if (level === 'read' && callerScopes.includes(`${svc}:write`)) return true;
+  return false;
+}
+
+/**
+ * @typedef {Object} StepToolDescriptor
+ * @property {boolean} isReadOnly
+ * @property {string} requiredScope
+ * @property {boolean} isFederatedUntrusted
+ */
+
+export class WorkflowRunner {
+  /**
+   * @param {{
+   *   workflowStore: import('./workflow-store.js').WorkflowStore,
+   *   dispatchTool: (
+   *     serviceId: string,
+   *     toolName: string,
+   *     args: Record<string, unknown>,
+   *     opts: {
+   *       scopes: string[],
+   *       signal?: AbortSignal,
+   *       workflowRunId: string,
+   *       stepId: string,
+   *       grantToken?: object | null,
+   *       trigger: 'manual' | 'mcp' | 'cron' | 'rest',
+   *     }
+   *   ) => Promise<unknown>,
+   *   inspectTool?: (serviceId: string, toolName: string) => StepToolDescriptor | null,
+   *   isReadOnly?: (serviceId?: string) => boolean,
+   *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   maxParallelBranches?: number,
+   *   totalTimeoutMs?: number,
+   * }} opts
+   */
+  constructor(opts) {
+    this._store = opts.workflowStore;
+    this._dispatchTool = opts.dispatchTool;
+    this._inspectTool = opts.inspectTool ?? null;
+    this._isReadOnly = opts.isReadOnly ?? (() => false);
+    this._approvalQueue = opts.approvalQueue ?? null;
+    this._auditLog = opts.auditLog ?? null;
+    this._maxParallel = Math.max(1, Math.min(MAX_PARALLEL_BRANCHES, opts.maxParallelBranches ?? MAX_PARALLEL_BRANCHES));
+    this._totalTimeoutMs = Math.max(
+      5000,
+      Math.min(MAX_WORKFLOW_TIMEOUT_MS, opts.totalTimeoutMs ?? MAX_WORKFLOW_TIMEOUT_MS)
+    );
+    /** @type {Map<string, { runId: string, workflowId: string, workflowName: string, trigger: string, startedAt: string, controller: AbortController }>} */
+    this._activeRuns = new Map();
+  }
+
+  /**
+   * Classifies a workflow step's read-only status and required scope.
+   * Fail-closed: unknown tools or untrusted federated `mcp_*` tools are treated as write steps.
+   *
+   * @param {import('./schema.js').WorkflowStep} step
+   * @returns {StepToolDescriptor}
+   */
+  classifyStep(step) {
+    if (this._inspectTool) {
+      const info = this._inspectTool(step.service, step.tool);
+      if (info) {
+        if (info.isFederatedUntrusted) {
+          return { isReadOnly: false, requiredScope: `${step.service}:write`, isFederatedUntrusted: true };
+        }
+        return info;
+      }
+    }
+    if (step.tool.startsWith('mcp_')) {
+      return { isReadOnly: false, requiredScope: `${step.service}:write`, isFederatedUntrusted: true };
+    }
+    const isReadOnly = step.readOnlyHint === true;
+    return {
+      isReadOnly,
+      requiredScope: `${step.service}:${isReadOnly ? 'read' : 'write'}`,
+      isFederatedUntrusted: false,
+    };
+  }
+
+  /**
+   * Computes the static union of scopes required across all steps of a workflow.
+   *
+   * @param {import('./schema.js').WorkflowDefinition} workflow
+   * @returns {{ requiredScopes: string[], writeSteps: Array<{ id: string, service: string, tool: string, hasDynamicArgs: boolean }> }}
+   */
+  analyzeWorkflow(workflow) {
+    /** @type {Set<string>} */
+    const scopes = new Set();
+    /** @type {Array<{ id: string, service: string, tool: string, hasDynamicArgs: boolean }>} */
+    const writeSteps = [];
+    for (const step of workflow.steps) {
+      const info = this.classifyStep(step);
+      scopes.add(info.requiredScope);
+      if (!info.isReadOnly) {
+        writeSteps.push({
+          id: step.id,
+          service: step.service,
+          tool: step.tool,
+          hasDynamicArgs: hasDynamicStepReference(step.args),
+        });
+      }
+    }
+    return {
+      requiredScopes: Array.from(scopes).sort(),
+      writeSteps,
+    };
+  }
+
+  /**
+   * Validates inputs against the workflow's declared `inputs` schema and applies defaults.
+   *
+   * @param {import('./schema.js').WorkflowDefinition} workflow
+   * @param {Record<string, unknown>} rawInputs
+   * @returns {Record<string, unknown>}
+   */
+  resolveInputs(workflow, rawInputs = {}) {
+    /** @type {Record<string, unknown>} */
+    const resolved = {};
+    const defs = workflow.inputs ?? {};
+    for (const [key, spec] of Object.entries(defs)) {
+      if (Object.prototype.hasOwnProperty.call(rawInputs, key) && rawInputs[key] !== undefined) {
+        resolved[key] = rawInputs[key];
+      } else if (spec.default !== undefined) {
+        resolved[key] = spec.default;
+      } else if (spec.required) {
+        throw new Error(`Missing required workflow input "${key}".`);
+      }
+    }
+    for (const [key, val] of Object.entries(rawInputs)) {
+      if (!Object.prototype.hasOwnProperty.call(resolved, key)) {
+        resolved[key] = val;
+      }
+    }
+    return resolved;
+  }
+
+  /**
+   * Performs a static dry-run plan without executing any steps.
+   *
+   * @param {import('./schema.js').WorkflowDefinition} workflow
+   * @param {Record<string, unknown>} [rawInputs]
+   */
+  dryRun(workflow, rawInputs = {}) {
+    const inputs = this.resolveInputs(workflow, rawInputs);
+    const layers = computeDagLayers(workflow.steps);
+    const analysis = this.analyzeWorkflow(workflow);
+    const baseCtx = { inputs, steps: {}, trigger: { type: 'dry-run', timestamp: new Date().toISOString() } };
+    const stepPreviews = workflow.steps.map((step) => {
+      const info = this.classifyStep(step);
+      const hasDyn = hasDynamicStepReference(step.args);
+      return {
+        id: step.id,
+        service: step.service,
+        tool: step.tool,
+        dependsOn: step.dependsOn,
+        isReadOnly: info.isReadOnly,
+        requiredScope: info.requiredScope,
+        hasDynamicStepArgs: hasDyn,
+        previewArgs: hasDyn ? step.args : interpolateValue(step.args, baseCtx),
+      };
+    });
+    return {
+      workflowId: workflow.id,
+      workflowName: workflow.name,
+      inputs,
+      layers,
+      requiredScopes: analysis.requiredScopes,
+      writeStepCount: analysis.writeSteps.length,
+      writeSteps: analysis.writeSteps,
+      steps: stepPreviews,
+    };
+  }
+
+  /** @returns {Array<{ runId: string, workflowId: string, workflowName: string, trigger: string, startedAt: string }>} */
+  getActiveRuns() {
+    return Array.from(this._activeRuns.values()).map((r) => ({
+      runId: r.runId,
+      workflowId: r.workflowId,
+      workflowName: r.workflowName,
+      trigger: r.trigger,
+      startedAt: r.startedAt,
+    }));
+  }
+
+  /**
+   * Cancels an active workflow run by ID.
+   *
+   * @param {string} runId
+   * @returns {boolean}
+   */
+  cancelRun(runId) {
+    const active = this._activeRuns.get(runId);
+    if (!active) return false;
+    active.controller.abort(new Error('Workflow run cancelled by operator.'));
+    return true;
+  }
+
+  /**
+   * Cancels all in-flight workflow runs (called during orchestrator shutdown).
+   */
+  cancelAll() {
+    for (const active of this._activeRuns.values()) {
+      active.controller.abort(new Error('Local Automation service stopping.'));
+    }
+    this._activeRuns.clear();
+  }
+
+  /**
+   * Executes a workflow DAG end-to-end with scope preflight, aggregated approval,
+   * bounded parallelism, progress notifications, and forensic audit correlation.
+   *
+   * @param {import('./schema.js').WorkflowDefinition} workflow
+   * @param {{
+   *   inputs?: Record<string, unknown>,
+   *   trigger?: 'manual' | 'mcp' | 'cron' | 'rest',
+   *   callerScopes?: string[],
+   *   signal?: AbortSignal,
+   *   onProgress?: (info: { progress: number, total: number, message: string }) => void,
+   *   skipApproval?: boolean,
+   * }} [opts]
+   * @returns {Promise<import('./schema.js').WorkflowRunRecord>}
+   */
+  async run(workflow, opts = {}) {
+    const trigger = opts.trigger ?? 'manual';
+    const runId = `wfr_${crypto.randomBytes(8).toString('hex')}`;
+    const startedMs = Date.now();
+    const startedAt = new Date(startedMs).toISOString();
+
+    const inputs = this.resolveInputs(workflow, opts.inputs ?? {});
+    const analysis = this.analyzeWorkflow(workflow);
+
+    // 1. Static scope-union preflight
+    const callerScopes = opts.callerScopes ?? [];
+    for (const reqScope of analysis.requiredScopes) {
+      if (!hasScope(callerScopes, reqScope)) {
+        throw new Error(`Insufficient scope for workflow "${workflow.id}": missing required scope "${reqScope}".`);
+      }
+    }
+
+    // 2. Read-Only preflight for write steps
+    if (analysis.writeSteps.length > 0) {
+      if (this._isReadOnly('automation')) {
+        throw new Error(
+          `Blocked workflow "${workflow.id}": Read-Only Mode is active and workflow contains write steps.`
+        );
+      }
+      for (const ws of analysis.writeSteps) {
+        if (this._isReadOnly(ws.service)) {
+          throw new Error(
+            `Blocked workflow "${workflow.id}": target service "${ws.service}" is in Read-Only Mode (step "${ws.id}").`
+          );
+        }
+      }
+    }
+
+    // 3. Aggregated ApprovalQueue prompt for interactive runs with write steps
+    /** @type {object | null} */
+    let grantToken = null;
+    if (analysis.writeSteps.length > 0 && !opts.skipApproval && this._approvalQueue) {
+      const dynamicCount = analysis.writeSteps.filter((w) => w.hasDynamicArgs).length;
+      const summary = `Workflow "${workflow.name}" (${workflow.id}): ${analysis.writeSteps.length} write step(s)${dynamicCount > 0 ? ` [${dynamicCount} with dynamic {{ steps.* }} args]` : ''}`;
+      const decision = await this._approvalQueue.requestApproval({
+        toolName: `automation_workflow_run:${workflow.id}`,
+        argsSummary: summary.slice(0, 200),
+        clientIp: '127.0.0.1',
+        timeoutMs: 60_000,
+        grantable: false,
+        preview: /** @type {any} */ ({
+          kind: 'structured',
+          title: `Approve Workflow: ${workflow.name}`,
+          fields: [
+            { label: 'Workflow ID', value: workflow.id },
+            { label: 'Trigger', value: trigger },
+            {
+              label: 'Write Steps',
+              value: analysis.writeSteps.map((w) => `${w.id} (${w.service}.${w.tool})`).join(', '),
+            },
+            ...(dynamicCount > 0
+              ? [
+                  {
+                    label: 'Dynamic Args Warning',
+                    value: `${dynamicCount} write step(s) interpolate {{ steps.* }} runtime outputs.`,
+                  },
+                ]
+              : []),
+          ],
+          data: { writeSteps: analysis.writeSteps },
+        }),
+        signal: opts.signal,
+      });
+      if (!decision.approved) {
+        throw new Error(`Workflow "${workflow.id}" denied by operator: ${decision.reason || 'denied'}`);
+      }
+      grantToken = Object.freeze({ runId });
+      WORKFLOW_APPROVAL_GRANTS.set(grantToken, {
+        workflowRunId: runId,
+        allowedStepIds: new Set(analysis.writeSteps.map((w) => w.id)),
+        expiresAt: Date.now() + this._totalTimeoutMs,
+      });
+    }
+
+    const runController = new AbortController();
+    const totalTimer = setTimeout(() => {
+      runController.abort(new Error(`Workflow "${workflow.id}" exceeded ${this._totalTimeoutMs}ms total timeout.`));
+    }, this._totalTimeoutMs);
+    if (typeof totalTimer.unref === 'function') totalTimer.unref();
+
+    const onCallerAbort = () => runController.abort(opts.signal?.reason ?? new Error('Caller aborted workflow run.'));
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        onCallerAbort();
+      } else {
+        opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+
+    this._activeRuns.set(runId, {
+      runId,
+      workflowId: workflow.id,
+      workflowName: workflow.name,
+      trigger,
+      startedAt,
+      controller: runController,
+    });
+
+    /** @type {Record<string, import('./schema.js').WorkflowStepResult>} */
+    const stepResults = {};
+    /** @type {Record<string, unknown>} */
+    const stepContext = {};
+    /** @type {import('./schema.js').WorkflowRunRecord} */
+    const record = {
+      runId,
+      workflowId: workflow.id,
+      workflowName: workflow.name,
+      trigger,
+      status: 'running',
+      startedAt,
+      finishedAt: null,
+      durationMs: 0,
+      steps: stepResults,
+      error: null,
+    };
+    this._store.recordRun(record);
+
+    const stepMap = new Map(workflow.steps.map((s) => [s.id, s]));
+    const layers = computeDagLayers(workflow.steps);
+    const totalSteps = workflow.steps.length;
+    let completedSteps = 0;
+    let totalPayloadBytes = 0;
+
+    try {
+      for (const layer of layers) {
+        if (runController.signal.aborted) {
+          throw new Error(String(runController.signal.reason?.message ?? runController.signal.reason ?? 'Aborted'));
+        }
+        // Execute layer in bounded chunks of `this._maxParallel`
+        for (let i = 0; i < layer.length; i += this._maxParallel) {
+          const batch = layer.slice(i, i + this._maxParallel);
+          await Promise.all(
+            batch.map(async (stepId) => {
+              const step = stepMap.get(stepId);
+              if (!step) return;
+              const stepStart = Date.now();
+              const info = this.classifyStep(step);
+              const evalCtx = {
+                inputs,
+                steps: stepContext,
+                trigger: { type: trigger, timestamp: startedAt, runId },
+              };
+
+              // Evaluate `when` predicate
+              const shouldRun = evaluatePredicate(step.when, evalCtx);
+              if (!shouldRun) {
+                const skippedRes = {
+                  stepId: step.id,
+                  service: step.service,
+                  tool: step.tool,
+                  ok: false,
+                  skipped: true,
+                  durationMs: 0,
+                  attempts: 0,
+                };
+                stepResults[step.id] = skippedRes;
+                stepContext[step.id] = { ok: false, skipped: true, error: null, output: null };
+                completedSteps += 1;
+                opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Skipped ${step.id}` });
+                return;
+              }
+
+              // Post-approval TOCTOU Read-Only check before every write step
+              if (!info.isReadOnly && (this._isReadOnly('automation') || this._isReadOnly(step.service))) {
+                throw new Error(
+                  `Blocked step "${step.id}" (${step.service}.${step.tool}): Read-Only Mode became active before execution.`
+                );
+              }
+
+              const interpolatedArgs = /** @type {Record<string, unknown>} */ (interpolateValue(step.args, evalCtx));
+              const maxAttempts = info.isReadOnly ? 1 + (step.retries ?? 0) : 1;
+              let attempts = 0;
+              /** @type {unknown} */
+              let lastErr = null;
+              /** @type {unknown} */
+              let output = null;
+              let succeeded = false;
+
+              while (attempts < maxAttempts) {
+                attempts += 1;
+                if (runController.signal.aborted) {
+                  throw new Error(String(runController.signal.reason?.message ?? 'Workflow cancelled'));
+                }
+                const stepAbort = new AbortController();
+                const onRunAbort = () => stepAbort.abort(runController.signal.reason);
+                runController.signal.addEventListener('abort', onRunAbort, { once: true });
+                const stepTimeout = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+                const stepTimer = setTimeout(() => {
+                  stepAbort.abort(new Error(`Step "${step.id}" timed out after ${stepTimeout}ms.`));
+                }, stepTimeout);
+                if (typeof stepTimer.unref === 'function') stepTimer.unref();
+
+                try {
+                  const rawResult = await this._dispatchTool(step.service, step.tool, interpolatedArgs, {
+                    scopes: callerScopes,
+                    signal: stepAbort.signal,
+                    workflowRunId: runId,
+                    stepId: step.id,
+                    grantToken: !info.isReadOnly ? grantToken : null,
+                    trigger,
+                  });
+                  output = unwrapToolOutput(rawResult);
+                  const serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
+                  totalPayloadBytes += serializedBytes;
+                  if (totalPayloadBytes > MAX_INTERMEDIATE_PAYLOAD_BYTES) {
+                    throw new Error(
+                      `Workflow "${workflow.id}" exceeded ${Math.round(MAX_INTERMEDIATE_PAYLOAD_BYTES / (1024 * 1024))} MiB intermediate payload cap.`
+                    );
+                  }
+                  succeeded = true;
+                  break;
+                } catch (err) {
+                  lastErr = err;
+                } finally {
+                  clearTimeout(stepTimer);
+                  runController.signal.removeEventListener('abort', onRunAbort);
+                }
+              }
+
+              const durationMs = Date.now() - stepStart;
+              const errMsg = lastErr instanceof Error ? lastErr.message : lastErr ? String(lastErr) : undefined;
+
+              if (this._auditLog) {
+                this._auditLog.record({
+                  clientIp: '127.0.0.1',
+                  httpMethod: 'POST',
+                  transport: 'automation',
+                  path: '/automation',
+                  rpcMethod: 'tools/call',
+                  toolName: `${step.service}.${step.tool}`,
+                  outcome: succeeded ? 'allowed' : 'error',
+                  statusCode: succeeded ? 200 : 500,
+                  durationMs,
+                  argsSummary: `workflowRunId=${runId} trigger=${trigger} step=${step.id}`,
+                  note: errMsg ?? null,
+                });
+              }
+
+              if (succeeded) {
+                stepResults[step.id] = {
+                  stepId: step.id,
+                  service: step.service,
+                  tool: step.tool,
+                  ok: true,
+                  skipped: false,
+                  durationMs,
+                  attempts,
+                  output,
+                };
+                stepContext[step.id] = { ok: true, skipped: false, error: null, output };
+                completedSteps += 1;
+                opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Completed ${step.id}` });
+                return;
+              }
+
+              // Failed step: propagate to downstream if onError === 'continue', else abort run
+              stepResults[step.id] = {
+                stepId: step.id,
+                service: step.service,
+                tool: step.tool,
+                ok: false,
+                skipped: false,
+                durationMs,
+                attempts,
+                error: errMsg || 'Step failed',
+              };
+              stepContext[step.id] = { ok: false, skipped: false, error: errMsg || 'Step failed', output: null };
+              completedSteps += 1;
+              opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Failed ${step.id}` });
+
+              if (step.onError !== 'continue') {
+                throw new Error(`Step "${step.id}" failed: ${errMsg || 'unknown error'}`);
+              }
+            })
+          );
+        }
+      }
+
+      record.status = 'completed';
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      record.status = runController.signal.aborted ? 'cancelled' : 'failed';
+      record.error = msg;
+    } finally {
+      clearTimeout(totalTimer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onCallerAbort);
+      this._activeRuns.delete(runId);
+      record.finishedAt = new Date().toISOString();
+      record.durationMs = Date.now() - startedMs;
+      this._store.recordRun(record);
+    }
+
+    return record;
+  }
+}

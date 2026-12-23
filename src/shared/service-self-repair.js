@@ -13,7 +13,7 @@ import { buildServiceSelfRepairResult, resolvePortConflict } from './self-repair
 
 /**
  * Ordered list of all service IDs supported by unified self-repair.
- * @type {readonly ('browser' | 'folder' | 'terminal' | 'desktop' | 'download' | 'connector' | 'db')[]}
+ * @type {readonly ('browser' | 'folder' | 'terminal' | 'desktop' | 'download' | 'connector' | 'db' | 'automation')[]}
  */
 export const SELF_REPAIR_SERVICE_IDS = Object.freeze([
   'browser',
@@ -23,6 +23,7 @@ export const SELF_REPAIR_SERVICE_IDS = Object.freeze([
   'download',
   'connector',
   'db',
+  'automation',
 ]);
 
 /**
@@ -37,6 +38,7 @@ export const SERVICE_LABELS = Object.freeze({
   download: 'Local Download',
   connector: 'Local Connector',
   db: 'Local DB',
+  automation: 'Local Automation',
 });
 
 /** @type {Set<string>} */
@@ -66,6 +68,7 @@ const SELF_REPAIR_SERVICE_ID_SET = new Set(SELF_REPAIR_SERVICE_IDS);
  * @property {any} [downloadService]
  * @property {any} [connectorService]
  * @property {any} [dbService]
+ * @property {any} [automationService]
  * @property {any} [playwright]
  * @property {any} [playwrightManager]
  * @property {number} [playwrightPort]
@@ -1232,6 +1235,50 @@ async function repairConnector(ctx) {
  * @param {ServiceSelfRepairContext} ctx
  * @returns {Promise<ServiceSelfRepairResult>}
  */
+/**
+ * Self-repair routine for `Local Automation`.
+ *
+ * @param {ServiceSelfRepairContext} ctx
+ * @returns {Promise<ServiceSelfRepairResult>}
+ */
+async function repairAutomation(ctx) {
+  /** @type {SelfRepairCheck[]} */
+  const checks = [];
+  const autoService = ctx.automationService ?? ctx.service ?? null;
+  if (!autoService) {
+    checks.push({
+      id: 'automation_registered',
+      label: 'Service Registration',
+      status: 'failed',
+      detail: 'Local Automation service is not registered in the orchestrator.',
+    });
+    return buildServiceSelfRepairResult('automation', SERVICE_LABELS.automation, checks);
+  }
+  const store = /** @type {any} */ (autoService).getWorkflowStore?.();
+  if (store) {
+    store.load();
+    const count = store.list().length;
+    checks.push({
+      id: 'automation_workflows',
+      label: 'Workflow Store',
+      status: 'ok',
+      detail: `Loaded ${count} saved workflow definition(s).`,
+    });
+  }
+  if (typeof (/** @type {any} */ (autoService).syncWorkflows) === 'function') {
+    /** @type {any} */ (autoService).syncWorkflows();
+    checks.push({
+      id: 'automation_scheduler',
+      label: 'Macro & Cron Sync',
+      status: 'fixed',
+      detail: 'Re-synchronized macro tools and cron schedules.',
+    });
+  }
+  checks.push(await ensureServiceRunning(autoService, 'automation', SERVICE_LABELS.automation));
+  return buildServiceSelfRepairResult('automation', SERVICE_LABELS.automation, checks);
+}
+
+/** @param {ServiceSelfRepairContext} ctx */
 async function repairDb(ctx) {
   /** @type {SelfRepairCheck[]} */
   const checks = [];
@@ -1421,6 +1468,8 @@ export async function runServiceSelfRepair(serviceId, ctx = {}, opts = {}) {
         return await repairConnector(ctx);
       case 'db':
         return await repairDb(ctx);
+      case 'automation':
+        return await repairAutomation(ctx);
       default:
         return buildServiceSelfRepairResult(
           id,

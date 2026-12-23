@@ -1,0 +1,342 @@
+// @ts-check
+/**
+ * `Local Automation` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
+ *
+ * Provides cross-service DAG workflows (`WorkflowRunner`), macro tool projection
+ * (`macro_<id>`), and a `croner`-backed `CronScheduler` with fail-closed security
+ * boundaries (explicit `allowUnattendedWrite`, aggregated `ApprovalQueue` grants,
+ * static scope union preflight, and TOCTOU Read-Only checks).
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
+import { CronScheduler } from './scheduler.js';
+import { buildMacroTools, createAutomationTools } from './tools.js';
+import { WorkflowRunner } from './workflow-runner.js';
+import { WorkflowStore } from './workflow-store.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const AUTOMATION_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_AUTOMATION_PANEL_URI = 'ui://local-automation/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedAutomationPanelHtml;
+function loadAutomationPanelHtml() {
+  if (cachedAutomationPanelHtml !== undefined) return cachedAutomationPanelHtml;
+  try {
+    cachedAutomationPanelHtml = fs.readFileSync(AUTOMATION_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedAutomationPanelHtml = null;
+  }
+  return cachedAutomationPanelHtml;
+}
+
+/**
+ * `Local Automation` MCP service (`id: 'automation'`, `routePrefix: '/automation'`).
+ */
+export class LocalAutomationService extends McpServiceBase {
+  /**
+   * @param {{
+   *   enabled?: boolean,
+   *   trayEnabled?: boolean,
+   *   readOnly?: boolean,
+   *   disabledTools?: string[],
+   *   dataDir?: string,
+   *   workflowsDir?: string,
+   *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   auditStore?: import('../shared/audit-store.js').AuditStore | null,
+   *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   approvalTimeoutMs?: number,
+   *   webhookNotifier?: import('../shared/webhook-notifier.js').WebhookNotifier | null,
+   *   settingsStore?: import('../shared/settings-store.js').SettingsStore | null,
+   *   getAutomationSettings?: () => import('../shared/settings-store.js').AutomationServiceSettings,
+   *   getDashboardUrl?: () => string,
+   *   isGlobalReadOnly?: () => boolean,
+   *   isServiceReadOnly?: (serviceId?: string) => boolean,
+   *   dispatchTool?: import('./workflow-runner.js').DispatchToolFn,
+   *   inspectTool?: import('./workflow-runner.js').InspectToolFn | null,
+   *   workflowStore?: WorkflowStore | null,
+   * }} [options]
+   */
+  constructor(options = {}) {
+    super({
+      id: 'automation',
+      name: 'Local Automation',
+      description: 'Cross-service DAG workflows, macro tools, and built-in cron scheduler.',
+      routePrefix: '/automation',
+      dashboardPath: '/automation',
+      scopes: ['automation:read', 'automation:write'],
+      enabled: options.enabled ?? false,
+      trayEnabled: options.trayEnabled ?? false,
+      readOnly: options.readOnly ?? false,
+      isGlobalReadOnly: options.isGlobalReadOnly,
+      auditLog: options.auditLog ?? null,
+      approvalQueue: options.approvalQueue ?? null,
+    });
+
+    this._settingsStore = options.settingsStore ?? null;
+    this._getAutomationSettings =
+      options.getAutomationSettings ??
+      (() => this._settingsStore?.get().services?.automation ?? DEFAULT_AUTOMATION_SETTINGS);
+    this._getDashboardUrl = options.getDashboardUrl ?? (() => 'http://127.0.0.1:8933');
+    this._isServiceReadOnly = options.isServiceReadOnly ?? (() => false);
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
+    this.disabledTools = new Set(options.disabledTools ?? []);
+    /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
+    this.state = this.enabled ? 'running' : 'stopped';
+
+    this._telemetry = {
+      totalRequests: 0,
+      workflowRuns: 0,
+      scheduledRuns: 0,
+      failedRuns: 0,
+    };
+
+    const dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
+
+    this._workflowStore =
+      options.workflowStore ??
+      new WorkflowStore({
+        dataDir,
+        workflowsDir: options.workflowsDir,
+        auditStore: options.auditStore ?? null,
+      });
+
+    /** @type {import('./workflow-runner.js').DispatchToolFn} */
+    this._dispatchToolFn =
+      options.dispatchTool ??
+      (async (service, tool) => {
+        throw new Error(`No cross-service dispatcher wired for ${service}.${tool}`);
+      });
+
+    /** @type {import('./workflow-runner.js').InspectToolFn | null} */
+    this._inspectToolFn = options.inspectTool ?? null;
+
+    const isReadOnlyCheck = (/** @type {string | undefined} */ serviceId) => {
+      if (this._isGlobalReadOnly() || this.readOnly) return true;
+      if (serviceId && serviceId !== 'automation' && this._isServiceReadOnly(serviceId)) return true;
+      return false;
+    };
+
+    this._runner = new WorkflowRunner({
+      workflowStore: this._workflowStore,
+      dispatchTool: (service, tool, args, ctx) => this._dispatchToolFn(service, tool, args, ctx),
+      inspectTool: (serviceId, toolName) => (this._inspectToolFn ? this._inspectToolFn(serviceId, toolName) : null),
+      isReadOnly: isReadOnlyCheck,
+      approvalQueue: this._approvalQueue,
+      auditLog: this._auditLog,
+    });
+
+    this._scheduler = new CronScheduler({
+      workflowStore: this._workflowStore,
+      workflowRunner: this._runner,
+      dataDir,
+      isReadOnly: isReadOnlyCheck,
+      webhookNotifier: options.webhookNotifier ?? null,
+      auditLog: this._auditLog,
+    });
+
+    /** @type {Set<string>} */
+    this._projectedMacroNames = new Set();
+
+    const buildPanelState = () => {
+      const cfg = this._getAutomationSettings();
+      const workflows = this._workflowStore.list().map((wf) => {
+        const analysis = this._runner.analyzeWorkflow(wf);
+        return {
+          id: wf.id,
+          name: wf.name,
+          description: wf.description,
+          enabled: wf.enabled,
+          exposeAsTool: wf.exposeAsTool,
+          stepCount: wf.steps.length,
+          writeStepCount: analysis.writeSteps.length,
+          requiredScopes: analysis.requiredScopes,
+          schedule: wf.schedule ?? null,
+        };
+      });
+      return {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        state: this.state,
+        dashboardUrl: `${this._getDashboardUrl().replace(/\/+$/, '')}/automation`,
+        settings: cfg,
+        workflows,
+        schedules: this._scheduler.listSchedules(),
+        activeRuns: this._runner.getActiveRuns(),
+        recentRuns: this._workflowStore.listRuns({ limit: 15 }),
+      };
+    };
+
+    for (const tool of createAutomationTools({
+      getStore: () => this._workflowStore,
+      getRunner: () => this._runner,
+      getScheduler: () => this._scheduler,
+      isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+      requireApproval: async (toolName, summary, opts = {}) => {
+        if (!this._approvalQueue) return;
+        const decision = await this._approvalQueue.requestApproval({
+          toolName,
+          argsSummary: summary,
+          clientIp: '127.0.0.1',
+          timeoutMs: this.approvalTimeoutMs,
+          signal: opts.signal,
+          grantable: opts.grantable ?? false,
+          preview: /** @type {any} */ (opts.preview),
+        });
+        if (!decision.approved) {
+          throw new Error(decision.reason || `Operator denied ${toolName}.`);
+        }
+      },
+      onSchedulesChanged: () => {
+        this._scheduler.syncSchedules();
+      },
+      getPanelState: buildPanelState,
+    })) {
+      this.registerTool(
+        /** @type {import('../shared/mcp-service-base.js').McpToolEntry} */ (/** @type {unknown} */ (tool))
+      );
+    }
+
+    this.registerUiResource({
+      uri: MCP_APP_AUTOMATION_PANEL_URI,
+      name: 'Local Automation',
+      title: 'Local Automation',
+      description: 'Interactive Local Automation panel for workflows, cron schedules, and recent runs.',
+      loadHtml: loadAutomationPanelHtml,
+    });
+  }
+
+  /**
+   * Wires or updates the cross-service dispatcher and tool inspector (called by Orchestrator).
+   *
+   * @param {import('./workflow-runner.js').DispatchToolFn} dispatchFn
+   * @param {import('./workflow-runner.js').InspectToolFn | null} [inspectFn]
+   */
+  setDispatcher(dispatchFn, inspectFn = null) {
+    this._dispatchToolFn = dispatchFn;
+    this._inspectToolFn = inspectFn;
+  }
+
+  /** @returns {WorkflowStore} */
+  getWorkflowStore() {
+    return this._workflowStore;
+  }
+
+  /** @returns {WorkflowRunner} */
+  getWorkflowRunner() {
+    return this._runner;
+  }
+
+  /** @returns {CronScheduler} */
+  getScheduler() {
+    return this._scheduler;
+  }
+
+  /**
+   * Re-synchronizes dynamically projected `macro_<id>` tools in the registry.
+   */
+  syncMacroTools() {
+    for (const prev of this._projectedMacroNames) {
+      this._tools.delete(prev);
+    }
+    this._projectedMacroNames.clear();
+
+    const macros = buildMacroTools({
+      getStore: () => this._workflowStore,
+      getRunner: () => this._runner,
+    });
+    for (const tool of macros) {
+      if (this._tools.has(tool.name)) continue;
+      this.registerTool(
+        /** @type {import('../shared/mcp-service-base.js').McpToolEntry} */ (/** @type {unknown} */ (tool))
+      );
+      this._projectedMacroNames.add(tool.name);
+    }
+  }
+
+  /**
+   * Synchronizes both macro tools and cron schedules after a workflow CRUD change.
+   */
+  syncWorkflows() {
+    this.syncMacroTools();
+    this._scheduler.syncSchedules();
+    this.notifyToolsListChanged();
+  }
+
+  /** @override */
+  async _beforeListTools() {
+    this.syncMacroTools();
+    await super._beforeListTools();
+  }
+
+  /** @override */
+  async start() {
+    await super.start();
+    this._workflowStore.load();
+    this.syncMacroTools();
+    if (this.enabled) {
+      this._scheduler.start();
+    }
+  }
+
+  /** @override */
+  async stop() {
+    this._scheduler.stop();
+    this._runner.cancelAll();
+    await super.stop();
+  }
+
+  /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
+  getStatus() {
+    const base = super.getStatus();
+    const workflows = this._workflowStore.list();
+    const schedules = this._scheduler.listSchedules();
+    return {
+      ...base,
+      details: {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        workflows: {
+          total: workflows.length,
+          enabled: workflows.filter((w) => w.enabled).length,
+          macros: workflows.filter((w) => w.enabled && w.exposeAsTool).length,
+        },
+        schedules: {
+          total: schedules.length,
+          active: schedules.filter((s) => s.enabled && s.workflowEnabled).length,
+        },
+        activeRuns: this._runner.getActiveRuns().length,
+      },
+    };
+  }
+
+  /**
+   * @returns {{ totalRequests: number, workflowRuns: number, scheduledRuns: number, failedRuns: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }}
+   */
+  getTelemetry() {
+    const snap = this._telemetryTracker.getSnapshot();
+    return {
+      ...this._telemetry,
+      sampleCount: snap.sampleCount,
+      p50Ms: snap.p50Ms,
+      p95Ms: snap.p95Ms,
+      topTools: snap.topTools,
+    };
+  }
+
+  /**
+   * @override
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {unknown} _result
+   */
+  _onToolExecuted(tool, _result) {
+    this._telemetry.totalRequests += 1;
+    if (tool.name === 'automation_workflow_run' || tool.name.startsWith('macro_')) {
+      this._telemetry.workflowRuns += 1;
+    }
+  }
+}

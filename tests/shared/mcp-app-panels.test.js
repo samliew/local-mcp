@@ -27,8 +27,8 @@ const ALL_SCOPES = [
 ];
 
 describe('Antigravity MCP App Plugin Panels', () => {
-  it('builds all 8 self-contained MCP App HTML bundles under 10 MiB with font-weight <= 500', async () => {
-    assert.equal(MCP_APP_BUNDLES.length, 8);
+  it('builds all 9 self-contained MCP App HTML bundles under 10 MiB with font-weight <= 500', async () => {
+    assert.equal(MCP_APP_BUNDLES.length, 9);
     for (const bundle of MCP_APP_BUNDLES) {
       const html = await fs.readFile(bundle.outPath, 'utf8');
       assert.ok(Buffer.byteLength(html, 'utf8') < 10 * 1024 * 1024, `${bundle.id} must be < 10 MiB`);

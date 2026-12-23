@@ -70,6 +70,7 @@ export function inferService(toolName, reqPath) {
   if (t.startsWith('download_')) return 'download';
   if (t.startsWith('connection_') || t.startsWith('connections_') || t.startsWith('connector_')) return 'connector';
   if (t.startsWith('db_')) return 'db';
+  if (t.startsWith('automation_') || t.startsWith('macro_')) return 'automation';
   if (t.startsWith('browser_')) return 'browser';
   const p = String(reqPath || '');
   if (p.includes('/folder')) return 'folder';
@@ -78,6 +79,7 @@ export function inferService(toolName, reqPath) {
   if (p.includes('/download')) return 'download';
   if (p.includes('/connector')) return 'connector';
   if (p.includes('/db')) return 'db';
+  if (p.includes('/automation')) return 'automation';
   return 'gateway';
 }
 
@@ -170,6 +172,20 @@ export class AuditStore {
         max_ms REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (bucket, service)
       );
+
+      CREATE TABLE IF NOT EXISTS workflow_runs (
+        run_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        workflow_name TEXT NOT NULL,
+        trigger TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms REAL NOT NULL DEFAULT 0,
+        record_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs (started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs (workflow_id, started_at DESC);
     `);
 
     const cols = /** @type {Array<{ name: string }>} */ (this._db.prepare('PRAGMA table_info(audit_entries)').all());
@@ -531,7 +547,71 @@ export class AuditStore {
 
   /** Clears all rows from the SQLite audit store. */
   clear() {
-    this._db.exec('DELETE FROM audit_entries; DELETE FROM telemetry_rollups;');
+    this._db.exec('DELETE FROM audit_entries; DELETE FROM telemetry_rollups; DELETE FROM workflow_runs;');
+  }
+
+  /**
+   * Saves a redacted workflow run record and prunes older runs beyond `maxRows`.
+   *
+   * @param {import('../local-automation/schema.js').WorkflowRunRecord} record
+   * @param {number} [maxRows]
+   */
+  saveWorkflowRun(record, maxRows = 200) {
+    this._db
+      .prepare(
+        `INSERT OR REPLACE INTO workflow_runs (
+          run_id, workflow_id, workflow_name, trigger, status, started_at, finished_at, duration_ms, record_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        String(record.runId),
+        String(record.workflowId),
+        String(record.workflowName),
+        String(record.trigger),
+        String(record.status),
+        String(record.startedAt),
+        record.finishedAt ? String(record.finishedAt) : null,
+        Number(record.durationMs ?? 0),
+        JSON.stringify(record)
+      );
+    const keep = Math.max(10, Math.min(1000, Math.round(maxRows)));
+    this._db
+      .prepare(
+        `DELETE FROM workflow_runs
+         WHERE run_id NOT IN (
+           SELECT run_id FROM workflow_runs ORDER BY started_at DESC LIMIT ?
+         )`
+      )
+      .run(keep);
+  }
+
+  /**
+   * Lists stored workflow run records newest-first.
+   *
+   * @param {{ workflowId?: string, limit?: number }} [opts]
+   * @returns {import('../local-automation/schema.js').WorkflowRunRecord[]}
+   */
+  listWorkflowRuns(opts = {}) {
+    const limit = Math.max(1, Math.min(200, Number(opts.limit ?? 50)));
+    const rows = opts.workflowId
+      ? /** @type {Array<{ record_json: string }>} */ (
+          this._db
+            .prepare('SELECT record_json FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?')
+            .all(opts.workflowId, limit)
+        )
+      : /** @type {Array<{ record_json: string }>} */ (
+          this._db.prepare('SELECT record_json FROM workflow_runs ORDER BY started_at DESC LIMIT ?').all(limit)
+        );
+    /** @type {import('../local-automation/schema.js').WorkflowRunRecord[]} */
+    const out = [];
+    for (const r of rows) {
+      try {
+        out.push(JSON.parse(r.record_json));
+      } catch {
+        // skip corrupt row
+      }
+    }
+    return out;
   }
 
   /** Closes the SQLite database connection cleanly. */

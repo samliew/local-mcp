@@ -1,0 +1,160 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { renderAutomationDashboardView } from '../../src/local-automation/dashboard-view.js';
+import { CronScheduler } from '../../src/local-automation/scheduler.js';
+import { LocalAutomationService } from '../../src/local-automation/service.js';
+import { WorkflowRunner } from '../../src/local-automation/workflow-runner.js';
+import { WorkflowStore } from '../../src/local-automation/workflow-store.js';
+import { DEFAULT_AUTOMATION_SETTINGS } from '../../src/shared/settings-store.js';
+
+describe('Local Automation — CronScheduler & LocalAutomationService', () => {
+  it('blocks unattended cron writes by default and deduplicates same-minute triggers', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-sched-'));
+    try {
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      let dispatchedCount = 0;
+
+      const runner = new WorkflowRunner({
+        workflowStore: store,
+        dispatchTool: async () => {
+          dispatchedCount += 1;
+          return { content: [{ type: 'text', text: '{"ok":true}' }] };
+        },
+        inspectTool: (_svc, tool) => ({
+          isReadOnly: tool === 'folder_list',
+          requiredScope: tool === 'folder_list' ? 'folder:read' : 'folder:write',
+          isFederatedUntrusted: false,
+        }),
+      });
+
+      const scheduler = new CronScheduler({
+        workflowStore: store,
+        workflowRunner: runner,
+        dataDir: tmpDir,
+      });
+
+      // 1. Write workflow without allowUnattendedWrite is skipped
+      const writeWf = store.upsert({
+        id: 'unattended-write-blocked',
+        name: 'Blocked Write',
+        schedule: { cron: '*/5 * * * *', enabled: true, timezone: 'UTC', allowUnattendedWrite: false },
+        steps: [{ id: 'w1', service: 'folder', tool: 'folder_write' }],
+      });
+
+      const res1 = await scheduler.executeScheduledWorkflow(writeWf.id, new Date('2026-12-23T08:00:00Z'));
+      assert.equal(res1.executed, false);
+      assert.match(String(res1.skippedReason), /allowUnattendedWrite/i);
+      assert.equal(dispatchedCount, 0);
+
+      // 2. Read-only workflow executes once and deduplicates the same minute slot
+      const readWf = store.upsert({
+        id: 'hourly-read',
+        name: 'Hourly Read',
+        schedule: { cron: '0 * * * *', enabled: true, timezone: 'UTC', allowUnattendedWrite: false },
+        steps: [{ id: 'r1', service: 'folder', tool: 'folder_list', readOnlyHint: true }],
+      });
+
+      const slotDate = new Date('2026-12-23T09:00:05Z');
+      const r1 = await scheduler.executeScheduledWorkflow(readWf.id, slotDate);
+      assert.equal(r1.executed, true);
+      assert.equal(r1.run?.status, 'completed');
+      assert.equal(dispatchedCount, 1);
+
+      const r2 = await scheduler.executeScheduledWorkflow(readWf.id, new Date('2026-12-23T09:00:45Z'));
+      assert.equal(r2.executed, false);
+      assert.match(String(r2.skippedReason), /already ran|duplicate/i);
+      assert.equal(dispatchedCount, 1);
+
+      scheduler.start();
+      const schedules = scheduler.listSchedules();
+      assert.equal(schedules.length, 2);
+      scheduler.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('registers automation_* tools, projects macro_<id> tools, and renders /automation view', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-auto-svc-'));
+    try {
+      const svc = new LocalAutomationService({
+        enabled: true,
+        dataDir: tmpDir,
+        dispatchTool: async (_svc, _tool, args) => ({
+          content: [{ type: 'text', text: JSON.stringify({ echoed: args }) }],
+        }),
+        inspectTool: () => ({ isReadOnly: true, requiredScope: 'folder:read', isFederatedUntrusted: false }),
+      });
+
+      await svc.start();
+      svc.getWorkflowStore().upsert({
+        id: 'quick-check',
+        name: 'Quick Check',
+        enabled: true,
+        exposeAsTool: true,
+        inputs: { target: { type: 'string', required: true } },
+        steps: [
+          {
+            id: 's1',
+            service: 'folder',
+            tool: 'folder_list',
+            args: { path: '{{ inputs.target }}' },
+            readOnlyHint: true,
+          },
+        ],
+      });
+      svc.syncWorkflows();
+
+      const toolsListRes = await svc._dispatchRpc(
+        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+        { method: 'token', scopes: ['automation:read', 'automation:write'] },
+        '127.0.0.1',
+        'POST',
+        '/automation'
+      );
+      const rawTools = /** @type {any} */ (toolsListRes);
+      const toolNames = (rawTools?.result?.tools ?? []).map((/** @type {any} */ t) => t.name);
+      assert.ok(toolNames.includes('automation_workflow_list'));
+      assert.ok(toolNames.includes('automation_workflow_dry_run'));
+      assert.ok(toolNames.includes('macro_quick-check'));
+
+      // Call macro_quick-check
+      const callRes = await svc._dispatchRpc(
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'macro_quick-check', arguments: { target: './src' } },
+        },
+        { method: 'token', scopes: ['automation:read', 'folder:read'] },
+        '127.0.0.1',
+        'POST',
+        '/automation'
+      );
+      const text = /** @type {any} */ (callRes).result?.content?.[0]?.text ?? '';
+      assert.ok(text.includes('./src'));
+
+      // Render dashboard HTML (must have zero inline <style> tags)
+      const html = renderAutomationDashboardView({
+        settings: { services: { automation: DEFAULT_AUTOMATION_SETTINGS } },
+        status: svc.getStatus(),
+        workflows: svc.getWorkflowStore().list(),
+        schedules: svc.getScheduler().listSchedules(),
+        activeRuns: [],
+        recentRuns: svc.getWorkflowStore().listRuns({ limit: 10 }),
+        tools: svc.listRegisteredTools(),
+        services: [svc.getStatus()],
+      });
+      assert.ok(html.includes('Local Automation'));
+      assert.ok(!html.includes('<style'));
+
+      await svc.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
