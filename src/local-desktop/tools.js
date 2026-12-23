@@ -717,17 +717,35 @@ export function createDesktopTools(providers = {}) {
         })
         .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
       handler: async (args, ctx) => {
+        const useElevatedWindow =
+          process.platform === 'win32' &&
+          Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
+          ctx.elevatedHelper.getStatus?.().method !== 'direct';
         if (ctx.approvalRequired && !ctx.requestApproval) {
           throw new Error('Tool "window_focus" requires operator approval, but approval queue is unavailable.');
         }
         if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('window_focus', { id: args.id, title: args.title });
+          const decision = await ctx.requestApproval(
+            'window_focus',
+            { id: args.id, title: args.title },
+            useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined
+          );
           if (decision && decision.approved === false) {
             throw new Error(decision.reason || 'window_focus denied by operator.');
           }
           if (ctx.getDesktopSecurity().readOnly) {
             throw new Error('Tool "window_focus" is blocked: Local Desktop is now in Read-Only mode.');
           }
+        }
+        if (useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')) {
+          return ctx.elevatedHelper.request(
+            'desktop.window.focus',
+            {
+              ...(args.id ? { id: String(args.id) } : {}),
+              ...(args.title ? { title: String(args.title) } : {}),
+            },
+            { signal: ctx?.signal }
+          );
         }
         return winProvider.focus({
           ...(args.id ? { id: String(args.id) } : {}),
@@ -765,24 +783,46 @@ export function createDesktopTools(providers = {}) {
         })
         .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
       handler: async (args, ctx) => {
+        const useElevatedWindow =
+          process.platform === 'win32' &&
+          Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
+          ctx.elevatedHelper.getStatus?.().method !== 'direct';
         if (ctx.approvalRequired && !ctx.requestApproval) {
           throw new Error('Tool "window_resize" requires operator approval, but approval queue is unavailable.');
         }
         if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('window_resize', {
-            id: args.id,
-            title: args.title,
-            x: args.x,
-            y: args.y,
-            width: args.width,
-            height: args.height,
-          });
+          const decision = await ctx.requestApproval(
+            'window_resize',
+            {
+              id: args.id,
+              title: args.title,
+              x: args.x,
+              y: args.y,
+              width: args.width,
+              height: args.height,
+            },
+            useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined
+          );
           if (decision && decision.approved === false) {
             throw new Error(decision.reason || 'window_resize denied by operator.');
           }
           if (ctx.getDesktopSecurity().readOnly) {
             throw new Error('Tool "window_resize" is blocked: Local Desktop is now in Read-Only mode.');
           }
+        }
+        if (useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')) {
+          return ctx.elevatedHelper.request(
+            'desktop.window.resize',
+            {
+              ...(args.id ? { id: String(args.id) } : {}),
+              ...(args.title ? { title: String(args.title) } : {}),
+              x: Number(args.x),
+              y: Number(args.y),
+              width: Number(args.width),
+              height: Number(args.height),
+            },
+            { signal: ctx?.signal }
+          );
         }
         return winProvider.resize({
           ...(args.id ? { id: String(args.id) } : {}),

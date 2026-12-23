@@ -577,4 +577,66 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.equal(st2.taskInstalled, false);
     assert.equal(st2.taskAllowElevatedTerminal, false);
   });
+
+  it('enforces capability gates and binary allowlist on desktop.window and desktop.meshagent RPCs', async () => {
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-win-mesh-')));
+    /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
+    let workerRuntime = null;
+    const helper = new ElevatedHelper({
+      runtimeDir: tmpDir,
+      handshakeTimeoutMs: 5_000,
+      isElevatedFn: async () => false,
+      getTaskStatusFn: async () => ({
+        supported: false,
+        installed: false,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath: '',
+        maxCapabilities: [],
+        allowElevatedTerminal: false,
+      }),
+      customLaunchFn: async ({ bootstrapPath }) => {
+        workerRuntime = await createElevatedWorkerRuntime({
+          bootstrapPath,
+          watchdogIntervalMs: 0,
+        });
+        return { ok: true, pid: process.pid };
+      },
+    });
+
+    try {
+      const en = await helper.enableForService('terminal');
+      assert.equal(en.ok, true);
+      await assert.rejects(() => helper.request('desktop.window.focus', { title: 'Test' }), /CAPABILITY_DISABLED/);
+      await assert.rejects(
+        () => helper.request('desktop.meshagent.exec', { action: 'install', filePath: 'C:\\meshagent.exe' }),
+        /CAPABILITY_DISABLED/
+      );
+
+      const enDesk = await helper.enableForService('desktop');
+      assert.equal(enDesk.ok, true);
+      if (process.platform === 'win32') {
+        await assert.rejects(
+          () => helper.request('desktop.meshagent.exec', { action: 'bad', filePath: 'C:\\meshagent.exe' }),
+          /action "install" or "uninstall"/
+        );
+        await assert.rejects(
+          () => helper.request('desktop.meshagent.exec', { action: 'install', filePath: 'C:\\Windows\\cmd.exe' }),
+          /verified MeshAgent/
+        );
+      } else {
+        await assert.rejects(
+          () => helper.request('desktop.window.focus', { title: 'Test' }),
+          /only supported on win32/
+        );
+        await assert.rejects(
+          () => helper.request('desktop.meshagent.exec', { action: 'install', filePath: 'C:\\meshagent.exe' }),
+          /only supported on win32/
+        );
+      }
+    } finally {
+      await helper.shutdown();
+      await /** @type {any} */ (workerRuntime)?.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

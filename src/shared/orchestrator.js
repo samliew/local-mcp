@@ -1455,6 +1455,7 @@ export class LocalBrowserMcpOrchestrator {
             isLoopback,
             dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
             tailscaleBin: this.config.tailscaleBin,
+            elevatedHelper: this.elevatedHelper,
           });
           this._desktopOpPromise = op;
           try {
@@ -1476,6 +1477,7 @@ export class LocalBrowserMcpOrchestrator {
             client: this.desktopService.meshctrl,
             isLoopback,
             dashboardPort: this.dashboard.getPort() || this.config.dashboardPort,
+            elevatedHelper: this.elevatedHelper,
           });
           this._desktopOpPromise = op;
           try {

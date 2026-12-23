@@ -391,6 +391,7 @@ export class LocalDesktopService extends McpServiceBase {
     return {
       ...super._buildToolContext(runtime),
       inputAdapter: this.inputAdapter,
+      elevatedHelper: this._elevatedHelper,
       getDesktopSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         allowScreenCapture: this.allowScreenCapture,

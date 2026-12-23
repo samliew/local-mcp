@@ -329,6 +329,7 @@ async function pollLocalAgentState(client, predicate, maxAttempts, intervalMs) {
  *   provisionTailscaleCertFn?: () => Promise<import('../../scripts/setup-meshcentral.mjs').TailscaleCertProvisionResult>,
  *   execFileFn?: InstallerExecRunner,
  *   runElevatedFn?: typeof runElevated,
+ *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
  *   pollAttempts?: number,
  *   pollIntervalMs?: number,
  *   skipCertProvision?: boolean,
@@ -438,20 +439,40 @@ export async function installLocalMeshAgent(opts) {
       platform,
     });
 
-    const elevate = opts.runElevatedFn ?? runElevated;
-    const elevRes = await elevate(
-      {
-        kind: 'exec_binary',
-        filePath: downloaded.filePath,
-        args: ['-fullinstall'],
-        ...(opts.execFileFn ? {} : { allowedDirs: [installersDir] }),
-      },
-      {
-        platform,
-        execFileFn: runExec,
-        timeoutMs: 120_000,
-      }
-    );
+    const useElevatedWorker =
+      platform === 'win32' &&
+      !opts.runElevatedFn &&
+      Boolean(opts.elevatedHelper?.hasCapability('desktop.meshagent')) &&
+      opts.elevatedHelper?.getStatus().method !== 'direct';
+    const elevRes = useElevatedWorker
+      ? await (async () => {
+          const workerRes = await opts.elevatedHelper?.request(
+            'desktop.meshagent.exec',
+            { action: 'install', filePath: downloaded.filePath, timeoutMs: 120_000 },
+            { timeoutMs: 125_000 }
+          );
+          return {
+            ok: Boolean(workerRes?.ok),
+            method: /** @type {'direct'} */ ('direct'),
+            exitCode: typeof workerRes?.exitCode === 'number' ? workerRes.exitCode : workerRes?.ok ? 0 : 1,
+            stdout: String(workerRes?.stdout ?? ''),
+            stderr: String(workerRes?.stderr ?? ''),
+            ...(workerRes?.ok ? {} : { errorKind: /** @type {'failed'} */ ('failed') }),
+          };
+        })()
+      : await (opts.runElevatedFn ?? runElevated)(
+          {
+            kind: 'exec_binary',
+            filePath: downloaded.filePath,
+            args: ['-fullinstall'],
+            ...(opts.execFileFn ? {} : { allowedDirs: [installersDir] }),
+          },
+          {
+            platform,
+            execFileFn: runExec,
+            timeoutMs: 120_000,
+          }
+        );
 
     if (!elevRes.ok) {
       return {
@@ -521,6 +542,7 @@ export async function installLocalMeshAgent(opts) {
  *   platform?: NodeJS.Platform,
  *   execFileFn?: InstallerExecRunner,
  *   runElevatedFn?: typeof runElevated,
+ *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
  *   existsSyncFn?: (p: string) => boolean,
  *   readdirFn?: (p: string) => Promise<string[]>,
  *   lstatFn?: (p: string) => Promise<{ isSymbolicLink: () => boolean, isFile: () => boolean }>,
@@ -589,23 +611,43 @@ export async function uninstallLocalMeshAgent(opts) {
   });
 
   const runExec = opts.execFileFn ?? defaultExecFile;
-  const elevate = opts.runElevatedFn ?? runElevated;
   try {
     const allowedDirs =
       platform === 'win32' ? [installersDir, path.dirname(WINDOWS_DEFAULT_AGENT_EXE)] : [installersDir];
-    const elevRes = await elevate(
-      {
-        kind: 'exec_binary',
-        filePath: binaryPath,
-        args: ['-fulluninstall'],
-        ...(opts.execFileFn ? {} : { allowedDirs }),
-      },
-      {
-        platform,
-        execFileFn: runExec,
-        timeoutMs: 120_000,
-      }
-    );
+    const useElevatedWorker =
+      platform === 'win32' &&
+      !opts.runElevatedFn &&
+      Boolean(opts.elevatedHelper?.hasCapability('desktop.meshagent')) &&
+      opts.elevatedHelper?.getStatus().method !== 'direct';
+    const elevRes = useElevatedWorker
+      ? await (async () => {
+          const workerRes = await opts.elevatedHelper?.request(
+            'desktop.meshagent.exec',
+            { action: 'uninstall', filePath: binaryPath, timeoutMs: 120_000 },
+            { timeoutMs: 125_000 }
+          );
+          return {
+            ok: Boolean(workerRes?.ok),
+            method: /** @type {'direct'} */ ('direct'),
+            exitCode: typeof workerRes?.exitCode === 'number' ? workerRes.exitCode : workerRes?.ok ? 0 : 1,
+            stdout: String(workerRes?.stdout ?? ''),
+            stderr: String(workerRes?.stderr ?? ''),
+            ...(workerRes?.ok ? {} : { errorKind: /** @type {'failed'} */ ('failed') }),
+          };
+        })()
+      : await (opts.runElevatedFn ?? runElevated)(
+          {
+            kind: 'exec_binary',
+            filePath: binaryPath,
+            args: ['-fulluninstall'],
+            ...(opts.execFileFn ? {} : { allowedDirs }),
+          },
+          {
+            platform,
+            execFileFn: runExec,
+            timeoutMs: 120_000,
+          }
+        );
 
     if (!elevRes.ok) {
       return {

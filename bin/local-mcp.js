@@ -11,7 +11,13 @@ import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
 import { forceKillPidIfNameMatches, forceKillPort } from '../src/shared/force-stop.js';
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { clearLastBuildError, writeLastBuildError } from '../src/shared/self-repair.js';
-import { installWindowsStartup, uninstallWindowsStartup } from '../src/shared/startup-installer.js';
+import {
+  getElevatedWorkerTaskStatus,
+  installElevatedWorkerTask,
+  installWindowsStartup,
+  uninstallElevatedWorkerTask,
+  uninstallWindowsStartup,
+} from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
 import { KeyringStore, redactToken } from '../src/shared/keyring-store.js';
 import { SettingsStore } from '../src/shared/settings-store.js';
@@ -231,10 +237,34 @@ async function main() {
 
   if (config.command === 'install-startup') {
     const cliScript = fileURLToPath(import.meta.url);
-    const extraArgs = rawArgv.filter((a) => a !== 'install-startup');
+    const installWorker = rawArgv.includes('--elevated-worker');
+    const allowElevatedTerminal = rawArgv.includes('--allow-elevated-terminal');
+    const extraArgs = rawArgv.filter(
+      (a) => a !== 'install-startup' && a !== '--elevated-worker' && a !== '--allow-elevated-terminal'
+    );
     const { scriptPath } = await installWindowsStartup({ cliScript, extraArgs });
     console.log(`Installed Windows login autostart launcher: ${scriptPath}`);
     console.log('Mode: background --daemon (Tailscale Funnel ON by default; pass --no-funnel to keep local-only).');
+    if (installWorker) {
+      const workerScriptPath = path.resolve(path.dirname(cliScript), '../src/shared/elevated-worker.js');
+      const taskRes = await installElevatedWorkerTask({
+        workerScriptPath,
+        allowElevatedTerminal,
+      });
+      if (!taskRes.ok) {
+        console.error(
+          `Failed to install elevated worker Scheduled Task (${taskRes.taskName}): ${taskRes.stderr || taskRes.errorKind || 'unknown error'}`
+        );
+        if (taskRes.manualCommand) {
+          console.error(`Run as Administrator: ${taskRes.manualCommand}`);
+        }
+        process.exit(1);
+      }
+      console.log(
+        `Installed prompt-free elevated worker Scheduled Task: ${taskRes.taskName} (${allowElevatedTerminal ? 'Desktop + Terminal' : 'Desktop only'}).`
+      );
+      console.log(`Admin-only policy written to: ${taskRes.policyPath}`);
+    }
     return;
   }
 
@@ -245,6 +275,16 @@ async function main() {
         ? `Removed Windows login autostart launcher: ${scriptPath}`
         : `No Windows login autostart launcher found at: ${scriptPath}`
     );
+    const removeWorkerRequested = rawArgv.includes('--elevated-worker');
+    const taskStatus = await getElevatedWorkerTaskStatus().catch(() => ({ installed: false }));
+    if (process.platform === 'win32' && (removeWorkerRequested || taskStatus.installed)) {
+      const taskRes = await uninstallElevatedWorkerTask();
+      console.log(
+        taskRes.ok
+          ? `Removed elevated worker Scheduled Task: ${taskRes.taskName}`
+          : `Failed to remove elevated worker Scheduled Task (${taskRes.taskName}): ${taskRes.stderr || taskRes.errorKind || 'unknown error'}`
+      );
+    }
     return;
   }
 

@@ -1,5 +1,5 @@
 // @ts-check
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { readFile, stat, unlink } from 'node:fs/promises';
 import net from 'node:net';
@@ -654,6 +654,76 @@ export async function createElevatedWorkerRuntime(options) {
           typeof params.delayMs === 'number' ? params.delayMs : undefined
         );
         return { ok: true };
+      }
+    }
+
+    if (capPrefix === 'desktop.window') {
+      if (!activeCapabilities.has('desktop.window')) {
+        throw new Error('CAPABILITY_DISABLED: desktop.window is not enabled on the elevated worker.');
+      }
+      if (platform !== 'win32') {
+        throw new Error(`Elevated desktop.window is only supported on win32 (current platform: ${platform}).`);
+      }
+      const desktopTools = await import('../local-desktop/tools.js');
+      if (method === 'desktop.window.focus') {
+        return await desktopTools.focusDesktopWindow({
+          ...(typeof params.id === 'string' && params.id ? { id: params.id } : {}),
+          ...(typeof params.title === 'string' && params.title ? { title: params.title } : {}),
+        });
+      }
+      if (method === 'desktop.window.resize') {
+        return await desktopTools.resizeDesktopWindow({
+          ...(typeof params.id === 'string' && params.id ? { id: params.id } : {}),
+          ...(typeof params.title === 'string' && params.title ? { title: params.title } : {}),
+          x: Number(params.x) || 0,
+          y: Number(params.y) || 0,
+          width: Number(params.width) || 0,
+          height: Number(params.height) || 0,
+        });
+      }
+    }
+
+    if (capPrefix === 'desktop.meshagent') {
+      if (!activeCapabilities.has('desktop.meshagent')) {
+        throw new Error('CAPABILITY_DISABLED: desktop.meshagent is not enabled on the elevated worker.');
+      }
+      if (platform !== 'win32') {
+        throw new Error(`Elevated desktop.meshagent is only supported on win32 (current platform: ${platform}).`);
+      }
+      if (method === 'desktop.meshagent.exec') {
+        const action = params.action === 'install' || params.action === 'uninstall' ? params.action : '';
+        if (!action) {
+          throw new Error('desktop.meshagent.exec requires action "install" or "uninstall".');
+        }
+        const filePath = typeof params.filePath === 'string' ? params.filePath.trim() : '';
+        const baseName = path.win32.basename(filePath);
+        if (!filePath || !/^meshagent.*\.exe$/i.test(baseName)) {
+          throw new Error('desktop.meshagent.exec only permits verified MeshAgent .exe installers.');
+        }
+        const st = await stat(filePath);
+        if (!st.isFile()) {
+          throw new Error(`MeshAgent binary "${filePath}" is not a file.`);
+        }
+        const flag = action === 'install' ? '-fullinstall' : '-fulluninstall';
+        const timeoutMs = Math.min(180_000, Math.max(5_000, Number(params.timeoutMs) || 120_000));
+        return await new Promise((resolve) => {
+          execFile(filePath, [flag], { shell: false, windowsHide: true, timeout: timeoutMs }, (err, stdout, stderr) => {
+            if (err) {
+              const code =
+                typeof (/** @type {{ code?: unknown }} */ (err).code) === 'number'
+                  ? /** @type {{ code: number }} */ (err).code
+                  : 1;
+              resolve({
+                ok: false,
+                exitCode: code,
+                stdout: String(stdout ?? ''),
+                stderr: String(stderr ?? '') || (err instanceof Error ? err.message : String(err)),
+              });
+              return;
+            }
+            resolve({ ok: true, exitCode: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+          });
+        });
       }
     }
 
