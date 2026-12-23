@@ -562,20 +562,19 @@ describe('OAuthServer branch coverage', () => {
     const tmpDir = await realpath(rawTmp);
     /** @type {http.Server | null} */
     let server = null;
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    const rateLimiter = new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 });
+    const oauth = new OAuthServer({
+      oauthFile: path.join(tmpDir, 'oauth.json'),
+      keyring,
+      rateLimiter,
+    });
     try {
-      const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
       await keyring.ensure();
       const restrictedKey = await keyring.createKey({
         name: 'Download Only',
         allowedServices: ['download'],
         allowedScopes: ['download:read'],
-      });
-
-      const rateLimiter = new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 });
-      const oauth = new OAuthServer({
-        oauthFile: path.join(tmpDir, 'oauth.json'),
-        keyring,
-        rateLimiter,
       });
       await oauth.load();
 
@@ -687,8 +686,12 @@ describe('OAuthServer branch coverage', () => {
       assert.equal(pNoScope.status, 403);
       assert.match((await pNoScope.json()).error_description, /not authorized/i);
     } finally {
-      server?.close();
-      await rm(tmpDir, { recursive: true, force: true });
+      if (server) {
+        await new Promise((resolve) => server?.close(() => resolve(undefined)));
+      }
+      await oauth.flush();
+      await keyring.flush();
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });
