@@ -1,6 +1,24 @@
 // @ts-check
 import { classifySql, extractSqlIdentifiers, validateReadOnlySql } from '../../shared/sql-guard.js';
 import {
+  closeDuckDbPool,
+  closeDuckDbPools,
+  describeDuckDbTable,
+  executeDuckDbWrite,
+  explainDuckDb,
+  listDuckDbSchemas,
+  queryDuckDb,
+  testDuckDbConnection,
+} from './duckdb-driver.js';
+import {
+  classifyRedisCommand,
+  closeRedisPool,
+  closeRedisPools,
+  executeRedisCommand,
+  scanRedisKeys,
+  testRedisConnection,
+} from './redis-driver.js';
+import {
   closeMysqlPool,
   closeMysqlPools,
   describeMysqlTable,
@@ -37,7 +55,7 @@ export const MAX_EXPORT_ROWS = 10_000;
  * Closes any cached PostgreSQL and MySQL pools cleanly on service shutdown.
  */
 export async function closeAllDbPools() {
-  await Promise.all([closePostgresPools(), closeMysqlPools()]);
+  await Promise.all([closePostgresPools(), closeMysqlPools(), closeDuckDbPools(), closeRedisPools()]);
 }
 
 /**
@@ -46,7 +64,7 @@ export async function closeAllDbPools() {
  * @param {string} id
  */
 export async function resetDbPool(id) {
-  await Promise.all([closePostgresPool(id), closeMysqlPool(id)]);
+  await Promise.all([closePostgresPool(id), closeMysqlPool(id), closeDuckDbPool(id), closeRedisPool(id)]);
 }
 
 /**
@@ -129,6 +147,8 @@ export async function testDbConnection(conn) {
   if (conn.driver === 'sqlite') return testSqliteConnection(conn);
   if (conn.driver === 'postgres') return testPostgresConnection(conn);
   if (conn.driver === 'mysql') return testMysqlConnection(conn);
+  if (conn.driver === 'duckdb') return testDuckDbConnection(conn);
+  if (conn.driver === 'redis') return testRedisConnection(conn);
   throw new Error(`Unsupported driver "${conn.driver}".`);
 }
 
@@ -142,6 +162,9 @@ export async function listDbSchemas(conn) {
   if (conn.driver === 'sqlite') items = await listSqliteSchemas(conn);
   else if (conn.driver === 'postgres') items = await listPostgresSchemas(conn);
   else if (conn.driver === 'mysql') items = await listMysqlSchemas(conn);
+  else if (conn.driver === 'duckdb') items = await listDuckDbSchemas(conn);
+  else if (conn.driver === 'redis')
+    throw new Error('Redis connections do not use SQL schemas; use db_redis_scan instead.');
   else throw new Error(`Unsupported driver "${conn.driver}".`);
 
   const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()));
@@ -163,6 +186,9 @@ export async function describeDbTable(conn, tableName, schemaName) {
   if (conn.driver === 'sqlite') return describeSqliteTable(conn, tableName);
   if (conn.driver === 'postgres') return describePostgresTable(conn, tableName, schemaName || 'public');
   if (conn.driver === 'mysql') return describeMysqlTable(conn, tableName, schemaName);
+  if (conn.driver === 'duckdb') return describeDuckDbTable(conn, tableName, schemaName || 'main');
+  if (conn.driver === 'redis')
+    throw new Error('Redis connections do not use SQL tables; use db_redis_command with TYPE/HKEYS/etc.');
   throw new Error(`Unsupported driver "${conn.driver}".`);
 }
 
@@ -171,10 +197,17 @@ export async function describeDbTable(conn, tableName, schemaName) {
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  * @param {string} sql
- * @param {{ params?: unknown[], maxRows?: number, maxOutputBytes?: number }} [opts]
+ * @param {{ params?: unknown[], maxRows?: number, maxOutputBytes?: number, mountedRoots?: string[] }} [opts]
  */
 export async function queryDb(conn, sql, opts = {}) {
-  const check = validateReadOnlySql(sql, { allowExplain: false, dialect: conn.driver });
+  if (conn.driver === 'redis') {
+    throw new Error('Redis connections do not support SQL queries; use db_redis_scan or db_redis_command.');
+  }
+  const check = validateReadOnlySql(sql, {
+    allowExplain: false,
+    allowMountedFiles: conn.driver === 'duckdb' && Boolean(conn.allowMountedFiles),
+    dialect: conn.driver,
+  });
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries are permitted.');
   }
@@ -192,6 +225,8 @@ export async function queryDb(conn, sql, opts = {}) {
   if (conn.driver === 'sqlite') raw = await querySqlite(conn, sql, params, maxRows);
   else if (conn.driver === 'postgres') raw = await queryPostgres(conn, sql, params, maxRows);
   else if (conn.driver === 'mysql') raw = await queryMysql(conn, sql, params, maxRows);
+  else if (conn.driver === 'duckdb')
+    raw = await queryDuckDb(conn, sql, params, maxRows, { mountedRoots: opts.mountedRoots });
   else throw new Error(`Unsupported driver "${conn.driver}".`);
 
   return sanitizeAndCapRows(
@@ -209,9 +244,17 @@ export async function queryDb(conn, sql, opts = {}) {
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  * @param {string} sql
  * @param {unknown[]} [params]
+ * @param {{ mountedRoots?: string[] }} [opts]
  */
-export async function explainDb(conn, sql, params = []) {
-  const check = validateReadOnlySql(sql, { allowExplain: false, dialect: conn.driver });
+export async function explainDb(conn, sql, params = [], opts = {}) {
+  if (conn.driver === 'redis') {
+    throw new Error('Redis connections do not support SQL EXPLAIN.');
+  }
+  const check = validateReadOnlySql(sql, {
+    allowExplain: false,
+    allowMountedFiles: conn.driver === 'duckdb' && Boolean(conn.allowMountedFiles),
+    dialect: conn.driver,
+  });
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries can be explained.');
   }
@@ -220,6 +263,7 @@ export async function explainDb(conn, sql, params = []) {
   if (conn.driver === 'sqlite') return explainSqlite(conn, sql, params);
   if (conn.driver === 'postgres') return explainPostgres(conn, sql, params);
   if (conn.driver === 'mysql') return explainMysql(conn, sql, params);
+  if (conn.driver === 'duckdb') return explainDuckDb(conn, sql, params, { mountedRoots: opts.mountedRoots });
   throw new Error(`Unsupported driver "${conn.driver}".`);
 }
 
@@ -246,5 +290,36 @@ export async function executeDbWrite(conn, sql, params = []) {
   if (conn.driver === 'sqlite') return executeSqliteWrite(conn, sql, params);
   if (conn.driver === 'postgres') return executePostgresWrite(conn, sql, params);
   if (conn.driver === 'mysql') return executeMysqlWrite(conn, sql, params);
+  if (conn.driver === 'duckdb') return executeDuckDbWrite(conn, sql, params);
+  if (conn.driver === 'redis') throw new Error('Redis connections use db_redis_command for writes, not db_execute.');
   throw new Error(`Unsupported driver "${conn.driver}".`);
 }
+
+/**
+ * Runs a bounded Redis `SCAN` on a Redis connection.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {{ match?: string, count?: number, maxKeys?: number, cursor?: string }} [opts]
+ */
+export async function scanRedisDb(conn, opts = {}) {
+  if (conn.driver !== 'redis') {
+    throw new Error(`Connection "${conn.id}" uses driver "${conn.driver}", not redis.`);
+  }
+  return scanRedisKeys(conn, opts);
+}
+
+/**
+ * Executes a validated Redis command on a Redis connection.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {string} command
+ * @param {unknown[]} [args]
+ */
+export async function executeRedisDbCommand(conn, command, args = []) {
+  if (conn.driver !== 'redis') {
+    throw new Error(`Connection "${conn.id}" uses driver "${conn.driver}", not redis.`);
+  }
+  return executeRedisCommand(conn, command, args);
+}
+
+export { classifyRedisCommand };

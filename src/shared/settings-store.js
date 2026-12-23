@@ -334,7 +334,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  */
 
 /**
- * @typedef {'sqlite' | 'postgres' | 'mysql'} DbDriverKind
+ * @typedef {'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis'} DbDriverKind
  */
 
 /**
@@ -358,7 +358,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} allowWrites
  * @property {number} maxRows
  * @property {number} timeoutMs
+ * @property {boolean} [allowMountedFiles]
  * @property {string[]} blockedTables
+ * @property {string[]} [blockedKeyPrefixes]
  * @property {string[]} redactedColumns
  * @property {DbSecrets} secrets
  * @property {string} createdAt
@@ -1610,7 +1612,7 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
 }
 
 const DB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const VALID_DB_DRIVERS = new Set(['sqlite', 'postgres', 'mysql']);
+const VALID_DB_DRIVERS = new Set(['sqlite', 'postgres', 'mysql', 'duckdb', 'redis']);
 
 /**
  * Strips raw credentials from a `DbConnection` for safe public / agent display.
@@ -1622,7 +1624,9 @@ export function toPublicDbConnection(conn) {
   const { secrets, ...pub } = conn;
   return {
     ...pub,
+    allowMountedFiles: Boolean(pub.allowMountedFiles),
     blockedTables: Array.isArray(pub.blockedTables) ? [...pub.blockedTables] : [],
+    blockedKeyPrefixes: Array.isArray(pub.blockedKeyPrefixes) ? [...pub.blockedKeyPrefixes] : [],
     redactedColumns: Array.isArray(pub.redactedColumns) ? [...pub.redactedColumns] : [],
     secretsConfigured: {
       password: Boolean(secrets?.password),
@@ -1685,7 +1689,9 @@ export function mergeDbSettings(patch, base) {
         : DEFAULT_DB_SETTINGS.defaultTimeoutMs,
     connections: baseConns.map((c) => ({
       ...c,
+      allowMountedFiles: Boolean(c.allowMountedFiles),
       blockedTables: Array.isArray(c.blockedTables) ? [...c.blockedTables] : [],
+      blockedKeyPrefixes: Array.isArray(c.blockedKeyPrefixes) ? [...c.blockedKeyPrefixes] : [],
       redactedColumns: Array.isArray(c.redactedColumns) ? [...c.redactedColumns] : [],
       secrets: { ...(c.secrets ?? {}) },
     })),
@@ -1723,7 +1729,7 @@ export function mergeDbSettings(patch, base) {
       const driver = /** @type {DbDriverKind} */ (
         typeof rc.driver === 'string' && VALID_DB_DRIVERS.has(rc.driver) ? rc.driver : (existing?.driver ?? 'sqlite')
       );
-      const defaultPort = driver === 'postgres' ? 5432 : driver === 'mysql' ? 3306 : 0;
+      const defaultPort = driver === 'postgres' ? 5432 : driver === 'mysql' ? 3306 : driver === 'redis' ? 6379 : 0;
       const nowIso = new Date().toISOString();
       /** @type {DbConnection} */
       const mergedConn = {
@@ -1749,10 +1755,16 @@ export function mergeDbSettings(patch, base) {
           typeof rc.timeoutMs === 'number' && Number.isFinite(rc.timeoutMs)
             ? Math.min(30_000, Math.max(1000, Math.round(rc.timeoutMs)))
             : (existing?.timeoutMs ?? next.defaultTimeoutMs),
+        allowMountedFiles:
+          typeof rc.allowMountedFiles === 'boolean' ? rc.allowMountedFiles : Boolean(existing?.allowMountedFiles),
         blockedTables:
           rc.blockedTables !== undefined
             ? normalizeStringList(rc.blockedTables, existing?.blockedTables ?? [])
             : [...(existing?.blockedTables ?? [])],
+        blockedKeyPrefixes:
+          rc.blockedKeyPrefixes !== undefined
+            ? normalizeStringList(rc.blockedKeyPrefixes, existing?.blockedKeyPrefixes ?? [])
+            : [...(existing?.blockedKeyPrefixes ?? [])],
         redactedColumns:
           rc.redactedColumns !== undefined
             ? normalizeStringList(rc.redactedColumns, existing?.redactedColumns ?? [])

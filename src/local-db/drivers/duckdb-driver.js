@@ -1,0 +1,490 @@
+// @ts-check
+/**
+ * Lazy-loaded DuckDB driver (`@duckdb/node-api`) for `Local DB`.
+ *
+ * Security & lifecycle invariants:
+ * - Disallows `:memory:` paths; requires a persistent local file path checked against `SecretGuard`.
+ * - Single-writer pooling: maintains at most one `DuckDBInstance` + `DuckDBConnection` per resolved
+ *   canonical file path so same-process `READ_ONLY` + `READ_WRITE` conflicts never occur.
+ * - Explicit handle teardown via `closeDuckDbPool(idOrPath)` and `closeDuckDbPools()` (critical on Windows).
+ * - Hard-blocks `ATTACH`, `COPY`, `EXPORT`, `INSTALL`, and `LOAD` in both read and write statements.
+ * - Keeps `enable_external_access = false` by default. When `conn.allowMountedFiles` is true and
+ *   mounted roots are provided, validates every `read_parquet`/`read_csv_auto`/`read_json_auto` call
+ *   strictly against static single-quoted path literals resolved inside mounted roots.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { checkSecretGuard } from '../../local-folder/secret-guard.js';
+import { lexSql, quoteSqliteIdent } from '../../shared/sql-guard.js';
+
+const HARD_BLOCKED_DUCKDB_KEYWORDS = new Set(['ATTACH', 'DETACH', 'COPY', 'EXPORT', 'IMPORT', 'INSTALL', 'LOAD']);
+const MOUNTED_FILE_FUNCTIONS = new Set(['READ_PARQUET', 'READ_CSV_AUTO', 'READ_JSON_AUTO']);
+
+/** @type {Map<string, { instance: any, connection: any, filePath: string, connIds: Set<string>, externalAccess: boolean }>} */
+const poolByPath = new Map();
+
+/** @type {Map<string, string>} */
+const pathByConnId = new Map();
+
+/** @type {Promise<any> | null} */
+let duckdbModulePromise = null;
+
+/**
+ * Lazy-loads `@duckdb/node-api` on first use.
+ *
+ * @returns {Promise<any>}
+ */
+async function loadDuckDbModule() {
+  if (!duckdbModulePromise) {
+    duckdbModulePromise = import('@duckdb/node-api');
+  }
+  return duckdbModulePromise;
+}
+
+/**
+ * Normalises a DuckDB cell value to a JSON-safe scalar.
+ *
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function normaliseCell(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'bigint') {
+    const n = Number(val);
+    return Number.isSafeInteger(n) ? n : val.toString();
+  }
+  if (val instanceof Date) return val.toISOString();
+  if (val instanceof Uint8Array || Buffer.isBuffer(val)) {
+    return `<BLOB ${val.byteLength} bytes>`;
+  }
+  if (typeof val === 'object') {
+    try {
+      return JSON.parse(
+        JSON.stringify(val, (_k, v) =>
+          typeof v === 'bigint' ? (Number.isSafeInteger(Number(v)) ? Number(v) : v.toString()) : v
+        )
+      );
+    } catch {
+      return String(val);
+    }
+  }
+  return val;
+}
+
+/**
+ * Resolves and validates a DuckDB file path using `SecretGuard`.
+ * Disallows `:memory:` and control characters. If the file exists, validates canonical `realpathSync`.
+ *
+ * @param {string} filePath
+ * @param {{ mustExist?: boolean }} [opts]
+ * @returns {string}
+ */
+export function resolveSafeDuckDbPath(filePath, opts = {}) {
+  const trimmed = String(filePath ?? '').trim();
+  if (!trimmed) {
+    throw new Error('DuckDB connection is missing filePath.');
+  }
+  if (/[\r\n\0]/.test(trimmed)) {
+    throw new Error('DuckDB filePath contains forbidden control characters.');
+  }
+  if (trimmed === ':memory:' || trimmed.toLowerCase().startsWith(':memory:')) {
+    throw new Error('In-memory ":memory:" DuckDB paths are not allowed as persistent connections.');
+  }
+  let resolved;
+  if (fs.existsSync(trimmed)) {
+    resolved = fs.realpathSync(trimmed);
+    const st = fs.statSync(resolved);
+    if (!st.isFile()) {
+      throw new Error(`DuckDB path "${path.basename(resolved)}" is not a regular file.`);
+    }
+  } else {
+    if (opts.mustExist) {
+      throw new Error(`DuckDB file "${path.basename(trimmed)}" does not exist.`);
+    }
+    const parent = path.dirname(path.resolve(trimmed));
+    const canonicalParent = fs.existsSync(parent) ? fs.realpathSync(parent) : parent;
+    resolved = path.join(canonicalParent, path.basename(trimmed));
+  }
+  if (checkSecretGuard(resolved).blocked) {
+    throw new Error(`Access denied: "${path.basename(resolved)}" is blocked by SecretGuard.`);
+  }
+  return resolved;
+}
+
+/**
+ * Checks whether a canonical path sits strictly inside one of the allowed mounted root paths.
+ *
+ * @param {string} candidatePath
+ * @param {string[]} mountedRoots
+ * @returns {boolean}
+ */
+function isInsideMountedRoots(candidatePath, mountedRoots) {
+  const canonicalCandidate = fs.existsSync(candidatePath)
+    ? fs.realpathSync(candidatePath)
+    : path.resolve(candidatePath);
+  for (const root of mountedRoots) {
+    if (!root) continue;
+    const canonicalRoot = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+    const rel = path.relative(canonicalRoot, canonicalCandidate);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return true;
+    }
+    if (rel === '') return true;
+  }
+  return false;
+}
+
+/**
+ * Validates DuckDB SQL against hard-blocked statements (`ATTACH`, `COPY`, `EXPORT`, `INSTALL`, `LOAD`)
+ * and, when `allowMountedFiles` is enabled, strictly enforces that any `read_parquet`/`read_csv_auto`/
+ * `read_json_auto` call uses a static single-quoted path literal inside mounted folder roots (no `glob()`
+ * or dynamic string concatenation).
+ *
+ * @param {string} sql
+ * @param {{ allowMountedFiles?: boolean, mountedRoots?: string[] }} [opts]
+ * @returns {{ usesMountedFiles: boolean }}
+ */
+export function validateDuckDbSqlPolicy(sql, opts = {}) {
+  const { tokens } = lexSql(sql, { dialect: 'duckdb' });
+  for (const tok of tokens) {
+    if (HARD_BLOCKED_DUCKDB_KEYWORDS.has(tok)) {
+      throw new Error(`DuckDB statement keyword "${tok}" is permanently blocked for security.`);
+    }
+    if (tok === 'GLOB') {
+      throw new Error('DuckDB function "GLOB" is blocked for security.');
+    }
+  }
+
+  let usesMountedFiles = false;
+  const hasMountedFn = tokens.some((t) => MOUNTED_FILE_FUNCTIONS.has(t));
+  if (!hasMountedFn) {
+    return { usesMountedFiles: false };
+  }
+
+  if (!opts.allowMountedFiles) {
+    throw new Error(
+      'Mounted file functions (read_parquet, read_csv_auto, read_json_auto) are disabled on this DuckDB connection.'
+    );
+  }
+  const roots = Array.isArray(opts.mountedRoots) ? opts.mountedRoots.filter(Boolean) : [];
+  if (roots.length === 0) {
+    throw new Error('Mounted file functions require at least one Local Folder mount.');
+  }
+
+  // Strip SQL comments so commented-out text cannot confuse argument extraction
+  const uncommented = String(sql)
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+
+  const fnRe = /\b(read_parquet|read_csv_auto|read_json_auto)\s*\(([^)]*)\)/gi;
+  let matchCount = 0;
+  let m;
+  while ((m = fnRe.exec(uncommented)) !== null) {
+    matchCount += 1;
+    const fnName = m[1];
+    const argBody = m[2].trim();
+    // First argument must be a single static single-quoted literal (no concatenation ||, no variables, no list/glob)
+    const firstArgMatch = /^'((?:''|[^'])*)'(?:\s*,|$)/.exec(argBody);
+    if (!firstArgMatch) {
+      throw new Error(
+        `DuckDB ${fnName}() requires a static single-quoted file path literal (no expressions, lists, or concatenation).`
+      );
+    }
+    const rawLit = firstArgMatch[1].replace(/''/g, "'");
+    if (!rawLit || /[\r\n\0*?[\]]/.test(rawLit)) {
+      throw new Error(`DuckDB ${fnName}() path literal must not contain wildcards or control characters.`);
+    }
+    if (/^[a-z]+:\/\//i.test(rawLit)) {
+      throw new Error(`DuckDB ${fnName}() remote URLs are not permitted; only local mounted files are allowed.`);
+    }
+    const resolved = path.resolve(rawLit);
+    if (checkSecretGuard(resolved).blocked) {
+      throw new Error(`Access denied: "${path.basename(resolved)}" is blocked by SecretGuard.`);
+    }
+    if (!isInsideMountedRoots(resolved, roots)) {
+      throw new Error(`Access denied: "${path.basename(resolved)}" is outside configured Local Folder mounts.`);
+    }
+    usesMountedFiles = true;
+  }
+
+  // Ensure every token occurrence was matched by the strict call-site regex
+  const tokenCount = tokens.filter((t) => MOUNTED_FILE_FUNCTIONS.has(t)).length;
+  if (matchCount !== tokenCount) {
+    throw new Error('DuckDB mounted file function call must use simple static single-quoted path arguments.');
+  }
+
+  return { usesMountedFiles };
+}
+
+/**
+ * Acquires (or reuses) the single-writer pooled DuckDB connection for a resolved file path.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {{ requireExternalAccess?: boolean }} [opts]
+ * @returns {Promise<{ instance: any, connection: any, filePath: string }>}
+ */
+async function acquireDuckDbPool(conn, opts = {}) {
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
+  const wantExternal = Boolean(opts.requireExternalAccess && conn.allowMountedFiles);
+
+  let entry = poolByPath.get(resolvedPath);
+  if (entry && entry.externalAccess !== wantExternal) {
+    // Reopen cleanly when switching enable_external_access setting
+    closeEntry(resolvedPath, entry);
+    entry = undefined;
+  }
+
+  if (!entry) {
+    const mod = await loadDuckDbModule();
+    const instance = await mod.DuckDBInstance.create(resolvedPath, {
+      enable_external_access: wantExternal ? 'true' : 'false',
+    });
+    const connection = await instance.connect();
+    entry = {
+      instance,
+      connection,
+      filePath: resolvedPath,
+      connIds: new Set(),
+      externalAccess: wantExternal,
+    };
+    poolByPath.set(resolvedPath, entry);
+  }
+
+  entry.connIds.add(conn.id);
+  pathByConnId.set(conn.id, resolvedPath);
+  return entry;
+}
+
+/**
+ * Safely closes a pooled DuckDB instance and connection.
+ *
+ * @param {string} resolvedPath
+ * @param {{ instance: any, connection: any, connIds: Set<string> }} entry
+ */
+function closeEntry(resolvedPath, entry) {
+  poolByPath.delete(resolvedPath);
+  for (const id of entry.connIds) {
+    if (pathByConnId.get(id) === resolvedPath) {
+      pathByConnId.delete(id);
+    }
+  }
+  try {
+    if (typeof entry.connection?.closeSync === 'function') entry.connection.closeSync();
+    else if (typeof entry.connection?.disconnectSync === 'function') entry.connection.disconnectSync();
+  } catch {
+    // ignore teardown error
+  }
+  try {
+    if (typeof entry.instance?.closeSync === 'function') entry.instance.closeSync();
+  } catch {
+    // ignore teardown error
+  }
+}
+
+/**
+ * Closes the pooled DuckDB handle for a given connection ID or resolved file path.
+ *
+ * @param {string} idOrPath
+ */
+export async function closeDuckDbPool(idOrPath) {
+  const mappedPath = pathByConnId.get(idOrPath) ?? idOrPath;
+  const entry = poolByPath.get(mappedPath);
+  if (entry) {
+    closeEntry(mappedPath, entry);
+  }
+}
+
+/**
+ * Closes all pooled DuckDB handles (critical for clean shutdown and Windows temp-dir cleanup).
+ */
+export async function closeDuckDbPools() {
+  for (const [resolvedPath, entry] of [...poolByPath.entries()]) {
+    closeEntry(resolvedPath, entry);
+  }
+  poolByPath.clear();
+  pathByConnId.clear();
+}
+
+/**
+ * Reads all rows from a DuckDB query into normalised JS objects.
+ *
+ * @param {any} connection
+ * @param {string} sql
+ * @param {unknown[]} [params]
+ * @returns {Promise<{ columns: string[], rows: Array<Record<string, unknown>> }>}
+ */
+async function runDuckDbQuery(connection, sql, params = []) {
+  const reader =
+    Array.isArray(params) && params.length > 0
+      ? await connection.runAndReadAll(sql, params)
+      : await connection.runAndReadAll(sql);
+  const columns = typeof reader.columnNames === 'function' ? reader.columnNames().map(String) : [];
+  const rawRows =
+    typeof reader.getRowObjectsJS === 'function'
+      ? reader.getRowObjectsJS()
+      : typeof reader.getRowObjects === 'function'
+        ? reader.getRowObjects()
+        : [];
+  const rows = rawRows.map((/** @type {Record<string, unknown>} */ rawRow) => {
+    /** @type {Record<string, unknown>} */
+    const clean = {};
+    for (const col of columns) {
+      clean[col] = normaliseCell(rawRow[col]);
+    }
+    return clean;
+  });
+  return { columns, rows };
+}
+
+/**
+ * Tests connectivity to a DuckDB database file and returns the DuckDB version.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @returns {Promise<{ ok: boolean, version: string, latencyMs: number }>}
+ */
+export async function testDuckDbConnection(conn) {
+  const t0 = Date.now();
+  const { connection } = await acquireDuckDbPool(conn);
+  const res = await runDuckDbQuery(connection, 'SELECT version() AS version');
+  const ver = res.rows[0]?.version ?? 'unknown';
+  return {
+    ok: true,
+    version: `DuckDB ${ver}`,
+    latencyMs: Date.now() - t0,
+  };
+}
+
+/**
+ * Lists tables and views in a DuckDB database.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @returns {Promise<Array<{ schema: string, name: string, type: string }>>}
+ */
+export async function listDuckDbSchemas(conn) {
+  const { connection } = await acquireDuckDbPool(conn);
+  const res = await runDuckDbQuery(
+    connection,
+    "SELECT table_schema AS schema_name, table_name AS name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END AS type FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog') ORDER BY table_schema, table_name"
+  );
+  return res.rows.map((r) => ({
+    schema: String(r.schema_name ?? 'main'),
+    name: String(r.name ?? ''),
+    type: String(r.type ?? 'table'),
+  }));
+}
+
+/**
+ * Describes columns for a DuckDB table or view.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {string} tableName
+ * @param {string} [schemaName='main']
+ */
+export async function describeDuckDbTable(conn, tableName, schemaName = 'main') {
+  const { connection } = await acquireDuckDbPool(conn);
+  const schema = schemaName || 'main';
+  const exists = await runDuckDbQuery(
+    connection,
+    'SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_name = ?',
+    [schema, tableName]
+  );
+  if (exists.rows.length === 0) {
+    throw new Error(`Table or view "${tableName}" not found in schema "${schema}".`);
+  }
+  const cols = await runDuckDbQuery(
+    connection,
+    'SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position',
+    [schema, tableName]
+  );
+  return {
+    schema,
+    table: tableName,
+    columns: cols.rows.map((c) => ({
+      name: String(c.column_name ?? ''),
+      type: String(c.data_type ?? ''),
+      nullable: String(c.is_nullable ?? 'YES').toUpperCase() !== 'NO',
+      defaultValue: c.column_default ?? null,
+      primaryKey: false,
+    })),
+    indexes: [],
+  };
+}
+
+/**
+ * Executes a validated read-only SQL query against a DuckDB database.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {string} sql
+ * @param {unknown[]} params
+ * @param {number} maxRows
+ * @param {{ mountedRoots?: string[] }} [opts]
+ * @returns {Promise<{ columns: string[], rows: Array<Record<string, unknown>>, truncated: boolean }>}
+ */
+export async function queryDuckDb(conn, sql, params, maxRows, opts = {}) {
+  const policy = validateDuckDbSqlPolicy(sql, {
+    allowMountedFiles: Boolean(conn.allowMountedFiles),
+    mountedRoots: opts.mountedRoots ?? [],
+  });
+  const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: policy.usesMountedFiles });
+  const res = await runDuckDbQuery(connection, sql, params);
+  const truncated = res.rows.length > maxRows;
+  return {
+    columns: res.columns,
+    rows: truncated ? res.rows.slice(0, maxRows) : res.rows,
+    truncated,
+  };
+}
+
+/**
+ * Runs `EXPLAIN` on a validated read-only DuckDB query.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {string} sql
+ * @param {unknown[]} [params]
+ * @param {{ mountedRoots?: string[] }} [opts]
+ */
+export async function explainDuckDb(conn, sql, params = [], opts = {}) {
+  const policy = validateDuckDbSqlPolicy(sql, {
+    allowMountedFiles: Boolean(conn.allowMountedFiles),
+    mountedRoots: opts.mountedRoots ?? [],
+  });
+  const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: policy.usesMountedFiles });
+  const res = await runDuckDbQuery(connection, `EXPLAIN ${sql}`, params);
+  return res.rows;
+}
+
+/**
+ * Executes an operator-approved write statement inside a DuckDB transaction.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {string} sql
+ * @param {unknown[]} [params]
+ */
+export async function executeDuckDbWrite(conn, sql, params = []) {
+  validateDuckDbSqlPolicy(sql, { allowMountedFiles: false, mountedRoots: [] });
+  const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: false });
+  await connection.run('BEGIN TRANSACTION');
+  try {
+    const reader =
+      Array.isArray(params) && params.length > 0
+        ? await connection.runAndReadAll(sql, params)
+        : await connection.runAndReadAll(sql);
+    await connection.run('COMMIT');
+    const rows = typeof reader.getRowObjectsJS === 'function' ? reader.getRowObjectsJS() : [];
+    const firstVal = rows[0] ? Object.values(rows[0])[0] : 0;
+    const changes = typeof firstVal === 'bigint' ? Number(firstVal) : Number(firstVal || 0);
+    return {
+      changes: Number.isFinite(changes) ? changes : 0,
+      lastInsertRowid: null,
+    };
+  } catch (err) {
+    try {
+      await connection.run('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+}
+
+export { quoteSqliteIdent };

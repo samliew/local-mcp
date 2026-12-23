@@ -7,13 +7,16 @@ import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
+  classifyRedisCommand,
   describeDbTable,
   executeDbWrite,
+  executeRedisDbCommand,
   explainDb,
   listDbSchemas,
   MAX_EXPORT_ROWS,
   MAX_QUERY_ROWS,
   queryDb,
+  scanRedisDb,
   testDbConnection,
 } from './drivers/driver-manager.js';
 
@@ -82,6 +85,14 @@ function requireEnabledConnection(store, connectionId) {
  */
 export function createDbTools(deps) {
   const { getStore, getReadOnly, getFolderMounts, getFolderReadOnly, onMetric = () => {} } = deps;
+  const getMountedRootPaths = () => {
+    const mm = getFolderMounts ? getFolderMounts() : null;
+    if (!mm || typeof mm.listMounts !== 'function') return [];
+    return mm
+      .listMounts()
+      .map((m) => String(m.rootPath || ''))
+      .filter(Boolean);
+  };
 
   return [
     {
@@ -290,6 +301,7 @@ export function createDbTools(deps) {
         const res = await queryDb(conn, String(args.sql), {
           params: Array.isArray(args.params) ? args.params : [],
           maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
+          mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
         });
         store.recordUse(conn.id);
         onMetric('query');
@@ -341,7 +353,9 @@ export function createDbTools(deps) {
       handler: async (args) => {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId));
-        const plan = await explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : []);
+        const plan = await explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : [], {
+          mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
+        });
         store.recordUse(conn.id);
         onMetric('query');
         return {
@@ -528,7 +542,11 @@ export function createDbTools(deps) {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId));
         const sql = String(args.sql);
-        const check = validateReadOnlySql(sql, { allowExplain: false, dialect: conn.driver });
+        const check = validateReadOnlySql(sql, {
+          allowExplain: false,
+          allowMountedFiles: conn.driver === 'duckdb' && Boolean(conn.allowMountedFiles),
+          dialect: conn.driver,
+        });
         if (!check.ok) {
           throw new Error(check.reason || 'db_export only supports single-statement read-only SELECT / WITH queries.');
         }
@@ -560,6 +578,7 @@ export function createDbTools(deps) {
           params: Array.isArray(args.params) ? args.params : [],
           maxRows,
           maxOutputBytes: MAX_EXPORT_BYTES,
+          mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
         });
 
         const payload =
@@ -596,6 +615,172 @@ export function createDbTools(deps) {
           truncated: result.truncated,
           redactedColumns: result.redactedColumns,
         };
+      },
+    },
+
+    {
+      name: 'db_redis_scan',
+      title: 'Scan Redis Keys (Bounded)',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'Scan keys in a Redis connection using bounded cursor-based SCAN (COUNT <= 200, max 20 iterations, max 1,000 keys) while automatically filtering out configured blockedKeyPrefixes.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        match: z.string().min(1).max(256).optional(),
+        count: z.number().int().min(1).max(200).optional(),
+        maxKeys: z.number().int().min(1).max(1000).optional(),
+        cursor: z.string().min(1).max(64).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Redis connection slug ID.' },
+          match: { type: 'string', description: 'Optional glob pattern (default "*").' },
+          count: { type: 'integer', minimum: 1, maximum: 200, description: 'Per-iteration SCAN COUNT hint (max 200).' },
+          maxKeys: { type: 'integer', minimum: 1, maximum: 1000, description: 'Maximum keys to return (max 1,000).' },
+          cursor: { type: 'string', description: 'Optional cursor to resume from a previous scan.' },
+        },
+        required: ['connectionId'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const res = await scanRedisDb(conn, {
+          match: typeof args.match === 'string' ? args.match : undefined,
+          count: typeof args.count === 'number' ? args.count : undefined,
+          maxKeys: typeof args.maxKeys === 'number' ? args.maxKeys : undefined,
+          cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+        });
+        store.recordUse(conn.id);
+        onMetric('query');
+        return {
+          connectionId: conn.id,
+          driver: conn.driver,
+          ...res,
+        };
+      },
+    },
+
+    {
+      name: 'db_redis_command',
+      title: 'Run Policy-Guarded Redis Command',
+      category: 'write',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'Execute a strictly allowlisted Redis read or write command against a named Redis connection. Enforces blockedKeyPrefixes on all key arguments, safe INFO sections only, Read-Only Mode, and ApprovalQueue gating on writes.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      zodSchema: z.object({
+        connectionId: z.string().min(1).max(64),
+        command: z.string().min(1).max(32),
+        args: z
+          .array(z.union([z.string(), z.number(), z.boolean()]))
+          .max(100)
+          .optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Redis connection slug ID.' },
+          command: {
+            type: 'string',
+            description:
+              'Allowlisted Redis command (read: PING, DBSIZE, INFO, GET, MGET, HGETALL, LRANGE, SMEMBERS, ZRANGE, etc.; write: SET, DEL, EXPIRE, HSET, LPUSH, SADD, ZADD, etc.).',
+          },
+          args: {
+            type: 'array',
+            items: { type: ['string', 'number', 'boolean'] },
+            description: 'Command arguments.',
+          },
+        },
+        required: ['connectionId', 'command'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const cmdArgs = Array.isArray(args.args) ? args.args : [];
+        const classified = classifyRedisCommand(String(args.command));
+
+        if (classified.kind === 'blocked') {
+          onMetric('writeBlocked');
+          throw new Error(`Redis command "${classified.command}" is permanently blocked for security.`);
+        }
+        if (classified.kind === 'unsupported') {
+          onMetric('writeBlocked');
+          throw new Error(`Redis command "${args.command}" is not in the Local DB allowlist.`);
+        }
+
+        if (classified.kind === 'write') {
+          if (getReadOnly()) {
+            onMetric('writeBlocked');
+            throw new Error(
+              `Local DB is in Read-Only mode. Disable Read-Only mode to execute Redis write "${classified.command}".`
+            );
+          }
+          if (!conn.allowWrites) {
+            onMetric('writeBlocked');
+            throw new Error(
+              `Connection "${conn.id}" is read-only. Enable "Allow Writes" in the Local DB dashboard first.`
+            );
+          }
+          if (typeof ctx?.requestApproval !== 'function') {
+            onMetric('writeBlocked');
+            throw new Error('Operator approval queue is unavailable; refusing unapproved Redis write.');
+          }
+          onMetric('approvalRequested');
+          const previewCmd = `${classified.command} ${cmdArgs.slice(0, 6).map(String).join(' ')}`.trim();
+          const decision = await ctx.requestApproval('db_redis_command', `${conn.id} (${classified.command})`, {
+            scopeKey: `db:${conn.id}:write`,
+            grantable: classified.command !== 'DEL',
+            preview: {
+              kind: 'structured',
+              title: `Redis ${classified.command} on ${conn.name} (${conn.id})`,
+              fields: {
+                Connection: `${conn.name} (${conn.id})`,
+                Command: previewCmd.slice(0, 240),
+                ArgCount: String(cmdArgs.length),
+              },
+            },
+          });
+          if (!decision?.approved) {
+            onMetric('writeBlocked');
+            const reason = decision?.reason ? `: ${decision.reason}` : '';
+            throw new Error(`Operator denied db_redis_command${reason}`);
+          }
+          if (getReadOnly()) {
+            onMetric('writeBlocked');
+            throw new Error('Local DB switched to Read-Only mode while awaiting approval; Redis write aborted.');
+          }
+          const liveConn = requireEnabledConnection(store, conn.id);
+          if (!liveConn.allowWrites) {
+            onMetric('writeBlocked');
+            throw new Error(`Writes were disabled on "${liveConn.id}" while awaiting approval; Redis write aborted.`);
+          }
+          const res = await executeRedisDbCommand(liveConn, classified.command, cmdArgs);
+          store.recordUse(liveConn.id);
+          onMetric('write');
+          return { connectionId: liveConn.id, driver: liveConn.driver, ...res };
+        }
+
+        const res = await executeRedisDbCommand(conn, classified.command, cmdArgs);
+        store.recordUse(conn.id);
+        onMetric('query');
+        return { connectionId: conn.id, driver: conn.driver, ...res };
       },
     },
   ];

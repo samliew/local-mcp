@@ -78,7 +78,7 @@ const FORBIDDEN_READ_FUNCTIONS = new Set([
  * and quoted string/identifier literals.
  *
  * @param {string} sql
- * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' }} [options]
+ * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis' }} [options]
  * @returns {SqlLexResult}
  */
 export function lexSql(sql, options = {}) {
@@ -248,7 +248,7 @@ export function lexSql(sql, options = {}) {
  * Classifies a SQL statement for read/write routing and approval policy.
  *
  * @param {string} sql
- * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' }} [options]
+ * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis' }} [options]
  * @returns {{
  *   kind: 'read' | 'write' | 'ddl' | 'explain' | 'other',
  *   firstKeyword: string,
@@ -292,7 +292,7 @@ export function classifySql(sql, options = {}) {
  * without write/DDL keywords or filesystem-escape table functions.
  *
  * @param {string} sql
- * @param {{ allowExplain?: boolean, dialect?: 'sqlite' | 'postgres' | 'mysql' }} [options]
+ * @param {{ allowExplain?: boolean, allowMountedFiles?: boolean, dialect?: 'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis' }} [options]
  * @returns {{ ok: true, sql: string } | { ok: false, reason: string }}
  */
 export function validateReadOnlySql(sql, options = {}) {
@@ -305,7 +305,9 @@ export function validateReadOnlySql(sql, options = {}) {
   }
 
   const first = tokens[0];
-  const allowedStarts = options.allowExplain ? ['SELECT', 'WITH', 'EXPLAIN'] : ['SELECT', 'WITH'];
+  const baseStarts =
+    options.dialect === 'duckdb' ? ['SELECT', 'WITH', 'SUMMARIZE', 'DESCRIBE', 'SHOW'] : ['SELECT', 'WITH'];
+  const allowedStarts = options.allowExplain ? [...baseStarts, 'EXPLAIN'] : baseStarts;
   if (!allowedStarts.includes(first)) {
     return {
       ok: false,
@@ -318,7 +320,13 @@ export function validateReadOnlySql(sql, options = {}) {
       return { ok: false, reason: `Keyword "${tok}" is not permitted in read-only SQL queries.` };
     }
     if (FORBIDDEN_READ_FUNCTIONS.has(tok)) {
-      return { ok: false, reason: `Function "${tok}" is blocked in read-only SQL queries.` };
+      const allowedMountedDuckDbFn =
+        options.dialect === 'duckdb' &&
+        options.allowMountedFiles === true &&
+        (tok === 'READ_PARQUET' || tok === 'READ_CSV_AUTO' || tok === 'READ_JSON_AUTO');
+      if (!allowedMountedDuckDbFn) {
+        return { ok: false, reason: `Function "${tok}" is blocked in read-only SQL queries.` };
+      }
     }
   }
 

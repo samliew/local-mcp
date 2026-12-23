@@ -63,7 +63,7 @@ export class LocalDbService extends McpServiceBase {
       id: 'db',
       name: 'Local DB',
       description:
-        'Read-first SQLite, PostgreSQL, and MySQL inspector with approval-gated SQL writes and bounded exports.',
+        'Read-first SQLite, DuckDB, PostgreSQL, MySQL, and Redis inspector with approval-gated writes and bounded exports.',
       routePrefix: '/db',
       dashboardPath: '/db',
       scopes: ['db:read', 'db:write'],

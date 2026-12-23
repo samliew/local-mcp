@@ -32,7 +32,7 @@ import { DEFAULT_DB_SETTINGS, mergeDbSettings, resolvePageSetupDismissed } from 
 function renderDbConnectionRowsHtml(connections) {
   const list = Array.isArray(connections) ? connections : [];
   if (list.length === 0) {
-    return `<tr><td colspan="6" class="muted">No database connections configured yet. Add a SQLite, PostgreSQL, or MySQL connection below.</td></tr>`;
+    return `<tr><td colspan="6" class="muted">No database connections configured yet. Add a SQLite, DuckDB, PostgreSQL, MySQL, or Redis connection below.</td></tr>`;
   }
   return list
     .map((c) => {
@@ -41,10 +41,10 @@ function renderDbConnectionRowsHtml(connections) {
       const driver = String(c.driver || 'sqlite');
       const enabled = c.enabled !== false;
       const allowWrites = Boolean(c.allowWrites);
-      const target =
-        driver === 'sqlite'
-          ? String(c.filePath || '')
-          : `${String(c.host || '127.0.0.1')}:${Number(c.port || 0)}${c.database ? `/${String(c.database)}` : ''}`;
+      const isFileDriver = driver === 'sqlite' || driver === 'duckdb';
+      const target = isFileDriver
+        ? String(c.filePath || '')
+        : `${String(c.host || '127.0.0.1')}:${Number(c.port || 0)}${c.database ? `/${String(c.database)}` : ''}`;
       const health = /** @type {Record<string, unknown>} */ (c.health || {});
       const lastTestOk = health.lastTestOk;
       const healthPill =
@@ -68,7 +68,7 @@ function renderDbConnectionRowsHtml(connections) {
         <td class="nowrap">
           <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
           <span class="pill ${allowWrites ? 'warn' : 'info'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
-          ${driver !== 'sqlite' ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
+          ${!isFileDriver ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
         </td>
         <td class="mono nowrap">max ${Number(c.maxRows || 200)} rows / ${Math.round(Number(c.timeoutMs || 10000) / 1000)}s</td>
         <td class="nowrap">${healthPill}</td>
@@ -77,7 +77,7 @@ function renderDbConnectionRowsHtml(connections) {
             <button type="button" class="btn" data-action="db-test" data-conn-id="${escapeHtml(id)}" data-tooltip="Run a read-only connectivity check.">Test</button>
             <button type="button" class="btn" data-action="db-edit" data-conn-id="${escapeHtml(id)}" data-tooltip="Load this connection into the editor.">Edit</button>
             <button type="button" class="btn" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable' : 'Enable'}</button>
-            ${driver !== 'sqlite' ? `<button type="button" class="btn" data-action="db-secret" data-conn-id="${escapeHtml(id)}" data-tooltip="Update write-only password or connection string.">Set Secret</button>` : ''}
+            ${!isFileDriver ? `<button type="button" class="btn" data-action="db-secret" data-conn-id="${escapeHtml(id)}" data-tooltip="Update write-only password or connection string.">Set Secret</button>` : ''}
             <button type="button" class="btn danger" data-action="db-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}">Delete</button>
           </div>
         </td>
@@ -123,13 +123,18 @@ function renderDbWidgetsScript(defaults) {
         const drvEl = document.getElementById('db-driver');
         if (!(drvEl instanceof HTMLSelectElement)) return;
         const drv = drvEl.value;
+        const isFile = drv === 'sqlite' || drv === 'duckdb';
         const sq = document.getElementById('db-sqlite-fields');
+        const duck = document.getElementById('db-duckdb-fields');
+        const redis = document.getElementById('db-redis-fields');
         const net = document.getElementById('db-net-fields');
-        if (sq) sq.classList.toggle('hidden', drv !== 'sqlite');
-        if (net) net.classList.toggle('hidden', drv === 'sqlite');
+        if (sq) sq.classList.toggle('hidden', !isFile);
+        if (duck) duck.classList.toggle('hidden', drv !== 'duckdb');
+        if (redis) redis.classList.toggle('hidden', drv !== 'redis');
+        if (net) net.classList.toggle('hidden', isFile);
         const portEl = document.getElementById('db-port');
-        if (portEl instanceof HTMLInputElement && (!portEl.value || portEl.value === '5432' || portEl.value === '3306')) {
-          portEl.value = drv === 'mysql' ? '3306' : '5432';
+        if (portEl instanceof HTMLInputElement && (!portEl.value || portEl.value === '5432' || portEl.value === '3306' || portEl.value === '6379')) {
+          portEl.value = drv === 'mysql' ? '3306' : drv === 'redis' ? '6379' : '5432';
         }
       }
 
@@ -148,6 +153,8 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-max-rows', DB_DEFAULTS.defaultMaxRows);
         setVal('db-timeout-ms', DB_DEFAULTS.defaultTimeoutMs);
         setVal('db-blocked-tables', '');
+        setVal('db-blocked-key-prefixes', '');
+        setChecked('db-allow-mounted-files', false);
         setVal('db-redacted-columns', '');
         setChecked('db-allow-writes', false);
         toggleDriverFields();
@@ -163,7 +170,7 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-driver', drv);
         setVal('db-filepath', c.filePath || '');
         setVal('db-host', c.host || '');
-        setVal('db-port', c.port || (drv === 'mysql' ? 3306 : 5432));
+        setVal('db-port', c.port || (drv === 'mysql' ? 3306 : drv === 'redis' ? 6379 : 5432));
         setVal('db-database', c.database || '');
         setVal('db-username', c.username || '');
         setVal('db-password', '');
@@ -172,6 +179,8 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-max-rows', c.maxRows || DB_DEFAULTS.defaultMaxRows);
         setVal('db-timeout-ms', c.timeoutMs || DB_DEFAULTS.defaultTimeoutMs);
         setVal('db-blocked-tables', Array.isArray(c.blockedTables) ? c.blockedTables.join(', ') : '');
+        setVal('db-blocked-key-prefixes', Array.isArray(c.blockedKeyPrefixes) ? c.blockedKeyPrefixes.join(', ') : '');
+        setChecked('db-allow-mounted-files', Boolean(c.allowMountedFiles));
         setVal('db-redacted-columns', Array.isArray(c.redactedColumns) ? c.redactedColumns.join(', ') : '');
         setChecked('db-allow-writes', Boolean(c.allowWrites));
         setVal('db-secret-id', c.id || '');
@@ -421,16 +430,39 @@ export function renderDbDashboardView(data) {
                 <label for="db-driver">Driver</label>
                 <select id="db-driver" data-no-autosave="true">
                   <option value="sqlite">SQLite (built-in node:sqlite)</option>
+                  <option value="duckdb">DuckDB (local analytics .duckdb)</option>
                   <option value="postgres">PostgreSQL (pg)</option>
                   <option value="mysql">MySQL / MariaDB (mysql2)</option>
+                  <option value="redis">Redis (ioredis)</option>
                 </select>
               </div>
             </div>
 
             <div id="db-sqlite-fields" class="row mt-10">
               <div class="field">
-                <label for="db-filepath">SQLite File Path</label>
+                <label for="db-filepath">Database File Path (.db / .sqlite / .duckdb)</label>
                 <input id="db-filepath" type="text" data-no-autosave="true" placeholder="/path/to/app.db" />
+              </div>
+            </div>
+
+            <div id="db-duckdb-fields" class="row mt-10 hidden">
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="db-allow-mounted-files">
+                      <span class="toggle-title">Allow Mounted Parquet / CSV / JSON Files</span>
+                      <span class="switch"><input id="db-allow-mounted-files" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Permits static single-quoted read_parquet / read_csv_auto / read_json_auto paths inside Local Folder mounts.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="db-redis-fields" class="row mt-10 hidden">
+              <div class="field">
+                <label for="db-blocked-key-prefixes">Blocked Key Prefixes (comma-separated)</label>
+                <input id="db-blocked-key-prefixes" type="text" data-no-autosave="true" placeholder="session:, secret:, auth:" />
               </div>
             </div>
 
@@ -655,11 +687,13 @@ export function renderDbDashboardView(data) {
           blockedTables: val('db-blocked-tables'),
           redactedColumns: val('db-redacted-columns'),
         };
-        if (drv === 'sqlite') {
+        if (drv === 'sqlite' || drv === 'duckdb') {
           payload.filePath = val('db-filepath');
+          if (drv === 'duckdb') payload.allowMountedFiles = chk('db-allow-mounted-files');
         } else {
           payload.host = val('db-host');
-          payload.port = Number(val('db-port') || (drv === 'mysql' ? 3306 : 5432));
+          payload.port = Number(val('db-port') || (drv === 'mysql' ? 3306 : drv === 'redis' ? 6379 : 5432));
+          if (drv === 'redis') payload.blockedKeyPrefixes = val('db-blocked-key-prefixes');
           payload.database = val('db-database');
           payload.username = val('db-username');
           payload.ssl = chk('db-ssl');

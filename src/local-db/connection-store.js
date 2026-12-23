@@ -6,7 +6,7 @@ import { DEFAULT_DB_SETTINGS, mergeDbSecrets, toPublicDbConnection } from '../sh
 export const DB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const MAX_DB_CONNECTIONS = 100;
 
-const VALID_DRIVERS = new Set(['sqlite', 'postgres', 'mysql']);
+const VALID_DRIVERS = new Set(['sqlite', 'postgres', 'mysql', 'duckdb', 'redis']);
 
 /**
  * @typedef {Object} DbConnectionHealth
@@ -87,7 +87,7 @@ export function validateDbConnectionInput(raw, existing, defaults) {
     typeof raw.driver === 'string' ? raw.driver.trim().toLowerCase() : (existing?.driver ?? 'sqlite')
   );
   if (!VALID_DRIVERS.has(driver)) {
-    throw new Error(`Unsupported database driver "${driver}". Allowed: sqlite, postgres, mysql.`);
+    throw new Error(`Unsupported database driver "${driver}". Allowed: sqlite, postgres, mysql, duckdb, redis.`);
   }
 
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 120) : (existing?.name ?? id);
@@ -101,8 +101,14 @@ export function validateDbConnectionInput(raw, existing, defaults) {
     typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs)
       ? Math.min(30_000, Math.max(1000, Math.round(raw.timeoutMs)))
       : (existing?.timeoutMs ?? defaults.defaultTimeoutMs ?? 10_000);
+  const allowMountedFiles =
+    typeof raw.allowMountedFiles === 'boolean' ? raw.allowMountedFiles : Boolean(existing?.allowMountedFiles);
   const blockedTables =
     raw.blockedTables !== undefined ? normalizeIdentifierList(raw.blockedTables) : [...(existing?.blockedTables ?? [])];
+  const blockedKeyPrefixes =
+    raw.blockedKeyPrefixes !== undefined
+      ? normalizeIdentifierList(raw.blockedKeyPrefixes)
+      : [...(existing?.blockedKeyPrefixes ?? [])];
   const redactedColumns =
     raw.redactedColumns !== undefined
       ? normalizeIdentifierList(raw.redactedColumns)
@@ -115,7 +121,7 @@ export function validateDbConnectionInput(raw, existing, defaults) {
   let username = '';
   const ssl = typeof raw.ssl === 'boolean' ? raw.ssl : (existing?.ssl ?? false);
 
-  if (driver === 'sqlite') {
+  if (driver === 'sqlite' || driver === 'duckdb') {
     const candidatePath = typeof raw.filePath === 'string' ? raw.filePath : (existing?.filePath ?? '');
     filePath = validateSqliteFilePath(candidatePath);
   } else {
@@ -123,13 +129,26 @@ export function validateDbConnectionInput(raw, existing, defaults) {
     if (/[\r\n\0\s]/.test(host)) {
       throw new Error('Database host contains invalid whitespace or control characters.');
     }
-    const defaultPort = driver === 'postgres' ? 5432 : 3306;
+    const defaultPort = driver === 'postgres' ? 5432 : driver === 'mysql' ? 3306 : 6379;
     const rawPort = raw.port !== undefined ? Number(raw.port) : (existing?.port ?? defaultPort);
     if (!Number.isFinite(rawPort) || rawPort < 1 || rawPort > 65535) {
       throw new Error(`Invalid port "${raw.port}" (must be 1-65535).`);
     }
     port = Math.round(rawPort);
-    database = typeof raw.database === 'string' ? raw.database.trim().slice(0, 255) : (existing?.database ?? '');
+    if (driver === 'redis') {
+      const rawDb =
+        raw.database !== undefined && raw.database !== ''
+          ? Number(raw.database)
+          : raw.db !== undefined && raw.db !== ''
+            ? Number(raw.db)
+            : Number(existing?.database || 0);
+      if (!Number.isInteger(rawDb) || rawDb < 0 || rawDb > 15) {
+        throw new Error(`Invalid Redis database index "${raw.database ?? raw.db}" (must be 0-15).`);
+      }
+      database = String(rawDb);
+    } else {
+      database = typeof raw.database === 'string' ? raw.database.trim().slice(0, 255) : (existing?.database ?? '');
+    }
     username = typeof raw.username === 'string' ? raw.username.trim().slice(0, 255) : (existing?.username ?? '');
     if (!host && !existing?.secrets?.connectionString && !(/** @type {any} */ (raw.secrets)?.connectionString)) {
       throw new Error(`${driver} connection requires host (or a connectionString secret).`);
@@ -149,9 +168,11 @@ export function validateDbConnectionInput(raw, existing, defaults) {
     username,
     ssl,
     allowWrites,
+    allowMountedFiles: driver === 'duckdb' ? allowMountedFiles : false,
     maxRows,
     timeoutMs,
     blockedTables,
+    blockedKeyPrefixes: driver === 'redis' ? blockedKeyPrefixes : [],
     redactedColumns,
     secrets: mergeDbSecrets(raw.secrets, existing?.secrets),
     createdAt: existing?.createdAt ?? nowIso,
