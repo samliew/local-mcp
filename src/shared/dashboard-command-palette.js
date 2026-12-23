@@ -295,7 +295,7 @@ export function getCommandPaletteClientScript() {
                 return;
               }
               if (typeof window.lmcpCopyWithToast === 'function') {
-                await window.lmcpCopyWithToast(url, 'Shared MCP URL copied.');
+                await window.lmcpCopyWithToast(url, { successMessage: 'Shared MCP URL copied.' });
               }
             } catch (err) {
               if (typeof window.showToast === 'function') {
