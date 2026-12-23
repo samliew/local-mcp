@@ -7,6 +7,7 @@
   - `@parcel/watcher`, `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown`, `unpdf`, `officeparser` (Local Folder live mount watching, search, editing, PDF/Office document extraction & web extraction).
   - `node-pty`, `strip-ansi`, `tree-kill`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-search`, `@xterm/addon-web-links`, `@xterm/addon-webgl` (Local Terminal PTY management & Live Terminal dashboard).
   - `clipboardy`, `screenshot-desktop`, `meshcentral`, `koffi` (Local Desktop clipboard, screen capture & integrated remote desktop sidecar).
+  - `@clack/prompts` (interactive `local-mcp init` CLI wizard), `@duckdb/node-api` & `ioredis` (Local DB DuckDB & Redis drivers), `@orama/orama` (Local Folder hybrid BM25/vector search), `@modelcontextprotocol/sdk` (Local Connector external MCP server federation), `croner` & `yaml` (Local Automation cron scheduler & YAML workflows).
   - `typescript` (pinned for runtime/tooling checks alongside dev tooling).
 - **Native Node.js Core**: `node:http`, `node:zlib` (Brotli/Gzip), `node:crypto` (SHA-256 + `timingSafeEqual`), `node:fs/promises`, `node:sqlite`, `node:test`.
 - **Dev Dependencies**: `@eslint/js`, `eslint`, `prettier`, `@types/node`, `@types/turndown`, `@modelcontextprotocol/ext-apps`, `@modelcontextprotocol/sdk`, `esbuild`, `sass`.
@@ -19,7 +20,7 @@
 |-- .githooks/pre-commit            # Opt-in pre-commit hook (typecheck + lint)
 |-- bin/local-mcp.js                # Unified CLI entrypoint
 |-- scripts/
-|   |-- build-assets.mjs            # Bundles all 7 MCP App HTMLs + Xterm/Idiomorph + compiles shared SCSS (`--check` in CI)
+|   |-- build-assets.mjs            # Bundles all 9 MCP App HTMLs + Xterm/Idiomorph + compiles shared SCSS (`--check` in CI)
 |   |-- build-pages.mjs             # Builds GitHub Pages static docs (`index.html`, `llms.txt`, `sitemap.xml`, `robots.txt`)
 |   |-- patch-meshcentral.mjs       # `postinstall` compatibility patch for MeshCentral optional deps
 |   |-- setup-mdm.mjs               # Idempotent checksum-verified portable MDM installer (`npm run setup:mdm`)
@@ -34,11 +35,13 @@
 |   |   |-- audit-formatter.js      # Shared Audit Log 7-column renderer, tool-aware JSON summaries, and payload modal script
 |   |   |-- audit-log.js            # Ring buffer, daily JSONL persistence, CSV/JSONL export, SSE, redaction, argsPayload, pre-parsed RPC summary
 |   |   |-- audit-store.js          # `node:sqlite` WAL audit persistence with optional FTS5 search & automatic LIKE fallback
+|   |   |-- client-config-generator.js # OS-aware MCP client config generator (`local-mcp client-config`)
 |   |   |-- cloudflare-manager.js   # Cloudflare Tunnel quick/named lifecycle
 |   |   |-- config.js               # CLI > env > config.json > defaults resolution
 |   |   |-- cursor.js               # Shared opaque pagination cursor helpers
 |   |   |-- dashboard-api-docs.js   # Reusable Dashboard API Reference parts (`renderApiDocsParts()`, embedded in `/hub?tab=api`)
 |   |   |-- dashboard-clipboard.js  # Shared client-side clipboard helper (`window.lmcpCopyText` / `window.lmcpCopyWithToast` with `execCommand` + `<dialog open>` fallback)
+|   |   |-- dashboard-command-palette.js # `Ctrl+K` / `Cmd+K` Command Palette overlay & fuzzy matcher
 |   |   |-- dashboard-datetime.js   # Shared SSR + client-side local-browser-time formatter (`renderLocalTimestampAttrs()`, `window.lmcpFormatLocalDateTime`, `window.lmcpLocalizeTimestamps`)
 |   |   |-- dashboard-hub.js        # Unified Developer Hub (`/hub`: Documentation `README.md`, API Reference, Tool Playground)
 |   |   |-- dashboard-playground.js # Reusable MCP Tool Playground parts (`renderPlaygroundParts()`, embedded in `/hub?tab=playground`)
@@ -49,6 +52,7 @@
 |   |   |-- force-stop.js           # Cross-platform hidden process-tree teardown & port-cleanup helpers
 |   |   |-- doctor.js               # Environment, tunnel, port, Playwright, LLM diagnostics
 |   |   |-- gateway-server.js       # Root OAuth 2.1 + multi-service HTTP/SSE gateway (`127.0.0.1:8932`)
+|   |   |-- init-wizard.js          # Interactive `@clack/prompts` onboarding wizard (`local-mcp init`)
 |   |   |-- keyring-store.js        # Master Keyring (`lmcp_…` keys, masking, scopes, services)
 |   |   |-- llm-providers.js        # Auto-detect 14 local runners + 6 cloud providers, per-service fallback chains
 |   |   |-- llm-secrets-store.js    # LLM API keys backed by `config.json` + env precedence
@@ -71,7 +75,7 @@
 |   |   |-- rest-router.js          # Opt-in `/<svc>/openapi.json` & `/<svc>/call` REST router
 |   |   |-- schemas.js              # Zod validation helpers & `jsonSchemaToZod()` runtime schema derivation
 |   |   |-- self-repair.js          # Bounded startup self-repair, TOCTOU-safe port-conflict resolver (`resolvePortConflict`), tunnel renewal & build-error markers
-|   |   |-- service-self-repair.js  # Per-service deep self-repair runners for all 7 services (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`)
+|   |   |-- service-self-repair.js  # Per-service deep self-repair runners for all 8 services (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`, `automation`)
 |   |   |-- service-dashboard-helpers.js # Shared Telemetry, Screenshot Gallery, Connection/QR, Setup Guide, Tool Toggles, Task Agent Fallback UI, Audit UI
 |   |   |-- service-plugin.js       # Service registry & health status contract
 |   |   |-- settings-store.js       # Atomic persistent `~/.local-mcp/config.json` store (incl. per-service `taskAgent`)
@@ -111,6 +115,7 @@
 |   |   |-- prompts.js, resources.js# MCP prompts & filesystem resources
 |   |   |-- mcp-app/                # Local Folder & Mounts MCP App (`app.js`, `template.html`, `panel.html`)
 |   |   |-- secret-guard.js         # Sensitive file/pattern redaction & blocking
+|   |   |-- semantic-index.js       # Orama BM25 + optional binary `.vec` vector hybrid search index
 |   |   |-- service.js              # `LocalFolderService` (`extends McpServiceBase`)
 |   |   |-- snapshot-store.js       # Pre-edit file snapshots & rollback
 |   |   |-- task-agent.js           # `folder_run_task` & `folder_review_diff`
@@ -144,36 +149,46 @@
 |   |   |-- service.js              # `LocalDownloadService` (`extends McpServiceBase`, non-blocking start, kill-switch limiter isolation)
 |   |   |-- task-agent.js           # Autonomous `download_run_task` LLM sub-agent over safe download tools
 |   |   `-- tools.js                # 20 core, synthetic & batch MCP tools (`download_*`, `download_probe_batch`, `download_control_batch`, `readOnlyAllowed` kill switches, `ApprovalQueue`)
-|   `-- local-connector/
-|       |-- connection-store.js     # Connection profiles, Saved Actions, OAuth/API-key metadata & strict validation
-|       |-- dashboard-view.js       # `/connector` dashboard view (Connections, Presets, OAuth 2.0, Saved Actions, Security, Task Agent, Audit)
-|       |-- http-client.js          # Origin-locked HTTP/GraphQL/webhook client with cross-origin auth-header stripping & secret scrubbing
-|       |-- mcp-app/                # Local Connector MCP App (`app.js`, `template.html`, `panel.html`)
-|       |-- oauth.js                # OAuth 2.0 PKCE S256 & Client Credentials flow manager with single-flight refresh
-|       |-- policy.js               # Path-traversal & GraphQL fail-closed mutation detection, cached glob allowlists & bounded `TokenBucketLimiter`
-|       |-- presets.js              # 12 built-in service connector presets
-|       |-- service.js              # `LocalConnectorService` (`extends McpServiceBase`, disabled by default)
-|       |-- task-agent.js           # Autonomous `connector_run_task` LLM sub-agent
-|       `-- tools.js                # 18 Zod-validated MCP tools (`connections_list`, `connection_call_api`, `connection_graphql`, `connection_paginate`, `connection_batch_call`, `connection_webhook_send`, Saved Actions & OAuth)
-|   `-- local-db/
-|       |-- connection-store.js     # Named SQLite/PostgreSQL/MySQL profiles, `blockedTables`, `redactedColumns` & write-only secrets
-|       |-- dashboard-view.js       # `/db` dashboard view (Connections, Safety Limits, Tools, Telemetry, Audit)
-|       |-- drivers/                # `driver-manager.js`, `sqlite-driver.js` (`node:sqlite`), lazy `postgres-driver.js` (`pg`) & `mysql-driver.js` (`mysql2`)
-|       |-- mcp-app/                # Local DB MCP App (`app.js`, `template.html`, `panel.html`)
-|       |-- service.js              # `LocalDbService` (`extends McpServiceBase`, disabled by default)
-|       `-- tools.js                # 8 Zod-validated MCP tools (`db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain`, `db_execute`, `db_export`)
+|   |-- local-connector/
+|   |   |-- connection-store.js     # Connection profiles (HTTP/GraphQL/webhook + external `mcp` servers), Saved Actions, OAuth/API-key metadata
+|   |   |-- dashboard-view.js       # `/connector` dashboard view (Connections, External MCP Servers, Presets, OAuth 2.0, Saved Actions, Security, Task Agent, Audit)
+|   |   |-- http-client.js          # Origin-locked HTTP/GraphQL/webhook client with cross-origin auth-header stripping & secret scrubbing
+|   |   |-- mcp-app/                # Local Connector MCP App (`app.js`, `template.html`, `panel.html`)
+|   |   |-- mcp-client-manager.js   # External MCP server federation manager (Streamable HTTP + opt-in stdio, SSRF/allowlist guards, tool proxying)
+|   |   |-- oauth.js                # OAuth 2.0 PKCE S256 & Client Credentials flow manager with single-flight refresh
+|   |   |-- policy.js               # Path-traversal & GraphQL fail-closed mutation detection, cached glob allowlists & bounded `TokenBucketLimiter`
+|   |   |-- presets.js              # 12 built-in service connector presets
+|   |   |-- service.js              # `LocalConnectorService` (`extends McpServiceBase`, disabled by default)
+|   |   |-- task-agent.js           # Autonomous `connector_run_task` LLM sub-agent
+|   |   `-- tools.js                # Zod-validated MCP tools (HTTP/GraphQL/webhooks, Saved Actions, OAuth & `connector_mcp_*` federation)
+|   |-- local-db/
+|   |   |-- connection-store.js     # Named SQLite/PostgreSQL/MySQL/DuckDB/Redis profiles, `blockedTables`, `redactedColumns` & write-only secrets
+|   |   |-- dashboard-view.js       # `/db` dashboard view (Connections, Safety Limits, Tools, Telemetry, Audit)
+|   |   |-- drivers/                # `driver-manager.js`, `sqlite-driver.js`, `postgres-driver.js`, `mysql-driver.js`, lazy `duckdb-driver.js` & `redis-driver.js`
+|   |   |-- mcp-app/                # Local DB MCP App (`app.js`, `template.html`, `panel.html`)
+|   |   |-- service.js              # `LocalDbService` (`extends McpServiceBase`, disabled by default)
+|   |   `-- tools.js                # 9 Zod-validated MCP tools (`db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain`, `db_execute`, `db_export`, `db_redis_command`)
+|   `-- local-automation/
+|       |-- cron-scheduler.js       # `croner`-backed cron scheduler with timezone support, overlap prevention & kill-switch pause gating
+|       |-- dashboard-view.js       # `/automation` dashboard view (Workflows, Run History, Safety Limits, Tools, Telemetry, Audit)
+|       |-- mcp-app/                # Local Automation MCP App (`app.js`, `template.html`, `panel.html`)
+|       |-- service.js              # `LocalAutomationService` (`extends McpServiceBase`, disabled by default)
+|       |-- tools.js                # 7 Zod-validated MCP tools (`automation_workflow_list/get/save/delete/run`, `automation_run_list/get`)
+|       |-- workflow-runner.js      # Topological DAG executor with `{{steps.<id>.output}}` interpolation, conditions & per-step approval/read-only enforcement
+|       `-- workflow-store.js       # Atomic `0o600` workflow definitions (`workflows.json`) and bounded run history (`runs.json`)
 `-- tests/
     |-- helpers/                    # Shared test utilities (`test-utils.js`)
-    |-- shared/                     # 62 shared gateway, auth, UI, TUI, tunnel, preset & orchestrator suites
-    |-- local-browser/              # 10 browser proxy, agent, humanize, MCP app & policy suites
-    |-- local-folder/               # 6 suites (`local-folder`, `sdk-conformance`, `batch-and-preset-tools`, `wave2-tools`, `folder-picker`, `mount-watcher`)
-    |-- local-terminal/             # 3 suites (`terminal.test.js`, `pty-manager.test.js`, `tools.test.js`)
-    |-- local-desktop/              # 7 desktop, MeshCentral setup/manager/dashboard, synthetic tools & E2E suites
-    |-- local-download/             # 5 suites (`mdm-installer`, `mdm-client`, `mdm-manager`, `download-tools`, `download-dashboard`)
-    |-- local-connector/            # 5 suites (`connection-store`, `policy`, `http-client`, `oauth`, `connector-tools`)
-    |-- local-db/                   # 3 suites (`connection-store`, `sqlite-driver`, `service-tools`)
-    |-- security/                   # 3 suites (`adversarial.test.js`, `code-review-fixes.test.js`, `code-review-regressions.test.js`)
-    `-- integration/                # 2 suites (`playwright-mcp.test.js`, `local-download.test.js` via `npm run test:integration`)
+    |-- shared/                     # Shared gateway, auth, UI, Command Palette, onboarding, client-config, TUI, tunnel & orchestrator suites
+    |-- local-browser/              # Browser proxy, agent, humanize, MCP app & policy suites
+    |-- local-folder/               # Folder, SDK conformance, batch/preset, wave2, hybrid/semantic search, picker & mount-watcher suites
+    |-- local-terminal/             # Terminal, PTY manager & tools suites
+    |-- local-desktop/              # Desktop, MeshCentral setup/manager/dashboard, native input, synthetic tools & E2E suites
+    |-- local-download/             # MDM installer, client, manager, download tools & dashboard suites
+    |-- local-connector/            # Connection store, policy, HTTP client, OAuth, tools & external MCP federation suites
+    |-- local-db/                   # Connection store, SQLite, DuckDB, Redis & service tools suites
+    |-- local-automation/           # Workflow store, DAG runner, cron scheduler & service/tools suites
+    |-- security/                   # Adversarial, code-review & regression suites
+    `-- integration/                # Opt-in live integration suites (`playwright-mcp.test.js`, `local-download.test.js` via `npm run test:integration`)
 ```
 
 ## 3. Port & Network Isolation Boundary
@@ -198,11 +213,13 @@
 - `meshcentral/`: Local MeshCentral runtime directory (`meshcentral-data/config.json`, `meshcentral-data/meshcentral.db`, owner-only `meshcentral-data/mcp-loginkey.txt`, `meshcentral-files/`, and `meshcentral-backups/`).
 - `bin/mdm/`: Managed portable Mister Download Manager binaries (`misterdownloadmanager[.exe]`, `misterdownloadmanager-cli[.exe]`, `version.json`).
 - `download/data/`: Isolated Mister Download Manager runtime state (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers).
+- `semantic-index/`: Optional Local Folder Orama BM25 + vector search snapshots (`<mountId>.json`, `0o600`).
+- `automation/`: Local Automation workflow definitions (`workflows.json`, `0o600`) and bounded execution history (`runs.json`, `0o600`).
 
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).
 2. Route root OAuth 2.1 discovery/authorization/token/registration endpoints (`/.well-known/*`, `/authorize`, `/token`, `/register`).
-3. Match unified root `/(mcp|sse|messages)(?:/<TOKEN>)?` (via `UnifiedMcpGateway`) or service prefix (`/(browser|folder|terminal|desktop|download|connector)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`404`).
+3. Match unified root `/(mcp|sse|messages)(?:/<TOKEN>)?` (via `UnifiedMcpGateway`) or service prefix (`/(browser|folder|terminal|desktop|download|connector|db|automation)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`404`).
 4. Authenticate via Bearer OAuth access token or path/header Master Keyring secret (`crypto.timingSafeEqual` on SHA-256 digests) and verify service + scope permissions.
-5. Check global Pause Kill-Switch (`503`) and dispatch to the target service (`BrowserProxy` → Playwright `127.0.0.1:8931` with `Host` rewrite and per-boot `x-lmcp-internal-secret`, or in-process `McpServiceBase` for Folder/Terminal/Desktop/Download/Connector).
+5. Check global Pause Kill-Switch (`503`) and dispatch to the target service (`BrowserProxy` → Playwright `127.0.0.1:8931` with `Host` rewrite and per-boot `x-lmcp-internal-secret`, or in-process `McpServiceBase` for Folder/Terminal/Desktop/Download/Connector/DB/Automation).
 6. Apply per-service `readOnly`, `PolicyEngine` / `MountManager` / `ApprovalQueue` checks, compress responses (`br`/`gzip`), and emit redacted `AuditEntry` records to JSONL + dashboard SSE.

@@ -1,6 +1,6 @@
 # Local MCP Agent Guide
 
-**`local-mcp`** — Node.js 22+ ESM multi-service MCP gateway (`Local Browser`, `Local Folder`, `Local Terminal`, `Local Desktop`, `Local Download`, `Local Connector`) with OAuth 2.1 / Master Keyring auth, Tailscale/Cloudflare tunnels, LLM task agents, Antigravity MCP App panels, and a loopback-only dashboard (`127.0.0.1:8933`).
+**`local-mcp`** — Node.js 22+ ESM multi-service MCP gateway (`Local Browser`, `Local Folder`, `Local Terminal`, `Local Desktop`, `Local Download`, `Local Connector`, `Local DB`, `Local Automation`) with OAuth 2.1 / Master Keyring auth, Tailscale/Cloudflare tunnels, LLM task agents, Antigravity MCP App panels, and a loopback-only dashboard (`127.0.0.1:8933`).
 
 ## Commands
 
@@ -31,9 +31,9 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 
 - `bin/local-mcp.js` — CLI entrypoint
 - `src/shared/` — Orchestrator, gateway, OAuth, dashboard server/shell, LLM providers, security guards
-- `src/local-{browser,folder,terminal,desktop,download,connector}/` — Per-service MCP tools, managers, dashboard views, `mcp-app/` panels
+- `src/local-{browser,folder,terminal,desktop,download,connector,db,automation}/` — Per-service MCP tools, managers, dashboard views, `mcp-app/` panels
 - `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `typecheck.mjs`, setup scripts
-- `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 87% lines / 73% branches / 76% functions)
+- `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 90% lines / 80% branches / 80% functions)
 - `.github/workflows/` — `ci.yml` (`ubuntu-latest` + `windows-latest`, Node 22 & 24), `pages.yml`, `release.yml`
 - `.githooks/` — Opt-in hooks (`pre-commit`, `commit-msg`)
 

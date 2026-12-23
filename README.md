@@ -8,7 +8,7 @@
 [![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
 [![Local MCP](https://mcprush.com/badge/samliew-local-mcp/card.svg)](https://mcprush.com/to/samliew-local-mcp)
 
-Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, and **authenticated API/webhook connectors** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
+Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, **authenticated API/webhook & external MCP connectors**, **local databases**, and **scheduled DAG automations** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
 ## Contents
 
@@ -32,18 +32,20 @@ Expose private local capabilities — **browser**, **files**, **terminal**, **de
 | Service | Highlights |
 | --- | --- |
 | **Local Browser** | Pinned `@playwright/mcp`; Bridge extension auto-detect (`mmlmfjhmonkocbjadbfplnigmagldckm`) with managed Chrome fallback; Read-Only Mode; SSRF/domain guardrails; ApprovalQueue; `sharp` screenshot optimization; behavioral humanization; self-healing recipes; LLM-driven `browser_run_task`. |
-| **Local Folder** | Scoped multi-mount filesystem; ripgrep search; read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
+| **Local Folder** | Scoped multi-mount filesystem; ripgrep search; hybrid BM25 + optional vector semantic search (`Orama`); read-only `git` tools; code outline tools; safe `batch_edit`; web fetch to Markdown; preset shell commands; resources/prompts; snapshot rollback. |
 | **Local Terminal** | Interactive PTY sessions (`node-pty`, `spawn` fallback); batch session reads & command execution; Command Presets; Read-Only Mode; ApprovalQueue (on by default; toggle **Disable ApprovalQueue** in `/terminal`). |
 | **Local Desktop** | `clipboard_read`, `clipboard_write` (Read-Only gated), `screen_displays`, `screen_capture` (needs **Allow Screen Capture**), warm-pooled `screen_ocr`, `active_window`, `window_*`, `desktop_snapshot`, `window_batch_manage`, and integrated **MeshCentral** browser Remote Desktop (`remote_desktop_*`, one-click Launch & loopback-only MeshAgent install/uninstall). |
 | **Local Download** | Headless **Mister Download Manager** sidecar (`npm run setup:mdm` or one-click loopback install); multi-connection HTTP(S)/FTP(S)/magnet downloads, SSRF + redirect pre-resolution, folder confinement, `yt-dlp`/`ffmpeg` media inspection & download, cross-platform safe `.zip`/`.tar.gz` inspection & extraction, `ApprovalQueue` gates, and `download_run_task`. |
-| **Local Connector** | *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 built-in presets, Saved Actions, origin lock, cloud-metadata/self-port SSRF guards, secret scrubbing, and `connector_run_task`. |
+| **Local Connector** | *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, external MCP server federation (Streamable HTTP & opt-in `stdio`), 12 built-in presets, Saved Actions, origin lock, SSRF guards, secret scrubbing, and `connector_run_task`. |
+| **Local DB** | *(Disabled by default)* Multi-engine local/remote database access for **SQLite** (`node:sqlite`), **PostgreSQL**, **MySQL**, **DuckDB** (Parquet/CSV/JSON analytics), and **Redis** (`db_redis_command`) with table/column redaction, read-only defaults, and `ApprovalQueue` write gates. |
+| **Local Automation** | *(Disabled by default)* Cross-service topological DAG workflows with `{{steps.<id>.output}}` templating, `croner` cron schedules, overlap prevention, per-step read-only/approval enforcement, kill-switch gating, and bounded run history. |
 
 Cross-cutting:
 
 - **Gateway & tunnels**: one shared MCP gateway (`/mcp`) on `127.0.0.1:8932`; Tailscale Funnel (conflict-checked, surgical teardown) or Cloudflare Tunnel (`cloudflared` quick/named); Brotli/Gzip.
 - **Dual auth**: OAuth 2.1 + PKCE + Dynamic Client Registration, or URL + Token using scoped 256-bit keys (`lmcp_…`).
-- **Antigravity MCP App Panels**: 7 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, **Local Desktop & Remote Access**, and **Local Connector**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
-- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`; Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
+- **Antigravity MCP App Panels**: 9 self-contained `ui://` panels (`aux_pane` + `global` entrypoints) — **Browser Inspector**, **Local-MCP Control Center**, **Local Terminal**, **Local Download Queue**, **Local Folder & Mounts**, **Local Desktop & Remote Access**, **Local Connector**, **Local DB**, and **Local Automation**. Mutating controls are restricted to same-machine `localhost` callers when Read-Only Mode is off and the key profile is not `readonly`.
+- **Dashboard** (`http://127.0.0.1:8933`, loopback only): Overview plus `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/db`, `/automation`; global **Command Palette** (`Ctrl+K` / `Cmd+K`), MCP Client Config Generator, Per-Tool Access toggles, telemetry, pending approvals, kill-switch pause, searchable audit log, system tray, desktop notifications.
 
 ## Tools
 
@@ -68,7 +70,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `list_directories`, `get_file_info`, `batch_stat` |
-| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search` |
+| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search`, `folder_index_status`, `folder_index_rebuild`, `folder_semantic_search` |
 | Structured data & PDF | `data_inspect`, `data_query` (SQL over CSV/TSV/JSONL/XLSX/Parquet), `pdf_inspect_form`, `pdf_fill_form`, `pdf_merge`, `pdf_stamp` |
 | Code intelligence | `file_outline`, `read_symbol`, `ast_search`, `ast_replace` |
 | Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `batch_file_ops`, `create_directory`, `move_file`, `delete_file` |
@@ -113,6 +115,7 @@ Cross-cutting:
 | Connections & presets | `connections_list`, `connection_get`, `connection_presets_list`, `connection_add` (non-secret, `ApprovalQueue`), `connection_update`, `connection_delete`, `connection_toggle`, `connection_webhook_add`, `connection_test` |
 | API, GraphQL & webhooks | `connection_call_api`, `connection_graphql`, `connection_paginate`, `connection_batch_call`, `connection_webhook_send` |
 | Saved Actions & OAuth 2.0 | `connection_action_list`, `connection_action_run`, `connection_oauth_status`, `connection_oauth_start` |
+| External MCP Federation | `connector_mcp_servers_list`, `connector_mcp_server_connect`, `connector_mcp_server_disconnect`, `connector_mcp_tools_list`, `connector_mcp_call_tool` |
 | MCP App Panel | `connector_open_panel`, `connector_app_get_state` |
 | 🤖 Task agent | `connector_run_task` (`ApprovalQueue` gated) |
 
@@ -121,8 +124,16 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Read & inspect | `db_list_connections`, `db_test_connection`, `db_list_schemas`, `db_describe_table`, `db_query`, `db_explain` |
-| Write & export | `db_execute` (`allowWrites` + `ApprovalQueue` SQL preview), `db_export` (CSV/JSON to `local-folder` mount) |
+| Write, Redis & export | `db_execute` (`allowWrites` + `ApprovalQueue` SQL preview), `db_export` (CSV/JSON to `local-folder` mount), `db_redis_command` (read-only allowlist by default; writes require `allowWrites` + `ApprovalQueue`) |
 | MCP App Panel | `db_open_panel`, `db_app_get_state` |
+
+### Local Automation
+
+| Group | Tools |
+| --- | --- |
+| Workflows & schedules | `automation_workflow_list`, `automation_workflow_get`, `automation_workflow_save` (`ApprovalQueue`), `automation_workflow_delete` (`ApprovalQueue`), `automation_workflow_run` |
+| Run history | `automation_run_list`, `automation_run_get` |
+| MCP App Panel | `automation_open_panel`, `automation_app_get_state` |
 
 ## Configuring LLMs for Task Agents
 
@@ -164,7 +175,9 @@ flowchart LR
     Proxy --> T["Local Terminal"]
     Proxy --> D["Local Desktop"]
     Proxy --> DL["Local Download<br/>(MDM headless)"]
-    Proxy --> CN["Local Connector<br/>(APIs & Webhooks)"]
+    Proxy --> CN["Local Connector<br/>(APIs, Webhooks & MCP)"]
+    Proxy --> DB["Local DB<br/>(SQLite, PG, MySQL, DuckDB, Redis)"]
+    Proxy --> AU["Local Automation<br/>(DAG Workflows & Cron)"]
     Dash["Dashboard<br/>127.0.0.1:8933<br/>(never tunneled)"] -.manages.- Proxy
 ```
 
@@ -235,6 +248,8 @@ Run `node bin/local-mcp.js help` for the full list.
 
 | Command | Purpose |
 | --- | --- |
+| `init` | Interactive onboarding wizard to pick services, folders, auth, tunnel & client config. |
+| `client-config` | Generate or print MCP client JSON configs (Claude Desktop, Cursor, VS Code, Windsurf, Cline, Antigravity). |
 | `start` (default) | Launch Playwright, gateway, dashboard, and Funnel. |
 | `status` | Show live status. |
 | `doctor` | Diagnose environment, Playwright, sharp, Tailscale, ports. |
@@ -277,6 +292,8 @@ Runtime data lives in `~/.local-mcp/` (override with `--data-dir`).
 | `meshcentral/` | Isolated MeshCentral runtime (`meshcentral-data/config.json`, owner-only `mcp-loginkey.txt`, `meshcentral-files/`, `meshcentral-backups/`, `installers/`). |
 | `download/data/` | Isolated Mister Download Manager runtime (`downloads.json`, `settings.json`, `ipc.json`, logs, helpers). |
 | `bin/` | Optional `cloudflared` and managed `mdm/` portable sidecar binaries (`npm run setup:mdm`). |
+| `semantic-index/` | Optional Local Folder Orama BM25 + vector search snapshots (`0600`). |
+| `automation/` | Local Automation workflow definitions (`workflows.json`) and bounded run history (`runs.json`). |
 
 Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.json` > defaults.
 
