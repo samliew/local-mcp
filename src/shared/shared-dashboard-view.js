@@ -174,7 +174,6 @@ export function renderSharedDashboardView(state) {
                     state.settings?.readOnlyMode ||
                     (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
                   );
-                  const elevDisabled = svcRo || !isSameMachine;
                   const elevAttr = svcRo
                     ? ' disabled title="Blocked while Read-Only Mode is ON."'
                     : !isSameMachine
