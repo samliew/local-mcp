@@ -39,7 +39,14 @@ import {
   testDbConnection,
 } from '../../src/local-db/drivers/driver-manager.js';
 import { resolveSafeDuckDbPath, validateDuckDbSqlPolicy } from '../../src/local-db/drivers/duckdb-driver.js';
-import { chunkFileContent, classifyIndexableFile, computeMountHash } from '../../src/local-folder/semantic-index.js';
+import {
+  chunkFileContent,
+  classifyIndexableFile,
+  computeMountHash,
+  cosineSimilarity,
+  parseVectorSidecar,
+  serializeVectorSidecar,
+} from '../../src/local-folder/semantic-index.js';
 import { createMcpFederationTools } from '../../src/local-connector/mcp-federation-tools.js';
 import {
   closeRedisPool,
@@ -1188,5 +1195,147 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     const body2 = /** @type {any} */ (await res2.json());
     assert.equal(body2.headers.Authorization, 'Bearer keep');
     assert.equal(body2.headers['X-Trace'], '1');
+  });
+
+  it('exercises semantic-index vector sidecar and CronScheduler guard/notify branches', async () => {
+    // cosineSimilarity edge cases
+    assert.equal(cosineSimilarity([], [1, 2]), 0);
+    assert.equal(cosineSimilarity([0, 0], [1, 2]), 0);
+    assert.ok(Math.abs(cosineSimilarity([1, 0], [1, 0]) - 1) < 1e-6);
+
+    // serializeVectorSidecar & parseVectorSidecar edge cases
+    const goodVec = new Float32Array([1, 2, 3]);
+    const wrongVec = new Float32Array([1, 2]);
+    const vecMap = new Map([
+      ['a', goodVec],
+      ['skip', wrongVec],
+    ]);
+    const meta = { embeddingsMode: 'local', embeddingModel: 'm1', dims: 3 };
+    const buf = serializeVectorSidecar(meta, vecMap);
+    const parsed = parseVectorSidecar(buf, meta);
+    assert.ok(parsed);
+    assert.equal(parsed.dims, 3);
+    assert.equal(parsed.vectors.size, 1);
+    assert.ok(parsed.vectors.has('a'));
+    assert.equal(parseVectorSidecar(/** @type {any} */ ('not-a-buffer'), meta), null);
+    assert.equal(parseVectorSidecar(Buffer.from('bad'), meta), null);
+    assert.equal(parseVectorSidecar(Buffer.from('WRONGMAGIC00000000'), meta), null);
+    assert.equal(parseVectorSidecar(buf, { embeddingsMode: 'remote', embeddingModel: 'm1' }), null);
+    assert.equal(parseVectorSidecar(buf, { embeddingsMode: 'local', embeddingModel: 'other' }), null);
+    assert.equal(parseVectorSidecar(buf.subarray(0, buf.length - 4), meta), null);
+
+    // Build a truncated header-length buffer and corrupt-JSON buffer
+    const magic = buf.subarray(0, 4);
+    const hugeLen = Buffer.alloc(4);
+    hugeLen.writeUInt32BE(99999, 0);
+    assert.equal(parseVectorSidecar(Buffer.concat([magic, hugeLen]), meta), null);
+    const badJson = Buffer.from('{bad', 'utf8');
+    const badJsonLen = Buffer.alloc(4);
+    badJsonLen.writeUInt32BE(badJson.length, 0);
+    assert.equal(parseVectorSidecar(Buffer.concat([magic, badJsonLen, badJson]), meta), null);
+
+    // CronScheduler corrupt state, invalid cron, guard skips, and webhook alert paths
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v17-sched-'));
+    try {
+      const statePath = path.join(tmpDir, 'sched-state.json');
+      fs.writeFileSync(statePath, '{corrupt', 'utf8');
+
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      const runner = new WorkflowRunner({
+        workflowStore: store,
+        dispatchTool: async (_svc, tool) => {
+          if (tool === 'fail_step') throw new Error('boom');
+          return { content: [{ type: 'text', text: '{"ok":true}' }] };
+        },
+      });
+      const notified = [];
+      let roSvc = '';
+      const sched = new CronScheduler({
+        workflowStore: store,
+        workflowRunner: runner,
+        statePath,
+        isReadOnly: (svc) => roSvc === svc,
+        webhookNotifier: /** @type {any} */ ({
+          notify: async (/** @type {string} */ evt, /** @type {string} */ title) => {
+            notified.push({ evt, title });
+            if (title.includes('Throw')) throw new Error('webhook down');
+          },
+        }),
+      });
+
+      // Invalid cron + disabled workflow in syncSchedules
+      store.upsert({
+        id: 'wf-disabled',
+        name: 'Disabled',
+        enabled: false,
+        steps: [{ id: 's1', service: 'folder', tool: 'read_step', readOnlyHint: true }],
+        schedule: { cron: '* * * * *', enabled: true, timezone: 'UTC' },
+      });
+      store.upsert({
+        id: 'wf-bad-cron',
+        name: 'Bad Cron',
+        enabled: true,
+        steps: [{ id: 's1', service: 'folder', tool: 'read_step', readOnlyHint: true }],
+        schedule: { cron: 'not a valid cron', enabled: true, timezone: 'UTC' },
+      });
+      sched.start();
+      sched.stop();
+
+      // Disabled skip
+      const rDisabled = await sched.executeScheduledWorkflow('wf-disabled');
+      assert.equal(rDisabled.executed, false);
+
+      // Blocked unattended write
+      store.upsert({
+        id: 'wf-write-block',
+        name: 'Write Block',
+        enabled: true,
+        steps: [{ id: 'w1', service: 'folder', tool: 'write_step', readOnlyHint: false }],
+        schedule: { cron: '* * * * *', enabled: true, allowUnattendedWrite: false },
+      });
+      const rBlock = await sched.executeScheduledWorkflow('wf-write-block', new Date('2026-12-23T01:00:00Z'));
+      assert.equal(rBlock.executed, false);
+      assert.match(String(rBlock.skippedReason), /allowUnattendedWrite/i);
+
+      // Automation Read-Only Mode skip
+      store.upsert({
+        id: 'wf-write-ok',
+        name: 'Write OK',
+        enabled: true,
+        steps: [{ id: 'w1', service: 'folder', tool: 'write_step', readOnlyHint: false }],
+        schedule: { cron: '* * * * *', enabled: true, allowUnattendedWrite: true },
+      });
+      roSvc = 'automation';
+      const rRoAuto = await sched.executeScheduledWorkflow('wf-write-ok', new Date('2026-12-23T01:05:00Z'));
+      assert.equal(rRoAuto.executed, false);
+      assert.match(String(rRoAuto.skippedReason), /Global or Automation/i);
+
+      // Target service Read-Only Mode skip
+      roSvc = 'folder';
+      const rRoSvc = await sched.executeScheduledWorkflow('wf-write-ok', new Date('2026-12-23T01:10:00Z'));
+      assert.equal(rRoSvc.executed, false);
+      assert.match(String(rRoSvc.skippedReason), /target service/i);
+      roSvc = '';
+
+      // Notify on failure + webhook error swallowed
+      store.upsert({
+        id: 'wf-throw-notify',
+        name: 'Throw Notify',
+        enabled: true,
+        steps: [{ id: 'f1', service: 'folder', tool: 'fail_step', readOnlyHint: true }],
+        schedule: { cron: '* * * * *', enabled: true, notifyOn: 'failure' },
+      });
+      const rFail = await sched.executeScheduledWorkflow('wf-throw-notify', new Date('2026-12-23T01:15:00Z'));
+      assert.equal(rFail.executed, true);
+      assert.equal(rFail.run?.status, 'failed');
+      assert.ok(notified.length >= 1);
+
+      // Duplicate slot dedup
+      const rDup = await sched.executeScheduledWorkflow('wf-throw-notify', new Date('2026-12-23T01:15:00Z'));
+      assert.equal(rDup.executed, false);
+      assert.match(String(rDup.skippedReason), /Duplicate scheduled slot/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
