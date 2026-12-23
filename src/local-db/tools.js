@@ -403,7 +403,7 @@ export function createDbTools(deps) {
         }
 
         const sql = String(args.sql);
-        const info = classifySql(sql);
+        const info = classifySql(sql, { dialect: conn.driver });
         if (info.multiStatement) {
           onMetric('writeBlocked');
           throw new Error('Multi-statement SQL batches are not permitted in db_execute.');
@@ -525,8 +525,10 @@ export function createDbTools(deps) {
         if (!mounts) {
           throw new Error('Local Folder mounts are unavailable; enable Local Folder with at least one writable mount.');
         }
+        const store = getStore();
+        const conn = requireEnabledConnection(store, String(args.connectionId));
         const sql = String(args.sql);
-        const check = validateReadOnlySql(sql, { allowExplain: false });
+        const check = validateReadOnlySql(sql, { allowExplain: false, dialect: conn.driver });
         if (!check.ok) {
           throw new Error(check.reason || 'db_export only supports single-statement read-only SELECT / WITH queries.');
         }
@@ -551,9 +553,6 @@ export function createDbTools(deps) {
             if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
           }
         }
-
-        const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
         const maxRows = typeof args.maxRows === 'number' ? Math.min(MAX_EXPORT_ROWS, args.maxRows) : 2000;
         const format = args.format === 'json' ? 'json' : 'csv';
 

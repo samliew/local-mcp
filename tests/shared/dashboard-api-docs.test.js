@@ -24,18 +24,19 @@ function extractDashboardApiRoutes(source) {
   const routes = new Set();
 
   // Exact routes: `method === 'GET' && pathname === '/api/...'`
-  const exactRe = /method\s*===\s*'(GET|POST)'\s*&&\s*pathname\s*===\s*'(\/api\/[^']+)'/g;
+  const exactRe = /method\s*===\s*'(GET|POST|DELETE|PUT|PATCH)'\s*&&\s*pathname\s*===\s*'(\/api\/[^']+)'/g;
   for (const m of source.matchAll(exactRe)) {
     routes.add(`${m[1]} ${m[2]}`);
   }
 
   // Regex routes: `method === 'GET' ? /^\/api\/...$/.exec(pathname)`
-  const regexRe = /method\s*===\s*'(GET|POST)'\s*\?\s*\/\^(\\\/api\\\/[^$]+)\$\/\.exec\(pathname\)/g;
+  const regexRe =
+    /method\s*===\s*'(GET|POST|DELETE|PUT|PATCH)'\s*\?\s*\/\^(\\\/api\\\/[^$]+)\$\/\.exec\(pathname\)/g;
   for (const m of source.matchAll(regexRe)) {
     const method = m[1];
     const normalized = m[2]
       .replace(/\\\//g, '/')
-      // Normalize capture groups like `([A-Za-z0-9_-]+)` or `([a-z0-9-]+)` to `:id`
+      // Normalize capture groups like `([A-Za-z0-9_-]+)`, `([a-z0-9-]+)`, or `([^/]+)` to `:id`
       .replace(/\(\[[^\]]+\]\+\)/g, ':id')
       // Normalize non-capturing alias like `(?:revert|rollback)` to its primary segment (`revert`)
       .replace(/\(\?:([^|)]+)\|[^)]+\)/g, '$1');
@@ -119,7 +120,10 @@ describe('Dashboard API Docs — Route Parity & Catalog Integrity', () => {
       assert.ok(!routeKeys.has(routeKey), `Duplicate endpoint route: ${routeKey}`);
       routeKeys.add(routeKey);
 
-      assert.ok(ep.method === 'GET' || ep.method === 'POST', `Unexpected method for ${ep.id}: ${ep.method}`);
+      assert.ok(
+        ['GET', 'POST', 'DELETE', 'PUT', 'PATCH'].includes(ep.method),
+        `Unexpected method for ${ep.id}: ${ep.method}`
+      );
       assert.ok(ep.path.startsWith('/api/'), `Path must start with /api/: ${ep.path}`);
       assert.ok(categoryIds.has(ep.category), `Unknown category "${ep.category}" on ${ep.id}`);
       assert.ok(ep.summary.trim().length > 0, `Empty summary on ${ep.id}`);

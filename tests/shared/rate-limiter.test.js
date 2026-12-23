@@ -1,7 +1,13 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { extractClientIp, RateLimiter } from '../../src/shared/rate-limiter.js';
+import {
+  extractClientIp,
+  getTrustCloudflareHeaders,
+  isSameMachineRequest,
+  RateLimiter,
+  setTrustCloudflareHeaders,
+} from '../../src/shared/rate-limiter.js';
 
 describe('RateLimiter', () => {
   it('locks out an IP after maxFailures within the sliding window and expires after lockoutMs', () => {
@@ -115,5 +121,34 @@ describe('RateLimiter', () => {
     // Locked attacker MUST remain locked out
     assert.equal(limiter.check('203.0.113.1').allowed, false);
     assert.equal(limiter.getSummary().trackedIps, 3);
+  });
+
+  it('ignores CF-Connecting-IP unless Cloudflare tunnel header trust is enabled and rejects duplicate X-Real-Ip', () => {
+    const req = {
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: {
+        'cf-connecting-ip': '203.0.113.55',
+        'x-forwarded-for': '198.51.100.10',
+      },
+    };
+    const prev = getTrustCloudflareHeaders();
+    try {
+      setTrustCloudflareHeaders(false);
+      assert.equal(extractClientIp(req), '198.51.100.10');
+      assert.equal(extractClientIp(req, { trustCloudflareHeaders: true }), '203.0.113.55');
+
+      setTrustCloudflareHeaders(true);
+      assert.equal(extractClientIp(req), '203.0.113.55');
+    } finally {
+      setTrustCloudflareHeaders(prev);
+    }
+
+    assert.equal(
+      isSameMachineRequest({
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: { host: '127.0.0.1:8932', 'x-real-ip': ['127.0.0.1', '203.0.113.7'] },
+      }),
+      false
+    );
   });
 });

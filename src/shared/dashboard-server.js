@@ -1809,14 +1809,16 @@ export class DashboardServer {
         return;
       }
 
-      if (method === 'DELETE' && pathname.startsWith('/api/browser/profiles/')) {
+      const deleteBrowserProfileMatch =
+        method === 'DELETE' ? /^\/api\/browser\/profiles\/([^/]+)$/.exec(pathname) : null;
+      if (deleteBrowserProfileMatch) {
         if (!this._controller.deleteBrowserProfile) {
           sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
           return;
         }
-        const name = decodeURIComponent(pathname.slice('/api/browser/profiles/'.length));
         const engine = parsedUrl.searchParams.get('engine') || undefined;
         try {
+          const name = decodeURIComponent(deleteBrowserProfileMatch[1]);
           const result = await this._controller.deleteBrowserProfile({ engine, name });
           sendJson(res, 200, result);
         } catch (err) {

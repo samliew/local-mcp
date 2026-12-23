@@ -1,5 +1,6 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
+import { setTrustCloudflareHeaders } from './rate-limiter.js';
 import { TunnelHealthMonitor } from './tunnel-health-monitor.js';
 
 /**
@@ -154,6 +155,7 @@ export class TunnelManager extends EventEmitter {
         this.provider = provider;
         this._active = snap.active;
         this._publicBaseUrl = snap.publicUrl;
+        setTrustCloudflareHeaders(Boolean(snap.active));
         this._startHealthMonitor();
         return this.getStatus();
       }
@@ -166,12 +168,14 @@ export class TunnelManager extends EventEmitter {
         this.provider = provider;
         this._active = snap.active;
         this._publicBaseUrl = snap.publicUrl;
+        setTrustCloudflareHeaders(Boolean(snap.active));
         return this.getStatus();
       }
     } catch (err) {
       this.provider = 'none';
       this._active = false;
       this._publicBaseUrl = null;
+      setTrustCloudflareHeaders(false);
       this._lastError = err instanceof Error ? err.message : String(err);
       throw err;
     }
@@ -265,6 +269,7 @@ export class TunnelManager extends EventEmitter {
     this._stopHealthMonitor();
     this._active = false;
     this._publicBaseUrl = null;
+    setTrustCloudflareHeaders(false);
     try {
       await this.cloudflare.stop();
     } catch {

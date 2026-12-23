@@ -174,7 +174,7 @@ export async function describeDbTable(conn, tableName, schemaName) {
  * @param {{ params?: unknown[], maxRows?: number, maxOutputBytes?: number }} [opts]
  */
 export async function queryDb(conn, sql, opts = {}) {
-  const check = validateReadOnlySql(sql, { allowExplain: false });
+  const check = validateReadOnlySql(sql, { allowExplain: false, dialect: conn.driver });
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries are permitted.');
   }
@@ -211,7 +211,7 @@ export async function queryDb(conn, sql, opts = {}) {
  * @param {unknown[]} [params]
  */
 export async function explainDb(conn, sql, params = []) {
-  const check = validateReadOnlySql(sql, { allowExplain: false });
+  const check = validateReadOnlySql(sql, { allowExplain: false, dialect: conn.driver });
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries can be explained.');
   }
@@ -234,7 +234,7 @@ export async function executeDbWrite(conn, sql, params = []) {
   if (!conn.allowWrites) {
     throw new Error(`Connection "${conn.id}" is read-only (allowWrites is disabled).`);
   }
-  const info = classifySql(sql);
+  const info = classifySql(sql, { dialect: conn.driver });
   if (info.multiStatement) {
     throw new Error('Multi-statement SQL batches are not permitted.');
   }

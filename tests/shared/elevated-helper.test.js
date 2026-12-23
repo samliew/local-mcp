@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -636,6 +637,54 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     } finally {
       await helper.shutdown();
       await /** @type {any} */ (workerRuntime)?.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when Windows icacls ACL hardening fails and destroys socket on post-auth frame overflow', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-acl-'));
+    try {
+      const prevUser = process.env.USERNAME;
+      process.env.USERNAME = 'testuser';
+      try {
+        const winHelper = new ElevatedHelper({
+          platform: 'win32',
+          runtimeDir: tmpDir,
+          execFileFn: async () => {
+            throw new Error('icacls denied');
+          },
+        });
+        await assert.rejects(
+          () =>
+            winHelper._writeAtomicBootstrap(path.join(tmpDir, 'boot.json'), {
+              pipeName: '\\\\.\\pipe\\local-mcp-elevated-1',
+              secret: 's',
+              parentPid: 1,
+              expiresAt: Date.now() + 1000,
+            }),
+          /Failed to harden elevated bootstrap directory ACLs/
+        );
+      } finally {
+        if (prevUser === undefined) delete process.env.USERNAME;
+        else process.env.USERNAME = prevUser;
+      }
+
+      const helper = new ElevatedHelper({ platform: 'linux', runtimeDir: tmpDir });
+      let destroyed = false;
+      const fakeSock = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        destroy() {
+          destroyed = true;
+          this.destroyed = true;
+          this.emit('close');
+        },
+        write() {},
+      });
+      /** @type {any} */ (helper)._socket = fakeSock;
+      /** @type {any} */ (helper)._attachSocketListeners(fakeSock);
+      fakeSock.emit('data', Buffer.alloc(70 * 1024, 'a'));
+      assert.equal(destroyed, true);
+    } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });

@@ -92,4 +92,15 @@ describe('sql-guard', () => {
   it('escapes double quotes in SQLite identifiers', () => {
     assert.equal(quoteSqliteIdent('my"col'), '"my""col"');
   });
+
+  it('blocks MySQL executable conditional comments and hash-comment quote escapes without breaking Postgres JSON ops', () => {
+    const execComment = validateReadOnlySql('SELECT 1 /*!50000 UNION DELETE FROM users */', { dialect: 'mysql' });
+    assert.equal(execComment.ok, false);
+
+    const hashBypass = validateReadOnlySql("SELECT 1 # 'unclosed quote\n; DROP TABLE users", { dialect: 'mysql' });
+    assert.equal(hashBypass.ok, false);
+
+    const pgJson = validateReadOnlySql("SELECT data #> '{a,b}' FROM docs", { dialect: 'postgres' });
+    assert.equal(pgJson.ok, true);
+  });
 });

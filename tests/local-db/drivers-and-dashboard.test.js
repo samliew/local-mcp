@@ -1,5 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -97,10 +98,14 @@ describe('PostgreSQL driver (mocked pg module)', () => {
     /** @type {(sql: string, params?: unknown[]) => Promise<any>} */
     let queryHandler = async () => ({ rows: [] });
 
-    class FakePool {
+    /** @type {FakePool[]} */
+    const createdPools = [];
+    class FakePool extends EventEmitter {
       /** @param {any} cfg */
       constructor(cfg) {
+        super();
         createdConfigs.push(cfg);
+        createdPools.push(this);
       }
       async connect() {
         return {
@@ -246,6 +251,14 @@ describe('PostgreSQL driver (mocked pg module)', () => {
       /constraint violation/
     );
     assert.ok(seenSql.includes('ROLLBACK'));
+
+    // Idle backend error should be caught by pool.on('error') and evict the stale pool without crashing
+    const activePool = createdPools[createdPools.length - 1];
+    assert.doesNotThrow(() => activePool.emit('error', new Error('backend terminated')));
+    const countBeforeReconnect = createdPools.length;
+    queryHandler = async () => ({ rows: [{ v: 'PostgreSQL 16.2' }] });
+    await testPostgresConnection(dsnConn);
+    assert.equal(createdPools.length, countBeforeReconnect + 1);
   });
 });
 

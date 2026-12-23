@@ -73,19 +73,23 @@ const FORBIDDEN_READ_FUNCTIONS = new Set([
  */
 
 /**
- * Tokenises SQL while ignoring `--` line comments, `/* ... *\/` block comments,
+ * Tokenises SQL while ignoring `--` line comments, MySQL `#` line comments (when `dialect === 'mysql'`),
+ * `/* ... *\/` block comments (while lexing inner tokens of MySQL `/*! ... *\/` executable comments),
  * and quoted string/identifier literals.
  *
  * @param {string} sql
+ * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' }} [options]
  * @returns {SqlLexResult}
  */
-export function lexSql(sql) {
+export function lexSql(sql, options = {}) {
   const src = String(sql ?? '');
+  const isMysql = options.dialect === 'mysql';
   /** @type {string[]} */
   const tokens = [];
   let i = 0;
   let statementCount = 0;
   let currentStmtHasTokens = false;
+  let execCommentDepth = 0;
 
   while (i < src.length) {
     const ch = src[i];
@@ -103,8 +107,28 @@ export function lexSql(sql) {
       continue;
     }
 
-    // Block comment: /* ... */
+    // MySQL hash line comment: # ...
+    if (isMysql && ch === '#') {
+      i += 1;
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+
+    // Closing delimiter of a MySQL executable conditional comment
+    if (execCommentDepth > 0 && ch === '*' && src[i + 1] === '/') {
+      execCommentDepth -= 1;
+      i += 2;
+      continue;
+    }
+
+    // Block comment: /* ... */ (lex inner tokens for MySQL executable comments /*!50000 ... */)
     if (ch === '/' && src[i + 1] === '*') {
+      if (src[i + 2] === '!') {
+        execCommentDepth += 1;
+        i += 3;
+        while (i < src.length && src[i] >= '0' && src[i] <= '9') i += 1;
+        continue;
+      }
       i += 2;
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
       i = Math.min(src.length, i + 2);
@@ -224,6 +248,7 @@ export function lexSql(sql) {
  * Classifies a SQL statement for read/write routing and approval policy.
  *
  * @param {string} sql
+ * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' }} [options]
  * @returns {{
  *   kind: 'read' | 'write' | 'ddl' | 'explain' | 'other',
  *   firstKeyword: string,
@@ -231,8 +256,8 @@ export function lexSql(sql) {
  *   multiStatement: boolean,
  * }}
  */
-export function classifySql(sql) {
-  const { tokens, hasMultipleStatements } = lexSql(sql);
+export function classifySql(sql, options = {}) {
+  const { tokens, hasMultipleStatements } = lexSql(sql, options);
   const firstKeyword = tokens[0] ?? '';
 
   if (hasMultipleStatements) {
@@ -267,11 +292,11 @@ export function classifySql(sql) {
  * without write/DDL keywords or filesystem-escape table functions.
  *
  * @param {string} sql
- * @param {{ allowExplain?: boolean }} [options]
+ * @param {{ allowExplain?: boolean, dialect?: 'sqlite' | 'postgres' | 'mysql' }} [options]
  * @returns {{ ok: true, sql: string } | { ok: false, reason: string }}
  */
 export function validateReadOnlySql(sql, options = {}) {
-  const { tokens, hasMultipleStatements, strippedSql } = lexSql(sql);
+  const { tokens, hasMultipleStatements, strippedSql } = lexSql(sql, options);
   if (!strippedSql || tokens.length === 0) {
     return { ok: false, reason: 'SQL query must not be empty.' };
   }

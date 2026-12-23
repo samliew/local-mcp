@@ -33,6 +33,27 @@ import net from 'node:net';
  * @property {LockedIpEntry[]} lockedIps
  */
 
+let trustCloudflareHeaders = false;
+
+/**
+ * Configures whether loopback requests should trust `CF-Connecting-IP` headers.
+ * Only enable when Cloudflare Tunnel (`cloudflare-quick` / `cloudflare-named`) is active.
+ *
+ * @param {boolean} enabled
+ */
+export function setTrustCloudflareHeaders(enabled) {
+  trustCloudflareHeaders = Boolean(enabled);
+}
+
+/**
+ * Returns whether `CF-Connecting-IP` headers are currently trusted on loopback requests.
+ *
+ * @returns {boolean}
+ */
+export function getTrustCloudflareHeaders() {
+  return trustCloudflareHeaders;
+}
+
 /**
  * Checks if a socket remote address is loopback (e.g., local Tailscale daemon).
  *
@@ -62,17 +83,21 @@ function normalizeClientIp(ip) {
  * so remote attackers cannot spoof the leftmost XFF entry to bypass rate limiting.
  *
  * @param {{ headers: import('node:http').IncomingHttpHeaders, socket?: { remoteAddress?: string } }} req
+ * @param {{ trustCloudflareHeaders?: boolean }} [options]
  * @returns {string}
  */
-export function extractClientIp(req) {
+export function extractClientIp(req, options = {}) {
   const peer = req.socket?.remoteAddress || 'unknown';
+  const allowCf = options.trustCloudflareHeaders ?? trustCloudflareHeaders;
   if (isLoopbackAddress(peer)) {
-    const cfIp = req.headers['cf-connecting-ip'];
-    const cfRaw = Array.isArray(cfIp) ? cfIp[cfIp.length - 1] : cfIp;
-    if (typeof cfRaw === 'string' && cfRaw.trim().length > 0 && cfRaw.trim().length <= 64) {
-      const normalizedCf = normalizeClientIp(cfRaw.trim());
-      if (net.isIP(normalizedCf) !== 0) {
-        return normalizedCf;
+    if (allowCf) {
+      const cfIp = req.headers['cf-connecting-ip'];
+      const cfRaw = Array.isArray(cfIp) ? cfIp[cfIp.length - 1] : cfIp;
+      if (typeof cfRaw === 'string' && cfRaw.trim().length > 0 && cfRaw.trim().length <= 64) {
+        const normalizedCf = normalizeClientIp(cfRaw.trim());
+        if (net.isIP(normalizedCf) !== 0) {
+          return normalizedCf;
+        }
       }
     }
     const xff = req.headers['x-forwarded-for'];
@@ -150,8 +175,9 @@ export function isSameMachineRequest(req) {
     return false;
   }
   const realIp = headers['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim()) {
-    if (!isLoopbackNormalizedIp(normalizeClientIp(realIp.trim()))) return false;
+  if (realIp !== undefined) {
+    if (Array.isArray(realIp) || typeof realIp !== 'string') return false;
+    if (realIp.trim() && !isLoopbackNormalizedIp(normalizeClientIp(realIp.trim()))) return false;
   }
   const host = typeof headers.host === 'string' ? headers.host.trim().toLowerCase() : '';
   if (host) {

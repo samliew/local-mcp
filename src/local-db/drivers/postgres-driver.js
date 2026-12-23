@@ -106,6 +106,13 @@ async function getOrCreatePgPool(conn) {
     await existing.pool.end().catch(() => {});
   }
   const pool = new pg.Pool(cfg);
+  if (typeof pool.on === 'function') {
+    pool.on('error', () => {
+      if (pgPools.get(conn.id)?.pool === pool) {
+        pgPools.delete(conn.id);
+      }
+    });
+  }
   pgPools.set(conn.id, { key, pool });
   return pool;
 }

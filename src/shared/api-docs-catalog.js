@@ -31,7 +31,7 @@
 /**
  * @typedef {Object} ApiEndpointDoc
  * @property {string} id - Unique endpoint identifier.
- * @property {'GET' | 'POST'} method - HTTP method.
+ * @property {'GET' | 'POST' | 'DELETE' | 'PUT' | 'PATCH'} method - HTTP method.
  * @property {string} path - Normalized route path (using `:id` for dynamic segments).
  * @property {string} category - Category ID matching `API_DOC_CATEGORIES`.
  * @property {string} summary - Single-line summary shown in the collapsed row.
@@ -1243,6 +1243,44 @@ export const API_ENDPOINTS = [
     statusCodes: [
       { code: 200, description: 'Profile deleted.' },
       { code: 400, description: 'Invalid engine or attempt to delete default profile.' },
+      { code: 501, description: 'Browser profile management is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-profiles-delete-by-name',
+    method: 'DELETE',
+    path: '/api/browser/profiles/:id',
+    category: 'local-browser',
+    summary: 'Delete a non-default named browser profile by path parameter',
+    description:
+      'REST alias for `POST /api/browser/profiles/delete`. Deletes a confined non-default named browser profile for the optional `engine` query parameter.',
+    params: [
+      {
+        name: 'id',
+        in: 'path',
+        type: 'string',
+        required: true,
+        description: 'URL-encoded browser profile name to delete.',
+      },
+      {
+        name: 'engine',
+        in: 'query',
+        type: 'string',
+        required: false,
+        description: 'Browser engine (e.g. `chrome`, `edge`, `chromium`).',
+      },
+    ],
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      engine: 'chrome',
+      name: 'work',
+      deleted: true,
+      profiles: [{ name: 'default', path: '~/.local-mcp/chrome-profile', exists: true }],
+    },
+    statusCodes: [
+      { code: 200, description: 'Profile deleted.' },
+      { code: 400, description: 'Malformed URL encoding, invalid engine, or attempt to delete default profile.' },
       { code: 501, description: 'Browser profile management is not enabled.' },
     ],
   },

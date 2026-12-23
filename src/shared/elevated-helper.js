@@ -251,14 +251,20 @@ export class ElevatedHelper extends EventEmitter {
     if (this._platform === 'win32') {
       const user = process.env.USERNAME;
       if (user) {
-        await this._execFileFn('icacls.exe', [
-          this._runtimeDir,
-          '/inheritance:r',
-          '/grant:r',
-          `${user}:(OI)(CI)F`,
-          '*S-1-5-32-544:(OI)(CI)F',
-          '*S-1-5-18:(OI)(CI)F',
-        ]).catch(() => {});
+        try {
+          await this._execFileFn('icacls.exe', [
+            this._runtimeDir,
+            '/inheritance:r',
+            '/grant:r',
+            `${user}:(OI)(CI)F`,
+            '*S-1-5-32-544:(OI)(CI)F',
+            '*S-1-5-18:(OI)(CI)F',
+          ]);
+        } catch (err) {
+          throw new Error(
+            `Failed to harden elevated bootstrap directory ACLs: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       }
     }
     const tmpPath = `${targetPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -475,10 +481,26 @@ export class ElevatedHelper extends EventEmitter {
         reject(Object.assign(new Error('Elevated worker handshake timed out.'), { errorKind: 'failed' }));
       }, this._handshakeTimeoutMs);
 
-      const finish = (/** @type {() => void} */ fn) => {
+      /** @type {Set<net.Socket>} */
+      const pendingSockets = new Set();
+      const destroyPendingSockets = (/** @type {net.Socket | null} */ keep = null) => {
+        for (const s of pendingSockets) {
+          if (s !== keep && !s.destroyed) {
+            try {
+              s.destroy();
+            } catch {
+              // Ignore.
+            }
+          }
+        }
+        pendingSockets.clear();
+      };
+
+      const finish = (/** @type {() => void} */ fn, /** @type {net.Socket | null} */ keep = null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        destroyPendingSockets(keep);
         fn();
       };
 
@@ -487,6 +509,16 @@ export class ElevatedHelper extends EventEmitter {
       });
 
       server.on('connection', (sock) => {
+        if (settled) {
+          sock.destroy();
+          return;
+        }
+        pendingSockets.add(sock);
+        sock.once('close', () => pendingSockets.delete(sock));
+        sock.setTimeout(5_000, () => {
+          if (!sock.destroyed) sock.destroy();
+        });
+
         let authBuf = '';
         const onData = (/** @type {Buffer} */ chunk) => {
           authBuf += chunk.toString('utf8');
@@ -519,7 +551,8 @@ export class ElevatedHelper extends EventEmitter {
             return;
           }
 
-          // Authenticated! Stop accepting any further connections immediately.
+          // Authenticated! Clear pre-auth idle timeout and stop accepting further connections.
+          sock.setTimeout(0);
           server.close();
           const workerPid =
             typeof params?.pid === 'number' && Number.isInteger(params.pid) && params.pid > 0 ? params.pid : null;
@@ -532,7 +565,7 @@ export class ElevatedHelper extends EventEmitter {
               this._lineBuf += remainder;
             }
             resolve({ socket: sock, pid: workerPid, maxCapabilities: workerMaxCaps });
-          });
+          }, sock);
         };
         sock.on('data', onData);
       });
@@ -666,6 +699,10 @@ export class ElevatedHelper extends EventEmitter {
     sock.on('data', (chunk) => {
       this._lineBuf += chunk.toString('utf8');
       processLines();
+      if (Buffer.byteLength(this._lineBuf, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
+        this._lineBuf = '';
+        sock.destroy(new Error('Elevated worker control frame exceeds 64 KB limit.'));
+      }
     });
 
     const onDisconnect = () => {
@@ -788,20 +825,35 @@ export class ElevatedHelper extends EventEmitter {
    * @returns {Promise<ReturnType<ElevatedHelper['getStatus']>>}
    */
   async disableForService(serviceId) {
-    this._enabledServices.delete(serviceId);
-    if (this._enabledServices.size === 0) {
-      await this.shutdown();
+    while (this._launchLock) {
+      await this._launchLock;
+    }
+
+    /** @type {() => void} */
+    let releaseLock = () => {};
+    this._launchLock = new Promise((resolve) => {
+      releaseLock = resolve;
+    });
+
+    try {
+      this._enabledServices.delete(serviceId);
+      if (this._enabledServices.size === 0) {
+        await this.shutdown();
+        return this.getStatus();
+      }
+      const nextCaps = this._computeCapabilities(this._enabledServices);
+      if (this._method === 'direct') {
+        this._activeCapabilities = new Set(nextCaps);
+      } else if (this._socket && !this._socket.destroyed) {
+        await this.request('setCapabilities', { capabilities: nextCaps }).catch(() => {});
+        this._activeCapabilities = new Set(nextCaps);
+      }
+      this.emit('changed', this.getStatus());
       return this.getStatus();
+    } finally {
+      this._launchLock = null;
+      releaseLock();
     }
-    const nextCaps = this._computeCapabilities(this._enabledServices);
-    if (this._method === 'direct') {
-      this._activeCapabilities = new Set(nextCaps);
-    } else if (this._socket && !this._socket.destroyed) {
-      await this.request('setCapabilities', { capabilities: nextCaps }).catch(() => {});
-      this._activeCapabilities = new Set(nextCaps);
-    }
-    this.emit('changed', this.getStatus());
-    return this.getStatus();
   }
 
   /**

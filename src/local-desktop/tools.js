@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import clipboard from 'clipboardy';
 import sharp from 'sharp';
 import { z } from 'zod';
+import { buildScrubbedEnv } from '../shared/preset-runner.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -201,7 +202,7 @@ export async function focusDesktopWindow(target) {
     const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
       timeout: 4_000,
       windowsHide: true,
-      env: { ...process.env, LMCP_WIN_TITLE: String(target.title || '') },
+      env: { ...buildScrubbedEnv(), LMCP_WIN_TITLE: String(target.title || '') },
       ...(target.signal ? { signal: target.signal } : {}),
     });
     const parsed = JSON.parse(stdout.trim() || '{}');
@@ -284,7 +285,7 @@ export async function resizeDesktopWindow(target) {
     const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
       timeout: 4_000,
       windowsHide: true,
-      env: { ...process.env, LMCP_WIN_TITLE: String(target.title || '') },
+      env: { ...buildScrubbedEnv(), LMCP_WIN_TITLE: String(target.title || '') },
       ...(target.signal ? { signal: target.signal } : {}),
     });
     const parsed = JSON.parse(stdout.trim() || '{}');
