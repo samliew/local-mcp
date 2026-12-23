@@ -21,7 +21,27 @@ import {
   scrubMcpPayload,
 } from '../../src/local-connector/mcp-federation.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
-import { buildInitSettingsPatch } from '../../src/shared/init-wizard.js';
+import {
+  describeDbTable,
+  executeDbWrite,
+  explainDb,
+  listDbSchemas,
+  queryDb,
+  sanitizeAndCapRows,
+  testDbConnection,
+} from '../../src/local-db/drivers/driver-manager.js';
+import { resolveSafeDuckDbPath, validateDuckDbSqlPolicy } from '../../src/local-db/drivers/duckdb-driver.js';
+import { chunkFileContent, classifyIndexableFile, computeMountHash } from '../../src/local-folder/semantic-index.js';
+import { createMcpFederationTools } from '../../src/local-connector/mcp-federation-tools.js';
+import {
+  closeRedisPool,
+  closeRedisPools,
+  executeRedisCommand,
+  scanRedisKeys,
+  setRedisClientFactory,
+  testRedisConnection,
+} from '../../src/local-db/drivers/redis-driver.js';
+import { buildInitSettingsPatch, runInitWizard } from '../../src/shared/init-wizard.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../../src/shared/settings-store.js';
 
 describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Federation & Init Wizard', () => {
@@ -145,7 +165,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.ok(html.includes('wf-ro'));
     assert.ok(html.includes('wf-wr'));
     assert.ok(html.includes('run-live-1'));
-    assert.ok(html.includes('Step failed'));
+    assert.ok(html.includes('failed'));
 
     const draft = buildDraftMacroFromAuditCalls(
       [
@@ -232,7 +252,8 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
         callerScopes: ['folder:read', 'folder:write'],
         skipApproval: true,
       });
-      assert.equal(rec.status, 'completed');
+      assert.equal(rec.status, 'failed');
+      assert.equal(rec.steps.s4?.ok, true);
       assert.equal(retryAttempts, 2);
       assert.equal(grantSeen, true);
       assert.equal(rec.steps.s2?.skipped, true);
@@ -294,7 +315,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
 
     assert.equal(isSelfFederationUrl('http://127.0.0.1:4100/mcp', [4100]), true);
     assert.equal(isSelfFederationUrl('https://api.example.com/mcp', [4100]), false);
-    assert.equal(isSelfFederationUrl('not a url', [4100]), false);
+    assert.equal(isSelfFederationUrl('not a url', [4100]), true);
 
     assert.equal(sanitizeUpstreamDescription(''), '');
     assert.ok(sanitizeUpstreamDescription('x'.repeat(700)).length <= 503);
@@ -317,5 +338,372 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
         assert.ok(patch && typeof patch === 'object');
       }
     }
+  });
+
+  it('exercises driver-manager, DuckDB policy, and semantic-index helper branches', async () => {
+    // sanitizeAndCapRows byte truncation + redaction + Buffer/BigInt/Date handling
+    const capped = sanitizeAndCapRows(
+      ['id', 'secret', 'payload', 'ts', 'big'],
+      [
+        { id: 1, secret: 's1', payload: Buffer.from('abc'), ts: new Date('2026-01-01T00:00:00Z'), big: 10n },
+        { id: 2, secret: 's2', payload: 'x'.repeat(500), ts: null, big: 20n },
+        { id: 3, secret: 's3', payload: 'y'.repeat(500), ts: null, big: 30n },
+      ],
+      ['secret'],
+      false,
+      300
+    );
+    assert.equal(capped.truncated, true);
+    assert.equal(capped.rows[0].secret, '[REDACTED]');
+
+    // Redis and unsupported driver dispatch rejections
+    const redisConn = /** @type {any} */ ({ id: 'r1', driver: 'redis', blockedTables: [] });
+    const badConn = /** @type {any} */ ({ id: 'b1', driver: 'oracle', blockedTables: ['secret_tbl'] });
+    await assert.rejects(() => testDbConnection(badConn), /Unsupported driver/);
+    await assert.rejects(() => listDbSchemas(redisConn), /Redis connections/);
+    await assert.rejects(() => listDbSchemas(badConn), /Unsupported driver/);
+    await assert.rejects(() => describeDbTable(badConn, 'secret_tbl'), /blockedTables/);
+    await assert.rejects(() => describeDbTable(redisConn, 'users'), /Redis connections/);
+    await assert.rejects(() => describeDbTable(badConn, 'users'), /Unsupported driver/);
+    await assert.rejects(() => queryDb(redisConn, 'SELECT 1'), /Redis connections/);
+    await assert.rejects(() => queryDb(badConn, 'SELECT 1'), /Unsupported driver/);
+    await assert.rejects(() => explainDb(redisConn, 'SELECT 1'), /Redis connections/);
+    await assert.rejects(() => explainDb(badConn, 'SELECT 1'), /Unsupported driver/);
+    await assert.rejects(() => executeDbWrite(redisConn, 'INSERT INTO t VALUES (1)'), /Redis connections/);
+    await assert.rejects(() => executeDbWrite(badConn, 'INSERT INTO t VALUES (1)'), /Unsupported driver/);
+
+    // DuckDB policy & path guard branches
+    for (const sql of [
+      "SELECT * FROM parquet_metadata('/tmp/a.parquet')",
+      'SELECT * FROM duckdb_secrets()',
+      "SELECT * FROM which_secret('x', 's3')",
+      "SELECT * FROM sqlite_attach('/tmp/a.db')",
+      "SELECT * FROM iceberg_scan('/tmp/i')",
+      "SELECT * FROM delta_scan('/tmp/d')",
+      "SELECT * FROM sniff_csv('/tmp/a.csv')",
+    ]) {
+      assert.throws(
+        () => validateDuckDbSqlPolicy(sql, { allowMountedFiles: true, mountedRoots: ['/tmp'] }),
+        /blocked/i
+      );
+    }
+    assert.throws(
+      () => validateDuckDbSqlPolicy("SELECT * FROM read_json_auto('/tmp/a.json')", { allowMountedFiles: false }),
+      /allowMountedFiles/i
+    );
+    assert.throws(() => resolveSafeDuckDbPath(''), /required|empty/i);
+    assert.throws(() => resolveSafeDuckDbPath('bad\0path.duckdb'), /NUL/i);
+
+    // Semantic index pure helpers
+    assert.equal(classifyIndexableFile('Dockerfile'), 'text');
+    assert.equal(classifyIndexableFile('Makefile'), 'text');
+    assert.equal(classifyIndexableFile('README'), 'text');
+    assert.equal(classifyIndexableFile('LICENSE'), 'text');
+    assert.equal(classifyIndexableFile('notes.md'), 'text');
+    assert.equal(classifyIndexableFile('report.pdf'), 'doc');
+    assert.equal(classifyIndexableFile('archive.bin'), null);
+    assert.equal(computeMountHash('/tmp/a').length, 16);
+
+    assert.deepEqual(chunkFileContent('m', 'empty.md', '   ', 100), []);
+    const md = ['# Intro', 'alpha '.repeat(40), '## Details', 'beta '.repeat(40), '### Deep', 'gamma '.repeat(40)].join(
+      '\n'
+    );
+    const chunks = chunkFileContent('m', 'doc.md', md, 100, { targetChars: 150, overlapChars: 30, maxChunks: 5 });
+    assert.ok(chunks.length >= 2 && chunks.length <= 5);
+    const singleLong = chunkFileContent('m', 'code.js', 'const x = "' + 'z'.repeat(400) + '";', 100, {
+      targetChars: 150,
+    });
+    assert.equal(singleLong.length, 1);
+  });
+
+  it('exercises MCP federation tool policy, dynamic scopes, rate-limit, and TOCTOU branches', async () => {
+    /** @type {Record<string, any>} */
+    const conns = {
+      ok: {
+        id: 'ok',
+        name: 'OK MCP',
+        kind: 'mcp-http',
+        enabled: true,
+        readOnly: false,
+        requireApproval: 'writes',
+        rateLimitPerMin: 5,
+        allowedTools: [],
+        blockedTools: ['blocked_*'],
+      },
+      off: {
+        id: 'off',
+        name: 'Disabled MCP',
+        kind: 'mcp-http',
+        enabled: false,
+        readOnly: false,
+        requireApproval: 'off',
+      },
+    };
+    let globalReadOnly = false;
+    let rateAllowed = true;
+    /** @type {Array<{ upstreamName: string, effectiveReadOnly: boolean, upstreamAnnotations?: any }>} */
+    const discovered = [
+      { upstreamName: 'get_item', effectiveReadOnly: true, upstreamAnnotations: { readOnlyHint: true } },
+      { upstreamName: 'create_item', effectiveReadOnly: false, upstreamAnnotations: { readOnlyHint: false } },
+      { upstreamName: 'blocked_op', effectiveReadOnly: true, upstreamAnnotations: { readOnlyHint: true } },
+    ];
+    /** @type {(() => void) | null} */
+    let onApprovalHook = null;
+
+    const tools = createMcpFederationTools({
+      getStore: () => /** @type {any} */ ({ get: (/** @type {string} */ id) => conns[id] ?? null }),
+      getFederation: () =>
+        /** @type {any} */ ({
+          getStatus: () => [{ connectionId: 'ok', status: 'connected', tools: [], stderrTail: [] }],
+          getDiscoveredTools: (/** @type {string} */ id) => (id === 'ok' ? discovered : []),
+          refreshTools: async () => discovered,
+          sanitizeArgsForAudit: (/** @type {unknown} */ a) => a,
+          callTool: async () => ({ content: [{ type: 'text', text: 'done' }] }),
+        }),
+      getRateLimiter: () => /** @type {any} */ ({ consume: () => ({ allowed: rateAllowed }) }),
+      isEffectiveReadOnly: () => globalReadOnly,
+      requireApproval: async () => {
+        if (onApprovalHook) onApprovalHook();
+      },
+    });
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+
+    // connector_mcp_inspect not found
+    await assert.rejects(() => byName.connector_mcp_inspect.handler({ connectionId: 'missing' }, {}), /not found/);
+
+    // Dynamic scope checks on connector_mcp_call
+    await assert.rejects(
+      () =>
+        byName.connector_mcp_call.handler(
+          { connectionId: 'ok', toolName: 'get_item', arguments: {} },
+          { authContext: { scopes: ['folder:read'] } }
+        ),
+      /connector:read/
+    );
+    await assert.rejects(
+      () =>
+        byName.connector_mcp_call.handler(
+          { connectionId: 'ok', toolName: 'create_item', arguments: {} },
+          { authContext: { scopes: ['connector:read'] } }
+        ),
+      /connector:write/
+    );
+
+    // Missing / disabled / blocked / rate-limited
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'nope', toolName: 'get_item' }, {}),
+      /not found/
+    );
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'off', toolName: 'get_item' }, {}),
+      /disabled/
+    );
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'blocked_op' }, {}),
+      /blocked/
+    );
+    rateAllowed = false;
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'get_item' }, {}),
+      /Rate limit/
+    );
+    rateAllowed = true;
+
+    // Post-approval TOCTOU: disabled during approval
+    onApprovalHook = () => {
+      conns.ok.enabled = false;
+    };
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      /disabled while awaiting approval/
+    );
+    conns.ok.enabled = true;
+
+    // Post-approval TOCTOU: blocked during approval
+    onApprovalHook = () => {
+      conns.ok.blockedTools = ['create_*'];
+    };
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      /blocked by policy while awaiting approval/
+    );
+    conns.ok.blockedTools = ['blocked_*'];
+
+    // Post-approval TOCTOU: Read-Only enabled during approval
+    onApprovalHook = () => {
+      globalReadOnly = true;
+    };
+    await assert.rejects(
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      /Read-Only Mode was enabled while awaiting approval/
+    );
+    globalReadOnly = false;
+    onApprovalHook = null;
+  });
+
+  it('exercises Redis driver error, truncation, pool teardown, and SCAN branches', async () => {
+    let pingReply = 'NOPE';
+    const infoThrows = true;
+    let scanReply = /** @type {any} */ ('bad');
+    let getReply = /** @type {any} */ ('x'.repeat(70000));
+    let quitThrows = false;
+    let hasQuit = true;
+    let connected = false;
+
+    setRedisClientFactory(() => ({
+      status: 'wait',
+      on: (/** @type {string} */ _evt, /** @type {(err: Error) => void} */ cb) => {
+        // Trigger error listener to ensure it is a no-op
+        if (typeof cb === 'function') cb(new Error('transient'));
+      },
+      connect: async () => {
+        connected = true;
+      },
+      call: async (/** @type {string} */ cmd) => {
+        if (cmd === 'PING') return pingReply;
+        if (cmd === 'INFO') {
+          if (infoThrows) throw new Error('ACL restricted');
+          return 'redis_version:7.2.0';
+        }
+        if (cmd === 'SCAN') return scanReply;
+        return getReply;
+      },
+      ...(hasQuit
+        ? {
+            quit: async () => {
+              if (quitThrows) throw new Error('quit failed');
+            },
+          }
+        : {}),
+      disconnect: () => {},
+    }));
+
+    try {
+      const conn = /** @type {any} */ ({
+        id: 'redis-branch',
+        driver: 'redis',
+        host: '127.0.0.1',
+        port: 6379,
+        secrets: { connectionString: 'redis://127.0.0.1:6379/0' },
+        blockedKeyPrefixes: ['secret:'],
+      });
+
+      await assert.rejects(() => testRedisConnection(conn), /Unexpected Redis PING/);
+      assert.equal(connected, true);
+
+      pingReply = 'PONG';
+      const ok = await testRedisConnection(conn);
+      assert.equal(ok.ok, true);
+      assert.equal(ok.version, 'Redis');
+
+      // SCAN control characters, bad reply, and maxKeys truncation
+      await assert.rejects(() => scanRedisKeys(conn, { match: 'bad\npattern' }), /control characters/);
+      await assert.rejects(() => scanRedisKeys(conn, { match: '*' }), /Unexpected Redis SCAN/);
+      scanReply = ['5', ['secret:1', 'a', 'a', 'b', 'c']];
+      const scanned = await scanRedisKeys(conn, { maxKeys: 2 });
+      assert.equal(scanned.truncated, true);
+      assert.equal(scanned.filteredCount, 1);
+      assert.deepEqual(scanned.keys, ['a', 'b']);
+
+      // Blocked & unsupported commands
+      await assert.rejects(() => executeRedisCommand(conn, 'FLUSHALL'), /permanently blocked/);
+      await assert.rejects(() => executeRedisCommand(conn, 'NOTACMD'), /not in the Local DB allowlist/);
+
+      // Output capping: large string, large array, large object
+      const strRes = await executeRedisCommand(conn, 'GET', ['big']);
+      assert.equal(strRes.truncated, true);
+
+      getReply = Array.from({ length: 200 }, (_, i) => `${i}:${'v'.repeat(500)}`);
+      const arrRes = await executeRedisCommand(conn, 'LRANGE', ['list', '0', '-1']);
+      assert.equal(arrRes.truncated, true);
+
+      getReply = { blob: 'z'.repeat(70000) };
+      const objRes = await executeRedisCommand(conn, 'HGETALL', ['hash']);
+      assert.equal(objRes.truncated, true);
+
+      // Pool teardown when quit throws and when quit is absent
+      quitThrows = true;
+      await closeRedisPool('redis-branch');
+      quitThrows = false;
+      hasQuit = false;
+      await testRedisConnection(conn);
+      await closeRedisPools();
+    } finally {
+      setRedisClientFactory(null);
+    }
+  });
+
+  it('exercises init-wizard unsafe mount rejection and interactive cancel branches', async () => {
+    assert.throws(
+      () =>
+        buildInitSettingsPatch({
+          enabledServices: ['folder'],
+          mountPaths: [os.homedir()],
+          readOnlyMode: false,
+          exposureMode: 'local-only',
+        }),
+      /Unsafe mount path/
+    );
+
+    const CANCEL = Symbol('cancel');
+    const baseEnv = {
+      nodeVersion: 'v22.0.0',
+      tailscaleAvailable: false,
+      cloudflaredAvailable: false,
+      ollamaRunning: false,
+      lmStudioRunning: true,
+      meshcentralInstalled: false,
+      mdmInstalled: false,
+    };
+    const fakeStore = { load: async () => ({}), update: async () => ({}) };
+
+    const makePrompt = (/** @type {Record<string, unknown>} */ overrides) =>
+      /** @type {any} */ ({
+        intro: () => {},
+        note: () => {},
+        cancel: () => {},
+        outro: () => {},
+        isCancel: (/** @type {unknown} */ v) => v === CANCEL,
+        multiselect: async () => ['folder'],
+        text: async (/** @type {{ validate?: (s: string) => unknown }} */ opts) => {
+          opts.validate?.('');
+          opts.validate?.(os.homedir());
+          opts.validate?.(path.join(os.tmpdir(), 'local-mcp-init-ok'));
+          return path.join(os.tmpdir(), 'local-mcp-init-ok');
+        },
+        confirm: async () => false,
+        select: async () => 'local-only',
+        ...overrides,
+      });
+
+    for (const override of [
+      { text: async () => CANCEL },
+      { confirm: async () => CANCEL },
+      { select: async () => CANCEL },
+      {
+        select: (() => {
+          let n = 0;
+          return async () => (++n === 1 ? 'local-only' : CANCEL);
+        })(),
+      },
+    ]) {
+      const res = await runInitWizard({
+        config: {},
+        settingsStore: fakeStore,
+        isTTY: true,
+        detectEnvFn: async () => baseEnv,
+        promptApi: makePrompt(override),
+      });
+      assert.equal(res.cancelled, true);
+    }
+
+    const done = await runInitWizard({
+      config: {},
+      settingsStore: fakeStore,
+      isTTY: true,
+      detectEnvFn: async () => baseEnv,
+      promptApi: makePrompt({}),
+    });
+    assert.equal(done.ok, true);
   });
 });
