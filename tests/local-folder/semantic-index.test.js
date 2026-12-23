@@ -16,6 +16,7 @@ import {
   serializeVectorSidecar,
 } from '../../src/local-folder/semantic-index.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
+import { createSemanticSearchTools } from '../../src/local-folder/tools/search-tools.js';
 import { LlmProviderRouter, rankEmbeddingModels } from '../../src/shared/llm-providers.js';
 import { DEFAULT_USER_SETTINGS } from '../../src/shared/settings-store.js';
 
@@ -290,5 +291,46 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
     assert.equal(res.vectors.length, 2);
     assert.equal(res.isLoopback, true);
     assert.ok(calls.some((c) => c.url.endsWith('/api/embed')));
+  });
+});
+
+describe('createSemanticSearchTools parameter normalization', () => {
+  it('forwards explicit and default search/rebuild options cleanly', async () => {
+    /** @type {any[]} */
+    const calls = [];
+    const fakeIndex = /** @type {any} */ ({
+      search: async (/** @type {any} */ opts) => {
+        calls.push(['search', opts]);
+        return { results: [], total: 0 };
+      },
+      getStatus: () => ({ mounts: [], enabled: true }),
+      rebuild: async (/** @type {any} */ opts) => {
+        calls.push(['rebuild', opts]);
+        return { ok: true };
+      },
+    });
+    const tools = createSemanticSearchTools({ getSemanticIndex: () => fakeIndex });
+    const searchTool = tools.find((t) => t.name === 'semantic_search');
+    const statusTool = tools.find((t) => t.name === 'index_status');
+    const rebuildTool = tools.find((t) => t.name === 'index_rebuild');
+    assert.ok(searchTool && statusTool && rebuildTool);
+
+    await searchTool.handler(
+      { query: 'hello', mount: 'repo', mode: 'keyword', glob: 'src/*.js', ext: '.js', limit: 5, minScore: 0.2 },
+      {}
+    );
+    await searchTool.handler({ query: 'world', mode: 'vector' }, {});
+    await searchTool.handler({ query: 'fallback' }, {});
+    await statusTool.handler({}, {});
+    await rebuildTool.handler({ mount: 'repo' }, {});
+    await rebuildTool.handler({}, {});
+
+    assert.equal(calls.length, 5);
+    assert.equal(calls[0][1].mount, 'repo');
+    assert.equal(calls[0][1].mode, 'keyword');
+    assert.equal(calls[0][1].limit, 5);
+    assert.equal(calls[1][1].mode, 'vector');
+    assert.equal(calls[2][1].mode, 'hybrid');
+    assert.equal(calls[2][1].limit, 10);
   });
 });

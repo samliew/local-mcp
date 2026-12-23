@@ -23,6 +23,7 @@ import {
 } from '../../src/local-db/drivers/duckdb-driver.js';
 import {
   classifyRedisCommand,
+  validateRedisCommandArgs,
   closeRedisPools,
   executeRedisCommand,
   scanRedisKeys,
@@ -462,17 +463,31 @@ it('Redis driver attaches error listener and invalidates pool cache on password 
       host: '127.0.0.1',
       port: 6379,
       database: '0',
-      password: 'pw1',
+      username: 'default',
+      ssl: true,
+      secrets: { password: 'pw1' },
     });
     await testRedisConnection(baseConn);
-    await testRedisConnection({ ...baseConn, password: 'pw1' });
+    await testRedisConnection({ ...baseConn, secrets: { password: 'pw1' } });
     assert.equal(factoryCalls, 1);
     assert.equal(errorListeners, 1);
 
-    await testRedisConnection({ ...baseConn, password: 'pw2' });
+    await testRedisConnection({ ...baseConn, secrets: { password: 'pw2' } });
     assert.equal(factoryCalls, 2);
     assert.equal(errorListeners, 2);
   } finally {
     await closeRedisPools();
   }
+});
+
+it('validateRedisCommandArgs enforces NUL-byte, INFO section, raw SCAN, and multi-key prefix guards', () => {
+  assert.throws(() => validateRedisCommandArgs('GET', ['bad\0key'], []), /NUL bytes/);
+  assert.deepEqual(validateRedisCommandArgs('INFO', [], []), ['server']);
+  assert.deepEqual(validateRedisCommandArgs('INFO', ['MEMORY'], []), ['memory']);
+  assert.throws(() => validateRedisCommandArgs('INFO', ['server', 'memory'], []), /at most one/);
+  assert.throws(() => validateRedisCommandArgs('INFO', ['clients'], []), /not permitted/);
+  assert.throws(() => validateRedisCommandArgs('SCAN', ['0'], []), /db_redis_scan/);
+  assert.throws(() => validateRedisCommandArgs('MGET', ['ok:1', 'secret:2'], ['secret:']), /blockedKeyPrefixes/);
+  assert.throws(() => validateRedisCommandArgs('DEL', ['session:abc'], ['session:']), /blockedKeyPrefixes/);
+  assert.deepEqual(validateRedisCommandArgs('GET', ['public:1'], ['secret:']), ['public:1']);
 });

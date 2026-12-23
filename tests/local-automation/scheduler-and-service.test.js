@@ -296,4 +296,167 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('exercises automation_* MCP tools, macro input types, schedule toggle, and WorkflowStore CRUD', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-auto-tools-'));
+    try {
+      const svc = new LocalAutomationService({
+        enabled: true,
+        dataDir: tmpDir,
+        dispatchTool: async (_svc, _tool, args) => ({
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, args }) }],
+        }),
+        inspectTool: (_svc, tool) => ({
+          isReadOnly: tool === 'folder_list',
+          requiredScope: tool === 'folder_list' ? 'folder:read' : 'folder:write',
+          isFederatedUntrusted: false,
+        }),
+      });
+      await svc.start();
+
+      const store = svc.getWorkflowStore();
+      // Write a corrupt file and non-workflow file to exercise load() skip branches
+      fs.mkdirSync(store.workflowsDir, { recursive: true });
+      fs.writeFileSync(path.join(store.workflowsDir, 'corrupt.yaml'), ':::not_valid_yaml:::', 'utf8');
+      fs.writeFileSync(path.join(store.workflowsDir, 'notes.txt'), 'ignored', 'utf8');
+      store.load();
+
+      // Upsert in JSON format then overwrite in YAML format to exercise stale extension cleanup
+      store.upsert(
+        {
+          id: 'multi-types',
+          name: 'Multi Types Macro',
+          description: 'Exercises all input types',
+          enabled: true,
+          exposeAsTool: true,
+          inputs: {
+            s: { type: 'string', description: 'str', required: true },
+            n: { type: 'number', default: 5 },
+            b: { type: 'boolean' },
+            a: { type: 'array' },
+            o: { type: 'object' },
+          },
+          schedule: { cron: '0 9 * * *', enabled: false, timezone: 'UTC', allowUnattendedWrite: false },
+          steps: [{ id: 's1', service: 'folder', tool: 'folder_list', readOnlyHint: true }],
+        },
+        { format: 'json' }
+      );
+      store.upsert(
+        {
+          id: 'multi-types',
+          name: 'Multi Types Macro',
+          enabled: true,
+          exposeAsTool: true,
+          inputs: {
+            s: { type: 'string', description: 'str', required: true },
+            n: { type: 'number', default: 5 },
+            b: { type: 'boolean' },
+            a: { type: 'array' },
+            o: { type: 'object' },
+          },
+          schedule: { cron: '0 9 * * *', enabled: false, timezone: 'UTC', allowUnattendedWrite: false },
+          steps: [{ id: 's1', service: 'folder', tool: 'folder_list', readOnlyHint: true }],
+        },
+        { format: 'yaml' }
+      );
+      store.upsert({
+        id: 'disabled-wf',
+        name: 'Disabled WF',
+        enabled: false,
+        steps: [{ id: 's1', service: 'folder', tool: 'folder_list', readOnlyHint: true }],
+      });
+      svc.syncWorkflows();
+
+      const auth = {
+        method: /** @type {'token'} */ ('token'),
+        scopes: ['automation:read', 'automation:write', 'folder:read', 'folder:write'],
+      };
+      /** @param {string} name @param {Record<string, unknown>} [args] */
+      const call = (name, args = {}) =>
+        svc._dispatchRpc(
+          { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+          auth,
+          '127.0.0.1',
+          'POST',
+          '/automation'
+        );
+
+      const listAll = /** @type {any} */ (await call('automation_workflow_list', {}));
+      assert.ok(listAll.result.content[0].text.includes('multi-types'));
+
+      const listEnabled = /** @type {any} */ (await call('automation_workflow_list', { onlyEnabled: true }));
+      assert.ok(!listEnabled.result.content[0].text.includes('disabled-wf'));
+
+      const dryOk = /** @type {any} */ (
+        await call('automation_workflow_dry_run', { id: 'multi-types', inputs: { s: 'hi' } })
+      );
+      assert.ok(dryOk.result.content[0].text.includes('multi-types'));
+
+      const dryMiss = /** @type {any} */ (await call('automation_workflow_dry_run', { id: 'no-such' }));
+      assert.ok(dryMiss.error || dryMiss.result?.isError);
+
+      const runOk = /** @type {any} */ (
+        await call('automation_workflow_run', { id: 'multi-types', inputs: { s: 'go' } })
+      );
+      assert.ok(runOk.result.content[0].text.includes('completed'));
+
+      const runDisabled = /** @type {any} */ (await call('automation_workflow_run', { id: 'disabled-wf' }));
+      assert.ok(runDisabled.error || runDisabled.result?.isError);
+
+      const hist = /** @type {any} */ (
+        await call('automation_workflow_history', { workflowId: 'multi-types', limit: 10 })
+      );
+      assert.ok(hist.result.content[0].text.includes('multi-types'));
+
+      const schedList = /** @type {any} */ (await call('automation_schedule_list', {}));
+      assert.ok(schedList.result.content[0].text.includes('multi-types'));
+
+      const toggleOk = /** @type {any} */ (
+        await call('automation_schedule_toggle', { id: 'multi-types', enabled: true })
+      );
+      assert.ok(toggleOk.result.content[0].text.includes('"enabled": true'));
+
+      const toggleMiss = /** @type {any} */ (
+        await call('automation_schedule_toggle', { id: 'disabled-wf', enabled: true })
+      );
+      assert.ok(toggleMiss.error || toggleMiss.result?.isError);
+
+      const panelOpen = /** @type {any} */ (await call('automation_open_panel', {}));
+      assert.ok(panelOpen.result.content[0].text.includes('workflows'));
+
+      const panelState = /** @type {any} */ (await call('automation_app_get_state', {}));
+      assert.ok(panelState.result.content[0].text.includes('workflows'));
+
+      // Render dashboard with populated workflows, schedules, activeRuns, and recentRuns
+      const richHtml = renderAutomationDashboardView({
+        settings: { services: { automation: DEFAULT_AUTOMATION_SETTINGS } },
+        status: svc.getStatus(),
+        workflows: store.list(),
+        schedules: svc.getScheduler().listSchedules(),
+        activeRuns: [
+          {
+            runId: 'run-active',
+            workflowId: 'multi-types',
+            workflowName: 'Multi Types Macro',
+            trigger: 'manual',
+            status: 'running',
+            startedAt: '2026-12-23T10:00:00Z',
+            steps: [],
+          },
+        ],
+        recentRuns: store.listRuns({ limit: 10 }),
+        tools: svc.listRegisteredTools(),
+        services: [svc.getStatus()],
+      });
+      assert.ok(richHtml.includes('multi-types'));
+      assert.ok(richHtml.includes('run-active'));
+
+      assert.equal(store.delete('disabled-wf'), true);
+      assert.equal(store.delete('nonexistent'), false);
+
+      await svc.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
