@@ -476,3 +476,54 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     assert.ok(panelHtml.includes('connector_mcp_refresh'));
   });
 });
+
+describe('McpFederationManager guarded fetch & scope checks', () => {
+  it('wraps pinnedFetch plain objects into Web Response and strips custom apiKey headers cross-origin', async () => {
+    /** @type {any[]} */
+    const seen = [];
+    const tmpDir = createTempDir();
+    try {
+      const settingsStore = new SettingsStore(path.join(tmpDir, 'config.json'));
+      await settingsStore.load();
+      const store = new ConnectionStore({ settingsStore });
+      const mgr = new McpFederationManager({
+        connectionStore: store,
+        fetchFn: /** @type {any} */ (
+          async (/** @type {string} */ url, /** @type {any} */ opts) => {
+            seen.push({ url, opts });
+            return {
+              finalUrl: url,
+              status: 200,
+              contentType: 'application/json',
+              headers: { 'content-type': 'application/json', 'x-upstream': 'ok' },
+              body: Buffer.from(JSON.stringify({ ok: true })),
+            };
+          }
+        ),
+        lookupFn: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+      });
+      const guarded = mgr._createGuardedFetch(
+        /** @type {any} */ ({
+          id: 'http-mcp',
+          kind: 'mcp-http',
+          baseUrl: 'https://api.example.com/mcp',
+          allowPrivate: false,
+          auth: { type: 'apiKey', apiKey: { in: 'header', name: 'X-Custom-Key', prefix: '' } },
+        })
+      );
+      const res = await guarded('https://other.example.org/mcp', {
+        method: 'POST',
+        headers: { 'X-Custom-Key': 'secret-123', Authorization: 'Bearer abc', 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-upstream'), 'ok');
+      assert.equal(await res.text(), '{"ok":true}');
+      assert.equal(seen[0].opts.headers['X-Custom-Key'], undefined);
+      assert.equal(seen[0].opts.headers.Authorization, undefined);
+      assert.deepEqual(seen[0].opts.stripAuthHeaders, ['x-custom-key']);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

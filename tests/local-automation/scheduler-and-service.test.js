@@ -227,4 +227,73 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
     assert.ok(html.includes('folder_list'));
     assert.ok(html.includes('db_query'));
   });
+
+  it('allows read-only cron under Read-Only Mode, skips write cron, and catches up missedRunPolicy=run_once', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-sched-ro-'));
+    try {
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      /** @type {string[]} */
+      const dispatched = [];
+      let automationReadOnly = true;
+      let folderReadOnly = false;
+
+      const runner = new WorkflowRunner({
+        workflowStore: store,
+        dispatchTool: async (_svc, tool) => {
+          dispatched.push(tool);
+          return { content: [{ type: 'text', text: '{"ok":true}' }] };
+        },
+        inspectTool: (_svc, tool) => ({
+          isReadOnly: tool === 'folder_list',
+          requiredScope: tool === 'folder_list' ? 'folder:read' : 'folder:write',
+          isFederatedUntrusted: false,
+        }),
+      });
+
+      const scheduler = new CronScheduler({
+        workflowStore: store,
+        workflowRunner: runner,
+        dataDir: tmpDir,
+        isReadOnly: (svcId) => (svcId === 'automation' ? automationReadOnly : folderReadOnly),
+      });
+
+      const roWf = store.upsert({
+        id: 'ro-cron',
+        name: 'Read-Only Cron',
+        schedule: { cron: '* * * * *', enabled: true, timezone: 'UTC', missedRunPolicy: 'run_once' },
+        steps: [{ id: 's1', service: 'folder', tool: 'folder_list', readOnlyHint: true }],
+      });
+      const wrWf = store.upsert({
+        id: 'wr-cron',
+        name: 'Write Cron',
+        schedule: { cron: '*/5 * * * *', enabled: true, timezone: 'UTC', allowUnattendedWrite: true },
+        steps: [{ id: 's1', service: 'folder', tool: 'folder_write' }],
+      });
+
+      // Read-only cron still runs even when automation is in Read-Only Mode
+      const rRead = await scheduler.executeScheduledWorkflow(roWf.id, new Date('2026-12-23T10:00:00Z'));
+      assert.equal(rRead.executed, true);
+
+      // Write cron is skipped when Automation Read-Only Mode is active
+      const rWrite1 = await scheduler.executeScheduledWorkflow(wrWf.id, new Date('2026-12-23T10:05:00Z'));
+      assert.equal(rWrite1.executed, false);
+      assert.match(String(rWrite1.skippedReason), /Global or Automation Read-Only/i);
+
+      // Write cron is skipped when target service is in Read-Only Mode
+      automationReadOnly = false;
+      folderReadOnly = true;
+      const rWrite2 = await scheduler.executeScheduledWorkflow(wrWf.id, new Date('2026-12-23T10:10:00Z'));
+      assert.equal(rWrite2.executed, false);
+      assert.match(String(rWrite2.skippedReason), /target service "folder"/i);
+
+      // missedRunPolicy: 'run_once' triggers catch-up on start() when lastRunAt is in the past
+      folderReadOnly = false;
+      scheduler.start();
+      await new Promise((r) => setTimeout(r, 40));
+      scheduler.stop();
+      assert.ok(dispatched.filter((t) => t === 'folder_list').length >= 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

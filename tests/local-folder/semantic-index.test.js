@@ -130,7 +130,8 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
       assert.equal(jsOnly.results[0].path, 'src/billing.js');
 
       // Persisted JSON exists and reloads cleanly
-      const hash = computeMountHash(repoDir);
+      const canonicalRepoDir = mounts.listMounts()[0]?.rootPath ?? repoDir;
+      const hash = computeMountHash(canonicalRepoDir);
       const jsonStat = await fs.stat(path.join(cacheDir, `${hash}.json`));
       assert.ok(jsonStat.size > 0);
 
@@ -144,7 +145,7 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
       assert.equal(reloaded.results.length, 1);
 
       // Unmount cleanup deletes persisted snapshot
-      await idx2.dropMount('repo', repoDir);
+      await idx2.dropMount('repo', canonicalRepoDir);
       await assert.rejects(() => fs.stat(path.join(cacheDir, `${hash}.json`)));
     } finally {
       idx.stop();
@@ -197,7 +198,8 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
       assert.equal(statusRes.structuredContent.mounts[0].fileCount, 2);
 
       // Binary .vec sidecar persisted on disk
-      const hash = computeMountHash(repoDir);
+      const canonicalRepoDir = svc.mounts.listMounts()[0]?.rootPath ?? repoDir;
+      const hash = computeMountHash(canonicalRepoDir);
       const vecStat = await fs.stat(path.join(cacheDir, `${hash}.vec`));
       assert.ok(vecStat.size > 16);
 

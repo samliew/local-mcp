@@ -440,3 +440,39 @@ it('DuckDB validateDuckDbSqlPolicy blocks read_text/read_blob/sqlite_scan even w
     /outside configured Local Folder mounts|blocked/i
   );
 });
+
+it('Redis driver attaches error listener and invalidates pool cache on password change', async () => {
+  let factoryCalls = 0;
+  let errorListeners = 0;
+  setRedisClientFactory(() => {
+    factoryCalls += 1;
+    const base = createMockRedisClient();
+    return {
+      ...base,
+      on: (/** @type {string} */ ev, /** @type {Function} */ fn) => {
+        if (ev === 'error' && typeof fn === 'function') errorListeners += 1;
+      },
+    };
+  });
+  try {
+    const baseConn = /** @type {any} */ ({
+      id: 'redis-rot',
+      name: 'Redis Rot',
+      driver: 'redis',
+      host: '127.0.0.1',
+      port: 6379,
+      database: '0',
+      password: 'pw1',
+    });
+    await testRedisConnection(baseConn);
+    await testRedisConnection({ ...baseConn, password: 'pw1' });
+    assert.equal(factoryCalls, 1);
+    assert.equal(errorListeners, 1);
+
+    await testRedisConnection({ ...baseConn, password: 'pw2' });
+    assert.equal(factoryCalls, 2);
+    assert.equal(errorListeners, 2);
+  } finally {
+    await closeRedisPools();
+  }
+});

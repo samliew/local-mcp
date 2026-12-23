@@ -86,6 +86,7 @@ export function raceAbort(promise, signal) {
  * @property {string} [title]
  * @property {string} category
  * @property {string} requiredScope
+ * @property {string[]} [acceptedScopes]
  * @property {string} description
  * @property {Record<string, unknown>} inputSchema
  * @property {import('zod').ZodTypeAny} [zodSchema]
@@ -458,7 +459,13 @@ export class McpServiceBase {
     if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web' && !tool.readOnlyAllowed) {
       return false;
     }
-    if (grantedScopes && !grantedScopes.includes(tool.requiredScope)) return false;
+    if (grantedScopes) {
+      const allowedScopes =
+        Array.isArray(tool.acceptedScopes) && tool.acceptedScopes.length > 0
+          ? tool.acceptedScopes
+          : [tool.requiredScope];
+      if (!allowedScopes.some((s) => grantedScopes.includes(s))) return false;
+    }
     return true;
   }
 
@@ -636,7 +643,9 @@ export class McpServiceBase {
         throw new Error(`Task Agent is disabled or no LLM provider is available for ${this.name}.`);
       }
     }
-    if (!authContext.scopes.includes(tool.requiredScope)) {
+    const allowedScopes =
+      Array.isArray(tool.acceptedScopes) && tool.acceptedScopes.length > 0 ? tool.acceptedScopes : [tool.requiredScope];
+    if (!allowedScopes.some((s) => authContext.scopes.includes(s))) {
       throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
     }
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();

@@ -186,3 +186,26 @@ describe('Local Automation — WorkflowRunner', () => {
     }
   });
 });
+
+describe('WorkflowRunner fail-closed unknown tool classification', () => {
+  it('treats unknown tools as write steps even when step.readOnlyHint is true', () => {
+    const runner = new WorkflowRunner({
+      workflowStore: /** @type {any} */ ({}),
+      dispatchTool: async () => ({ ok: true }),
+      inspectTool: () => null,
+    });
+    const cls = runner.classifyStep({
+      id: 's1',
+      service: 'folder',
+      tool: 'nonexistent_tool',
+      args: {},
+      dependsOn: [],
+      onError: 'fail',
+      retries: 0,
+      timeoutMs: 5000,
+      readOnlyHint: true,
+    });
+    assert.equal(cls.isReadOnly, false);
+    assert.equal(cls.requiredScope, 'folder:write');
+  });
+});

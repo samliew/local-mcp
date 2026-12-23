@@ -270,6 +270,7 @@ export function createMcpFederationTools(deps) {
       title: 'Call Federated MCP Tool',
       category: 'write',
       requiredScope: 'connector:read',
+      acceptedScopes: ['connector:read', 'connector:write'],
       readOnlyAllowed: true,
       description:
         'Invoke a tool on a configured external federated MCP server by connectionId and toolName. Enforces Read-Only Mode, allowedTools/blockedTools, rate limits, and ApprovalQueue.',
@@ -312,9 +313,13 @@ export function createMcpFederationTools(deps) {
         const targetMeta = cached.find((t) => t.upstreamName === toolName);
         const isUpstreamReadOnly = Boolean(targetMeta?.effectiveReadOnly === true);
         const callerScopes = /** @type {string[] | undefined} */ (ctx?.authContext?.scopes);
-        if (!isUpstreamReadOnly && Array.isArray(callerScopes) && callerScopes.length > 0) {
-          const hasWriteScope = callerScopes.includes('*') || callerScopes.includes('connector:write');
-          if (!hasWriteScope) {
+        if (Array.isArray(callerScopes) && callerScopes.length > 0 && !callerScopes.includes('*')) {
+          const hasRead = callerScopes.includes('connector:read');
+          const hasWrite = callerScopes.includes('connector:write');
+          if (isUpstreamReadOnly && !hasRead && !hasWrite) {
+            throw new Error(`Scope "connector:read" is required to invoke read-only upstream tool "${toolName}".`);
+          }
+          if (!isUpstreamReadOnly && !hasWrite) {
             throw new Error(`Scope "connector:write" is required to invoke non-read-only upstream tool "${toolName}".`);
           }
         }

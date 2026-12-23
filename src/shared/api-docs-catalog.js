@@ -283,14 +283,14 @@ export const API_ENDPOINTS = [
     category: 'status-lifecycle',
     summary: 'Run unified self-repair across all enabled services, tunnel, and core runtime',
     description:
-      'Runs deep per-service self-repair across all 7 enabled services (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db` — including Local Desktop Remote Plugin & elevated MeshAgent checks), renews enabled public tunnels, checks Gateway/Auth Proxy/LLM Router health, and returns both legacy diagnostic arrays and structured grouped results.',
+      'Runs deep per-service self-repair across all 8 enabled services (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`, `automation` — including Local Desktop Remote Plugin & elevated MeshAgent checks), renews enabled public tunnels, checks Gateway/Auth Proxy/LLM Router health, and returns both legacy diagnostic arrays and structured grouped results.',
     requestExample: {
       forceKillPortConflict: false,
       switchPort: false,
     },
     responseExample: {
       ok: true,
-      summary: 'Checked 7 services: 1 fixed, 0 remaining issues.',
+      summary: 'Checked 8 services: 1 fixed, 0 remaining issues.',
       fixedCount: 1,
       remainingCount: 0,
       services: [
