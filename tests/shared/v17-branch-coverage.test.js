@@ -401,7 +401,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     }
     assert.throws(
       () => validateDuckDbSqlPolicy("SELECT * FROM read_json_auto('/tmp/a.json')", { allowMountedFiles: false }),
-      /allowMountedFiles/i
+      /Mounted file functions.*disabled/i
     );
     assert.throws(() => resolveSafeDuckDbPath(''), /required|empty/i);
     assert.throws(() => resolveSafeDuckDbPath('bad\0path.duckdb'), /NUL/i);
@@ -800,6 +800,130 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       scheduler.stop();
 
       assert.equal(store.delete('wf-sched-off'), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exercises Automation dashboard empty/active/stopped states and WorkflowRunner cancellation branches', async () => {
+    // Empty / default fallbacks in renderAutomationDashboardView
+    const emptyHtml = renderAutomationDashboardView(/** @type {any} */ ({}));
+    assert.ok(emptyHtml.includes('Local Automation'));
+
+    const stoppedHtml = renderAutomationDashboardView({
+      settings: { readOnlyMode: false, services: { automation: { enabled: false, readOnly: false } } },
+      status: { serviceId: 'automation', name: 'Local Automation', enabled: false, state: 'stopped', readOnly: false },
+      workflows: [],
+      schedules: [],
+      runs: [
+        {
+          runId: 'r-run',
+          workflowId: 'wf-1',
+          workflowName: 'Running WF',
+          trigger: 'manual',
+          status: 'running',
+          startedAt: '2026-12-23T00:00:00Z',
+          finishedAt: null,
+          durationMs: 0,
+          steps: {},
+          error: null,
+        },
+        {
+          runId: 'r-can',
+          workflowId: 'wf-2',
+          workflowName: 'Cancelled WF',
+          trigger: 'rest',
+          status: 'cancelled',
+          startedAt: '2026-12-23T00:00:00Z',
+          finishedAt: '2026-12-23T00:00:02Z',
+          durationMs: 2000,
+          steps: {},
+          error: 'Cancelled by operator',
+        },
+      ],
+      activeRuns: [
+        {
+          runId: 'r-run',
+          workflowId: 'wf-1',
+          workflowName: 'Running WF',
+          trigger: 'manual',
+          startedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
+    assert.ok(stoppedHtml.includes('Cancelled WF'));
+    assert.ok(stoppedHtml.includes('Running WF'));
+
+    // buildDraftMacroFromAuditCalls edge cases
+    assert.equal(buildDraftMacroFromAuditCalls([]).workflow.steps.length, 0);
+    const draft = buildDraftMacroFromAuditCalls([
+      { service: 'folder', toolName: 'read_file', argsSummary: '{"path":"a.txt"}' },
+      { toolName: 'bad_no_dot', argsSummary: '{}' },
+      { service: 'browser', toolName: 'navigate', argsSummary: '{"url":"https://example.com"}' },
+    ]);
+    assert.ok(draft.workflow.steps.length >= 1);
+
+    // WorkflowRunner read-only target, pre-aborted signal, listActiveRuns, cancelRun, cancelAll
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wr-can-'));
+    try {
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      const wfWrite = store.upsert({
+        id: 'wf-ro-target',
+        name: 'RO Target',
+        steps: [{ id: 'w1', service: 'folder', tool: 'write_file', readOnlyHint: false }],
+      });
+      const roRunner = new WorkflowRunner({
+        workflowStore: store,
+        isReadOnly: (svc) => svc === 'folder',
+        dispatchTool: async () => ({ content: [{ type: 'text', text: '{}' }] }),
+      });
+      await assert.rejects(
+        () => roRunner.run(wfWrite, { callerScopes: ['folder:write'], skipApproval: true }),
+        /Read-Only Mode/
+      );
+
+      // Pre-aborted signal
+      const preAborted = new AbortController();
+      preAborted.abort(new Error('already aborted'));
+      const wfRead = store.upsert({
+        id: 'wf-read-slow',
+        name: 'Slow Read',
+        steps: [{ id: 'r1', service: 'folder', tool: 'slow_read', readOnlyHint: true }],
+      });
+      const abortRunner = new WorkflowRunner({
+        workflowStore: store,
+        dispatchTool: async (_s, _t, _a, opts) => {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, 2000);
+            opts.signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(new Error('aborted'));
+            });
+          });
+          return { content: [{ type: 'text', text: '{}' }] };
+        },
+      });
+      const abortedRec = await abortRunner.run(wfRead, {
+        callerScopes: ['folder:read'],
+        signal: preAborted.signal,
+      });
+      assert.equal(abortedRec.status, 'cancelled');
+
+      // Active run listing & cancelRun
+      const runPromise = abortRunner.run(wfRead, { callerScopes: ['folder:read'] });
+      await new Promise((r) => setTimeout(r, 25));
+      const active = abortRunner.getActiveRuns();
+      assert.equal(active.length, 1);
+      assert.equal(abortRunner.cancelRun(active[0].runId), true);
+      const cancelledRec = await runPromise;
+      assert.equal(cancelledRec.status, 'cancelled');
+
+      // Active run cancelAll
+      const runPromise2 = abortRunner.run(wfRead, { callerScopes: ['folder:read'] });
+      await new Promise((r) => setTimeout(r, 25));
+      abortRunner.cancelAll();
+      const cancelledRec2 = await runPromise2;
+      assert.equal(cancelledRec2.status, 'cancelled');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
