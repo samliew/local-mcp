@@ -33,7 +33,7 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 - `src/shared/` — Orchestrator, gateway, OAuth, dashboard server/shell, LLM providers, security guards
 - `src/local-{browser,folder,terminal,desktop,download,connector,db,automation}/` — Per-service MCP tools, managers, dashboard views, `mcp-app/` panels
 - `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `typecheck.mjs`, setup scripts
-- `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 90% lines / 80% branches / 80% functions)
+- `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 75% lines / 75% branches / 75% functions)
 - `.github/workflows/` — `ci.yml` (`ubuntu-latest` + `windows-latest`, Node 22 & 24), `pages.yml`, `release.yml`
 - `.githooks/` — Opt-in hooks (`pre-commit`, `commit-msg`)
 
@@ -44,4 +44,5 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 - **Lifecycle parity**: When adding/changing a managed child server port, update `state.json` (`_writeStateFile()`), `stop.bat`, and `forceKillPort()` together. Track running bind state separately from mutable `_settings`.
 - **Node 22 timer `.unref()`**: Never call `.unref()` on short-lived, `finally`-cleared timers backing an awaited `Promise`.
 - **Windows temp paths**: Wrap `mkdtemp(...)` in `await realpath(...)` in tests checking `realpathSync()` or symlink guards.
+- **Test & coverage hygiene**: Read constructor/JSDoc contracts before authoring mocks, run `npm run typecheck` (`tsc --noEmit`) on `// @ts-check` tests before pushing, batch coverage additions targeting the lowest-branch modules, and leave headroom above the 75% gate because Node 24 V8 branch coverage fluctuates ±0.1–0.2% across runs. Diff per-file coverage reports when totals unexpectedly stall.
 - **Commits & push**: Use the next 5-digit prefix (`node .agents/skills/local-mcp-dev/scripts/next-commit-prefix.mjs`). Sub-agents must never commit. Push verified changes (`npm run ci` exit `0`) to `origin main` unless told otherwise, then poll CI until all 4 matrix jobs pass.

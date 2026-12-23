@@ -34,7 +34,7 @@ Guide development, pre-push checks, documentation sync, and commit conventions f
 - **Node 22 timer `.unref()` trap:** Never call `.unref()` on short-lived, `finally`-cleared timers that back an awaited `Promise`. Node 22's `node:test` exits early with `Promise resolution is still pending but the event loop has already resolved`. Reserve `.unref()` strictly for long-lived background intervals and idle-eviction timers.
 - **Windows 8.3 temp paths:** Wrap `mkdtemp(path.join(os.tmpdir(), ...))` in `await realpath(...)` in symlink or `realpathSync` tests so `RUNNER~1` short paths match canonical paths on Windows CI.
 - **Scoped caching only:** Never cache security-sensitive discovery calls (`resolvePath`, `listDevices`) globally; scope short-TTL caches only to redundant within-operation verification.
-- **Coverage gates:** Keep overall coverage above the CI thresholds (`lines >= 90%`, `branches >= 80%`, `functions >= 80%`) by pairing every new tool or helper with targeted unit tests.
+- **Coverage gates:** Keep overall coverage comfortably above the CI thresholds (`lines >= 75%`, `branches >= 75%`, `functions >= 75%`). Node 24 V8 branch coverage can fluctuate ±0.1–0.2% between runs, so batch targeted tests for the lowest-branch modules in one commit, check constructor JSDoc contracts before mocking, run `npm run typecheck` (`tsc --noEmit`) on `// @ts-check` tests, and diff per-file coverage reports when totals stall.
 
 ## Bundled Scripts
 
