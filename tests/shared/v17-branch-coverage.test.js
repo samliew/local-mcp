@@ -928,4 +928,138 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('exercises WorkflowStore fallbacks, WorkflowRunner audit/TOCTOU, and DuckDB path/SQL guards', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wfs-ddb-'));
+    try {
+      // WorkflowStore updateSchedule + failing auditStore fallback
+      const throwingAudit = /** @type {any} */ ({
+        saveWorkflowRun: () => {
+          throw new Error('sqlite unavailable');
+        },
+        listWorkflowRuns: () => {
+          throw new Error('sqlite unavailable');
+        },
+      });
+      const store = new WorkflowStore({ dataDir: tmpDir, auditStore: throwingAudit });
+      assert.throws(() => store.updateSchedule('missing', { enabled: true }), /not found/);
+      store.upsert({
+        id: 'wf-nosched',
+        name: 'No Schedule',
+        steps: [{ id: 's1', service: 'folder', tool: 'list_mounts', readOnlyHint: true }],
+      });
+      assert.throws(() => store.updateSchedule('wf-nosched', { enabled: true }), /no schedule/);
+      store.upsert({
+        id: 'wf-sched',
+        name: 'With Schedule',
+        schedule: { enabled: false, cron: '0 * * * *', timezone: 'UTC', allowUnattendedWrite: false },
+        steps: [{ id: 's1', service: 'folder', tool: 'list_mounts', readOnlyHint: true }],
+      });
+      const toggled = store.updateSchedule('wf-sched', { enabled: true, allowUnattendedWrite: true });
+      assert.equal(toggled.schedule?.enabled, true);
+      assert.equal(toggled.schedule?.allowUnattendedWrite, true);
+
+      store.recordRun({
+        runId: 'r-mem-1',
+        workflowId: 'wf-sched',
+        workflowName: 'With Schedule',
+        trigger: 'manual',
+        status: 'completed',
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs: 10,
+        steps: {},
+        error: null,
+      });
+      assert.equal(store.listRuns({ workflowId: 'wf-sched', limit: 5 }).length, 1);
+
+      // WorkflowRunner with auditLog + mid-run Read-Only activation before write step
+      /** @type {Array<Record<string, unknown>>} */
+      const auditEvents = [];
+      let roActive = false;
+      const toctouWf = store.upsert({
+        id: 'wf-toctou',
+        name: 'TOCTOU WF',
+        steps: [
+          { id: 'r1', service: 'folder', tool: 'read_step', readOnlyHint: true },
+          { id: 'w1', service: 'folder', tool: 'write_step', dependsOn: ['r1'], readOnlyHint: false },
+        ],
+      });
+      const runner = new WorkflowRunner({
+        workflowStore: store,
+        isReadOnly: () => roActive,
+        auditLog: /** @type {any} */ ({
+          record: (/** @type {Record<string, unknown>} */ evt) => {
+            auditEvents.push(evt);
+          },
+        }),
+        dispatchTool: async (_svc, tool) => {
+          if (tool === 'read_step') {
+            roActive = true;
+            return { content: [{ type: 'text', text: '{"ok":true}' }] };
+          }
+          return { content: [{ type: 'text', text: '{}' }] };
+        },
+      });
+      const rec = await runner.run(toctouWf, { callerScopes: ['folder:read', 'folder:write'], skipApproval: true });
+      assert.equal(rec.status, 'failed');
+      assert.ok(String(rec.error || '').includes('Read-Only Mode'));
+      assert.ok(auditEvents.length >= 1);
+
+      // DuckDB resolveSafeDuckDbPath branches
+      assert.throws(() => resolveSafeDuckDbPath(':memory:'), /In-memory/);
+      assert.throws(() => resolveSafeDuckDbPath(tmpDir), /not a regular file/);
+      assert.throws(
+        () => resolveSafeDuckDbPath(path.join(tmpDir, 'missing.duckdb'), { mustExist: true }),
+        /does not exist/
+      );
+      assert.throws(() => resolveSafeDuckDbPath(path.join(tmpDir, '.env')), /SecretGuard/);
+      assert.ok(resolveSafeDuckDbPath(path.join(tmpDir, 'ok.duckdb')).endsWith('ok.duckdb'));
+
+      // DuckDB validateDuckDbSqlPolicy branches
+      assert.throws(() => validateDuckDbSqlPolicy("SELECT * FROM GLOB('*')"), /GLOB/);
+      assert.throws(
+        () =>
+          validateDuckDbSqlPolicy("SELECT * FROM read_parquet('/tmp/a.parquet')", {
+            allowMountedFiles: true,
+            mountedRoots: [],
+          }),
+        /at least one Local Folder mount/
+      );
+      assert.throws(
+        () =>
+          validateDuckDbSqlPolicy("SELECT * FROM read_csv_auto('https://example.com/a.csv')", {
+            allowMountedFiles: true,
+            mountedRoots: [tmpDir],
+          }),
+        /remote URLs/
+      );
+      assert.throws(
+        () =>
+          validateDuckDbSqlPolicy(`SELECT * FROM read_csv_auto('${path.join(tmpDir, '.env').replace(/\\/g, '/')}')`, {
+            allowMountedFiles: true,
+            mountedRoots: [tmpDir],
+          }),
+        /SecretGuard/
+      );
+      assert.throws(
+        () =>
+          validateDuckDbSqlPolicy("SELECT * FROM read_csv_auto('/outside/secret.csv')", {
+            allowMountedFiles: true,
+            mountedRoots: [tmpDir],
+          }),
+        /outside configured/
+      );
+      assert.throws(
+        () =>
+          validateDuckDbSqlPolicy("SELECT * FROM read_csv_auto('/tmp/a*.csv')", {
+            allowMountedFiles: true,
+            mountedRoots: [tmpDir],
+          }),
+        /wildcards/
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
