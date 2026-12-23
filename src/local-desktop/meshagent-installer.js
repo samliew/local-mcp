@@ -457,6 +457,8 @@ export async function installLocalMeshAgent(opts) {
             exitCode: typeof workerRes?.exitCode === 'number' ? workerRes.exitCode : workerRes?.ok ? 0 : 1,
             stdout: String(workerRes?.stdout ?? ''),
             stderr: String(workerRes?.stderr ?? ''),
+            manualCommand: manualCmd,
+            steps: [],
             ...(workerRes?.ok ? {} : { errorKind: /** @type {'failed'} */ ('failed') }),
           };
         })()
@@ -632,6 +634,8 @@ export async function uninstallLocalMeshAgent(opts) {
             exitCode: typeof workerRes?.exitCode === 'number' ? workerRes.exitCode : workerRes?.ok ? 0 : 1,
             stdout: String(workerRes?.stdout ?? ''),
             stderr: String(workerRes?.stderr ?? ''),
+            manualCommand: manualCmd,
+            steps: [],
             ...(workerRes?.ok ? {} : { errorKind: /** @type {'failed'} */ ('failed') }),
           };
         })()
