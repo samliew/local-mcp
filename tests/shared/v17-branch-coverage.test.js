@@ -16,6 +16,7 @@ import {
 } from '../../src/local-automation/workflow-runner.js';
 import { WorkflowStore } from '../../src/local-automation/workflow-store.js';
 import {
+  McpFederationManager,
   buildMinimalStdioEnv,
   evaluateFederatedToolPolicy,
   isSelfFederationUrl,
@@ -29,7 +30,9 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import {
   describeDbTable,
   executeDbWrite,
+  executeRedisDbCommand,
   explainDb,
+  scanRedisDb,
   listDbSchemas,
   queryDb,
   sanitizeAndCapRows,
@@ -1061,5 +1064,129 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('exercises McpFederationManager auth/fetch guards and driver-manager validation branches', async () => {
+    // driver-manager remaining guard branches
+    const sqliteConn = /** @type {any} */ ({
+      id: 'c-sqlite',
+      driver: 'sqlite',
+      allowWrites: true,
+    });
+    await assert.rejects(() => explainDb(sqliteConn, 'DELETE FROM t'), /read-only|SELECT/i);
+    await assert.rejects(() => executeDbWrite(sqliteConn, '   '), /empty/i);
+    await assert.rejects(() => scanRedisDb(sqliteConn), /not redis/i);
+    await assert.rejects(() => executeRedisDbCommand(sqliteConn, 'GET', ['k']), /not redis/i);
+
+    // McpFederationManager _buildAuthHeaders branches
+    const mgr = new McpFederationManager(
+      /** @type {any} */ ({
+        oauthManager: { getAccessToken: async () => 'oauth-tok-1' },
+        getBlockedLocalPorts: () => [9100],
+        lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async (/** @type {any} */ _url, /** @type {any} */ init) => {
+          return new Response(JSON.stringify({ headers: init?.headers ?? {} }), { status: 200 });
+        },
+      })
+    );
+
+    const bearerHeaders = await mgr._buildAuthHeaders(
+      /** @type {any} */ ({
+        id: 'b',
+        defaultHeaders: { 'X-Custom': '1' },
+        auth: { type: 'bearer' },
+        secrets: { apiKey: 'sec-b' },
+      })
+    );
+    assert.equal(bearerHeaders.Authorization, 'Bearer sec-b');
+    assert.equal(bearerHeaders['X-Custom'], '1');
+
+    const basicHeaders = await mgr._buildAuthHeaders(
+      /** @type {any} */ ({
+        id: 'ba',
+        auth: { type: 'basic' },
+        secrets: { username: 'u', password: 'p' },
+      })
+    );
+    assert.ok(basicHeaders.Authorization?.startsWith('Basic '));
+
+    const apiKeyHeaders = await mgr._buildAuthHeaders(
+      /** @type {any} */ ({
+        id: 'ak',
+        auth: { type: 'apiKey', apiKey: { in: 'header', name: 'X-Token', prefix: 'Token' } },
+        secrets: { apiKey: 'abc' },
+      })
+    );
+    assert.equal(apiKeyHeaders['X-Token'], 'Token abc');
+
+    const oauthHeaders = await mgr._buildAuthHeaders(
+      /** @type {any} */ ({
+        id: 'oa',
+        auth: { type: 'oauth2' },
+        secrets: {},
+      })
+    );
+    assert.equal(oauthHeaders.Authorization, 'Bearer oauth-tok-1');
+
+    const mgrNoOauth = new McpFederationManager(/** @type {any} */ ({}));
+    const oauthFallbackHeaders = await mgrNoOauth._buildAuthHeaders(
+      /** @type {any} */ ({
+        id: 'oa2',
+        auth: { type: 'oauth2' },
+        secrets: { accessToken: 'fallback-tok' },
+      })
+    );
+    assert.equal(oauthFallbackHeaders.Authorization, 'Bearer fallback-tok');
+
+    // McpFederationManager _createGuardedFetch branches
+    const guardedFetch = mgr._createGuardedFetch(
+      /** @type {any} */ ({
+        id: 'gf',
+        baseUrl: 'https://api.example.com',
+        allowPrivate: false,
+        auth: { type: 'apiKey', apiKey: { in: 'header', name: 'X-Custom-Key' } },
+      })
+    );
+    await assert.rejects(() => guardedFetch('http://127.0.0.1:9100/mcp'), /self-federation/i);
+
+    const mgrSsrf = new McpFederationManager(
+      /** @type {any} */ ({
+        getBlockedLocalPorts: () => [],
+        lookupFn: async () => [{ address: '10.0.0.1', family: 4 }],
+        fetchFn: async () => new Response('ok', { status: 200 }),
+      })
+    );
+    const ssrfFetch = mgrSsrf._createGuardedFetch(
+      /** @type {any} */ ({
+        id: 'sf',
+        baseUrl: 'https://api.example.com',
+        allowPrivate: false,
+      })
+    );
+    await assert.rejects(() => ssrfFetch('https://internal.example.com/mcp'), /SSRF guard/i);
+
+    // Headers instance + cross-origin strip
+    const res1 = await guardedFetch(new URL('https://other.example.com/mcp'), {
+      headers: new Headers({
+        Authorization: 'Bearer secret',
+        'X-Custom-Key': 'custom-sec',
+        Accept: 'application/json',
+      }),
+    });
+    const body1 = /** @type {any} */ (await res1.json());
+    assert.equal(body1.headers.authorization, undefined);
+    assert.equal(body1.headers['x-custom-key'], undefined);
+    assert.equal(body1.headers.accept, 'application/json');
+
+    // Array headers + same origin preserved
+    const res2 = await guardedFetch('https://api.example.com/mcp', {
+      headers: [
+        ['Authorization', 'Bearer keep'],
+        ['X-Trace', '1'],
+      ],
+    });
+    const body2 = /** @type {any} */ (await res2.json());
+    assert.equal(body2.headers.Authorization, 'Bearer keep');
+    assert.equal(body2.headers['X-Trace'], '1');
   });
 });
