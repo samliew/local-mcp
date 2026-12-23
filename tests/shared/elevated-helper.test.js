@@ -557,7 +557,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       uninstallTaskFn: async () => {
         installed = false;
         allowTerm = false;
-        return { ok: true, removedTask: true, removedPolicy: true };
+        return { ok: true, taskName: 'LocalMCP-ElevatedWorker', policyPath: 'C:\\ProgramData\\local-mcp\\worker-policy.json' };
       },
     });
 

@@ -2432,7 +2432,7 @@ export class LocalBrowserMcpOrchestrator {
           this._scheduleStateBroadcast();
           return { id: serviceId, allowElevated: false, elevatedHelper: status };
         },
-        manageElevatedWorkerTask: async (opts = {}) => {
+        manageElevatedWorkerTask: async (opts) => {
           const action = opts.action;
           if (action === 'install') {
             const s = this.settingsStore.get();
