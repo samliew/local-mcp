@@ -8,7 +8,12 @@ import {
   buildDraftMacroFromAuditCalls,
   renderAutomationDashboardView,
 } from '../../src/local-automation/dashboard-view.js';
-import { WorkflowRunner, verifyWorkflowApprovalGrant } from '../../src/local-automation/workflow-runner.js';
+import { CronScheduler } from '../../src/local-automation/scheduler.js';
+import {
+  WorkflowRunner,
+  unwrapToolOutput,
+  verifyWorkflowApprovalGrant,
+} from '../../src/local-automation/workflow-runner.js';
 import { WorkflowStore } from '../../src/local-automation/workflow-store.js';
 import {
   buildMinimalStdioEnv,
@@ -190,7 +195,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
         workflowStore: store,
         approvalQueue,
         dispatchTool: async (_svc, tool, _args, opts) => {
-          if (opts.grantToken && verifyWorkflowApprovalGrant(opts.grantToken, 'folder', tool)) {
+          if (opts.grantToken && verifyWorkflowApprovalGrant(opts.grantToken, opts.workflowRunId, opts.stepId)) {
             approvalQueue.runWithWorkflowGrant({ runId: opts.workflowRunId, stepId: opts.stepId }, async () => true);
             grantSeen = true;
           }
@@ -225,7 +230,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
             service: 'folder',
             tool: 'skipped_tool',
             dependsOn: ['s1'],
-            when: '{{ inputs.runOptional }}',
+            when: 'inputs.runOptional',
             readOnlyHint: true,
           },
           {
@@ -359,8 +364,13 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.equal(capped.rows[0].big, '10');
 
     // Redis and unsupported driver dispatch rejections
-    const redisConn = /** @type {any} */ ({ id: 'r1', driver: 'redis', blockedTables: [] });
-    const badConn = /** @type {any} */ ({ id: 'b1', driver: 'oracle', blockedTables: ['secret_tbl'] });
+    const redisConn = /** @type {any} */ ({ id: 'r1', driver: 'redis', blockedTables: [], allowWrites: true });
+    const badConn = /** @type {any} */ ({
+      id: 'b1',
+      driver: 'oracle',
+      blockedTables: ['secret_tbl'],
+      allowWrites: true,
+    });
     await assert.rejects(() => testDbConnection(badConn), /Unsupported driver/);
     await assert.rejects(() => listDbSchemas(redisConn), /Redis connections/);
     await assert.rejects(() => listDbSchemas(badConn), /Unsupported driver/);
@@ -707,5 +717,91 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       promptApi: makePrompt({}),
     });
     assert.equal(done.ok, true);
+  });
+
+  it('exercises WorkflowRunner helpers, WorkflowStore edge cases, and CronScheduler branches', async () => {
+    // unwrapToolOutput branches
+    assert.equal(unwrapToolOutput(null), null);
+    assert.equal(unwrapToolOutput(42), 42);
+    assert.deepEqual(unwrapToolOutput({ structuredContent: { a: 1 } }), { a: 1 });
+    assert.equal(unwrapToolOutput({ content: [{ type: 'text', text: 'plain-text-not-json' }] }), 'plain-text-not-json');
+    const rawObj = { other: true };
+    assert.equal(unwrapToolOutput(rawObj), rawObj);
+
+    // verifyWorkflowApprovalGrant negative branches
+    assert.equal(verifyWorkflowApprovalGrant(null, 'r1', 's1'), false);
+    assert.equal(verifyWorkflowApprovalGrant({}, 'r1', 's1'), false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-sched-br-'));
+    try {
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      assert.equal(store.get('missing'), null);
+      assert.equal(store.delete('missing'), false);
+      assert.deepEqual(store.listRuns({ workflowId: 'missing' }), []);
+
+      const runnerNoInspect = new WorkflowRunner({
+        workflowStore: store,
+        dispatchTool: async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }),
+      });
+      assert.equal(
+        runnerNoInspect.classifyStep(/** @type {any} */ ({ id: 'a', service: 'connector', tool: 'mcp_gh_create' }))
+          .isFederatedUntrusted,
+        true
+      );
+      assert.equal(
+        runnerNoInspect.classifyStep(
+          /** @type {any} */ ({ id: 'b', service: 'folder', tool: 'read_file', readOnlyHint: true })
+        ).isReadOnly,
+        true
+      );
+      assert.equal(runnerNoInspect.cancelRun('no-such-run'), false);
+      runnerNoInspect.cancelAll();
+
+      const runnerWithInspect = new WorkflowRunner({
+        workflowStore: store,
+        dispatchTool: async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }),
+        inspectTool: (_svc, tool) =>
+          tool === 'fed' ? { isReadOnly: true, requiredScope: 'connector:read', isFederatedUntrusted: true } : null,
+      });
+      assert.equal(
+        runnerWithInspect.classifyStep(/** @type {any} */ ({ id: 'c', service: 'connector', tool: 'fed' })).isReadOnly,
+        false
+      );
+      assert.equal(
+        runnerWithInspect.classifyStep(/** @type {any} */ ({ id: 'd', service: 'folder', tool: 'unknown_tool' }))
+          .isReadOnly,
+        false
+      );
+
+      // Scheduler branches: disabled schedule, invalid cron, valid cron, stop/start
+      store.upsert({
+        id: 'wf-sched-ok',
+        name: 'Valid Cron',
+        enabled: true,
+        schedule: { enabled: true, cron: '*/5 * * * *', timezone: 'UTC', allowUnattendedWrite: false },
+        steps: [{ id: 's1', service: 'folder', tool: 'list_mounts', readOnlyHint: true }],
+      });
+      store.upsert({
+        id: 'wf-sched-off',
+        name: 'Disabled Cron',
+        enabled: true,
+        schedule: { enabled: false, cron: '*/5 * * * *', timezone: 'UTC', allowUnattendedWrite: false },
+        steps: [{ id: 's1', service: 'folder', tool: 'list_mounts', readOnlyHint: true }],
+      });
+      const scheduler = new CronScheduler({
+        workflowStore: store,
+        workflowRunner: runnerNoInspect,
+        dataDir: tmpDir,
+        isReadOnly: () => false,
+      });
+      scheduler.start();
+      const list = scheduler.listSchedules();
+      assert.ok(list.length >= 1);
+      scheduler.stop();
+
+      assert.equal(store.delete('wf-sched-off'), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
