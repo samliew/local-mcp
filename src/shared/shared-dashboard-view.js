@@ -59,6 +59,9 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *   urls?: Record<string, string | null | { oauthUrl?: string, tokenUrl?: string, localUrl?: string }>,
  *   dashboardLanUrls?: string[],
  *   startup?: { supported?: boolean, enabled?: boolean },
+ *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
+ *   isSameMachine?: boolean,
+ *   isWindows?: boolean,
  *   proxy?: { paused?: boolean, totalRequests?: number },
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
  *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
@@ -114,6 +117,10 @@ export function renderSharedDashboardView(state) {
         </table></div>`;
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
+  const isWindows = state.isWindows !== undefined ? Boolean(state.isWindows) : process.platform === 'win32';
+  const isSameMachine = state.isSameMachine !== undefined ? Boolean(state.isSameMachine) : true;
+  const elevatedTaskInstalled = Boolean(state.elevatedHelper?.taskInstalled);
+  const elevatedTaskTerminal = Boolean(state.elevatedHelper?.taskAllowElevatedTerminal);
   const cfHostname = state.settings?.cloudflareHostname ?? '';
   const setupDismissed = resolvePageSetupDismissed(state.settings, 'shared');
   const setupStepStates = /** @type {Record<string, 'done' | 'pending' | 'skipped'>} */ (
@@ -160,15 +167,21 @@ export function renderSharedDashboardView(state) {
           <button type="button" class="btn" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
           </button>${
-            s.id === 'desktop' || s.id === 'terminal'
+            isWindows && (s.id === 'desktop' || s.id === 'terminal')
               ? (() => {
                   const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
                   const svcRo = Boolean(
                     state.settings?.readOnlyMode ||
                     (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
                   );
+                  const elevDisabled = svcRo || !isSameMachine;
+                  const elevAttr = svcRo
+                    ? ' disabled title="Blocked while Read-Only Mode is ON."'
+                    : !isSameMachine
+                      ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."'
+                      : ` data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only)."`;
                   return `
-          <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated"${svcRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ` data-tooltip="Enable or disable Administrator (Elevated) access for ${escapeHtml(s.name)} (loopback only)."`}>Elevated: ${elevOn ? 'ON' : 'OFF'}</button>`;
+          <button type="button" class="btn${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevAttr}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>`;
                 })()
               : ''
           }
@@ -427,7 +440,26 @@ export function renderSharedDashboardView(state) {
                     <span class="switch"><input id="set-startup" type="checkbox"${startupEnabled ? ' checked' : ''}${startupSupported ? '' : ' disabled'} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc" id="set-startup-desc">${startupSupported ? 'Runs <code>start --daemon</code> (with Tailscale Funnel ON) hidden on Windows login via Startup folder VBS.' : 'Windows login autostart is only supported on Windows (win32).'}</div>
-                </div>
+                </div>${
+                  isWindows
+                    ? `
+                <div class="toggle-field" id="elevated-task-field">
+                  <div class="toggle-row">
+                    <span class="toggle-title">Prompt-Free Elevated Worker Task</span>
+                    <span class="pill${elevatedTaskInstalled ? ' ok' : ''}" id="elevated-task-status">${elevatedTaskInstalled ? (elevatedTaskTerminal ? 'INSTALLED (DESKTOP + TERMINAL)' : 'INSTALLED (DESKTOP ONLY)') : 'NOT INSTALLED'}</span>
+                  </div>
+                  <label class="toggle-row mt-8" for="set-elevated-task-terminal">
+                    <span class="muted">Allow Elevated Terminal in Task Policy</span>
+                    <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" data-no-autosave="true"${elevatedTaskTerminal ? ' checked' : ''}${!isSameMachine || readOnlyMode ? ' disabled' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="row mt-8" style="gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task Policy' : 'Install Prompt-Free Task'}</button>
+                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskInstalled ? '' : ' hidden'}${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : ' data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file."'}>Remove Task</button>
+                  </div>
+                  <div class="field-desc">Optional Windows Scheduled Task (<code>LocalMCP-ElevatedWorker</code>) with Admin-only <code>worker-policy.json</code> so Elevated Access starts without repeated UAC prompts.</div>
+                </div>`
+                    : ''
+                }
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-notify">
                     <span class="toggle-title">Desktop Toast Notifications</span>
@@ -1095,11 +1127,12 @@ export function renderSharedDashboardView(state) {
               const elevOn = Boolean(s.details && s.details.allowElevated);
               const globalRo = Boolean(st.settings && st.settings.readOnlyMode);
               const svcRo = globalRo || Boolean(s.details && s.details.readOnly);
-              elevBtn.textContent = 'Elevated: ' + (elevOn ? 'ON' : 'OFF');
+              const loopbackLocked = elevBtn.getAttribute('data-loopback-locked') === 'true';
+              elevBtn.textContent = 'Elevated Access: ' + (elevOn ? 'ON' : 'OFF');
               elevBtn.classList.toggle('warn', elevOn);
               elevBtn.setAttribute('data-enabled', elevOn ? 'false' : 'true');
               if (elevBtn instanceof HTMLButtonElement) {
-                elevBtn.disabled = svcRo;
+                elevBtn.disabled = svcRo || loopbackLocked;
               }
             }
             const repairBtn = card.querySelector('[data-action="self-repair-service"]');
@@ -1161,6 +1194,31 @@ export function renderSharedDashboardView(state) {
               lanUrlsEl.style.display = 'none';
               lanUrlsEl.textContent = '';
             }
+          }
+        }
+        if (st.elevatedHelper && typeof st.elevatedHelper === 'object') {
+          const eh = st.elevatedHelper;
+          const taskInstalled = Boolean(eh.taskInstalled);
+          const taskTerm = Boolean(eh.taskAllowElevatedTerminal);
+          const globalRo = Boolean(st.settings && st.settings.readOnlyMode);
+          const statusEl = document.getElementById('elevated-task-status');
+          if (statusEl) {
+            statusEl.textContent = taskInstalled
+              ? taskTerm
+                ? 'INSTALLED (DESKTOP + TERMINAL)'
+                : 'INSTALLED (DESKTOP ONLY)'
+              : 'NOT INSTALLED';
+            statusEl.className = 'pill' + (taskInstalled ? ' ok' : '');
+          }
+          const installBtn = document.getElementById('btn-elevated-task-install');
+          if (installBtn instanceof HTMLButtonElement) {
+            installBtn.textContent = taskInstalled ? 'Update Task Policy' : 'Install Prompt-Free Task';
+            installBtn.disabled = globalRo || installBtn.getAttribute('data-loopback-locked') === 'true';
+          }
+          const uninstallBtn = document.getElementById('btn-elevated-task-uninstall');
+          if (uninstallBtn instanceof HTMLButtonElement) {
+            uninstallBtn.hidden = !taskInstalled;
+            uninstallBtn.disabled = uninstallBtn.getAttribute('data-loopback-locked') === 'true';
           }
         }
         if (st.startup && typeof st.startup === 'object') {
@@ -1245,6 +1303,34 @@ export function renderSharedDashboardView(state) {
           } else if (action === 'toggle-elevated') {
             if (typeof window.lmcpToggleElevated === 'function') {
               await window.lmcpToggleElevated(el, () => refreshSharedView());
+            }
+          } else if (action === 'elevated-task-install' || action === 'elevated-task-uninstall') {
+            if (el instanceof HTMLButtonElement) el.disabled = true;
+            try {
+              const termEl = document.getElementById('set-elevated-task-terminal');
+              const allowElevatedTerminal = termEl instanceof HTMLInputElement ? termEl.checked : false;
+              const isInstall = action === 'elevated-task-install';
+              await window.lmcpPostJson('/api/elevated-worker/task', {
+                action: isInstall ? 'install' : 'uninstall',
+                ...(isInstall ? { allowElevatedTerminal } : {}),
+              });
+              if (typeof window.showToast === 'function') {
+                window.showToast(
+                  isInstall
+                    ? 'Installed LocalMCP-ElevatedWorker Scheduled Task'
+                    : 'Removed LocalMCP-ElevatedWorker Scheduled Task',
+                  { type: 'success' }
+                );
+              }
+              await refreshSharedView();
+            } catch (err) {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+              }
+            } finally {
+              if (el instanceof HTMLButtonElement) {
+                el.disabled = el.getAttribute('data-loopback-locked') === 'true';
+              }
             }
           } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
             if (el instanceof HTMLButtonElement) el.disabled = true;

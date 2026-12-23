@@ -130,15 +130,46 @@ export async function verifyPipeServerPeer(opts) {
     );
     const CloseHandle = kernel32.func('bool __stdcall CloseHandle(void*)');
 
-    if (typeof opts.pipeHandle === 'number' && opts.pipeHandle > 0) {
-      const GetNamedPipeServerProcessId = kernel32.func('bool __stdcall GetNamedPipeServerProcessId(void*, uint32*)');
+    const GetNamedPipeServerProcessId = kernel32.func('bool __stdcall GetNamedPipeServerProcessId(void*, uint32*)');
+    /** @type {unknown} */
+    let verifyHandle = typeof opts.pipeHandle === 'number' && opts.pipeHandle > 0 ? opts.pipeHandle : null;
+    let shouldCloseVerifyHandle = false;
+    if (!verifyHandle && typeof opts.pipeName === 'string' && opts.pipeName) {
+      const CreateFileW = kernel32.func(
+        'void* __stdcall CreateFileW(str16, uint32, uint32, void*, uint32, uint32, void*)'
+      );
+      const FILE_READ_ATTRIBUTES = 0x0080;
+      const GENERIC_READ = 0x80000000;
+      const OPEN_EXISTING = 3;
+      const isInvalidHandle = (/** @type {unknown} */ h) =>
+        !h || h === -1 || h === -1n || (typeof h === 'bigint' && h === 0xffffffffffffffffn);
+      let probe = CreateFileW(opts.pipeName, FILE_READ_ATTRIBUTES, 0, null, OPEN_EXISTING, 0, null);
+      if (isInvalidHandle(probe)) {
+        probe = CreateFileW(opts.pipeName, GENERIC_READ, 0, null, OPEN_EXISTING, 0, null);
+      }
+      if (!isInvalidHandle(probe)) {
+        verifyHandle = probe;
+        shouldCloseVerifyHandle = true;
+      }
+    }
+    if (!verifyHandle) {
+      return {
+        ok: false,
+        reason: 'Could not obtain a Windows Named Pipe handle to verify server PID.',
+      };
+    }
+    try {
       const pidOut = [0];
-      const okPid = Boolean(GetNamedPipeServerProcessId(opts.pipeHandle, pidOut));
+      const okPid = Boolean(GetNamedPipeServerProcessId(verifyHandle, pidOut));
       if (!okPid || pidOut[0] !== opts.expectedPid) {
         return {
           ok: false,
           reason: `Named pipe server PID mismatch (expected ${opts.expectedPid}, got ${pidOut[0]}).`,
         };
+      }
+    } finally {
+      if (shouldCloseVerifyHandle) {
+        CloseHandle(verifyHandle);
       }
     }
 
@@ -535,8 +566,24 @@ export async function createElevatedWorkerRuntime(options) {
         pendingOut: '',
         flushTimer: null,
       });
+      child.stdin?.on('error', () => {
+        // Ignore EPIPE when writing to an already-exiting child process.
+      });
       child.stdout?.on('data', (chunk) => enqueuePtyOutput(id, String(chunk)));
       child.stderr?.on('data', (chunk) => enqueuePtyOutput(id, String(chunk)));
+      child.once('error', (err) => {
+        const sess = ptySessions.get(id);
+        if (sess?.flushTimer) {
+          clearTimeout(sess.flushTimer);
+          sess.flushTimer = null;
+        }
+        ptySessions.delete(id);
+        sendFrame({
+          jsonrpc: '2.0',
+          method: 'pty.exit',
+          params: { sessionId: id, exitCode: null, error: err instanceof Error ? err.message : String(err) },
+        });
+      });
       child.once('close', (code) => {
         flushPtyOutput(id);
         ptySessions.delete(id);

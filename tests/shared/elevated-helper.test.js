@@ -162,6 +162,65 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     });
     assert.equal(badPath.ok, false);
     assert.match(badPath.reason ?? '', /executable mismatch/);
+
+    // Probe via pipeName when pipeHandle is unavailable (real Windows libuv socket._handle.fd === -1)
+    let closedProbe = 0;
+    const probeMockKoffi = {
+      load: () => ({
+        func: (/** @type {string} */ sig) => {
+          if (sig.includes('CreateFileW')) return () => 77;
+          if (sig.includes('GetNamedPipeServerProcessId')) {
+            return (/** @type {unknown} */ _h, /** @type {number[]} */ out) => {
+              out[0] = 555;
+              return true;
+            };
+          }
+          if (sig.includes('OpenProcess')) return () => ({ handle: 1 });
+          if (sig.includes('CloseHandle')) {
+            return () => {
+              closedProbe += 1;
+              return true;
+            };
+          }
+          if (sig.includes('QueryFullProcessImageNameW')) {
+            return (
+              /** @type {unknown} */ _h,
+              /** @type {number} */ _f,
+              /** @type {Uint16Array} */ buf,
+              /** @type {number[]} */ sz
+            ) => {
+              const exePath = 'C:\\Program Files\\nodejs\\node.exe';
+              const encoded = Buffer.from(exePath, 'utf16le');
+              new Uint8Array(buf.buffer).set(encoded);
+              sz[0] = exePath.length;
+              return true;
+            };
+          }
+          return () => true;
+        },
+      }),
+    };
+    const probeOk = await verifyPipeServerPeer({
+      pipeHandle: null,
+      pipeName: `\\\\.\\pipe\\local-mcp-elevated-${'c'.repeat(32)}`,
+      expectedPid: 555,
+      expectedNodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      loadKoffiFn: async () => probeMockKoffi,
+    });
+    assert.equal(probeOk.ok, true);
+    assert.ok(closedProbe >= 2);
+
+    // Fail closed when neither pipeHandle nor valid pipeName handle is available
+    const noHandle = await verifyPipeServerPeer({
+      pipeHandle: null,
+      expectedPid: 555,
+      expectedNodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      loadKoffiFn: async () => makeMockKoffi({ serverPid: 555, exePath: 'C:\\Program Files\\nodejs\\node.exe' }),
+    });
+    assert.equal(noHandle.ok, false);
+    assert.match(noHandle.reason ?? '', /Named Pipe handle/);
   });
 
   it('performs full pipe handshake, rejects rogue clients, reuses worker, runs RPCs, and shuts down cleanly', async () => {
@@ -466,5 +525,52 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.equal(installCalls, 1);
     assert.equal(helper.getStatus().taskInstalled, true);
     assert.equal(res.ok, false);
+  });
+
+  it('supports refreshTaskStatus, installTask, and uninstallTask lifecycle on ElevatedHelper', async () => {
+    let installed = false;
+    let allowTerm = false;
+    const helper = new ElevatedHelper({
+      platform: 'win32',
+      getTaskStatusFn: async () => ({
+        supported: true,
+        installed,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath: 'C:\\ProgramData\\local-mcp\\worker-policy.json',
+        maxCapabilities: installed
+          ? allowTerm
+            ? ['desktop.input', 'desktop.window', 'desktop.meshagent', 'terminal.exec', 'terminal.pty']
+            : ['desktop.input', 'desktop.window', 'desktop.meshagent']
+          : [],
+        allowElevatedTerminal: allowTerm,
+      }),
+      installTaskFn: async (opts) => {
+        installed = true;
+        allowTerm = Boolean(opts?.allowElevatedTerminal);
+        return {
+          ok: true,
+          taskName: 'LocalMCP-ElevatedWorker',
+          policyPath: 'C:\\ProgramData\\local-mcp\\worker-policy.json',
+          maxCapabilities: [],
+        };
+      },
+      uninstallTaskFn: async () => {
+        installed = false;
+        allowTerm = false;
+        return { ok: true, removedTask: true, removedPolicy: true };
+      },
+    });
+
+    const st0 = await helper.refreshTaskStatus();
+    assert.equal(st0.taskInstalled, false);
+    assert.equal(st0.taskAllowElevatedTerminal, false);
+
+    const st1 = await helper.installTask({ allowElevatedTerminal: true });
+    assert.equal(st1.taskInstalled, true);
+    assert.equal(st1.taskAllowElevatedTerminal, true);
+
+    const st2 = await helper.uninstallTask();
+    assert.equal(st2.taskInstalled, false);
+    assert.equal(st2.taskAllowElevatedTerminal, false);
   });
 });

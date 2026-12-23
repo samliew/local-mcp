@@ -540,7 +540,7 @@ export class LocalBrowserMcpOrchestrator {
       trayEnabled: initialSettings.services.terminal.trayEnabled,
       readOnly: initialSettings.services.terminal.readOnly,
       approvalRequired: initialSettings.services.terminal.approvalRequired,
-      allowElevated: initialSettings.services.terminal.allowElevated,
+      allowElevated: false,
       elevatedHelper: this.elevatedHelper,
       maxSessions: initialSettings.services.terminal.maxSessions,
       idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
@@ -589,7 +589,7 @@ export class LocalBrowserMcpOrchestrator {
       allowScreenCapture: initialSettings.services.desktop.allowScreenCapture,
       allowClipboardWrite: initialSettings.services.desktop.allowClipboardWrite,
       allowDesktopInput: initialSettings.services.desktop.allowDesktopInput,
-      allowElevated: initialSettings.services.desktop.allowElevated,
+      allowElevated: false,
       elevatedHelper: this.elevatedHelper,
       maxImageWidth: initialSettings.services.desktop.maxImageWidth,
       imageQuality: initialSettings.services.desktop.imageQuality,
@@ -2432,6 +2432,30 @@ export class LocalBrowserMcpOrchestrator {
           this._scheduleStateBroadcast();
           return { id: serviceId, allowElevated: false, elevatedHelper: status };
         },
+        manageElevatedWorkerTask: async (opts = {}) => {
+          const action = opts.action;
+          if (action === 'install') {
+            const s = this.settingsStore.get();
+            if (s.readOnlyMode) {
+              const err = new Error('Cannot install the elevated worker task while Global Read-Only mode is active.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
+              throw err;
+            }
+            const status = await this.elevatedHelper.installTask({
+              allowElevatedTerminal: Boolean(opts.allowElevatedTerminal),
+            });
+            this._scheduleStateBroadcast();
+            return { action: 'install', elevatedHelper: status };
+          }
+          if (action === 'uninstall') {
+            const status = await this.elevatedHelper.uninstallTask();
+            this._scheduleStateBroadcast();
+            return { action: 'uninstall', elevatedHelper: status };
+          }
+          const err = new Error(`Unsupported elevated worker task action "${String(action)}".`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        },
         setTunnelProvider: async (provider, opts = {}) => {
           const s = this.settingsStore.get();
           const hasNonEmptyToken = typeof opts.cloudflareToken === 'string' && opts.cloudflareToken.trim().length > 0;
@@ -3022,7 +3046,11 @@ export class LocalBrowserMcpOrchestrator {
       this.terminalService.trayEnabled = updated.services.terminal.trayEnabled;
       this.terminalService.readOnly = updated.services.terminal.readOnly;
       this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
-      this.terminalService.allowElevated = updated.services.terminal.allowElevated;
+      if (!updated.services.terminal.allowElevated && this.terminalService.allowElevated) {
+        this.terminalService.allowElevated = false;
+        await this.terminalService.pty.killElevatedSessions().catch(() => {});
+        await this.elevatedHelper.disableForService('terminal').catch(() => {});
+      }
       this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
       const terminalPatch =
         svcPatch.terminal && typeof svcPatch.terminal === 'object'
@@ -3049,7 +3077,11 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
       this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
       this.desktopService.allowDesktopInput = updated.services.desktop.allowDesktopInput;
-      this.desktopService.allowElevated = updated.services.desktop.allowElevated;
+      if (!updated.services.desktop.allowElevated && this.desktopService.allowElevated) {
+        this.desktopService.allowElevated = false;
+        await this.desktopService.inputAdapter.abortAll().catch(() => {});
+        await this.elevatedHelper.disableForService('desktop').catch(() => {});
+      }
       this.desktopService.maxImageWidth = updated.services.desktop.maxImageWidth;
       this.desktopService.imageQuality = updated.services.desktop.imageQuality;
       this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
@@ -4295,17 +4327,25 @@ export class LocalBrowserMcpOrchestrator {
       }
       assertNotStopping();
 
-      if (
-        !loadedSettings.readOnlyMode &&
-        (loadedSettings.services.desktop.allowElevated || loadedSettings.services.terminal.allowElevated)
-      ) {
-        void this.elevatedHelper
-          .autoStartIfConfigured({
-            desktop: loadedSettings.services.desktop.allowElevated,
-            terminal: loadedSettings.services.terminal.allowElevated,
-          })
-          .catch(() => {});
-      }
+      void (async () => {
+        try {
+          await this.elevatedHelper.refreshTaskStatus();
+          if (
+            !loadedSettings.readOnlyMode &&
+            (loadedSettings.services.desktop.allowElevated || loadedSettings.services.terminal.allowElevated)
+          ) {
+            const autoSt = await this.elevatedHelper.autoStartIfConfigured({
+              desktop: loadedSettings.services.desktop.allowElevated,
+              terminal: loadedSettings.services.terminal.allowElevated,
+            });
+            this.desktopService.allowElevated = Boolean(autoSt.services.desktop);
+            this.terminalService.allowElevated = Boolean(autoSt.services.terminal);
+          }
+          this._scheduleStateBroadcast();
+        } catch {
+          // Best-effort background refresh/auto-start.
+        }
+      })();
 
       if (loadedSettings.services.desktop.enabled) {
         this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);

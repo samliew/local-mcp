@@ -402,7 +402,9 @@ function renderDesktopWidgetsScript(opts) {
  *   allowClipboardWrite: boolean,
  *   allowDesktopInput?: boolean,
  *   allowElevated?: boolean,
- *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean },
+ *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
+ *   isSameMachine?: boolean,
+ *   isWindows?: boolean,
  *   inputBackend?: string,
  *   maxImageWidth: number,
  *   imageQuality: number,
@@ -602,11 +604,12 @@ export function renderDesktopDashboardView(state) {
               <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${escapeHtml(state.inputBackend)})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${escapeHtml(state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct')}` : ''} • Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
-                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>${
-                  process.platform === 'win32' && !state.elevatedHelper?.taskInstalled && !effectiveRo
-                    ? '\n                <button type="button" class="btn" data-action="toggle-elevated" data-service="desktop" data-enabled="true" data-persist-task="true" data-label-prefix="Elevated Access" data-tooltip="Enable Elevated Access and install the prompt-free Windows Scheduled Task (LocalMCP-ElevatedWorker).">Install Prompt-Free Task</button>'
-                    : ''
-                }
+${
+  (state.isWindows !== undefined ? state.isWindows : process.platform === 'win32')
+    ? `
+                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
+    : ''
+}
               </div>
             </div>
             <div class="card overview-card">

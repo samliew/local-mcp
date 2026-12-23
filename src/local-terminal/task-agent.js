@@ -139,8 +139,15 @@ export function createTerminalTaskAgentTools(deps) {
               if (!check.ok) throw new Error(`Invalid arguments for "${name}": ${check.error}`);
               validated = /** @type {Record<string, unknown>} */ (check.data);
             }
+            const hasElevatedBatchItem =
+              name === 'terminal_exec_batch' &&
+              Array.isArray(validated.commands) &&
+              validated.commands.some((c) =>
+                Boolean(c && typeof c === 'object' && /** @type {any} */ (c).elevated === true)
+              );
             if (
               validated.elevated === true ||
+              hasElevatedBatchItem ||
               (name === 'terminal_write' &&
                 typeof validated.sessionId === 'string' &&
                 ctx.pty?.isElevatedSession?.(validated.sessionId))

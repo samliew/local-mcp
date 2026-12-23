@@ -14,6 +14,7 @@ import {
   ELEVATED_WORKER_TASK_NAME,
   getElevatedWorkerTaskStatus,
   installElevatedWorkerTask,
+  uninstallElevatedWorkerTask,
 } from './startup-installer.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -109,6 +110,7 @@ export class ElevatedHelper extends EventEmitter {
    *   spawnDetachedFn?: typeof spawnElevatedDetached,
    *   getTaskStatusFn?: typeof getElevatedWorkerTaskStatus,
    *   installTaskFn?: typeof installElevatedWorkerTask,
+   *   uninstallTaskFn?: typeof uninstallElevatedWorkerTask,
    *   execFileFn?: (file: string, args: string[], opts?: { timeout?: number }) => Promise<{ stdout?: string, stderr?: string }>,
    *   customLaunchFn?: (info: { pipeName: string, bootstrapPath: string, mode: 'scheduled-task' | 'runas' }) => Promise<{ ok: boolean, pid?: number | null, errorKind?: import('./elevation.js').ElevationErrorKind, stderr?: string }>,
    * }} [options]
@@ -129,7 +131,9 @@ export class ElevatedHelper extends EventEmitter {
     this._spawnDetachedFn = options.spawnDetachedFn ?? spawnElevatedDetached;
     this._getTaskStatusFn = options.getTaskStatusFn ?? getElevatedWorkerTaskStatus;
     this._installTaskFn = options.installTaskFn ?? installElevatedWorkerTask;
+    this._uninstallTaskFn = options.uninstallTaskFn ?? uninstallElevatedWorkerTask;
     this._taskInstalled = false;
+    this._taskAllowElevatedTerminal = false;
     this._execFileFn = options.execFileFn ?? defaultExecFile;
     this._customLaunchFn = options.customLaunchFn ?? null;
 
@@ -186,6 +190,7 @@ export class ElevatedHelper extends EventEmitter {
    *   capabilities: string[],
    *   maxCapabilities: string[],
    *   taskInstalled: boolean,
+   *   taskAllowElevatedTerminal: boolean,
    *   services: { desktop: boolean, terminal: boolean },
    * }}
    */
@@ -197,6 +202,7 @@ export class ElevatedHelper extends EventEmitter {
       capabilities: [...this._activeCapabilities],
       maxCapabilities: [...this._maxCapabilities],
       taskInstalled: this._taskInstalled,
+      taskAllowElevatedTerminal: this._taskAllowElevatedTerminal,
       services: {
         desktop: this.isActive && this._enabledServices.has('desktop'),
         terminal: this.isActive && this._enabledServices.has('terminal'),
@@ -351,6 +357,7 @@ export class ElevatedHelper extends EventEmitter {
       // Determine whether Scheduled Task mode applies (and optionally install it on win32)
       let taskStatus = await this._getTaskStatusFn({ platform: this._platform });
       this._taskInstalled = Boolean(taskStatus.installed);
+      this._taskAllowElevatedTerminal = Boolean(taskStatus.allowElevatedTerminal);
       if (
         opts.installTask &&
         this._platform === 'win32' &&
@@ -364,6 +371,7 @@ export class ElevatedHelper extends EventEmitter {
         });
         taskStatus = await this._getTaskStatusFn({ platform: this._platform });
         this._taskInstalled = Boolean(taskStatus.installed);
+        this._taskAllowElevatedTerminal = Boolean(taskStatus.allowElevatedTerminal);
       }
       const canUseTask = taskStatus.installed && desiredCaps.every((c) => taskStatus.maxCapabilities.includes(c));
       /** @type {'scheduled-task' | 'runas'} */
@@ -813,6 +821,59 @@ export class ElevatedHelper extends EventEmitter {
       await this.enableForService(svc, { allowInteractiveUac: false });
     }
     return this.getStatus();
+  }
+
+  /**
+   * Refreshes cached Scheduled Task installation and policy state without launching a worker.
+   *
+   * @returns {Promise<ReturnType<ElevatedHelper['getStatus']>>}
+   */
+  async refreshTaskStatus() {
+    const taskStatus = await this._getTaskStatusFn({ platform: this._platform });
+    const nextInstalled = Boolean(taskStatus.installed);
+    const nextTerminal = Boolean(taskStatus.allowElevatedTerminal);
+    const changed = nextInstalled !== this._taskInstalled || nextTerminal !== this._taskAllowElevatedTerminal;
+    this._taskInstalled = nextInstalled;
+    this._taskAllowElevatedTerminal = nextTerminal;
+    const snap = this.getStatus();
+    if (changed) this.emit('changed', snap);
+    return snap;
+  }
+
+  /**
+   * Installs or updates the optional prompt-free Windows Scheduled Task (`LocalMCP-ElevatedWorker`).
+   *
+   * @param {{ allowElevatedTerminal?: boolean }} [opts]
+   * @returns {Promise<ReturnType<ElevatedHelper['getStatus']>>}
+   */
+  async installTask(opts = {}) {
+    await this._installTaskFn({
+      allowElevatedTerminal: Boolean(opts.allowElevatedTerminal),
+      nodePath: this._nodeBin,
+      workerScriptPath: this._workerScriptPath,
+      platform: this._platform,
+    });
+    const snap = await this.refreshTaskStatus();
+    this.emit('changed', snap);
+    return snap;
+  }
+
+  /**
+   * Removes the optional prompt-free Windows Scheduled Task and shuts down any Scheduled Task worker.
+   *
+   * @returns {Promise<ReturnType<ElevatedHelper['getStatus']>>}
+   */
+  async uninstallTask() {
+    await this._uninstallTaskFn({
+      taskName: this._taskName,
+      platform: this._platform,
+    });
+    if (this._method === 'scheduled-task') {
+      await this.shutdown();
+    }
+    const snap = await this.refreshTaskStatus();
+    this.emit('changed', snap);
+    return snap;
   }
 
   /**

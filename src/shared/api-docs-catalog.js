@@ -819,6 +819,27 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'elevated-worker-task-post',
+    method: 'POST',
+    path: '/api/elevated-worker/task',
+    category: 'services-tunnel',
+    summary: 'Install or remove the prompt-free Windows Elevated Worker Scheduled Task',
+    description:
+      'Installs or removes the optional Windows Scheduled Task (`LocalMCP-ElevatedWorker`) and Admin-only `worker-policy.json` ceiling. Strictly restricted to Windows same-machine loopback requests.',
+    requestExample: { action: 'install', allowElevatedTerminal: false },
+    responseExample: {
+      ok: true,
+      result: { action: 'install', elevatedHelper: { active: false, method: 'none', taskInstalled: true } },
+    },
+    statusCodes: [
+      { code: 200, description: 'Scheduled Task updated.' },
+      { code: 400, description: 'Unsupported platform or invalid `action` field.' },
+      { code: 403, description: 'Forbidden: restricted to same-machine loopback access.' },
+      { code: 409, description: 'Cannot install while Global Read-Only mode is active.' },
+      { code: 501, description: 'Elevated Worker Scheduled Task management is not enabled.' },
+    ],
+  },
+  {
     id: 'services-restart-all-post',
     method: 'POST',
     path: '/api/services/restart-all',

@@ -148,6 +148,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(mode: 'quick' | 'full') => Promise<Record<string, unknown>>} [restartAllServices]
  * @property {(serviceId: string, enabled: boolean) => Promise<Record<string, unknown>>} [setServiceTrayEnabled]
  * @property {(serviceId: string, enabled: boolean, opts?: { persistTask?: boolean, includeTerminal?: boolean }) => Promise<Record<string, unknown>>} [setServiceElevated]
+ * @property {(opts: { action: 'install' | 'uninstall', allowElevatedTerminal?: boolean }) => Promise<Record<string, unknown>>} [manageElevatedWorkerTask]
  * @property {(provider: import('./tunnel-manager.js').TunnelProvider, opts?: { cloudflareToken?: string, clearCloudflareToken?: boolean, cloudflareHostname?: string }) => Promise<Record<string, unknown>>} [setTunnelProvider]
  * @property {() => Promise<Record<string, unknown>>} [regenerateTunnel]
  * @property {(requestId: string, approve: boolean, grantedScopes?: string[]) => Promise<Record<string, unknown>>} [decideOAuth]
@@ -945,9 +946,11 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/') {
         const html = this._controller.getSharedDashboardState
           ? renderSharedDashboardView(
-              /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ (
-                await this._controller.getSharedDashboardState()
-              )
+              /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
+                ...(await this._controller.getSharedDashboardState()),
+                isSameMachine: isSameMachineRequest(req),
+                isWindows: process.platform === 'win32',
+              })
             )
           : renderDashboardHtml(this._buildNavItems());
         sendHtml(res, 200, html);
@@ -982,9 +985,11 @@ export class DashboardServer {
           return;
         }
         const html = renderTerminalDashboardView(
-          /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ (
-            await this._controller.getTerminalDashboardState()
-          )
+          /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ ({
+            ...(await this._controller.getTerminalDashboardState()),
+            isSameMachine: isSameMachineRequest(req),
+            isWindows: process.platform === 'win32',
+          })
         );
         sendHtml(res, 200, html);
         return;
@@ -996,9 +1001,11 @@ export class DashboardServer {
           return;
         }
         const html = renderDesktopDashboardView(
-          /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ (
-            await this._controller.getDesktopDashboardState()
-          )
+          /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ ({
+            ...(await this._controller.getDesktopDashboardState()),
+            isSameMachine: isSameMachineRequest(req),
+            isWindows: process.platform === 'win32',
+          })
         );
         sendHtml(res, 200, html);
         return;
@@ -2092,6 +2099,36 @@ export class DashboardServer {
         const result = await this._controller.setServiceElevated(svcElevatedMatch[1], body.enabled, {
           persistTask: Boolean(body.persistTask),
           includeTerminal: Boolean(body.includeTerminal),
+        });
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/elevated-worker/task') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error:
+              'Forbidden: managing the Elevated Worker Scheduled Task is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        if (process.platform !== 'win32') {
+          sendJson(res, 400, { error: 'Prompt-free Elevated Worker Scheduled Task is only supported on Windows.' });
+          return;
+        }
+        if (!this._controller.manageElevatedWorkerTask) {
+          sendJson(res, 501, { error: 'Elevated Worker Scheduled Task management is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (body.action !== 'install' && body.action !== 'uninstall') {
+          sendJson(res, 400, { error: 'Missing or invalid "action" field ("install" or "uninstall").' });
+          return;
+        }
+        const result = await this._controller.manageElevatedWorkerTask({
+          action: body.action,
+          allowElevatedTerminal: Boolean(body.allowElevatedTerminal),
         });
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });

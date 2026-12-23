@@ -120,6 +120,9 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated) {
   if (!secAfter.allowDesktopInput) {
     throw new Error(`Tool "${toolName}" is blocked: Desktop input was disabled while awaiting approval.`);
   }
+  if (isElevated && secAfter.allowElevated === false) {
+    throw new Error(`Tool "${toolName}" is blocked: Elevated Access was disabled while awaiting approval.`);
+  }
 }
 
 /**
@@ -228,7 +231,7 @@ export function createDesktopInputTools(options) {
         /** @type {{ x: number, y: number } | null} */
         let lastExpectedPos = null;
 
-        try {
+        await adapter.runBatch(async (batchApi) => {
           for (let i = 0; i < steps.length; i += 1) {
             if (ctx?.signal?.aborted) {
               results.push({ index: i, kind: String(steps[i]?.kind ?? ''), ok: false, error: 'Batch aborted.' });
@@ -246,7 +249,7 @@ export function createDesktopInputTools(options) {
             const step = steps[i];
             try {
               if (lastExpectedPos) {
-                await adapter._checkTakeover(lastExpectedPos.x, lastExpectedPos.y);
+                await batchApi.checkTakeover(lastExpectedPos.x, lastExpectedPos.y);
               }
               if (step.kind === 'wait') {
                 const ms = Math.min(MAX_WAIT_MS, Math.max(1, Math.trunc(step.ms)));
@@ -263,7 +266,7 @@ export function createDesktopInputTools(options) {
                 });
                 results.push({ index: i, kind: 'wait', ok: true, result: { waitedMs: ms } });
               } else if (step.kind === 'mouse') {
-                const res = await adapter.mouse({ ...step, signal: ctx?.signal });
+                const res = await batchApi.mouse({ ...step, signal: ctx?.signal });
                 if (typeof res.x === 'number' && typeof res.y === 'number') {
                   lastExpectedPos = { x: res.x, y: res.y };
                 } else if (res.to && typeof res.to.x === 'number' && typeof res.to.y === 'number') {
@@ -271,7 +274,7 @@ export function createDesktopInputTools(options) {
                 }
                 results.push({ index: i, kind: 'mouse', ok: true, result: res });
               } else if (step.kind === 'keyboard') {
-                const res = await adapter.keyboard({ ...step, signal: ctx?.signal });
+                const res = await batchApi.keyboard({ ...step, signal: ctx?.signal });
                 results.push({ index: i, kind: 'keyboard', ok: true, result: res });
               }
             } catch (err) {
@@ -284,9 +287,7 @@ export function createDesktopInputTools(options) {
               if (stopOnError) break;
             }
           }
-        } finally {
-          await adapter.releaseAllHeld();
-        }
+        });
 
         const completed = results.filter((r) => r.ok).length;
         const failed = results.length - completed;

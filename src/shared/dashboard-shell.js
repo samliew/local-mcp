@@ -343,7 +343,9 @@ export function renderDashboardShell(options) {
             if (sid === 'terminal') payload.includeTerminal = true;
           }
           const resp = await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/elevated', payload);
-          const actualEnabled = resp && typeof resp.allowElevated === 'boolean' ? resp.allowElevated : enabled;
+          const resultObj = resp && resp.result && typeof resp.result === 'object' ? resp.result : resp;
+          const actualEnabled =
+            resultObj && typeof resultObj.allowElevated === 'boolean' ? resultObj.allowElevated : enabled;
           if (!persistTask) {
             btn.textContent = labelPrefix + ': ' + (actualEnabled ? 'ON' : 'OFF');
             btn.classList.toggle('warn', actualEnabled);

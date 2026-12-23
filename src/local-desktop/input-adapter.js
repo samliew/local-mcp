@@ -195,6 +195,32 @@ export class DesktopInputAdapter {
     }
   }
 
+  /**
+   * Executes a multi-step batch while holding the single-writer mutex across all steps,
+   * guaranteeing held keys and buttons are released on completion, abort, or error.
+   *
+   * @template T
+   * @param {(api: {
+   *   mouse: DesktopInputAdapter['mouse'],
+   *   keyboard: DesktopInputAdapter['keyboard'],
+   *   checkTakeover: (x: number, y: number) => Promise<void>,
+   * }) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  async runBatch(fn) {
+    return this._withMutex(async () => {
+      try {
+        return await fn({
+          mouse: (params) => this._mouseUnlocked(params),
+          keyboard: (params) => this._keyboardUnlocked(params),
+          checkTakeover: (x, y) => this._checkTakeover(x, y),
+        });
+      } finally {
+        await this.releaseAllHeld();
+      }
+    });
+  }
+
   /** Aborts any in-flight drag/batch and releases all held keys and buttons. */
   async abortAll() {
     this._activeAbort?.abort();
@@ -305,108 +331,108 @@ export class DesktopInputAdapter {
    * }} params
    */
   async mouse(params) {
-    return this._withMutex(async () => {
-      const button = params.button ?? 'left';
-      const cur = await this._backend.getCursorPosition();
-      const resolvePt = (/** @type {number} */ px, /** @type {number} */ py) =>
-        resolveInputCoordinates({
-          x: px,
-          y: py,
-          coordinateSpace: params.coordinateSpace,
-          virtualBounds: cur.virtualBounds,
-          displayBounds: params.displayBounds,
-          expectedBounds: params.expectedBounds,
-        });
+    return this._withMutex(() => this._mouseUnlocked(params));
+  }
 
-      const localAc = new AbortController();
-      this._activeAbort = localAc;
-      const onOuterAbort = () => localAc.abort();
-      params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+  /**
+   * @param {Parameters<DesktopInputAdapter['mouse']>[0]} params
+   */
+  async _mouseUnlocked(params) {
+    const button = params.button ?? 'left';
+    const cur = await this._backend.getCursorPosition();
+    const resolvePt = (/** @type {number} */ px, /** @type {number} */ py) =>
+      resolveInputCoordinates({
+        x: px,
+        y: py,
+        coordinateSpace: params.coordinateSpace,
+        virtualBounds: cur.virtualBounds,
+        displayBounds: params.displayBounds,
+        expectedBounds: params.expectedBounds,
+      });
 
-      try {
-        if (params.action === 'scroll') {
-          const clamped = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
-          if (params.x !== undefined && params.y !== undefined) {
-            const pt = resolvePt(params.x, params.y);
-            await this._dispatchMouseMove(pt.x, pt.y);
-          }
-          await this._dispatchMouseScroll(clamped);
-          return { ok: true, action: 'scroll', deltaY: clamped, elevated: this.isElevated };
-        }
+    const localAc = new AbortController();
+    this._activeAbort = localAc;
+    const onOuterAbort = () => localAc.abort();
+    params.signal?.addEventListener('abort', onOuterAbort, { once: true });
 
-        if (params.action === 'drag') {
-          if (
-            params.x === undefined ||
-            params.y === undefined ||
-            params.toX === undefined ||
-            params.toY === undefined
-          ) {
-            throw new Error('drag requires x, y, toX, and toY.');
-          }
-          const start = resolvePt(params.x, params.y);
-          const end = resolvePt(params.toX, params.toY);
-          const steps = Math.max(1, Math.min(50, Math.trunc(params.steps ?? 10)));
-          await this._dispatchMouseMove(start.x, start.y);
-          await this._dispatchMouseButton(button, 'down');
-          this._heldButtons.add(button);
-          let expectedX = start.x;
-          let expectedY = start.y;
-          for (let i = 1; i <= steps; i += 1) {
-            if (localAc.signal.aborted) throw new Error('Drag aborted.');
-            await this._checkTakeover(expectedX, expectedY);
-            const t = i / steps;
-            expectedX = Math.round(start.x + (end.x - start.x) * t);
-            expectedY = Math.round(start.y + (end.y - start.y) * t);
-            await this._dispatchMouseMove(expectedX, expectedY);
-            if (this._dragStepDelayMs > 0 && i < steps) {
-              await new Promise((r) => setTimeout(r, this._dragStepDelayMs));
-            }
-          }
-          await this._dispatchMouseButton(button, 'up');
-          this._heldButtons.delete(button);
-          return { ok: true, action: 'drag', from: start, to: end, steps, elevated: this.isElevated };
-        }
-
-        /** @type {{ x: number, y: number } | null} */
-        let target = null;
+    try {
+      if (params.action === 'scroll') {
+        const clamped = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
         if (params.x !== undefined && params.y !== undefined) {
-          target = resolvePt(params.x, params.y);
-          await this._dispatchMouseMove(target.x, target.y);
+          const pt = resolvePt(params.x, params.y);
+          await this._dispatchMouseMove(pt.x, pt.y);
         }
+        await this._dispatchMouseScroll(clamped);
+        return { ok: true, action: 'scroll', deltaY: clamped, elevated: this.isElevated };
+      }
 
-        if (params.action === 'move') {
-          if (!target) throw new Error('move requires x and y.');
-          return { ok: true, action: 'move', x: target.x, y: target.y, elevated: this.isElevated };
+      if (params.action === 'drag') {
+        if (params.x === undefined || params.y === undefined || params.toX === undefined || params.toY === undefined) {
+          throw new Error('drag requires x, y, toX, and toY.');
         }
-        if (params.action === 'down') {
+        const start = resolvePt(params.x, params.y);
+        const end = resolvePt(params.toX, params.toY);
+        const steps = Math.max(1, Math.min(50, Math.trunc(params.steps ?? 10)));
+        await this._dispatchMouseMove(start.x, start.y);
+        await this._dispatchMouseButton(button, 'down');
+        this._heldButtons.add(button);
+        let expectedX = start.x;
+        let expectedY = start.y;
+        for (let i = 1; i <= steps; i += 1) {
+          if (localAc.signal.aborted) throw new Error('Drag aborted.');
+          await this._checkTakeover(expectedX, expectedY);
+          const t = i / steps;
+          expectedX = Math.round(start.x + (end.x - start.x) * t);
+          expectedY = Math.round(start.y + (end.y - start.y) * t);
+          await this._dispatchMouseMove(expectedX, expectedY);
+          if (this._dragStepDelayMs > 0 && i < steps) {
+            await new Promise((r) => setTimeout(r, this._dragStepDelayMs));
+          }
+        }
+        await this._dispatchMouseButton(button, 'up');
+        this._heldButtons.delete(button);
+        return { ok: true, action: 'drag', from: start, to: end, steps, elevated: this.isElevated };
+      }
+
+      /** @type {{ x: number, y: number } | null} */
+      let target = null;
+      if (params.x !== undefined && params.y !== undefined) {
+        target = resolvePt(params.x, params.y);
+        await this._dispatchMouseMove(target.x, target.y);
+      }
+
+      if (params.action === 'move') {
+        if (!target) throw new Error('move requires x and y.');
+        return { ok: true, action: 'move', x: target.x, y: target.y, elevated: this.isElevated };
+      }
+      if (params.action === 'down') {
+        await this._dispatchMouseButton(button, 'down');
+        this._heldButtons.add(button);
+        return { ok: true, action: 'down', button, ...(target ?? {}), elevated: this.isElevated };
+      }
+      if (params.action === 'up') {
+        await this._dispatchMouseButton(button, 'up');
+        this._heldButtons.delete(button);
+        return { ok: true, action: 'up', button, ...(target ?? {}), elevated: this.isElevated };
+      }
+      if (params.action === 'click' || params.action === 'double_click') {
+        const clicks = params.action === 'double_click' ? 2 : 1;
+        for (let c = 0; c < clicks; c += 1) {
           await this._dispatchMouseButton(button, 'down');
           this._heldButtons.add(button);
-          return { ok: true, action: 'down', button, ...(target ?? {}), elevated: this.isElevated };
-        }
-        if (params.action === 'up') {
           await this._dispatchMouseButton(button, 'up');
           this._heldButtons.delete(button);
-          return { ok: true, action: 'up', button, ...(target ?? {}), elevated: this.isElevated };
         }
-        if (params.action === 'click' || params.action === 'double_click') {
-          const clicks = params.action === 'double_click' ? 2 : 1;
-          for (let c = 0; c < clicks; c += 1) {
-            await this._dispatchMouseButton(button, 'down');
-            this._heldButtons.add(button);
-            await this._dispatchMouseButton(button, 'up');
-            this._heldButtons.delete(button);
-          }
-          return { ok: true, action: params.action, button, ...(target ?? {}), elevated: this.isElevated };
-        }
-        throw new Error(`Unsupported mouse action "${params.action}".`);
-      } finally {
-        params.signal?.removeEventListener('abort', onOuterAbort);
-        if (this._activeAbort === localAc) this._activeAbort = null;
-        if (params.action !== 'down') {
-          await this.releaseAllHeld();
-        }
+        return { ok: true, action: params.action, button, ...(target ?? {}), elevated: this.isElevated };
       }
-    });
+      throw new Error(`Unsupported mouse action "${params.action}".`);
+    } finally {
+      params.signal?.removeEventListener('abort', onOuterAbort);
+      if (this._activeAbort === localAc) this._activeAbort = null;
+      if (params.action !== 'down') {
+        await this.releaseAllHeld();
+      }
+    }
   }
 
   /**
@@ -422,72 +448,77 @@ export class DesktopInputAdapter {
    * }} params
    */
   async keyboard(params) {
-    return this._withMutex(async () => {
-      const localAc = new AbortController();
-      this._activeAbort = localAc;
-      const onOuterAbort = () => localAc.abort();
-      params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    return this._withMutex(() => this._keyboardUnlocked(params));
+  }
 
-      try {
-        if (params.action === 'type') {
-          const text = String(params.text ?? '');
-          if (text.length > MAX_TYPE_CHARS) {
-            throw new Error(`Text exceeds maximum length of ${MAX_TYPE_CHARS} characters.`);
-          }
-          const delayMs = Math.max(0, Math.min(MAX_TYPE_DELAY_MS, Number(params.delayMs ?? DEFAULT_TYPE_DELAY_MS)));
-          await this._dispatchType(text, delayMs, localAc.signal);
-          return { ok: true, action: 'type', charCount: text.length, elevated: this.isElevated };
-        }
+  /**
+   * @param {Parameters<DesktopInputAdapter['keyboard']>[0]} params
+   */
+  async _keyboardUnlocked(params) {
+    const localAc = new AbortController();
+    this._activeAbort = localAc;
+    const onOuterAbort = () => localAc.abort();
+    params.signal?.addEventListener('abort', onOuterAbort, { once: true });
 
-        if (params.action === 'hotkey') {
-          const modifiers = Array.isArray(params.modifiers) ? params.modifiers.map(String) : [];
-          const key = String(params.key ?? '').trim();
-          if (!key) throw new Error('hotkey requires a key.');
-          if (isBlockedHotkey(modifiers, key)) {
-            throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
-          }
-          for (const mod of modifiers) {
-            await this._dispatchKey(mod, 'down');
-            this._heldKeys.add(mod);
-          }
-          await this._dispatchKey(key, 'down');
-          this._heldKeys.add(key);
-          await this._dispatchKey(key, 'up');
-          this._heldKeys.delete(key);
-          for (let i = modifiers.length - 1; i >= 0; i -= 1) {
-            await this._dispatchKey(modifiers[i], 'up');
-            this._heldKeys.delete(modifiers[i]);
-          }
-          return { ok: true, action: 'hotkey', modifiers, key, elevated: this.isElevated };
+    try {
+      if (params.action === 'type') {
+        const text = String(params.text ?? '');
+        if (text.length > MAX_TYPE_CHARS) {
+          throw new Error(`Text exceeds maximum length of ${MAX_TYPE_CHARS} characters.`);
         }
-
-        const key = String(params.key ?? '').trim();
-        if (!key) throw new Error(`${params.action} requires a key.`);
-        if (params.action === 'down') {
-          await this._dispatchKey(key, 'down');
-          this._heldKeys.add(key);
-          return { ok: true, action: 'down', key, elevated: this.isElevated };
-        }
-        if (params.action === 'up') {
-          await this._dispatchKey(key, 'up');
-          this._heldKeys.delete(key);
-          return { ok: true, action: 'up', key, elevated: this.isElevated };
-        }
-        if (params.action === 'press') {
-          await this._dispatchKey(key, 'down');
-          this._heldKeys.add(key);
-          await this._dispatchKey(key, 'up');
-          this._heldKeys.delete(key);
-          return { ok: true, action: 'press', key, elevated: this.isElevated };
-        }
-        throw new Error(`Unsupported keyboard action "${params.action}".`);
-      } finally {
-        params.signal?.removeEventListener('abort', onOuterAbort);
-        if (this._activeAbort === localAc) this._activeAbort = null;
-        if (params.action !== 'down') {
-          await this.releaseAllHeld();
-        }
+        const delayMs = Math.max(0, Math.min(MAX_TYPE_DELAY_MS, Number(params.delayMs ?? DEFAULT_TYPE_DELAY_MS)));
+        await this._dispatchType(text, delayMs, localAc.signal);
+        return { ok: true, action: 'type', charCount: text.length, elevated: this.isElevated };
       }
-    });
+
+      if (params.action === 'hotkey') {
+        const modifiers = Array.isArray(params.modifiers) ? params.modifiers.map(String) : [];
+        const key = String(params.key ?? '').trim();
+        if (!key) throw new Error('hotkey requires a key.');
+        if (isBlockedHotkey(modifiers, key)) {
+          throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
+        }
+        for (const mod of modifiers) {
+          await this._dispatchKey(mod, 'down');
+          this._heldKeys.add(mod);
+        }
+        await this._dispatchKey(key, 'down');
+        this._heldKeys.add(key);
+        await this._dispatchKey(key, 'up');
+        this._heldKeys.delete(key);
+        for (let i = modifiers.length - 1; i >= 0; i -= 1) {
+          await this._dispatchKey(modifiers[i], 'up');
+          this._heldKeys.delete(modifiers[i]);
+        }
+        return { ok: true, action: 'hotkey', modifiers, key, elevated: this.isElevated };
+      }
+
+      const key = String(params.key ?? '').trim();
+      if (!key) throw new Error(`${params.action} requires a key.`);
+      if (params.action === 'down') {
+        await this._dispatchKey(key, 'down');
+        this._heldKeys.add(key);
+        return { ok: true, action: 'down', key, elevated: this.isElevated };
+      }
+      if (params.action === 'up') {
+        await this._dispatchKey(key, 'up');
+        this._heldKeys.delete(key);
+        return { ok: true, action: 'up', key, elevated: this.isElevated };
+      }
+      if (params.action === 'press') {
+        await this._dispatchKey(key, 'down');
+        this._heldKeys.add(key);
+        await this._dispatchKey(key, 'up');
+        this._heldKeys.delete(key);
+        return { ok: true, action: 'press', key, elevated: this.isElevated };
+      }
+      throw new Error(`Unsupported keyboard action "${params.action}".`);
+    } finally {
+      params.signal?.removeEventListener('abort', onOuterAbort);
+      if (this._activeAbort === localAc) this._activeAbort = null;
+      if (params.action !== 'down') {
+        await this.releaseAllHeld();
+      }
+    }
   }
 }

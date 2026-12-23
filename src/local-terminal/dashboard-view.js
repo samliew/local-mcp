@@ -27,7 +27,9 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   globalReadOnly?: boolean,
  *   approvalRequired: boolean,
  *   allowElevated?: boolean,
- *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean },
+ *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
+ *   isSameMachine?: boolean,
+ *   isWindows?: boolean,
  *   enableOpenApi?: boolean,
  *   maxSessions: number,
  *   idleTimeoutMs?: number,
@@ -169,11 +171,12 @@ export function renderTerminalDashboardView(state) {
               <div class="meta">Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${escapeHtml(state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct')}` : ''} • Active Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
-                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>${
-                  process.platform === 'win32' && !state.elevatedHelper?.taskInstalled && !effectiveRo
-                    ? '\n                <button type="button" class="btn" data-action="toggle-elevated" data-service="terminal" data-enabled="true" data-persist-task="true" data-label-prefix="Elevated Access" data-tooltip="Enable Elevated Access and install the prompt-free Windows Scheduled Task (LocalMCP-ElevatedWorker) with Terminal enabled.">Install Prompt-Free Task</button>'
-                    : ''
-                }
+${
+  (state.isWindows !== undefined ? state.isWindows : process.platform === 'win32')
+    ? `
+                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
+    : ''
+}
               </div>
             </div>
             <div class="card overview-card">
