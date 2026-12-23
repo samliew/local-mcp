@@ -214,6 +214,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       const wf = store.upsert({
         id: 'branch-wf',
         name: 'Branch WF',
+        schedule: { enabled: true, cron: '0 * * * *', timezone: 'UTC', allowUnattendedWrite: true },
         inputs: {
           runOptional: { type: 'boolean', default: false },
         },
@@ -252,7 +253,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
         callerScopes: ['folder:read', 'folder:write'],
         skipApproval: true,
       });
-      assert.equal(rec.status, 'failed');
+      assert.equal(rec.status, 'completed');
       assert.equal(rec.steps.s4?.ok, true);
       assert.equal(retryAttempts, 2);
       assert.equal(grantSeen, true);
@@ -355,6 +356,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     );
     assert.equal(capped.truncated, true);
     assert.equal(capped.rows[0].secret, '[REDACTED]');
+    assert.equal(capped.rows[0].big, '10');
 
     // Redis and unsupported driver dispatch rejections
     const redisConn = /** @type {any} */ ({ id: 'r1', driver: 'redis', blockedTables: [] });

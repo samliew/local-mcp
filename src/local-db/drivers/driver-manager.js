@@ -117,6 +117,8 @@ export function sanitizeAndCapRows(
       if (redactSet.has(k.toLowerCase())) {
         cleanRow[k] = '[REDACTED]';
         appliedRedactions.add(k);
+      } else if (typeof v === 'bigint') {
+        cleanRow[k] = v.toString();
       } else {
         cleanRow[k] = v;
       }
