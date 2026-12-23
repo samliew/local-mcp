@@ -16,14 +16,15 @@ Execute a clean, lockstep release of `@samliew/local-mcp` across npm, GitHub Rel
 ## Steps
 
 1. **Confirm `main` is green first.** Verify that the latest commit on `main` has passed all 4 GitHub Actions CI matrix jobs (`ubuntu-latest` and `windows-latest` on Node 22 and 24).
-2. **Bump versions in lockstep across all four locations:**
+2. **Bump versions in lockstep across all locations:**
 
    - `package.json` (`version`)
    - `package-lock.json` (root `version` and `packages[""].version`)
    - `server.json` (`version` and `packages[0].version`)
    - `src/shared/mcp-app-shell.js` (client version string, then run `npm run build` so bundled MCP App HTMLs stay in sync)
+   - Grep for hardcoded client versions in per-service `src/*/mcp-app/app.js` panels and `src/local-connector/mcp-federation.js` (`new Client({ name: 'local-mcp-federation', version: ... })`)
 
-3. **Update release history and docs.** Append the release entry to `spec/context.md` and check `README.md` for any unmentioned tools or CLI flags.
+3. **Update release history and docs.** Append the release entry to `spec/context.md`, check `package.json` `description` for newly shipped services, and check `README.md` for any unmentioned tools or CLI flags.
 4. **Verify manifests, packaging, and CI:**
 
    - Run `npm run format:check`, `npm run build:check`, and `tests/shared/registry-manifest.test.js` (or full `npm run ci` on Node 22/24).
@@ -35,7 +36,7 @@ Execute a clean, lockstep release of `@samliew/local-mcp` across npm, GitHub Rel
 
 - **Version mismatch breaks CI:** `tests/shared/registry-manifest.test.js` fails if `package.json` and `server.json` versions drift.
 - **Node 24 OIDC requirement:** Keep `.github/workflows/release.yml` on Node 24 for npm OIDC Trusted Publishing and preserve the pinned `mcp-publisher` SHA-256 verification.
-- **MCP App bundle drift:** Updating the version string in `src/shared/mcp-app-shell.js` requires rebuilding all 7 MCP App HTML bundles (`npm run build`) before pushing.
+- **MCP App bundle drift:** Updating the version string in `src/shared/mcp-app-shell.js` or any `src/*/mcp-app/app.js` requires rebuilding all 9 MCP App HTML bundles (`npm run build`) before pushing.
 
 ## Bundled Scripts
 

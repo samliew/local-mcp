@@ -22,11 +22,12 @@ Guide development, pre-push checks, documentation sync, and commit conventions f
    - Define all four explicit boolean `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
    - Add a strict `zodSchema`, matching `inputSchema`, and unit tests covering happy paths, error capture, Read-Only mode, and approvals.
    - Grep `tests/` for hardcoded tool-count assertions (`tools.length`, `listRegisteredTools`) and update them.
+   - When adding a new service, add `tests/local-<service>/*.test.js` to all three `package.json` test scripts (`test`, `test:coverage`, `test:coverage:ci`) or CI will silently skip the new suite.
    - Update `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) in lockstep.
 
 3. **Apply the Batch Tool Standard.** For `*_batch` or `*_snapshot` tools, enforce bounded concurrency, shared character or byte budgets, optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, and a single batched operator approval for mutations.
 4. **Run local pre-push verification.** Run `prettier --check .` and `node --check` on every modified `.js` and `.mjs` file. If Node 22+ is available locally, run `npm run ci`.
-5. **Commit with the 5-digit sequential prefix.** Check `git log -n 20 --oneline`, increment the highest 5-digit prefix (`00XXX`), and push to `origin/main` using an ephemeral `GIT_ASKPASS` script (cleaned up via `trap`) and credentials from memory without echoing secrets.
+5. **Commit with the 5-digit sequential prefix.** Run `git fetch origin` first (and re-run `next-commit-prefix.mjs` after any rebase so concurrent pushes never collide on prefix numbers), increment the highest 5-digit prefix (`00XXX`), and push to `origin/main` using an ephemeral `GIT_ASKPASS` script (cleaned up via `trap`) and credentials from memory without echoing secrets.
 6. **Verify GitHub Actions.** Poll the CI matrix (`ubuntu-latest` and `windows-latest` on Node 22 and 24) until all jobs pass before concluding.
 
 ## Gotchas

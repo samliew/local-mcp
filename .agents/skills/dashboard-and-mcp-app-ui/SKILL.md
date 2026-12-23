@@ -9,9 +9,9 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 
 ## When to Use
 
-- Editing `src/shared/css/common.scss` or any dashboard view (`/`, `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/hub`)
+- Editing `src/shared/css/common.scss` or any dashboard view (`/`, `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/db`, `/automation`, `/hub`)
 - Updating `src/shared/dashboard-shell.js`, `src/shared/service-dashboard-helpers.js`, or `src/shared/dashboard-server.js`
-- Building or modifying any of the 7 Antigravity MCP App panels under `src/*/mcp-app/`
+- Building or modifying any of the 9 Antigravity MCP App panels under `src/*/mcp-app/`
 - Adding or changing loopback `/api/*` endpoints used by dashboard views
 
 ## Steps
@@ -25,7 +25,7 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 
 3. **Follow shared client helper conventions:**
 
-   - Use `window.lmcpPostJson` for POST calls, `window.lmcpConfirm` / `window.lmcpPrompt` instead of native `confirm()`/`prompt()`, `window.lmcpCopyWithToast` for copy buttons, and `renderLocalTimestampAttrs()` / `window.lmcpLocalizeTimestamps` for timestamps.
+   - Use `window.lmcpPostJson` for POST calls, `window.lmcpConfirm` / `window.lmcpPrompt` instead of native `confirm()`/`prompt()`, `window.lmcpCopyWithToast(text, { successMessage, errorMessage })` for copy buttons (never pass a raw string as the 2nd arg — it is silently ignored), and `renderLocalTimestampAttrs()` / `window.lmcpLocalizeTimestamps` for timestamps.
    - For confirm-gated checkboxes, set `data-no-autosave="true"` (never `data-autosave-key`), prompt only on `false -> true`, revert `.checked` on cancel, and roll back dependent controls if the POST fails.
    - Double-escape regex character classes (`\s+`, `\d`) inside JS template literals that emit inline `<script>` tags.
 
