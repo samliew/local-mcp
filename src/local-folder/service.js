@@ -8,12 +8,13 @@ import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
 import { MountManager } from './mount-manager.js';
 import { MountWatcherManager } from './mount-watcher.js';
+import { MountSemanticIndex } from './semantic-index.js';
 import { getPrompt, listPrompts } from './prompts.js';
 import { completeArgument, listAllResources, parseResourceUri, readResourceContents } from './resources.js';
 import { SnapshotStore } from './snapshot-store.js';
 import { checkSecretGuard } from './secret-guard.js';
 import { createFolderTaskAgentTools } from './task-agent.js';
-import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
+import { DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { createBatchTools } from './tools/batch-tools.js';
 import { createAstTools } from './tools/code-intel.js';
 import { createDataTools } from './tools/data-tools.js';
@@ -23,6 +24,7 @@ import { createGitTools } from './tools/git-tools.js';
 import { createPdfTools } from './tools/pdf-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
+import { createSemanticSearchTools } from './tools/search-tools.js';
 import { createWebTools } from './tools/web-tools.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -68,6 +70,9 @@ export class LocalFolderService extends McpServiceBase {
    *   auditLog?: import('../shared/audit-log.js').AuditLog,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
    *   getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings,
+   *   getSemanticSearchSettings?: () => import('../shared/settings-store.js').FolderSemanticSearchSettings,
+   *   semanticIndexCacheDir?: string,
+   *   semanticEmbedder?: ((texts: string[], opts?: { model?: string, signal?: AbortSignal }) => Promise<{ vectors: number[][], dims: number, model?: string }>) | null,
    *   snapshotDbPath?: string | null,
    *   isGlobalReadOnly?: () => boolean,
    *   enableWatcher?: boolean,
@@ -91,6 +96,8 @@ export class LocalFolderService extends McpServiceBase {
       llmRouter: options.llmRouter ?? null,
     });
     this._getTaskAgentSettings = options.getTaskAgentSettings ?? (() => DEFAULT_TASK_AGENT_SETTINGS);
+    this._getSemanticSearchSettings =
+      options.getSemanticSearchSettings ?? (() => ({ ...DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS }));
 
     this.secretGuardEnabled = options.secretGuardEnabled ?? true;
     this.requireWriteApproval = options.requireWriteApproval ?? false;
@@ -113,6 +120,17 @@ export class LocalFolderService extends McpServiceBase {
     });
 
     this.mounts = new MountManager(options.initialMounts ?? []);
+    this.semanticIndex = new MountSemanticIndex({
+      getMounts: () => this.mounts.listMounts(),
+      getSecretGuardEnabled: () => this.secretGuardEnabled,
+      getSettings: () => this._getSemanticSearchSettings(),
+      llmRouter: this._llmRouter,
+      cacheDir: options.semanticIndexCacheDir,
+      embedder: options.semanticEmbedder ?? null,
+    });
+    this.mountWatcher.addChangeListener((change) => {
+      this.semanticIndex.handleWatcherChange(change);
+    });
     this.mounts.onChange = () => {
       const liveNames = new Set(this.mounts.listMounts().map((m) => m.name));
       for (const [uri, sub] of this._subscriptions.entries()) {
@@ -190,6 +208,7 @@ export class LocalFolderService extends McpServiceBase {
       ...createDocTools(),
       ...createDataTools(),
       ...createPdfTools(),
+      ...createSemanticSearchTools({ getSemanticIndex: () => this.semanticIndex }),
       ...createFolderTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
         getTaskAgentSettings: () => this._getTaskAgentSettings(),
@@ -341,6 +360,7 @@ export class LocalFolderService extends McpServiceBase {
   async stop() {
     for (const sub of this._subscriptions.values()) sub.close();
     this._subscriptions.clear();
+    this.semanticIndex.stop();
     await this.mountWatcher.stopAll();
     await this._stopAllJobs();
     await super.stop();
@@ -376,6 +396,7 @@ export class LocalFolderService extends McpServiceBase {
         activeJobs: this.listJobs().filter((j) => j.status === 'running').length,
         watcherBackend: watcherStatus.backend,
         indexedFiles: watcherStatus.indexedFiles,
+        semanticIndex: this.semanticIndex.getStatus(),
       },
     };
   }

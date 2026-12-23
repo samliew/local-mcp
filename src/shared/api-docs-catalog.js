@@ -1535,6 +1535,20 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'folder-index-rebuild',
+    method: 'POST',
+    path: '/api/folder/index/rebuild',
+    category: 'local-folder',
+    summary: 'Rebuild Local Folder semantic search index',
+    description: 'Rebuilds the Local Folder BM25 + optional vector semantic search index for one mount or all mounts.',
+    requestExample: { mount: 'my-repo' },
+    responseExample: { ok: true, result: { enabled: true, embeddingsMode: 'none', mounts: [] } },
+    statusCodes: [
+      { code: 200, description: 'Index rebuilt.' },
+      { code: 501, description: 'Local Folder service is not enabled.' },
+    ],
+  },
+  {
     id: 'folder-snapshots-get',
     method: 'GET',
     path: '/api/folder/snapshots',

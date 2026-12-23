@@ -207,7 +207,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
  * @property {(mounts: Array<{ path: string, readOnly?: boolean }>) => Promise<Record<string, unknown>>} [replaceFolderMounts]
  * @property {() => Promise<Array<Record<string, unknown>>>} [listFolderSnapshots]
- * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
+ * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[], semanticSearch?: Partial<import('./settings-store.js').FolderSemanticSearchSettings> }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
+ * @property {(mountName?: string) => Promise<Record<string, unknown>>} [rebuildFolderIndex]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
  * @property {(presetId: string, mountName?: string) => Promise<Record<string, unknown>>} [runFolderPreset]
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
@@ -2459,6 +2460,19 @@ export class DashboardServer {
           return;
         }
         const result = await this._controller.stopFolderJob(folderJobStopMatch[1]);
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/index/rebuild') {
+        if (!this._controller.rebuildFolderIndex) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
+        const result = await this._controller.rebuildFolderIndex(mountName);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

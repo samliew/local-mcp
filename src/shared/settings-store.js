@@ -129,6 +129,18 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  */
 
 /**
+ * @typedef {'none' | 'provider' | 'local'} FolderEmbeddingsMode
+ */
+
+/**
+ * @typedef {Object} FolderSemanticSearchSettings
+ * @property {boolean} enabled
+ * @property {FolderEmbeddingsMode} embeddingsMode
+ * @property {string} embeddingModel
+ * @property {number} maxChunksPerFile
+ */
+
+/**
  * @typedef {Object} FolderServiceSettings
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
@@ -141,6 +153,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {FolderPresetSetting[]} presets
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
+ * @property {FolderSemanticSearchSettings} [semanticSearch]
  */
 
 /**
@@ -616,6 +629,51 @@ export const DEFAULT_DB_SETTINGS = {
   connections: [],
 };
 
+/** @type {Readonly<FolderSemanticSearchSettings>} */
+export const DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS = Object.freeze({
+  enabled: true,
+  embeddingsMode: 'none',
+  embeddingModel: '',
+  maxChunksPerFile: 200,
+});
+
+const VALID_EMBEDDINGS_MODES = new Set(['none', 'provider', 'local']);
+
+/**
+ * Merges and validates FolderSemanticSearchSettings.
+ *
+ * @param {unknown} raw
+ * @param {FolderSemanticSearchSettings} [fallback]
+ * @returns {FolderSemanticSearchSettings}
+ */
+export function mergeFolderSemanticSearchSettings(raw, fallback = DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS) {
+  const base = {
+    enabled:
+      typeof fallback?.enabled === 'boolean' ? fallback.enabled : DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS.enabled,
+    embeddingsMode: VALID_EMBEDDINGS_MODES.has(String(fallback?.embeddingsMode))
+      ? /** @type {FolderEmbeddingsMode} */ (fallback.embeddingsMode)
+      : DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS.embeddingsMode,
+    embeddingModel: typeof fallback?.embeddingModel === 'string' ? fallback.embeddingModel : '',
+    maxChunksPerFile:
+      typeof fallback?.maxChunksPerFile === 'number' && Number.isFinite(fallback.maxChunksPerFile)
+        ? Math.max(10, Math.min(500, Math.floor(fallback.maxChunksPerFile)))
+        : DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS.maxChunksPerFile,
+  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const p = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof p.enabled === 'boolean') base.enabled = p.enabled;
+  if (typeof p.embeddingsMode === 'string' && VALID_EMBEDDINGS_MODES.has(p.embeddingsMode)) {
+    base.embeddingsMode = /** @type {FolderEmbeddingsMode} */ (p.embeddingsMode);
+  }
+  if (typeof p.embeddingModel === 'string') {
+    base.embeddingModel = p.embeddingModel.trim().slice(0, 128);
+  }
+  if (typeof p.maxChunksPerFile === 'number' && Number.isFinite(p.maxChunksPerFile)) {
+    base.maxChunksPerFile = Math.max(10, Math.min(500, Math.floor(p.maxChunksPerFile)));
+  }
+  return base;
+}
+
 /** @type {UserSettings} */
 export const DEFAULT_USER_SETTINGS = {
   funnelEnabled: true,
@@ -656,6 +714,7 @@ export const DEFAULT_USER_SETTINGS = {
         localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
         cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
       },
+      semanticSearch: { ...DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS },
     },
     terminal: {
       enabled: true,
@@ -1848,6 +1907,10 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
         disabledTools: [...(base.services?.folder?.disabledTools ?? [])],
         taskAgent: mergeTaskAgentSettings(base.services?.folder?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
+        semanticSearch: mergeFolderSemanticSearchSettings(
+          base.services?.folder?.semanticSearch,
+          DEFAULT_FOLDER_SEMANTIC_SEARCH_SETTINGS
+        ),
       },
       terminal: {
         ...DEFAULT_USER_SETTINGS.services.terminal,
@@ -1999,6 +2062,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
       if (fp.taskAgent && typeof fp.taskAgent === 'object' && !Array.isArray(fp.taskAgent)) {
         next.services.folder.taskAgent = mergeTaskAgentSettings(fp.taskAgent, next.services.folder.taskAgent);
+      }
+      if (fp.semanticSearch && typeof fp.semanticSearch === 'object' && !Array.isArray(fp.semanticSearch)) {
+        next.services.folder.semanticSearch = mergeFolderSemanticSearchSettings(
+          fp.semanticSearch,
+          next.services.folder.semanticSearch
+        );
       }
     }
     if (svcPatch.terminal && typeof svcPatch.terminal === 'object' && !Array.isArray(svcPatch.terminal)) {

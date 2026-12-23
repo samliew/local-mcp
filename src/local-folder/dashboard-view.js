@@ -55,6 +55,8 @@ import { resolvePageSetupDismissed } from '../shared/settings-store.js';
  *   proxy?: { paused?: boolean },
  *   taskAgent?: import('../shared/settings-store.js').TaskAgentSettings,
  *   agent?: import('../shared/llm-providers.js').ProviderProbeSummary | null,
+ *   semanticSearch?: import('../shared/settings-store.js').FolderSemanticSearchSettings,
+ *   semanticIndex?: { mounts: Array<{ mount: string, fileCount: number, chunkCount: number, embeddedChunks: number, vectorDims: number, contentBytes: number, overflowed: boolean, lastUpdatedAt: string | null }> } | null,
  * }} state
  * @returns {string}
  */
@@ -118,6 +120,26 @@ export function renderFolderDashboardView(state) {
   const setupDismissed = resolvePageSetupDismissed(state.settings, 'folder');
   const setupStepStates = state.settings?.dashboardSetupSteps ?? {};
   const collapsedSections = state.settings?.dashboardCollapsedSections ?? {};
+  const semSettings = state.semanticSearch ?? {
+    embeddingsMode: 'none',
+    embeddingModel: '',
+    embeddingProvider: '',
+    indexOfficeDocs: true,
+    maxFilesPerMount: 20000,
+    maxContentMbPerMount: 50,
+    maxVectorChunksPerMount: 10000,
+  };
+  const semMounts = state.semanticIndex?.mounts ?? [];
+  const semRowsHtml =
+    semMounts.length > 0
+      ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>Mount</th><th>Files</th><th>Chunks</th><th>Vectors</th><th>Updated</th></tr></thead><tbody>${semMounts
+          .map(
+            (m) =>
+              `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td>${m.lastUpdatedAt ? escapeHtml(m.lastUpdatedAt) : 'Not indexed'}</td></tr>`
+          )
+          .join('')}</tbody></table></div>`
+      : '<p class="muted">No mounts indexed yet. Mount a folder and run a search or click Rebuild Index.</p>';
+  const showProviderPrivacyNotice = semSettings.embeddingsMode === 'provider';
   /** @param {string} secId */
   const secOpen = (secId) => sectionOpenAttr(collapsedSections, secId);
   const tel = {
@@ -380,6 +402,40 @@ export function renderFolderDashboardView(state) {
       </details>
     </div>
 
+
+    <div id="sec-folder-search-index" class="card section">
+      <details class="sec-details" data-section-id="sec-folder-search-index"${secOpen('sec-folder-search-index')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Search Index (Hybrid Keyword &amp; Semantic)</span>
+        </summary>
+        <div class="sec-body">
+          ${semRowsHtml}
+          <div class="settings-grid mt-10">
+            <div class="field">
+              <label for="folder-embeddings-mode">Embeddings Mode</label>
+              <select id="folder-embeddings-mode" data-action="save-semantic-settings">
+                <option value="none"${semSettings.embeddingsMode === 'none' ? ' selected' : ''}>BM25 Keyword Only (Zero Download)</option>
+                <option value="provider"${semSettings.embeddingsMode === 'provider' ? ' selected' : ''}>Provider Embeddings (Ollama / OpenAI)</option>
+                <option value="local"${semSettings.embeddingsMode === 'local' ? ' selected' : ''}>Local ONNX (@huggingface/transformers)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="folder-embedding-model">Embedding Model (optional)</label>
+              <input type="text" id="folder-embedding-model" value="${escapeHtml(semSettings.embeddingModel || '')}" placeholder="nomic-embed-text or Xenova/bge-small-en-v1.5" data-action="save-semantic-settings" />
+            </div>
+          </div>
+          ${
+            showProviderPrivacyNotice
+              ? '<p class="muted mt-10" id="folder-embeddings-privacy-notice">Privacy notice: when Provider Embeddings targets a non-loopback endpoint (e.g., OpenAI or OpenRouter), indexed file chunks are sent to that remote provider for vectorisation.</p>'
+              : ''
+          }
+          <div class="row mt-10">
+            <button type="button" class="btn" id="btn-folder-index-rebuild" data-action="rebuild-folder-index" data-tooltip="Rebuild the BM25 and optional vector search index for all mounted folders.">Rebuild Index</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
     <div id="sec-folder-security" class="card section">
       <details class="sec-details" data-section-id="sec-folder-security"${secOpen('sec-folder-security')}>
         <summary class="section-summary">
@@ -511,6 +567,7 @@ export function renderFolderDashboardView(state) {
       'sec-overview',
       'sec-telemetry',
       'sec-folder-mounts',
+      'sec-folder-search-index',
       'sec-folder-security',
       'sec-folder-presets',
       'sec-folder-jobs',
@@ -599,7 +656,21 @@ export function renderFolderDashboardView(state) {
             window.showToast('Mounted folder');
             await refreshView();
           }
-        } else if (action === 'add-mount') {
+        } else if (action === 'rebuild-folder-index') {
+          try {
+            if (window.lmcpToast) window.lmcpToast('Rebuilding search index…', 'info');
+            await fetch('/api/folder/index/rebuild', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({}),
+            });
+            if (window.lmcpToast) window.lmcpToast('Search index rebuilt.', 'ok');
+          } catch (err) {
+            if (window.lmcpToast) window.lmcpToast('Failed to rebuild index: ' + (err && err.message ? err.message : String(err)), 'err');
+          }
+          return;
+        }
+        if (action === 'add-mount') {
           const pathInput = document.getElementById('manual-mount-path');
           const roInput = document.getElementById('manual-mount-ro');
           const folderPath = pathInput && 'value' in pathInput ? pathInput.value.trim() : '';

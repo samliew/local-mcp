@@ -1,0 +1,1192 @@
+// @ts-check
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  create,
+  insertMultiple,
+  load as oramaLoad,
+  removeMultiple,
+  save as oramaSave,
+  search as oramaSearch,
+} from '@orama/orama';
+import { runCpuTask } from '../shared/worker-pool.js';
+import { DEFAULT_MAX_INDEXED_FILES } from './mount-watcher.js';
+import { checkSecretGuard } from './secret-guard.js';
+import { IGNORED_DIRS, inspectSafeChild, loadGitignoreFilter } from './tools/fs-tools.js';
+
+export const DEFAULT_CHUNK_CHARS = 600;
+export const DEFAULT_CHUNK_OVERLAP = 100;
+export const DEFAULT_MAX_CHUNKS_PER_FILE = 200;
+export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+export const DEFAULT_MAX_INDEX_BYTES = 50 * 1024 * 1024; // 50 MB
+export const DEFAULT_MAX_EMBEDDED_CHUNKS = 10_000;
+export const DEFAULT_WATCH_DEBOUNCE_MS = 350;
+
+const VEC_MAGIC = Buffer.from('LMCPVEC1', 'ascii');
+
+const TEXT_EXTENSIONS = new Set([
+  '.md',
+  '.markdown',
+  '.mdx',
+  '.txt',
+  '.rst',
+  '.adoc',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.tsx',
+  '.jsx',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.ini',
+  '.cfg',
+  '.conf',
+  '.xml',
+  '.html',
+  '.htm',
+  '.css',
+  '.scss',
+  '.sass',
+  '.less',
+  '.py',
+  '.rb',
+  '.go',
+  '.rs',
+  '.java',
+  '.kt',
+  '.c',
+  '.h',
+  '.cpp',
+  '.hpp',
+  '.cs',
+  '.php',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.ps1',
+  '.bat',
+  '.cmd',
+  '.sql',
+  '.graphql',
+  '.gql',
+  '.vue',
+  '.svelte',
+  '.astro',
+  '.dockerfile',
+  '.tf',
+  '.hcl',
+  '.lua',
+  '.r',
+  '.swift',
+  '.dart',
+  '.scala',
+  '.ex',
+  '.exs',
+  '.erl',
+  '.zig',
+  '.csv',
+  '.tsv',
+]);
+
+const DOC_EXTRACT_EXTENSIONS = new Set(['.pdf', '.docx', '.pptx', '.xlsx', '.odt', '.odp', '.ods']);
+const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdx']);
+
+const ORAMA_SCHEMA = /** @type {const} */ ({
+  id: 'string',
+  mount: 'string',
+  relPath: 'string',
+  ext: 'string',
+  startLine: 'number',
+  endLine: 'number',
+  heading: 'string',
+  content: 'string',
+  mtimeMs: 'number',
+});
+
+/**
+ * @typedef {Object} IndexedChunk
+ * @property {string} id
+ * @property {string} mount
+ * @property {string} relPath
+ * @property {string} ext
+ * @property {number} startLine
+ * @property {number} endLine
+ * @property {string} heading
+ * @property {string} content
+ * @property {number} mtimeMs
+ */
+
+/**
+ * @typedef {Object} MountIndexState
+ * @property {string} mountName
+ * @property {string} rootPath
+ * @property {string} mountHash
+ * @property {any} db
+ * @property {Map<string, string[]>} fileChunkIds
+ * @property {Map<string, number>} fileMtimes
+ * @property {Map<string, Float32Array>} vectors
+ * @property {number} vectorDims
+ * @property {string} embeddingsMode
+ * @property {string} embeddingModel
+ * @property {number} totalContentBytes
+ * @property {boolean} overflowed
+ * @property {string | null} lastUpdatedAt
+ * @property {boolean} dirty
+ * @property {Promise<void> | null} buildPromise
+ */
+
+/**
+ * @param {string} rootPath
+ * @returns {string}
+ */
+export function computeMountHash(rootPath) {
+  return crypto.createHash('sha256').update(path.resolve(rootPath)).digest('hex').slice(0, 16);
+}
+
+/**
+ * Returns true if the file extension is supported for semantic/BM25 indexing.
+ *
+ * @param {string} relPath
+ * @returns {'text' | 'doc' | null}
+ */
+export function classifyIndexableFile(relPath) {
+  const base = path.basename(relPath).toLowerCase();
+  if (base === 'dockerfile' || base === 'makefile' || base === 'readme' || base === 'license') {
+    return 'text';
+  }
+  const ext = path.extname(base);
+  if (TEXT_EXTENSIONS.has(ext)) return 'text';
+  if (DOC_EXTRACT_EXTENSIONS.has(ext)) return 'doc';
+  return null;
+}
+
+/**
+ * Splits Markdown/text or code content into overlapping chunks with line numbers and headings.
+ *
+ * @param {string} mount
+ * @param {string} relPath
+ * @param {string} content
+ * @param {number} mtimeMs
+ * @param {{ targetChars?: number, overlapChars?: number, maxChunks?: number }} [opts]
+ * @returns {IndexedChunk[]}
+ */
+export function chunkFileContent(mount, relPath, content, mtimeMs, opts = {}) {
+  const targetChars = Math.max(120, Number(opts.targetChars) || DEFAULT_CHUNK_CHARS);
+  const overlapChars = Math.max(
+    0,
+    Math.min(Math.floor(targetChars / 2), Number(opts.overlapChars) || DEFAULT_CHUNK_OVERLAP)
+  );
+  const maxChunks = Math.max(1, Math.min(500, Number(opts.maxChunks) || DEFAULT_MAX_CHUNKS_PER_FILE));
+  const ext = path.extname(relPath).toLowerCase();
+  const isMarkdown = MARKDOWN_EXTENSIONS.has(ext);
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length === 0 || (lines.length === 1 && !lines[0].trim())) {
+    return [];
+  }
+
+  /** @type {IndexedChunk[]} */
+  const chunks = [];
+  let currentHeading = '';
+  let idx = 0;
+
+  while (idx < lines.length && chunks.length < maxChunks) {
+    const startIdx = idx;
+    let buf = '';
+    let chunkHeading = currentHeading;
+    let endIdx = startIdx;
+
+    for (let i = startIdx; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (isMarkdown) {
+        const hm = line.match(/^(#{1,6})\s+(.+)$/);
+        if (hm) {
+          if (buf.trim().length > 0 && i > startIdx) {
+            break;
+          }
+          currentHeading = hm[2].trim().slice(0, 120);
+          chunkHeading = currentHeading;
+        }
+      }
+      const next = buf ? `${buf}\n${line}` : line;
+      if (buf.length > 0 && next.length > targetChars) {
+        break;
+      }
+      buf = next;
+      endIdx = i;
+      if (buf.length >= targetChars) {
+        break;
+      }
+    }
+
+    const trimmed = buf.trim();
+    if (trimmed) {
+      const chunkNum = chunks.length;
+      chunks.push({
+        id: `${mount}:${relPath}#${chunkNum}`,
+        mount,
+        relPath,
+        ext: ext || 'none',
+        startLine: startIdx + 1,
+        endLine: endIdx + 1,
+        heading: chunkHeading,
+        content: trimmed,
+        mtimeMs,
+      });
+    }
+
+    if (endIdx >= lines.length - 1) break;
+
+    // Advance with line-aligned overlap
+    let nextIdx = endIdx + 1;
+    if (overlapChars > 0 && endIdx > startIdx) {
+      let backChars = 0;
+      let backIdx = endIdx;
+      while (backIdx > startIdx && backChars < overlapChars) {
+        backChars += lines[backIdx].length + 1;
+        backIdx -= 1;
+      }
+      nextIdx = Math.max(startIdx + 1, backIdx + 1);
+    }
+    idx = nextIdx;
+  }
+
+  return chunks;
+}
+
+/**
+ * Computes cosine similarity between two equal-length Float32Arrays or number arrays.
+ *
+ * @param {ArrayLike<number>} a
+ * @param {ArrayLike<number>} b
+ * @returns {number}
+ */
+export function cosineSimilarity(a, b) {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i += 1) {
+    const va = a[i];
+    const vb = b[i];
+    dot += va * vb;
+    normA += va * va;
+    normB += vb * vb;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+/**
+ * Converts a simple glob pattern (* and **) into a RegExp.
+ *
+ * @param {string} glob
+ * @returns {RegExp}
+ */
+function globToRegExp(glob) {
+  const escaped = glob
+    .replace(/\\/g, '/')
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '___DOUBLESTAR___')
+    .replace(/\*/g, '[^/]*')
+    .replace(/___DOUBLESTAR___/g, '.*');
+  return new RegExp(`^${escaped}$`, 'i');
+}
+
+/**
+ * Serialises float32 embeddings into a compact binary sidecar buffer with a self-validating JSON header.
+ *
+ * @param {{ embeddingsMode: string, embeddingModel: string, dims: number }} meta
+ * @param {Map<string, Float32Array>} vectors
+ * @returns {Buffer}
+ */
+export function serializeVectorSidecar(meta, vectors) {
+  const ids = [];
+  const rows = [];
+  for (const [id, vec] of vectors.entries()) {
+    if (vec.length !== meta.dims) continue;
+    ids.push(id);
+    rows.push(vec);
+  }
+  const headerJson = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      embeddingsMode: meta.embeddingsMode,
+      embeddingModel: meta.embeddingModel,
+      dims: meta.dims,
+      ids,
+    }),
+    'utf8'
+  );
+  const headerLenBuf = Buffer.alloc(4);
+  headerLenBuf.writeUInt32BE(headerJson.length, 0);
+  const floatBytes = rows.length * meta.dims * 4;
+  const dataBuf = Buffer.allocUnsafe(floatBytes);
+  for (let i = 0; i < rows.length; i += 1) {
+    const src = Buffer.from(rows[i].buffer, rows[i].byteOffset, rows[i].byteLength);
+    src.copy(dataBuf, i * meta.dims * 4);
+  }
+  return Buffer.concat([VEC_MAGIC, headerLenBuf, headerJson, dataBuf]);
+}
+
+/**
+ * Parses a binary vector sidecar buffer, returning null if corrupt or mismatched with expected model/mode.
+ *
+ * @param {Buffer} buf
+ * @param {{ embeddingsMode: string, embeddingModel: string }} expected
+ * @returns {{ dims: number, vectors: Map<string, Float32Array> } | null}
+ */
+export function parseVectorSidecar(buf, expected) {
+  if (!Buffer.isBuffer(buf) || buf.length < VEC_MAGIC.length + 4) return null;
+  if (!buf.subarray(0, VEC_MAGIC.length).equals(VEC_MAGIC)) return null;
+  const headerLen = buf.readUInt32BE(VEC_MAGIC.length);
+  const headerStart = VEC_MAGIC.length + 4;
+  const headerEnd = headerStart + headerLen;
+  if (headerEnd > buf.length) return null;
+  let header;
+  try {
+    header = JSON.parse(buf.subarray(headerStart, headerEnd).toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (
+    !header ||
+    header.version !== 1 ||
+    header.embeddingsMode !== expected.embeddingsMode ||
+    header.embeddingModel !== expected.embeddingModel ||
+    typeof header.dims !== 'number' ||
+    header.dims <= 0 ||
+    !Array.isArray(header.ids)
+  ) {
+    return null;
+  }
+  const expectedBytes = header.ids.length * header.dims * 4;
+  const dataSlice = buf.subarray(headerEnd);
+  if (dataSlice.length !== expectedBytes) return null;
+
+  /** @type {Map<string, Float32Array>} */
+  const vectors = new Map();
+  for (let i = 0; i < header.ids.length; i += 1) {
+    const byteOffset = i * header.dims * 4;
+    const copy = new Uint8Array(header.dims * 4);
+    dataSlice.copy(copy, 0, byteOffset, byteOffset + header.dims * 4);
+    vectors.set(String(header.ids[i]), new Float32Array(copy.buffer));
+  }
+  return { dims: header.dims, vectors };
+}
+
+/**
+ * Atomic file write with 0o600 permissions.
+ *
+ * @param {string} filePath
+ * @param {Buffer | string} data
+ */
+async function writeFileAtomic(filePath, data) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  await fs.writeFile(tmpPath, data, { mode: 0o600 });
+  await fs.rename(tmpPath, filePath);
+}
+
+export class MountSemanticIndex {
+  /**
+   * @param {{
+   *   getMounts: () => import('./mount-manager.js').FolderMount[],
+   *   getSecretGuardEnabled: () => boolean,
+   *   getSettings?: () => import('../shared/settings-store.js').FolderSemanticSearchSettings,
+   *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
+   *   cacheDir?: string,
+   *   embedder?: ((texts: string[], opts?: { model?: string, signal?: AbortSignal }) => Promise<{ vectors: number[][], dims: number, model?: string }>) | null,
+   *   maxIndexedFiles?: number,
+   *   maxIndexBytes?: number,
+   *   maxEmbeddedChunks?: number,
+   *   watchDebounceMs?: number,
+   * }} options
+   */
+  constructor(options) {
+    this._getMounts = options.getMounts;
+    this._getSecretGuardEnabled = options.getSecretGuardEnabled;
+    this._getSettings =
+      options.getSettings ??
+      (() => ({
+        enabled: true,
+        embeddingsMode: 'none',
+        embeddingModel: '',
+        maxChunksPerFile: DEFAULT_MAX_CHUNKS_PER_FILE,
+      }));
+    this._llmRouter = options.llmRouter ?? null;
+    this._cacheDir = options.cacheDir ?? path.join(os.homedir(), '.local-mcp', 'cache', 'folder-index');
+    this._injectedEmbedder = options.embedder ?? null;
+    this._maxIndexedFiles = options.maxIndexedFiles ?? DEFAULT_MAX_INDEXED_FILES;
+    this._maxIndexBytes = options.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
+    this._maxEmbeddedChunks = options.maxEmbeddedChunks ?? DEFAULT_MAX_EMBEDDED_CHUNKS;
+    this._watchDebounceMs = options.watchDebounceMs ?? DEFAULT_WATCH_DEBOUNCE_MS;
+
+    /** @type {Map<string, MountIndexState>} */
+    this._states = new Map();
+    /** @type {Map<string, { paths: Map<string, 'create' | 'update' | 'delete'>, gitignoreChanged: boolean, timer: NodeJS.Timeout | null }>} */
+    this._pendingUpdates = new Map();
+    /** @type {any} */
+    this._localPipeline = null;
+    this._stopped = false;
+  }
+
+  /**
+   * Handles a change event from MountWatcherManager with coalesced debouncing.
+   *
+   * @param {{ mountName: string, rootPath: string, unmounted?: boolean, gitignoreChanged?: boolean, events: Array<{ type: 'create' | 'update' | 'delete', relPath: string }> }} change
+   */
+  handleWatcherChange(change) {
+    if (this._stopped) return;
+    if (change.unmounted) {
+      void this.dropMount(change.mountName, change.rootPath);
+      return;
+    }
+    const existing = this._states.get(change.mountName);
+    if (!existing) return;
+
+    let queue = this._pendingUpdates.get(change.mountName);
+    if (!queue) {
+      queue = { paths: new Map(), gitignoreChanged: false, timer: null };
+      this._pendingUpdates.set(change.mountName, queue);
+    }
+    if (change.gitignoreChanged) {
+      queue.gitignoreChanged = true;
+    }
+    for (const ev of change.events) {
+      queue.paths.set(ev.relPath, ev.type);
+    }
+    if (queue.timer) clearTimeout(queue.timer);
+    queue.timer = setTimeout(() => {
+      this._pendingUpdates.delete(change.mountName);
+      void this._flushPendingUpdates(change.mountName, queue);
+    }, this._watchDebounceMs);
+    queue.timer.unref?.();
+  }
+
+  /**
+   * @param {string} mountName
+   * @param {{ paths: Map<string, 'create' | 'update' | 'delete'>, gitignoreChanged: boolean }} queue
+   */
+  async _flushPendingUpdates(mountName, queue) {
+    if (this._stopped) return;
+    const mount = this._getMounts().find((m) => m.name === mountName);
+    const state = this._states.get(mountName);
+    if (!mount || !state) return;
+
+    if (queue.gitignoreChanged || queue.paths.size > 100) {
+      await this.rebuildMount(mountName).catch(() => {});
+      return;
+    }
+
+    const sgEnabled = this._getSecretGuardEnabled();
+    const gitignore = await loadGitignoreFilter(mount.rootPath);
+    const settings = this._getSettings();
+    let changed = false;
+
+    for (const [relPath, type] of queue.paths.entries()) {
+      if (this._stopped) return;
+      await this._removeFileFromState(state, relPath);
+      changed = true;
+      if (type === 'delete') continue;
+      if (checkSecretGuard(relPath, { enabled: sgEnabled }).blocked) continue;
+      if (gitignore(relPath, false)) continue;
+      if (!classifyIndexableFile(relPath)) continue;
+
+      const absPath = path.join(mount.rootPath, relPath);
+      const safe = await inspectSafeChild(mount.rootPath, absPath, sgEnabled);
+      if (!safe.ok || !safe.isFile) continue;
+      if (gitignore(safe.canonicalRel, false)) continue;
+
+      await this._indexSingleFile(state, mount.rootPath, safe.canonicalRel, settings);
+    }
+
+    if (changed) {
+      state.lastUpdatedAt = new Date().toISOString();
+      await this._persistState(state).catch(() => {});
+    }
+  }
+
+  /**
+   * Drops in-memory index state and deletes persisted snapshot + vector sidecar for an unmounted folder.
+   *
+   * @param {string} mountName
+   * @param {string} [rootPath]
+   */
+  async dropMount(mountName, rootPath) {
+    const pending = this._pendingUpdates.get(mountName);
+    if (pending?.timer) clearTimeout(pending.timer);
+    this._pendingUpdates.delete(mountName);
+
+    const state = this._states.get(mountName);
+    this._states.delete(mountName);
+
+    const hash = state?.mountHash ?? (rootPath ? computeMountHash(rootPath) : null);
+    if (hash) {
+      await fs.rm(path.join(this._cacheDir, `${hash}.json`), { force: true }).catch(() => {});
+      await fs.rm(path.join(this._cacheDir, `${hash}.vec`), { force: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Stops background timers cleanly on service shutdown.
+   */
+  stop() {
+    this._stopped = true;
+    for (const pending of this._pendingUpdates.values()) {
+      if (pending.timer) clearTimeout(pending.timer);
+    }
+    this._pendingUpdates.clear();
+  }
+
+  /**
+   * @param {string} mountName
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<MountIndexState>}
+   */
+  async ensureMountIndexed(mountName, signal) {
+    const mount = this._getMounts().find((m) => m.name === mountName);
+    if (!mount) {
+      throw new Error(`Unknown mount "${mountName}".`);
+    }
+    const settings = this._getSettings();
+    const existing = this._states.get(mountName);
+    if (
+      existing &&
+      existing.rootPath === mount.rootPath &&
+      existing.embeddingsMode === settings.embeddingsMode &&
+      existing.embeddingModel === settings.embeddingModel
+    ) {
+      if (existing.buildPromise) {
+        await existing.buildPromise;
+      }
+      return existing;
+    }
+
+    // Attempt loading persisted snapshot first
+    const loaded = await this._loadPersistedState(mount, settings).catch(() => null);
+    if (loaded) {
+      this._states.set(mountName, loaded);
+      return loaded;
+    }
+
+    return this.rebuildMount(mountName, { signal });
+  }
+
+  /**
+   * Rebuilds the index for a single mount (or all mounts when mountName is omitted).
+   *
+   * @param {string | null} [mountName]
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<MountIndexState>}
+   */
+  async rebuildMount(mountName, opts = {}) {
+    const mounts = this._getMounts();
+    const mount = mountName ? mounts.find((m) => m.name === mountName) : mounts[0];
+    if (!mount) {
+      throw new Error(mountName ? `Unknown mount "${mountName}".` : 'No mounted folders configured.');
+    }
+    if (opts.signal?.aborted) {
+      throw new Error('Request cancelled.');
+    }
+
+    const settings = this._getSettings();
+    const db = await create({ schema: ORAMA_SCHEMA });
+    /** @type {MountIndexState} */
+    const state = {
+      mountName: mount.name,
+      rootPath: mount.rootPath,
+      mountHash: computeMountHash(mount.rootPath),
+      db,
+      fileChunkIds: new Map(),
+      fileMtimes: new Map(),
+      vectors: new Map(),
+      vectorDims: 0,
+      embeddingsMode: settings.embeddingsMode,
+      embeddingModel: settings.embeddingModel,
+      totalContentBytes: 0,
+      overflowed: false,
+      lastUpdatedAt: null,
+      dirty: false,
+      buildPromise: null,
+    };
+
+    const buildTask = (async () => {
+      const sgEnabled = this._getSecretGuardEnabled();
+      const gitignore = await loadGitignoreFilter(mount.rootPath);
+      /** @type {string[]} */
+      const filesToIndex = [];
+
+      /** @param {string} dir @param {number} depth */
+      const walk = async (dir, depth) => {
+        if (opts.signal?.aborted) throw new Error('Request cancelled.');
+        if (depth > 20 || filesToIndex.length >= this._maxIndexedFiles) {
+          if (filesToIndex.length >= this._maxIndexedFiles) state.overflowed = true;
+          return;
+        }
+        let entries;
+        try {
+          entries = await fs.readdir(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (opts.signal?.aborted) throw new Error('Request cancelled.');
+          if (entry.isSymbolicLink()) continue;
+          const full = path.join(dir, entry.name);
+          const rel = path.relative(mount.rootPath, full).split(path.sep).join('/');
+          if (entry.isDirectory()) {
+            if (IGNORED_DIRS.has(entry.name)) continue;
+            if (checkSecretGuard(rel, { enabled: sgEnabled }).blocked) continue;
+            if (gitignore(rel, true)) continue;
+            await walk(full, depth + 1);
+          } else if (entry.isFile()) {
+            if (checkSecretGuard(rel, { enabled: sgEnabled }).blocked) continue;
+            if (gitignore(rel, false)) continue;
+            if (!classifyIndexableFile(rel)) continue;
+            if (filesToIndex.length >= this._maxIndexedFiles) {
+              state.overflowed = true;
+              return;
+            }
+            filesToIndex.push(rel);
+          }
+        }
+      };
+
+      await walk(mount.rootPath, 0);
+
+      for (const rel of filesToIndex) {
+        if (opts.signal?.aborted) throw new Error('Request cancelled.');
+        if (state.totalContentBytes >= this._maxIndexBytes) {
+          state.overflowed = true;
+          break;
+        }
+        await this._indexSingleFile(state, mount.rootPath, rel, settings, opts.signal);
+      }
+
+      state.lastUpdatedAt = new Date().toISOString();
+      await this._persistState(state).catch(() => {});
+    })();
+
+    state.buildPromise = buildTask;
+    this._states.set(mount.name, state);
+    try {
+      await buildTask;
+    } finally {
+      state.buildPromise = null;
+    }
+    return state;
+  }
+
+  /**
+   * Rebuilds all configured mounts and returns status summaries.
+   *
+   * @param {{ mount?: string, signal?: AbortSignal }} [opts]
+   */
+  async rebuildAll(opts = {}) {
+    const mounts = opts.mount ? this._getMounts().filter((m) => m.name === opts.mount) : this._getMounts();
+    if (opts.mount && mounts.length === 0) {
+      throw new Error(`Unknown mount "${opts.mount}".`);
+    }
+    for (const m of mounts) {
+      await this.rebuildMount(m.name, { signal: opts.signal });
+    }
+    return this.getStatus();
+  }
+
+  /**
+   * Executes a keyword, vector, or hybrid search across one or all mounted folders.
+   *
+   * @param {{
+   *   query: string,
+   *   mount?: string,
+   *   mode?: 'hybrid' | 'keyword' | 'vector',
+   *   glob?: string,
+   *   ext?: string,
+   *   limit?: number,
+   *   minScore?: number,
+   *   signal?: AbortSignal,
+   * }} params
+   */
+  async search(params) {
+    const query = String(params.query || '').trim();
+    if (!query) {
+      throw new Error('Search query must not be empty.');
+    }
+    const settings = this._getSettings();
+    if (settings.enabled === false) {
+      throw new Error('Semantic search is disabled in Local Folder settings.');
+    }
+    const requestedMode = params.mode || 'hybrid';
+    const limit = Math.max(1, Math.min(25, Number(params.limit) || 10));
+    const minScore = typeof params.minScore === 'number' && Number.isFinite(params.minScore) ? params.minScore : 0;
+    const globRe = params.glob ? globToRegExp(params.glob) : null;
+    const extFilter = params.ext
+      ? params.ext.startsWith('.')
+        ? params.ext.toLowerCase()
+        : `.${params.ext.toLowerCase()}`
+      : null;
+
+    const allMounts = this._getMounts();
+    const targetMounts = params.mount ? allMounts.filter((m) => m.name === params.mount) : allMounts;
+    if (params.mount && targetMounts.length === 0) {
+      throw new Error(`Unknown mount "${params.mount}".`);
+    }
+    if (targetMounts.length === 0) {
+      return {
+        query,
+        modeRequested: requestedMode,
+        modeUsed: 'keyword',
+        embeddingsMode: settings.embeddingsMode,
+        results: [],
+      };
+    }
+
+    /** @type {MountIndexState[]} */
+    const states = [];
+    for (const m of targetMounts) {
+      if (params.signal?.aborted) throw new Error('Request cancelled.');
+      states.push(await this.ensureMountIndexed(m.name, params.signal));
+    }
+
+    const canVector =
+      (requestedMode === 'hybrid' || requestedMode === 'vector') &&
+      settings.embeddingsMode !== 'none' &&
+      states.some((s) => s.vectors.size > 0 && s.vectorDims > 0);
+
+    /** @type {Float32Array | null} */
+    let queryVec = null;
+    if (canVector) {
+      try {
+        const embedded = await this._embedBatch([query], settings, params.signal);
+        if (embedded && embedded.vectors.length === 1) {
+          queryVec = new Float32Array(embedded.vectors[0]);
+        }
+      } catch {
+        queryVec = null;
+      }
+    }
+
+    /** @type {'hybrid' | 'keyword' | 'vector'} */
+    let modeUsed = requestedMode;
+    if (!queryVec && (requestedMode === 'hybrid' || requestedMode === 'vector')) {
+      modeUsed = 'keyword';
+    }
+
+    /** @type {Map<string, { chunk: IndexedChunk, bm25Rank: number | null, bm25Score: number, vecRank: number | null, vecScore: number }>} */
+    const combined = new Map();
+
+    // 1. BM25 keyword search via Orama
+    if (modeUsed === 'keyword' || modeUsed === 'hybrid') {
+      for (const state of states) {
+        const res = await oramaSearch(state.db, {
+          term: query,
+          properties: ['content', 'heading', 'relPath'],
+          limit: Math.max(limit * 4, 40),
+        });
+        let rank = 1;
+        for (const hit of res.hits) {
+          const doc = /** @type {IndexedChunk} */ (hit.document);
+          if (globRe && !globRe.test(doc.relPath)) continue;
+          if (extFilter && doc.ext !== extFilter) continue;
+          const prev = combined.get(doc.id);
+          if (!prev) {
+            combined.set(doc.id, {
+              chunk: doc,
+              bm25Rank: rank,
+              bm25Score: Number(hit.score) || 0,
+              vecRank: null,
+              vecScore: 0,
+            });
+          } else if (prev.bm25Rank === null) {
+            prev.bm25Rank = rank;
+            prev.bm25Score = Number(hit.score) || 0;
+          }
+          rank += 1;
+        }
+      }
+    }
+
+    // 2. Vector cosine similarity search
+    if (queryVec && (modeUsed === 'vector' || modeUsed === 'hybrid')) {
+      /** @type {Array<{ id: string, state: MountIndexState, sim: number }>} */
+      const scored = [];
+      for (const state of states) {
+        if (state.vectorDims !== queryVec.length) continue;
+        for (const [id, vec] of state.vectors.entries()) {
+          const sim = cosineSimilarity(queryVec, vec);
+          if (sim > 0) {
+            scored.push({ id, state, sim });
+          }
+        }
+      }
+      scored.sort((a, b) => b.sim - a.sim);
+      const topVec = scored.slice(0, Math.max(limit * 4, 40));
+      let rank = 1;
+      for (const item of topVec) {
+        // Resolve document from Orama
+        const existing = combined.get(item.id);
+        if (existing) {
+          existing.vecRank = rank;
+          existing.vecScore = item.sim;
+          rank += 1;
+          continue;
+        }
+        const lookup = await oramaSearch(item.state.db, {
+          term: item.id,
+          properties: ['id'],
+          exact: true,
+          limit: 1,
+        });
+        const doc = /** @type {IndexedChunk | undefined} */ (lookup.hits[0]?.document);
+        if (!doc) continue;
+        if (globRe && !globRe.test(doc.relPath)) continue;
+        if (extFilter && doc.ext !== extFilter) continue;
+        combined.set(doc.id, {
+          chunk: doc,
+          bm25Rank: null,
+          bm25Score: 0,
+          vecRank: rank,
+          vecScore: item.sim,
+        });
+        rank += 1;
+      }
+    }
+
+    // 3. Score fusion (RRF for hybrid, normalized score for single-mode)
+    const RRF_K = 60;
+    const ranked = Array.from(combined.values())
+      .map((entry) => {
+        let score = 0;
+        if (modeUsed === 'hybrid') {
+          if (entry.bm25Rank !== null) score += 1 / (RRF_K + entry.bm25Rank);
+          if (entry.vecRank !== null) score += 1 / (RRF_K + entry.vecRank);
+        } else if (modeUsed === 'vector') {
+          score = entry.vecScore;
+        } else {
+          score = entry.bm25Score;
+        }
+        return {
+          mount: entry.chunk.mount,
+          path: entry.chunk.relPath,
+          ext: entry.chunk.ext,
+          startLine: entry.chunk.startLine,
+          endLine: entry.chunk.endLine,
+          heading: entry.chunk.heading || null,
+          snippet: entry.chunk.content,
+          score: Number(score.toFixed(6)),
+          bm25Score: Number(entry.bm25Score.toFixed(4)),
+          vectorScore: entry.vecRank !== null ? Number(entry.vecScore.toFixed(4)) : null,
+        };
+      })
+      .filter((r) => r.score >= minScore)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+
+    return {
+      query,
+      modeRequested: requestedMode,
+      modeUsed,
+      embeddingsMode: settings.embeddingsMode,
+      results: ranked,
+    };
+  }
+
+  /**
+   * Returns per-mount index status summaries.
+   */
+  getStatus() {
+    const settings = this._getSettings();
+    const mounts = this._getMounts();
+    return {
+      enabled: settings.enabled !== false,
+      embeddingsMode: settings.embeddingsMode,
+      embeddingModel: settings.embeddingModel || null,
+      mounts: mounts.map((m) => {
+        const s = this._states.get(m.name);
+        let chunkCount = 0;
+        if (s) {
+          for (const ids of s.fileChunkIds.values()) chunkCount += ids.length;
+        }
+        return {
+          mount: m.name,
+          indexed: Boolean(s),
+          fileCount: s ? s.fileChunkIds.size : 0,
+          chunkCount,
+          embeddedChunks: s ? s.vectors.size : 0,
+          vectorDims: s ? s.vectorDims : 0,
+          contentBytes: s ? s.totalContentBytes : 0,
+          overflowed: s ? s.overflowed : false,
+          lastUpdatedAt: s ? s.lastUpdatedAt : null,
+        };
+      }),
+    };
+  }
+
+  /**
+   * @param {MountIndexState} state
+   * @param {string} relPath
+   */
+  async _removeFileFromState(state, relPath) {
+    const oldIds = state.fileChunkIds.get(relPath);
+    if (!oldIds || oldIds.length === 0) return;
+    try {
+      await removeMultiple(state.db, oldIds);
+    } catch {
+      /* ignore */
+    }
+    for (const id of oldIds) {
+      state.vectors.delete(id);
+    }
+    state.fileChunkIds.delete(relPath);
+    state.fileMtimes.delete(relPath);
+  }
+
+  /**
+   * @param {MountIndexState} state
+   * @param {string} rootPath
+   * @param {string} relPath
+   * @param {import('../shared/settings-store.js').FolderSemanticSearchSettings} settings
+   * @param {AbortSignal} [signal]
+   */
+  async _indexSingleFile(state, rootPath, relPath, settings, signal) {
+    const kind = classifyIndexableFile(relPath);
+    if (!kind) return;
+    const absPath = path.join(rootPath, relPath);
+    let stat;
+    try {
+      stat = await fs.stat(absPath);
+    } catch {
+      return;
+    }
+    if (!stat.isFile() || stat.size === 0 || stat.size > DEFAULT_MAX_FILE_BYTES) {
+      return;
+    }
+
+    let text;
+    try {
+      if (kind === 'doc') {
+        const rawBuf = await fs.readFile(absPath);
+        const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+        const extracted = await runCpuTask(
+          'extractDocument',
+          { filePath: absPath, buffer: ab, ext: path.extname(relPath).toLowerCase(), maxChars: 200_000 },
+          { signal, transferList: [ab] }
+        );
+        text = typeof extracted?.text === 'string' ? extracted.text : '';
+      } else {
+        const buf = await fs.readFile(absPath);
+        // Skip binary files containing NUL bytes
+        if (buf.includes(0)) return;
+        text = buf.toString('utf8');
+      }
+    } catch {
+      return;
+    }
+
+    const chunks = chunkFileContent(state.mountName, relPath, text, stat.mtimeMs, {
+      maxChunks: settings.maxChunksPerFile,
+    });
+    if (chunks.length === 0) return;
+
+    const addedBytes = chunks.reduce((acc, c) => acc + Buffer.byteLength(c.content, 'utf8'), 0);
+    if (state.totalContentBytes + addedBytes > this._maxIndexBytes) {
+      state.overflowed = true;
+      return;
+    }
+
+    await insertMultiple(state.db, chunks);
+    state.fileChunkIds.set(
+      relPath,
+      chunks.map((c) => c.id)
+    );
+    state.fileMtimes.set(relPath, stat.mtimeMs);
+    state.totalContentBytes += addedBytes;
+
+    // Optional vector embedding generation (capped at maxEmbeddedChunks)
+    if (settings.embeddingsMode !== 'none' && state.vectors.size < this._maxEmbeddedChunks) {
+      const remaining = this._maxEmbeddedChunks - state.vectors.size;
+      const toEmbed = chunks.slice(0, remaining);
+      try {
+        const res = await this._embedBatch(
+          toEmbed.map((c) => (c.heading ? `${c.heading}\n${c.content}` : c.content)),
+          settings,
+          signal
+        );
+        if (res && res.vectors.length === toEmbed.length && res.dims > 0) {
+          if (state.vectorDims === 0) {
+            state.vectorDims = res.dims;
+          }
+          if (state.vectorDims === res.dims) {
+            for (let i = 0; i < toEmbed.length; i += 1) {
+              state.vectors.set(toEmbed[i].id, new Float32Array(res.vectors[i]));
+            }
+          }
+        }
+      } catch {
+        // Graceful fallback to BM25-only for this file
+      }
+    }
+  }
+
+  /**
+   * @param {string[]} texts
+   * @param {import('../shared/settings-store.js').FolderSemanticSearchSettings} settings
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ vectors: number[][], dims: number } | null>}
+   */
+  async _embedBatch(texts, settings, signal) {
+    if (texts.length === 0 || settings.embeddingsMode === 'none') return null;
+    if (this._injectedEmbedder) {
+      return this._injectedEmbedder(texts, { model: settings.embeddingModel, signal });
+    }
+    if (settings.embeddingsMode === 'provider') {
+      if (!this._llmRouter) return null;
+      const res = await this._llmRouter.embedTexts(texts, {
+        model: settings.embeddingModel || undefined,
+        signal,
+      });
+      return { vectors: res.vectors, dims: res.dims };
+    }
+    if (settings.embeddingsMode === 'local') {
+      const extractor = await this._getLocalExtractor(settings.embeddingModel);
+      if (!extractor) return null;
+      const out = await extractor(texts, { pooling: 'mean', normalize: true });
+      const vectors = typeof out?.tolist === 'function' ? out.tolist() : [];
+      if (!Array.isArray(vectors) || vectors.length !== texts.length || !Array.isArray(vectors[0])) {
+        return null;
+      }
+      return { vectors, dims: vectors[0].length };
+    }
+    return null;
+  }
+
+  /**
+   * Lazy-loads optional `@huggingface/transformers` pipeline cached under ~/.local-mcp/models/.
+   *
+   * @param {string} [modelName]
+   */
+  async _getLocalExtractor(modelName) {
+    const model = modelName && modelName.trim() ? modelName.trim() : 'Xenova/bge-small-en-v1.5';
+    if (this._localPipeline && this._localPipeline.model === model) {
+      return this._localPipeline.fn;
+    }
+    try {
+      const modName = '@huggingface/transformers';
+      const mod = await import(/* @vite-ignore */ modName);
+      if (mod.env) {
+        mod.env.cacheDir = path.join(os.homedir(), '.local-mcp', 'models');
+      }
+      const fn = await mod.pipeline('feature-extraction', model);
+      this._localPipeline = { model, fn };
+      return fn;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Persists BM25 Orama JSON snapshot and binary .vec sidecar atomically.
+   *
+   * @param {MountIndexState} state
+   */
+  async _persistState(state) {
+    const rawOrama = await oramaSave(state.db);
+    const snapshot = {
+      version: 1,
+      mountName: state.mountName,
+      rootPath: state.rootPath,
+      embeddingsMode: state.embeddingsMode,
+      embeddingModel: state.embeddingModel,
+      totalContentBytes: state.totalContentBytes,
+      overflowed: state.overflowed,
+      lastUpdatedAt: state.lastUpdatedAt,
+      fileChunkIds: Array.from(state.fileChunkIds.entries()),
+      fileMtimes: Array.from(state.fileMtimes.entries()),
+      orama: rawOrama,
+    };
+    const jsonPath = path.join(this._cacheDir, `${state.mountHash}.json`);
+    await writeFileAtomic(jsonPath, JSON.stringify(snapshot));
+
+    const vecPath = path.join(this._cacheDir, `${state.mountHash}.vec`);
+    if (state.vectors.size > 0 && state.vectorDims > 0) {
+      const buf = serializeVectorSidecar(
+        {
+          embeddingsMode: state.embeddingsMode,
+          embeddingModel: state.embeddingModel,
+          dims: state.vectorDims,
+        },
+        state.vectors
+      );
+      await writeFileAtomic(vecPath, buf);
+    } else {
+      await fs.rm(vecPath, { force: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Loads persisted BM25 snapshot and validates binary .vec sidecar against active settings.
+   *
+   * @param {import('./mount-manager.js').FolderMount} mount
+   * @param {import('../shared/settings-store.js').FolderSemanticSearchSettings} settings
+   * @returns {Promise<MountIndexState | null>}
+   */
+  async _loadPersistedState(mount, settings) {
+    const mountHash = computeMountHash(mount.rootPath);
+    const jsonPath = path.join(this._cacheDir, `${mountHash}.json`);
+    const raw = await fs.readFile(jsonPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.version !== 1 || parsed.rootPath !== mount.rootPath || !parsed.orama) {
+      return null;
+    }
+    if (parsed.embeddingsMode !== settings.embeddingsMode || parsed.embeddingModel !== settings.embeddingModel) {
+      return null;
+    }
+
+    const db = await create({ schema: ORAMA_SCHEMA });
+    await oramaLoad(db, parsed.orama);
+
+    /** @type {Map<string, Float32Array>} */
+    let vectors = new Map();
+    let vectorDims = 0;
+    if (settings.embeddingsMode !== 'none') {
+      const vecPath = path.join(this._cacheDir, `${mountHash}.vec`);
+      const vecBuf = await fs.readFile(vecPath).catch(() => null);
+      if (vecBuf) {
+        const parsedVec = parseVectorSidecar(vecBuf, {
+          embeddingsMode: settings.embeddingsMode,
+          embeddingModel: settings.embeddingModel,
+        });
+        if (!parsedVec) {
+          // Model/dims mismatch -> trigger clean rebuild
+          return null;
+        }
+        vectors = parsedVec.vectors;
+        vectorDims = parsedVec.dims;
+      }
+    }
+
+    return {
+      mountName: mount.name,
+      rootPath: mount.rootPath,
+      mountHash,
+      db,
+      fileChunkIds: new Map(Array.isArray(parsed.fileChunkIds) ? parsed.fileChunkIds : []),
+      fileMtimes: new Map(Array.isArray(parsed.fileMtimes) ? parsed.fileMtimes : []),
+      vectors,
+      vectorDims,
+      embeddingsMode: settings.embeddingsMode,
+      embeddingModel: settings.embeddingModel,
+      totalContentBytes: Number(parsed.totalContentBytes) || 0,
+      overflowed: Boolean(parsed.overflowed),
+      lastUpdatedAt: typeof parsed.lastUpdatedAt === 'string' ? parsed.lastUpdatedAt : null,
+      dirty: false,
+      buildPromise: null,
+    };
+  }
+}

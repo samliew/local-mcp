@@ -225,6 +225,50 @@ export function rankLocalModels(models) {
   });
 }
 
+const EMBEDDING_MODEL_RE =
+  /\b(?:embed|embedding|bge-|e5-|nomic-embed|minilm|mxbai-embed|snowflake-arctic-embed|text-embedding)\b/i;
+const PREFERRED_EMBEDDING_MODEL_RE = /(?:nomic-embed|bge-|mxbai-embed|text-embedding-3|minilm|e5-)/i;
+
+/**
+ * Ranks discovered embedding model IDs, keeping only embedding-capable models and prioritizing common fast models.
+ *
+ * @param {string[]} models
+ * @returns {string[]}
+ */
+export function rankEmbeddingModels(models) {
+  const unique = [];
+  const seen = new Set();
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    if (!EMBEDDING_MODEL_RE.test(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+  return unique.sort((a, b) => {
+    const aPreferred = PREFERRED_EMBEDDING_MODEL_RE.test(a) ? 0 : 1;
+    const bPreferred = PREFERRED_EMBEDDING_MODEL_RE.test(b) ? 0 : 1;
+    return aPreferred - bPreferred;
+  });
+}
+
+/**
+ * Returns true if a URL targets a loopback host (127.0.0.1, localhost, ::1).
+ *
+ * @param {string} rawUrl
+ * @returns {boolean}
+ */
+export function isLoopbackProviderUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Heuristic check for whether a provider/model supports multimodal image input.
  *
@@ -1695,5 +1739,191 @@ export class LlmProviderRouter {
         error: this._redactSecrets(err),
       };
     }
+  }
+
+  /**
+   * Discovers embedding-capable models from enabled local runners (distinct from chat-model ranking).
+   *
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<Array<{ providerId: string, baseUrl: string, isLoopback: boolean, models: string[] }>>}
+   */
+  async discoverEmbeddingModels(opts = {}) {
+    void opts;
+    const settings = this._getSettings();
+    /** @type {Set<string>} */
+    const disabled = new Set(Array.isArray(settings.agentDisabledProviders) ? settings.agentDisabledProviders : []);
+    /** @type {Array<{ providerId: string, baseUrl: string, isLoopback: boolean, models: string[] }>} */
+    const out = [];
+
+    for (const runner of LOCAL_RUNNERS) {
+      if (disabled.has(runner.id)) continue;
+      const baseUrl = String(
+        (runner.id === 'custom_local' ? settings.agentCustomLocalUrl : runner.defaultBaseUrl) || ''
+      ).replace(/\/+$/, '');
+      if (!baseUrl) continue;
+      try {
+        if (runner.id === 'ollama') {
+          const res = await this._probeJson(`${baseUrl}/api/tags`);
+          const data = /** @type {any} */ (res.ok ? res.json : null);
+          const rawModels = Array.isArray(data?.models)
+            ? data.models.map((/** @type {any} */ m) => String(m?.name || m?.model || '')).filter(Boolean)
+            : [];
+          const ranked = rankEmbeddingModels(rawModels);
+          if (ranked.length > 0) {
+            out.push({ providerId: runner.id, baseUrl, isLoopback: isLoopbackProviderUrl(baseUrl), models: ranked });
+          }
+        } else {
+          const res = await this._probeJson(`${baseUrl}/v1/models`);
+          const data = /** @type {any} */ (res.ok ? res.json : null);
+          const rawModels = Array.isArray(data?.data)
+            ? data.data.map((/** @type {any} */ m) => String(m?.id || '')).filter(Boolean)
+            : [];
+          const ranked = rankEmbeddingModels(rawModels);
+          if (ranked.length > 0) {
+            out.push({ providerId: runner.id, baseUrl, isLoopback: isLoopbackProviderUrl(baseUrl), models: ranked });
+          }
+        }
+      } catch {
+        // Runner not running or unreachable; skip silently
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Generates dense float embeddings for a batch of text chunks via Ollama (/api/embed) or an OpenAI-compatible (/v1/embeddings) endpoint.
+   *
+   * @param {string[]} texts
+   * @param {{ model?: string, providerId?: string, signal?: AbortSignal, timeoutMs?: number }} [opts]
+   * @returns {Promise<{ vectors: number[][], dims: number, providerId: string, model: string, isLoopback: boolean }>}
+   */
+  async embedTexts(texts, opts = {}) {
+    if (!Array.isArray(texts) || texts.length === 0) {
+      return { vectors: [], dims: 0, providerId: opts.providerId || 'none', model: opts.model || '', isLoopback: true };
+    }
+    const settings = this._getSettings();
+    /** @type {Set<string>} */
+    const disabled = new Set(Array.isArray(settings.agentDisabledProviders) ? settings.agentDisabledProviders : []);
+    const timeoutMs = Math.max(2_000, Math.min(120_000, Number(opts.timeoutMs) || 30_000));
+
+    /** @type {Array<{ providerId: string, baseUrl: string, apiKey: string | null, model: string, kind: 'ollama' | 'openai' }>} */
+    const candidates = [];
+
+    const requestedProvider =
+      typeof opts.providerId === 'string' && opts.providerId.trim() ? opts.providerId.trim() : null;
+    const requestedModel = typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : null;
+
+    const addLocalCandidate = (
+      /** @type {string} */ id,
+      /** @type {string} */ defaultBase,
+      /** @type {'ollama' | 'openai'} */ kind,
+      /** @type {string} */ fallbackModel
+    ) => {
+      if (requestedProvider && requestedProvider !== id) return;
+      if (disabled.has(id)) return;
+      const baseUrl = String(defaultBase || '').replace(/\/+$/, '');
+      if (!baseUrl) return;
+      candidates.push({ providerId: id, baseUrl, apiKey: null, model: requestedModel || fallbackModel, kind });
+    };
+
+    // 1. Discovered local embedding models first
+    if (!requestedProvider || LOCAL_RUNNER_IDS.includes(/** @type {LocalRunnerId} */ (requestedProvider))) {
+      const discovered = await this.discoverEmbeddingModels({ signal: opts.signal }).catch(() => []);
+      for (const entry of discovered) {
+        if (requestedProvider && entry.providerId !== requestedProvider) continue;
+        const kind = entry.providerId === 'ollama' ? 'ollama' : 'openai';
+        candidates.push({
+          providerId: entry.providerId,
+          baseUrl: entry.baseUrl,
+          apiKey: null,
+          model: requestedModel || entry.models[0],
+          kind,
+        });
+      }
+      if (candidates.length === 0 && requestedModel) {
+        addLocalCandidate('ollama', 'http://127.0.0.1:11434', 'ollama', requestedModel);
+        addLocalCandidate('lmstudio', 'http://127.0.0.1:1234', 'openai', requestedModel);
+      }
+    }
+
+    // 2. OpenAI / OpenRouter / custom_cloud if configured
+    /** @type {CloudProviderId[]} */
+    const cloudEmbeddingIds = ['openai', 'openrouter', 'custom_cloud'];
+    for (const cloudId of cloudEmbeddingIds) {
+      if (requestedProvider && requestedProvider !== cloudId) continue;
+      if (disabled.has(cloudId)) continue;
+      const apiKey = this._secretsStore ? this._secretsStore.getSecret(cloudId).value : null;
+      if (!apiKey) continue;
+      const meta = CLOUD_PROVIDER_MAP.get(cloudId);
+      const baseUrl = String((cloudId === 'custom_cloud' ? settings.agentCustomCloudUrl : meta?.baseUrl) || '').replace(
+        /\/+$/,
+        ''
+      );
+      if (!baseUrl) continue;
+      const model =
+        requestedModel || (cloudId === 'openai' ? 'text-embedding-3-small' : 'openai/text-embedding-3-small');
+      candidates.push({ providerId: cloudId, baseUrl, apiKey, model, kind: 'openai' });
+    }
+
+    if (candidates.length === 0) {
+      throw new Error('No embedding provider or embedding model is available.');
+    }
+
+    /** @type {string[]} */
+    const errors = [];
+    for (const cand of candidates) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      timer.unref?.();
+      const onCallerAbort = () => ac.abort();
+      opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+      try {
+        /** @type {Record<string, string>} */
+        const headers = { 'content-type': 'application/json' };
+        if (cand.apiKey) {
+          headers.authorization = `Bearer ${cand.apiKey}`;
+        }
+        const url = cand.kind === 'ollama' ? `${cand.baseUrl}/api/embed` : `${cand.baseUrl}/v1/embeddings`;
+        const res = await this._fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: cand.model, input: texts }),
+          signal: ac.signal,
+        });
+        if (!res.ok) {
+          const bodyText = await res.text().catch(() => '');
+          throw new Error(`HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
+        }
+        const json = /** @type {any} */ (await res.json());
+        /** @type {number[][]} */
+        let vectors = [];
+        if (cand.kind === 'ollama' && Array.isArray(json?.embeddings)) {
+          vectors = json.embeddings;
+        } else if (Array.isArray(json?.data)) {
+          vectors = json.data
+            .slice()
+            .sort((/** @type {any} */ a, /** @type {any} */ b) => (Number(a?.index) || 0) - (Number(b?.index) || 0))
+            .map((/** @type {any} */ item) => item?.embedding);
+        }
+        if (vectors.length !== texts.length || !Array.isArray(vectors[0]) || vectors[0].length === 0) {
+          throw new Error('Embedding response did not contain expected vectors.');
+        }
+        return {
+          vectors,
+          dims: vectors[0].length,
+          providerId: cand.providerId,
+          model: cand.model,
+          isLoopback: isLoopbackProviderUrl(cand.baseUrl),
+        };
+      } catch (err) {
+        errors.push(`${cand.providerId}: ${this._redactSecrets(err)}`);
+      } finally {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onCallerAbort);
+      }
+    }
+
+    throw new Error(`All embedding providers failed: ${errors.join('; ')}`);
   }
 }

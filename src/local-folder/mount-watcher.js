@@ -122,6 +122,55 @@ export class MountWatcherManager {
     /** @type {Promise<void>} */
     this._syncChain = Promise.resolve();
     this._stopped = false;
+    /** @type {Set<(change: { mountName: string, rootPath: string, unmounted?: boolean, gitignoreChanged?: boolean, events: Array<{ type: "create" | "update" | "delete", relPath: string }> }) => void>} */
+    this._changeListeners = new Set();
+  }
+
+  /**
+   * Registers a change listener notified on file updates, .gitignore changes, and mount removals.
+   *
+   * @param {(change: { mountName: string, rootPath: string, unmounted?: boolean, gitignoreChanged?: boolean, events: Array<{ type: "create" | "update" | "delete", relPath: string }> }) => void} listener
+   * @returns {() => void}
+   */
+  addChangeListener(listener) {
+    this._changeListeners.add(listener);
+    return () => {
+      this._changeListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Emits a manual file change notification (used in fallback mode or after MCP writes).
+   *
+   * @param {string} mountName
+   * @param {string} relPath
+   * @param {"create" | "update" | "delete"} [type="update"]
+   */
+  notifyFileChange(mountName, relPath, type = 'update') {
+    const mount = this._getMounts().find((m) => m.name === mountName);
+    if (!mount) return;
+    const normRel = String(relPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    if (!normRel) return;
+    this._emitChange({
+      mountName,
+      rootPath: mount.rootPath,
+      events: [{ type, relPath: normRel }],
+    });
+  }
+
+  /**
+   * @param {{ mountName: string, rootPath: string, unmounted?: boolean, gitignoreChanged?: boolean, events: Array<{ type: "create" | "update" | "delete", relPath: string }> }} payload
+   */
+  _emitChange(payload) {
+    for (const listener of Array.from(this._changeListeners)) {
+      try {
+        listener(payload);
+      } catch {
+        // Never let a listener break watcher event dispatch
+      }
+    }
   }
 
   /**
@@ -183,6 +232,7 @@ export class MountWatcherManager {
         this._entries.delete(name);
         if (!next || next.rootPath !== entry.rootPath) {
           this._clearUrisForMount(name);
+          this._emitChange({ mountName: name, rootPath: entry.rootPath, unmounted: true, events: [] });
         }
         await entry.subscription?.unsubscribe().catch(() => {});
       }
@@ -487,6 +537,9 @@ export class MountWatcherManager {
     if (this._stopped || this._entries.get(mountName) !== entry) return;
     const sgEnabled = this._getSecretGuardEnabled();
     let listChanged = false;
+    let gitignoreChanged = false;
+    /** @type {Array<{ type: "create" | "update" | "delete", relPath: string }>} */
+    const changedEvents = [];
 
     for (const ev of events) {
       if (this._stopped || this._entries.get(mountName) !== entry) return;
@@ -506,6 +559,7 @@ export class MountWatcherManager {
         entry.indexPromise = null;
         entry.overflowed = false;
         listChanged = true;
+        gitignoreChanged = true;
         continue;
       }
 
@@ -555,11 +609,17 @@ export class MountWatcherManager {
         }
       }
 
+      if (!isIgnored && (ev.type === 'create' || ev.type === 'update' || ev.type === 'delete')) {
+        changedEvents.push({ type: ev.type, relPath });
+      }
       if ((ev.type === 'create' || ev.type === 'delete') && !isIgnored && !relPath.includes('/')) {
         listChanged = true;
       }
     }
 
+    if (gitignoreChanged || changedEvents.length > 0) {
+      this._emitChange({ mountName, rootPath: entry.rootPath, gitignoreChanged, events: changedEvents });
+    }
     if (listChanged) {
       this._scheduleListChanged();
     }

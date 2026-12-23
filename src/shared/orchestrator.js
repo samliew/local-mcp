@@ -500,6 +500,14 @@ export class LocalBrowserMcpOrchestrator {
       auditLog: this.auditLog,
       llmRouter: this.llmRouter,
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'folder'),
+      getSemanticSearchSettings: () =>
+        this.settingsStore.get().services.folder.semanticSearch ?? {
+          enabled: true,
+          embeddingsMode: 'none',
+          embeddingModel: '',
+          maxChunksPerFile: 200,
+        },
+      semanticIndexCacheDir: path.join(this.config.dataDir, 'cache', 'folder-index'),
       snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
       addPreset: async (preset) => {
@@ -921,6 +929,8 @@ export class LocalBrowserMcpOrchestrator {
             mounts: this.folderService.mounts.listMounts(),
             snapshots: this.folderService.snapshots.list(),
             presets: this.folderService.presets,
+            semanticSearch: s.services?.folder?.semanticSearch,
+            semanticIndex: this.folderService.semanticIndex?.getStatus() ?? null,
             readOnly: this.folderService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             secretGuardEnabled: this.folderService.secretGuardEnabled,
@@ -2629,6 +2639,11 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.enableOpenApi === 'boolean') {
             await this.settingsStore.update({
               services: /** @type {any} */ ({ folder: { enableOpenApi: patch.enableOpenApi } }),
+            });
+          }
+          if (patch.semanticSearch && typeof patch.semanticSearch === 'object') {
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({ folder: { semanticSearch: patch.semanticSearch } }),
             });
           }
           await this._persistFolderSettings();
