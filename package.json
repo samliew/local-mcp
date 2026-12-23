@@ -77,6 +77,7 @@
     "@ast-grep/napi": "^0.51.4",
     "@clack/prompts": "^1.9.0",
     "@duckdb/node-api": "^2.0.1-r.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "^0.6.0",
     "@orama/orama": "^3.1.18",
     "@parcel/watcher": "^2.6.0",
@@ -138,7 +139,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
-    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.15.0",
     "@types/papaparse": "^5.5.3",
     "@types/turndown": "^5.0.6",

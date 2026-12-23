@@ -4,6 +4,7 @@ import {
   mergeConnectorSecrets,
   toPublicConnectorConnection,
 } from '../shared/settings-store.js';
+import { validateMountPathSafety } from '../shared/path-safety.js';
 import { redactWebhookText } from '../shared/webhook-notifier.js';
 import { getConnectorPreset } from './presets.js';
 
@@ -11,7 +12,8 @@ export const CONNECTOR_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const MAX_CONNECTIONS = 100;
 export const MAX_ACTIONS_PER_CONNECTION = 50;
 
-const VALID_KINDS = new Set(['rest', 'graphql', 'webhook']);
+const VALID_KINDS = new Set(['rest', 'graphql', 'webhook', 'mcp-stdio', 'mcp-http']);
+const UNSAFE_COMMAND_RE = /[;&|`$<>!()\r\n\0]/;
 const VALID_APPROVALS = new Set(['off', 'writes', 'always']);
 const VALID_AUTH_TYPES = new Set(['none', 'apiKey', 'bearer', 'basic', 'oauth2']);
 const VALID_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
@@ -334,13 +336,91 @@ export class ConnectionStore {
         ? rawInput.kind.trim().toLowerCase()
         : (existing?.kind ?? preset?.kind ?? 'rest');
     if (!VALID_KINDS.has(rawKind)) {
-      throw new Error(`Invalid connection kind "${rawKind}" (expected rest, graphql, or webhook).`);
+      throw new Error(
+        `Invalid connection kind "${rawKind}" (expected rest, graphql, webhook, mcp-stdio, or mcp-http).`
+      );
     }
-    const kind = /** @type {'rest' | 'graphql' | 'webhook'} */ (rawKind);
+    const kind = /** @type {'rest' | 'graphql' | 'webhook' | 'mcp-stdio' | 'mcp-http'} */ (rawKind);
 
     const rawBaseUrl =
       rawInput.baseUrl !== undefined ? String(rawInput.baseUrl) : (existing?.baseUrl ?? preset?.baseUrl ?? '');
-    const baseUrl = validateBaseUrl(rawBaseUrl, kind === 'webhook');
+    const baseUrl = validateBaseUrl(rawBaseUrl, kind === 'webhook' || kind === 'mcp-stdio');
+
+    let command;
+    /** @type {string[] | undefined} */
+    let args;
+    let cwd;
+    let idleTimeoutMs;
+    let maxRestarts;
+    if (kind === 'mcp-stdio') {
+      const rawCmd = rawInput.command !== undefined ? String(rawInput.command).trim() : (existing?.command ?? '');
+      if (!rawCmd) {
+        throw new Error('command is required for mcp-stdio connections.');
+      }
+      if (UNSAFE_COMMAND_RE.test(rawCmd)) {
+        throw new Error('command contains forbidden shell metacharacters or control characters.');
+      }
+      command = rawCmd.slice(0, 512);
+      const rawArgs = rawInput.args !== undefined ? rawInput.args : (existing?.args ?? []);
+      if (!Array.isArray(rawArgs)) {
+        throw new Error('args must be an array of strings.');
+      }
+      args = rawArgs.map((a) => String(a));
+      if (args.some((a) => /[\r\n\0]/.test(a))) {
+        throw new Error('args must not contain CR, LF, or NUL control characters.');
+      }
+      const rawCwd = rawInput.cwd !== undefined ? String(rawInput.cwd).trim() : (existing?.cwd ?? '');
+      if (rawCwd) {
+        const safety = validateMountPathSafety(rawCwd);
+        if (!safety.safe) {
+          throw new Error(`Unsafe cwd "${rawCwd}": ${safety.reason}`);
+        }
+        cwd = rawCwd;
+      }
+      const rawIdle =
+        rawInput.idleTimeoutMs !== undefined ? Number(rawInput.idleTimeoutMs) : (existing?.idleTimeoutMs ?? 300_000);
+      idleTimeoutMs = Number.isFinite(rawIdle) ? Math.min(3_600_000, Math.max(10_000, Math.round(rawIdle))) : 300_000;
+      const rawRestarts =
+        rawInput.maxRestarts !== undefined ? Number(rawInput.maxRestarts) : (existing?.maxRestarts ?? 3);
+      maxRestarts = Number.isFinite(rawRestarts) ? Math.min(10, Math.max(0, Math.round(rawRestarts))) : 3;
+    }
+
+    const isMcpKind = kind === 'mcp-stdio' || kind === 'mcp-http';
+    const rawPrefix =
+      rawInput.toolPrefix !== undefined ? String(rawInput.toolPrefix).trim() : (existing?.toolPrefix ?? '');
+    const toolPrefix = isMcpKind && rawPrefix ? rawPrefix.slice(0, 48) : undefined;
+    const exposeToolsDirectly = isMcpKind
+      ? typeof rawInput.exposeToolsDirectly === 'boolean'
+        ? rawInput.exposeToolsDirectly
+        : (existing?.exposeToolsDirectly ?? true)
+      : undefined;
+    const allowedTools = isMcpKind
+      ? rawInput.allowedTools !== undefined
+        ? (Array.isArray(rawInput.allowedTools) ? rawInput.allowedTools : [])
+            .map((x) => String(x).trim())
+            .filter(Boolean)
+        : [...(existing?.allowedTools ?? [])]
+      : undefined;
+    const blockedTools = isMcpKind
+      ? rawInput.blockedTools !== undefined
+        ? (Array.isArray(rawInput.blockedTools) ? rawInput.blockedTools : [])
+            .map((x) => String(x).trim())
+            .filter(Boolean)
+        : [...(existing?.blockedTools ?? [])]
+      : undefined;
+    const readOnlyTools = isMcpKind
+      ? rawInput.readOnlyTools !== undefined
+        ? (Array.isArray(rawInput.readOnlyTools) ? rawInput.readOnlyTools : [])
+            .map((x) => String(x).trim())
+            .filter(Boolean)
+        : [...(existing?.readOnlyTools ?? [])]
+      : undefined;
+    const trustUpstreamAnnotations = isMcpKind
+      ? typeof rawInput.trustUpstreamAnnotations === 'boolean'
+        ? rawInput.trustUpstreamAnnotations
+        : (existing?.trustUpstreamAnnotations ?? false)
+      : undefined;
+    const allowPrivate = typeof rawInput.allowPrivate === 'boolean' ? rawInput.allowPrivate : existing?.allowPrivate;
 
     const rawApproval =
       rawInput.requireApproval !== undefined
@@ -501,6 +581,18 @@ export class ConnectionStore {
       actions,
       defaultHeaders,
       rateLimitPerMin,
+      ...(command ? { command } : {}),
+      ...(args ? { args } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      ...(maxRestarts !== undefined ? { maxRestarts } : {}),
+      ...(toolPrefix ? { toolPrefix } : {}),
+      ...(exposeToolsDirectly !== undefined ? { exposeToolsDirectly } : {}),
+      ...(allowedTools ? { allowedTools } : {}),
+      ...(blockedTools ? { blockedTools } : {}),
+      ...(readOnlyTools ? { readOnlyTools } : {}),
+      ...(trustUpstreamAnnotations !== undefined ? { trustUpstreamAnnotations } : {}),
+      ...(allowPrivate !== undefined ? { allowPrivate } : {}),
       auth,
       secrets: opts.allowSecrets
         ? mergeConnectorSecrets(rawInput.secrets, existing?.secrets)
@@ -530,7 +622,7 @@ export class ConnectionStore {
    * Atomically updates secrets for a single connection.
    *
    * @param {string} id
-   * @param {Partial<Record<keyof import('../shared/settings-store.js').ConnectorSecrets, string | number | null | undefined>>} secretPatch
+   * @param {Partial<import('../shared/settings-store.js').ConnectorSecrets>} secretPatch
    * @returns {Promise<import('../shared/settings-store.js').ConnectorConnection>}
    */
   async setSecrets(id, secretPatch) {
@@ -680,6 +772,12 @@ export class ConnectionStore {
       for (const val of Object.values(s)) {
         if (typeof val === 'string' && val.length >= 8) {
           out.add(val);
+        } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+          for (const sub of Object.values(val)) {
+            if (typeof sub === 'string' && sub.length >= 8) {
+              out.add(sub);
+            }
+          }
         }
       }
       if (s.username && s.password) {

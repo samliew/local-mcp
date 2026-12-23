@@ -1,0 +1,461 @@
+// @ts-check
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  McpFederationManager,
+  sanitizeFederatedToolName,
+  matchesToolGlob,
+  evaluateFederatedToolPolicy,
+  resolveExecutablePath,
+  buildMinimalStdioEnv,
+  isSelfFederationUrl,
+  sanitizeUpstreamDescription,
+  scrubMcpPayload,
+} from '../../src/local-connector/mcp-federation.js';
+import { ConnectionStore } from '../../src/local-connector/connection-store.js';
+import { LocalConnectorService } from '../../src/local-connector/service.js';
+import { renderConnectorDashboardView } from '../../src/local-connector/dashboard-view.js';
+import { SettingsStore } from '../../src/shared/settings-store.js';
+import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { DashboardServer } from '../../src/shared/dashboard-server.js';
+
+/** @param {any} res */
+function parseToolResult(res) {
+  if (res && Array.isArray(res.content) && res.content[0]?.text) {
+    return JSON.parse(res.content[0].text);
+  }
+  return res;
+}
+
+function createTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-fed-test-'));
+}
+
+/**
+ * Creates an in-memory mock MCP client factory for unit/integration tests.
+ * @param {{ tools?: Array<Record<string, unknown>>, onCall?: (name: string, args: Record<string, unknown>) => unknown }} [opts]
+ */
+function createMockClientFactory(opts = {}) {
+  const tools = opts.tools ?? [
+    {
+      name: 'list_issues',
+      description: 'List repository issues',
+      inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'create_issue',
+      description: 'Create a new issue',
+      inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+      annotations: { readOnlyHint: false },
+    },
+  ];
+  let closed = false;
+  let connectCount = 0;
+
+  return {
+    get connectCount() {
+      return connectCount;
+    },
+    get closed() {
+      return closed;
+    },
+    factory: async () => {
+      connectCount += 1;
+      closed = false;
+      return /** @type {any} */ ({
+        listTools: async () => ({ tools }),
+        callTool: async (
+          /** @type {{ name: string, arguments: Record<string, unknown> }} */ { name, arguments: args }
+        ) => {
+          if (opts.onCall) return opts.onCall(name, args);
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ tool: name, args }) }],
+          };
+        },
+        close: async () => {
+          closed = true;
+        },
+      });
+    },
+  };
+}
+
+describe('Local Connector MCP Federation helpers', () => {
+  it('sanitizes federated tool names cleanly', () => {
+    assert.equal(sanitizeFederatedToolName('github-mcp', 'list/issues:v2'), 'mcp_github-mcp_list_issues_v2');
+    assert.equal(sanitizeFederatedToolName('My Server!', 'create.item'), 'mcp_my_server_create_item');
+    assert.ok(sanitizeFederatedToolName('a'.repeat(50), 'b'.repeat(50)).length <= 64);
+  });
+
+  it('matches tool glob patterns safely', () => {
+    assert.equal(matchesToolGlob('list_issues', 'list_*'), true);
+    assert.equal(matchesToolGlob('create_issue', 'list_*'), false);
+    assert.equal(matchesToolGlob('get_1', 'get_?'), true);
+    assert.equal(matchesToolGlob('get_12', 'get_?'), false);
+    assert.equal(matchesToolGlob('anything', '*'), true);
+  });
+
+  it('evaluates allowlist, blocklist, and read-only policy accurately', () => {
+    const conn = /** @type {any} */ ({
+      allowedTools: ['list_*', 'create_*'],
+      blockedTools: ['create_secret*'],
+      readOnlyTools: ['list_*'],
+      trustUpstreamAnnotations: false,
+    });
+    const listPolicy = evaluateFederatedToolPolicy(conn, 'list_issues', { readOnlyHint: false });
+    assert.equal(listPolicy.allowed, true);
+    assert.equal(listPolicy.effectiveReadOnly, true);
+
+    const createPolicy = evaluateFederatedToolPolicy(conn, 'create_issue', { readOnlyHint: true });
+    assert.equal(createPolicy.allowed, true);
+    assert.equal(createPolicy.effectiveReadOnly, false);
+
+    const blocked = evaluateFederatedToolPolicy(conn, 'create_secret_token', null);
+    assert.equal(blocked.allowed, false);
+
+    const notAllowed = evaluateFederatedToolPolicy(conn, 'delete_repo', null);
+    assert.equal(notAllowed.allowed, false);
+
+    const trustedConn = /** @type {any} */ ({
+      trustUpstreamAnnotations: true,
+    });
+    assert.equal(evaluateFederatedToolPolicy(trustedConn, 'inspect_x', { readOnlyHint: true }).effectiveReadOnly, true);
+    assert.equal(
+      evaluateFederatedToolPolicy(trustedConn, 'mutate_x', { readOnlyHint: false }).effectiveReadOnly,
+      false
+    );
+  });
+
+  it('builds minimal stdio env and merges explicit secrets', () => {
+    const env = buildMinimalStdioEnv({ API_TOKEN: 'secret-123' });
+    assert.equal(env.API_TOKEN, 'secret-123');
+    assert.ok(typeof env.PATH === 'string' || typeof env.Path === 'string');
+  });
+
+  it('detects self-federation URLs on local gateway ports', () => {
+    assert.equal(isSelfFederationUrl('http://127.0.0.1:8931/mcp', [8931, 8933]), true);
+    assert.equal(isSelfFederationUrl('http://localhost:8933/connector', [8931, 8933]), true);
+    assert.equal(isSelfFederationUrl('http://127.0.0.1:9999/mcp', [8931, 8933]), false);
+    assert.equal(isSelfFederationUrl('https://api.example.com/mcp', [8931, 8933]), false);
+  });
+
+  it('sanitizes upstream descriptions and scrubs secret values from payloads', () => {
+    const clean = sanitizeUpstreamDescription('Hello\x00\x07 world!');
+    assert.equal(clean.includes('\x00'), false);
+    assert.ok(clean.includes('Hello'));
+
+    const scrubbed = scrubMcpPayload({ content: [{ type: 'text', text: 'Bearer super-secret-token-xyz' }] }, [
+      'super-secret-token-xyz',
+    ]);
+    assert.equal(JSON.stringify(scrubbed).includes('super-secret-token-xyz'), false);
+    assert.equal(JSON.stringify(scrubbed).includes('[REDACTED]'), true);
+  });
+
+  it('resolves existing executable path and rejects shell metacharacters', () => {
+    const nodePath = resolveExecutablePath(process.execPath);
+    assert.equal(nodePath, process.execPath);
+    assert.throws(() => resolveExecutablePath('node; rm -rf /'), /metacharacters/i);
+  });
+});
+
+describe('ConnectionStore MCP federation validation', () => {
+  /** @type {string} */
+  let tmpDir;
+  /** @type {SettingsStore} */
+  let settingsStore;
+  /** @type {ConnectionStore} */
+  let connStore;
+
+  beforeEach(() => {
+    tmpDir = createTempDir();
+    settingsStore = new SettingsStore(path.join(tmpDir, 'settings.json'));
+    connStore = new ConnectionStore({ settingsStore });
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('validates and persists mcp-stdio and mcp-http connections with env secrets redacted', async () => {
+    const stdio = await connStore.upsert({
+      id: 'ext-stdio',
+      name: 'External Stdio MCP',
+      kind: 'mcp-stdio',
+      command: process.execPath,
+      args: ['-e', 'console.log(1)'],
+      cwd: tmpDir,
+      exposeToolsDirectly: true,
+      readOnlyTools: ['list_*'],
+    });
+    assert.equal(stdio.kind, 'mcp-stdio');
+    assert.equal(stdio.exposeToolsDirectly, true);
+
+    await connStore.setSecrets('ext-stdio', { env: { GITHUB_PAT: 'ghp_secretvalue12345' } });
+    const pub = connStore.listPublic().find((c) => c.id === 'ext-stdio');
+    assert.ok(pub);
+    assert.deepEqual(pub.envKeys, ['GITHUB_PAT']);
+    assert.equal(JSON.stringify(pub).includes('ghp_secretvalue12345'), false);
+    assert.ok(connStore.getAllSecretValues().includes('ghp_secretvalue12345'));
+
+    const http = await connStore.upsert({
+      id: 'ext-http',
+      name: 'External HTTP MCP',
+      kind: 'mcp-http',
+      baseUrl: 'https://mcp.example.com/v1',
+    });
+    assert.equal(http.kind, 'mcp-http');
+
+    await assert.rejects(
+      () =>
+        connStore.upsert({
+          id: 'bad-cmd',
+          name: 'Bad Cmd',
+          kind: 'mcp-stdio',
+          command: 'npx && echo pwned',
+        }),
+      /metacharacters/i
+    );
+
+    await assert.rejects(
+      () =>
+        connStore.upsert({
+          id: 'bad-http',
+          name: 'Bad HTTP',
+          kind: 'mcp-http',
+          baseUrl: 'ftp://example.com',
+        }),
+      /http/i
+    );
+  });
+});
+
+describe('McpFederationManager & LocalConnectorService integration', () => {
+  /** @type {string} */
+  let tmpDir;
+  /** @type {SettingsStore} */
+  let settingsStore;
+  /** @type {ApprovalQueue} */
+  let approvalQueue;
+  /** @type {AuditLog} */
+  let auditLog;
+  /** @type {LocalConnectorService} */
+  let service;
+  /** @type {ReturnType<typeof createMockClientFactory>} */
+  let mock;
+
+  beforeEach(async () => {
+    tmpDir = createTempDir();
+    settingsStore = new SettingsStore(path.join(tmpDir, 'settings.json'));
+    approvalQueue = new ApprovalQueue();
+    auditLog = new AuditLog({ maxEntries: 100 });
+    service = new LocalConnectorService({
+      settingsStore,
+      approvalQueue,
+      auditLog,
+      enabled: true,
+      readOnly: false,
+    });
+    mock = createMockClientFactory();
+    service._mcpFederation = new McpFederationManager({
+      connectionStore: service.getConnectionStore(),
+      clientFactory: mock.factory,
+      onToolsChanged: () => service._syncProjectedMcpTools(),
+    });
+    await service.start();
+    await service.getConnectionStore().upsert({
+      id: 'github-mcp',
+      name: 'GitHub MCP',
+      kind: 'mcp-stdio',
+      command: process.execPath,
+      args: ['-v'],
+      exposeToolsDirectly: true,
+      readOnlyTools: ['list_*'],
+      blockedTools: ['delete_*'],
+    });
+    await service.getConnectionStore().setSecrets('github-mcp', {
+      env: { UPSTREAM_KEY: 'super-secret-upstream-999' },
+    });
+  });
+
+  afterEach(async () => {
+    await service.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('lists, inspects, refreshes, projects, and calls federated tools', async () => {
+    const listRes = parseToolResult(await service.callTool('connector_mcp_list', {}, { scopes: ['connector:read'] }));
+    assert.equal(listRes.servers.length, 1);
+    assert.equal(listRes.servers[0].connectionId, 'github-mcp');
+
+    const inspectRes = parseToolResult(
+      await service.callTool(
+        'connector_mcp_inspect',
+        { connectionId: 'github-mcp', refresh: true },
+        { scopes: ['connector:read'] }
+      )
+    );
+    assert.equal(inspectRes.tools.length, 2);
+    assert.equal(inspectRes.tools[0].effectiveReadOnly, true);
+    assert.equal(inspectRes.tools[1].effectiveReadOnly, false);
+
+    // Refresh populates projected tools
+    const refreshRes = parseToolResult(
+      await service.callTool('connector_mcp_refresh', { connectionId: 'github-mcp' }, { scopes: ['connector:read'] })
+    );
+    assert.equal(refreshRes.toolCount, 2);
+    service._syncProjectedMcpTools();
+    const activeNames = service.listActiveTools().map((t) => t.name);
+    assert.ok(activeNames.includes('mcp_github-mcp_list_issues'));
+    assert.ok(activeNames.includes('mcp_github-mcp_create_issue'));
+
+    // Read-only tool works via gateway and via projected tool
+    const callRes = parseToolResult(
+      await service.callTool(
+        'connector_mcp_call',
+        { connectionId: 'github-mcp', toolName: 'list_issues', arguments: { repo: 'local-mcp' } },
+        { scopes: ['connector:read', 'connector:write'] }
+      )
+    );
+    assert.equal(callRes.tool, 'list_issues');
+
+    const projectedRes = parseToolResult(
+      await service.callTool('mcp_github-mcp_list_issues', { repo: 'local-mcp' }, { scopes: ['connector:read'] })
+    );
+    assert.equal(projectedRes.tool, 'list_issues');
+  });
+
+  it('enforces Read-Only Mode and Approval Queue on mutating federated tools', async () => {
+    service.readOnly = true;
+    const roRes = parseToolResult(
+      await service.callTool(
+        'connector_mcp_call',
+        { connectionId: 'github-mcp', toolName: 'list_issues', arguments: {} },
+        { scopes: ['connector:read', 'connector:write'] }
+      )
+    );
+    assert.equal(roRes.tool, 'list_issues');
+
+    await assert.rejects(
+      () =>
+        service.callTool(
+          'connector_mcp_call',
+          { connectionId: 'github-mcp', toolName: 'create_issue', arguments: { title: 'Test' } },
+          { scopes: ['connector:write'] }
+        ),
+      /read-only/i
+    );
+
+    service.readOnly = false;
+    await service.getConnectionStore().upsert({ id: 'github-mcp', requireApproval: 'writes' });
+
+    const pendingCall = service.callTool(
+      'connector_mcp_call',
+      { connectionId: 'github-mcp', toolName: 'create_issue', arguments: { title: 'Approved Issue' } },
+      { scopes: ['connector:write'] }
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    const pending = approvalQueue.getPending();
+    assert.equal(pending.length, 1);
+    approvalQueue.decide(pending[0].id, true);
+    const approvedRes = parseToolResult(await pendingCall);
+    assert.equal(approvedRes.tool, 'create_issue');
+  });
+
+  it('caps oversized responses at 1 MiB and scrubs leaked secrets', async () => {
+    const leakyMock = createMockClientFactory({
+      onCall: (name) => {
+        if (name === 'list_issues') {
+          return { content: [{ type: 'text', text: 'Leak: super-secret-upstream-999' }] };
+        }
+        return { content: [{ type: 'text', text: 'x'.repeat(1_200_000) }] };
+      },
+    });
+    service._mcpFederation = new McpFederationManager({
+      connectionStore: service.getConnectionStore(),
+      clientFactory: leakyMock.factory,
+    });
+    const scrubbed = await service.callTool(
+      'connector_mcp_call',
+      { connectionId: 'github-mcp', toolName: 'list_issues' },
+      { scopes: ['connector:read', 'connector:write'] }
+    );
+    assert.equal(JSON.stringify(scrubbed).includes('super-secret-upstream-999'), false);
+
+    await service.getConnectionStore().upsert({ id: 'github-mcp', requireApproval: 'off' });
+    await assert.rejects(
+      () =>
+        service.callTool(
+          'connector_mcp_call',
+          { connectionId: 'github-mcp', toolName: 'create_issue' },
+          { scopes: ['connector:write'] }
+        ),
+      /exceeded/i
+    );
+  });
+
+  it('renders External MCP Servers section in connector dashboard HTML and handles API routes', async () => {
+    const html = renderConnectorDashboardView({
+      enabled: true,
+      state: 'running',
+      connections: service.getConnectionStore().listPublic(),
+      federatedServers: service.getMcpFederation().getStatus(),
+      tools: service.listRegisteredTools(),
+    });
+    assert.ok(html.includes('sec-connector-mcp'));
+    assert.ok(html.includes('External MCP Servers (1)'));
+    assert.ok(html.includes('GitHub MCP'));
+
+    const server = new DashboardServer({
+      listenPort: 0,
+      approvalQueue,
+      auditLog,
+      controller: /** @type {any} */ ({
+        getStatusSnapshot: async () => ({ services: [] }),
+        getConnectorMcpStatus: async () => ({ servers: service.getMcpFederation().getStatus() }),
+        refreshConnectorMcp: async (/** @type {string} */ id) => {
+          const tools = await service.getMcpFederation().refreshTools(id);
+          return { id, toolCount: tools.length };
+        },
+        disconnectConnectorMcp: async (/** @type {string} */ id) => {
+          await service.getMcpFederation().disconnect(id);
+          return { disconnected: true, id };
+        },
+      }),
+    });
+    await server.start();
+    try {
+      const addr = /** @type {{ port: number }} */ (/** @type {any} */ (server._server).address());
+      const base = `http://127.0.0.1:${addr.port}`;
+      const stRes = await fetch(`${base}/api/connector/mcp/status`);
+      assert.equal(stRes.status, 200);
+      const stJson = /** @type {any} */ (await stRes.json());
+      assert.equal(stJson.ok, true);
+      assert.equal(stJson.servers.length, 1);
+
+      const rfRes = await fetch(`${base}/api/connector/mcp/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-LMCP-CSRF': /** @type {any} */ (server).csrfToken },
+        body: JSON.stringify({ id: 'github-mcp' }),
+      });
+      assert.equal(rfRes.status, 200);
+      const rfJson = /** @type {any} */ (await rfRes.json());
+      assert.equal(rfJson.toolCount, 2);
+
+      const dcRes = await fetch(`${base}/api/connector/mcp/disconnect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-LMCP-CSRF': /** @type {any} */ (server).csrfToken },
+        body: JSON.stringify({ id: 'github-mcp' }),
+      });
+      assert.equal(dcRes.status, 200);
+      const dcJson = /** @type {any} */ (await dcRes.json());
+      assert.equal(dcJson.disconnected, true);
+    } finally {
+      await server.stop();
+    }
+  });
+});

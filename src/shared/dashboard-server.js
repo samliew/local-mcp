@@ -180,6 +180,9 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(id: string, redirectUri: string) => Promise<{ authorizeUrl: string }>} [connectorOauthStart]
  * @property {(params: { state?: string, code?: string, error?: string, errorDescription?: string }) => Promise<{ connectionId: string }>} [connectorOauthCallback]
  * @property {(id: string) => Promise<Record<string, unknown>>} [connectorOauthDisconnect]
+ * @property {() => Promise<Record<string, unknown>>} [getConnectorMcpStatus]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [refreshConnectorMcp]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [disconnectConnectorMcp]
  * @property {() => Promise<Record<string, unknown>>} [getDbDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDbSettings]
  * @property {(connInput: Record<string, unknown>) => Promise<Record<string, unknown>>} [dbUpsert]
@@ -2883,6 +2886,48 @@ export class DashboardServer {
         const body = await readJsonBody(req);
         try {
           const result = await this._controller.connectorOauthDisconnect(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/connector/mcp/status') {
+        if (!this._controller.getConnectorMcpStatus) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const status = await this._controller.getConnectorMcpStatus();
+        sendJson(res, 200, { ok: true, ...status });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/mcp/refresh') {
+        if (!this._controller.refreshConnectorMcp) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.refreshConnectorMcp(typeof body.id === 'string' ? body.id : '');
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/connector/mcp/disconnect') {
+        if (!this._controller.disconnectConnectorMcp) {
+          sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = await this._controller.disconnectConnectorMcp(typeof body.id === 'string' ? body.id : '');
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {

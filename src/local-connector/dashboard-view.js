@@ -329,6 +329,9 @@ export function renderConnectorDashboardView(state) {
     )
   );
   const connections = /** @type {Array<Record<string, unknown>>} */ (state.connections ?? []);
+  const federatedServers = /** @type {Array<Record<string, unknown>>} */ (
+    Array.isArray(state.federatedServers) ? state.federatedServers : []
+  );
   const presets = listConnectorPresets();
   const collapsed = /** @type {Record<string, boolean>} */ (state.collapsedSections ?? {});
   const userSettings =
@@ -751,6 +754,59 @@ export function renderConnectorDashboardView(state) {
       </details>
     </div>
 
+    <div id="sec-connector-mcp" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-mcp"${sectionOpenAttr(collapsed, 'sec-connector-mcp')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>External MCP Servers (${federatedServers.length})</span>
+        </summary>
+        <div class="sec-body">
+          <div class="field-desc">Federate external <code>mcp-stdio</code> or <code>mcp-http</code> MCP servers through Local Connector with policy allow/blocklists, Read-Only Mode, and Approval Queue guardrails.</div>
+          ${
+            federatedServers.length === 0
+              ? '<div class="empty mt-10">No external MCP servers configured. Add a connection with kind <code>mcp-stdio</code> or <code>mcp-http</code> above.</div>'
+              : `<div class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="External MCP Servers">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th class="col-md">Server</th>
+                        <th class="nowrap">Transport</th>
+                        <th class="nowrap">State</th>
+                        <th class="nowrap">Tools</th>
+                        <th class="nowrap">Projection</th>
+                        <th class="text-right nowrap">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${federatedServers
+                        .map((srv) => {
+                          const sid = String(srv.connectionId || srv.id || '');
+                          const st = String(srv.status || srv.state || 'idle');
+                          const badge =
+                            st === 'connected' ? 'ok' : st === 'connecting' ? 'warn' : st === 'error' ? 'bad' : '';
+                          return `<tr>
+                            <td>
+                              <div><strong>${escapeHtml(String(srv.name || sid))}</strong></div>
+                              <div class="field-desc mono">${escapeHtml(sid)}${srv.lastError ? ` • ${escapeHtml(String(srv.lastError))}` : ''}</div>
+                            </td>
+                            <td class="nowrap"><span class="pill">${escapeHtml(String(srv.kind || ''))}</span></td>
+                            <td class="nowrap"><span class="pill ${badge}">${escapeHtml(st)}</span></td>
+                            <td class="nowrap mono">${Number(srv.toolCount || 0)}</td>
+                            <td class="nowrap"><span class="pill">${srv.exposeToolsDirectly ? 'Projected' : 'Gateway Only'}</span></td>
+                            <td class="text-right nowrap">
+                              <button type="button" class="btn" data-action="conn-mcp-refresh" data-conn-id="${escapeHtml(sid)}">Refresh</button>
+                              <button type="button" class="btn danger" data-action="conn-mcp-disconnect" data-conn-id="${escapeHtml(sid)}">Disconnect</button>
+                            </td>
+                          </tr>`;
+                        })
+                        .join('\n')}
+                    </tbody>
+                  </table>
+                </div>`
+          }
+        </div>
+      </details>
+    </div>
+
     <div id="sec-connector-presets" class="card section">
       <details class="sec-details" data-section-id="sec-connector-presets"${sectionOpenAttr(collapsed, 'sec-connector-presets')}>
         <summary class="section-summary">
@@ -1078,6 +1134,36 @@ export function renderConnectorDashboardView(state) {
       if (action === 'conn-oauth-connect') {
         const id = btn.getAttribute('data-conn-id') || '';
         window.location.href = '/connector/oauth/start?id=' + encodeURIComponent(id);
+        return;
+      }
+      if (action === 'conn-mcp-refresh') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/connector/mcp/refresh', { id });
+          window.showToast('Refreshed MCP tools for "' + id + '"', { type: 'success' });
+          blurActiveInSection('sec-connector-mcp');
+          await refreshView();
+        } catch (err) {
+          window.showToast('MCP refresh failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-mcp-disconnect') {
+        const id = btn.getAttribute('data-conn-id') || '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/connector/mcp/disconnect', { id });
+          window.showToast('Disconnected MCP server "' + id + '"', { type: 'success' });
+          blurActiveInSection('sec-connector-mcp');
+          await refreshView();
+        } catch (err) {
+          window.showToast('MCP disconnect failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
         return;
       }
       if (action === 'conn-oauth-disconnect') {

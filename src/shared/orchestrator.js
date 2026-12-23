@@ -1588,6 +1588,7 @@ export class LocalBrowserMcpOrchestrator {
             telemetry: this.connectorService.getTelemetry(),
             connectorSettings: this.settingsStore.getPublic().services.connector,
             connections: this.connectorService.getConnectionStore().listPublic(),
+            federatedServers: this.connectorService.getMcpFederation().getStatus(),
             taskAgent: resolveTaskAgentSettings(s, 'connector'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'connector' }).catch(() => null),
             userSettings: this.settingsStore.getPublic(),
@@ -1699,6 +1700,19 @@ export class LocalBrowserMcpOrchestrator {
           const conn = this.connectorService.getConnectionStore().get(id);
           if (!conn) throw new Error(`Connection "${id}" not found.`);
           await this.connectorService.getOAuthManager().disconnect(conn);
+          return { disconnected: true, id };
+        },
+        getConnectorMcpStatus: async () => {
+          return { servers: this.connectorService.getMcpFederation().getStatus() };
+        },
+        refreshConnectorMcp: async (id) => {
+          const tools = await this.connectorService.getMcpFederation().refreshTools(id);
+          this.connectorService._syncProjectedMcpTools();
+          return { id, toolCount: tools.length, tools: tools.map((t) => t.upstreamName) };
+        },
+        disconnectConnectorMcp: async (id) => {
+          await this.connectorService.getMcpFederation().disconnect(id);
+          this.connectorService._syncProjectedMcpTools();
           return { disconnected: true, id };
         },
         getDownloadDashboardState: async () => {

@@ -284,6 +284,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} [webhookUrl]
  * @property {string} [webhookSecret]
  * @property {string} [chatId]
+ * @property {Record<string, string>} [env]
  */
 
 /**
@@ -291,7 +292,19 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} id
  * @property {string} name
  * @property {string} presetId
- * @property {'rest' | 'graphql' | 'webhook'} kind
+ * @property {'rest' | 'graphql' | 'webhook' | 'mcp-stdio' | 'mcp-http'} kind
+ * @property {string} [command]
+ * @property {string[]} [args]
+ * @property {string} [cwd]
+ * @property {number} [idleTimeoutMs]
+ * @property {number} [maxRestarts]
+ * @property {string} [toolPrefix]
+ * @property {boolean} [exposeToolsDirectly]
+ * @property {string[]} [allowedTools]
+ * @property {string[]} [blockedTools]
+ * @property {string[]} [readOnlyTools]
+ * @property {boolean} [trustUpstreamAnnotations]
+ * @property {boolean} [allowPrivate]
  * @property {'ntfy' | 'discord' | 'telegram' | 'generic'} [webhookTemplateType]
  * @property {string} baseUrl
  * @property {boolean} enabled
@@ -311,6 +324,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @typedef {Omit<ConnectorConnection, 'secrets'> & {
  *   secretsConfigured: Record<string, boolean>,
  *   oauthConnected: boolean,
+ *   envKeys?: string[],
  *   expiresAt?: number,
  * }} PublicConnectorConnection
  */
@@ -1316,7 +1330,7 @@ export function mergeDownloadSettings(patch, base = DEFAULT_DOWNLOAD_SETTINGS) {
   return next;
 }
 
-const VALID_CONNECTOR_KINDS = new Set(['rest', 'graphql', 'webhook']);
+const VALID_CONNECTOR_KINDS = new Set(['rest', 'graphql', 'webhook', 'mcp-stdio', 'mcp-http']);
 const VALID_CONNECTOR_APPROVALS = new Set(['off', 'writes', 'always']);
 const VALID_CONNECTOR_AUTH_TYPES = new Set(['none', 'apiKey', 'bearer', 'basic', 'oauth2']);
 const VALID_CONNECTOR_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
@@ -1376,6 +1390,14 @@ export function mergeConnectorSecrets(patch, existing) {
     if (typeof existing.expiresAt === 'number' && Number.isFinite(existing.expiresAt) && existing.expiresAt > 0) {
       out.expiresAt = existing.expiresAt;
     }
+    if (existing.env && typeof existing.env === 'object' && !Array.isArray(existing.env)) {
+      /** @type {Record<string, string>} */
+      const copiedEnv = {};
+      for (const [ek, ev] of Object.entries(existing.env)) {
+        if (typeof ev === 'string' && ev.length > 0) copiedEnv[ek] = ev;
+      }
+      if (Object.keys(copiedEnv).length > 0) out.env = copiedEnv;
+    }
   }
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return out;
@@ -1394,6 +1416,25 @@ export function mergeConnectorSecrets(patch, existing) {
       delete out.expiresAt;
     } else if (typeof p.expiresAt === 'number' && Number.isFinite(p.expiresAt) && p.expiresAt > 0) {
       out.expiresAt = Math.round(p.expiresAt);
+    }
+  }
+  if (p.env !== undefined) {
+    if (p.env === null) {
+      delete out.env;
+    } else if (typeof p.env === 'object' && !Array.isArray(p.env)) {
+      /** @type {Record<string, string>} */
+      const nextEnv = { ...(out.env ?? {}) };
+      for (const [ek, ev] of Object.entries(/** @type {Record<string, unknown>} */ (p.env))) {
+        const key = ek.trim();
+        if (!key || /[\r\n\0=]/.test(key)) continue;
+        if (ev === null || ev === '') {
+          delete nextEnv[key];
+        } else if (typeof ev === 'string') {
+          nextEnv[key] = ev;
+        }
+      }
+      if (Object.keys(nextEnv).length > 0) out.env = nextEnv;
+      else delete out.env;
     }
   }
   return out;
@@ -1511,6 +1552,15 @@ export function toPublicConnectorConnection(conn) {
       secretsConfigured[k] = true;
     }
   }
+  const envKeys =
+    s.env && typeof s.env === 'object' && !Array.isArray(s.env)
+      ? Object.keys(s.env)
+          .filter((k) => typeof s.env?.[k] === 'string' && s.env[k].length > 0)
+          .sort()
+      : [];
+  if (envKeys.length > 0) {
+    secretsConfigured.env = true;
+  }
   const oauthConnected = Boolean(s.accessToken || s.refreshToken);
   return {
     ...rest,
@@ -1519,6 +1569,7 @@ export function toPublicConnectorConnection(conn) {
     defaultHeaders: { ...(rest.defaultHeaders ?? {}) },
     secretsConfigured,
     oauthConnected,
+    ...(envKeys.length > 0 ? { envKeys } : {}),
     ...(typeof s.expiresAt === 'number' && s.expiresAt > 0 ? { expiresAt: s.expiresAt } : {}),
   };
 }
@@ -1657,6 +1708,66 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
           typeof rc.rateLimitPerMin === 'number' && Number.isFinite(rc.rateLimitPerMin)
             ? Math.min(600, Math.max(1, Math.round(rc.rateLimitPerMin)))
             : (existing?.rateLimitPerMin ?? next.defaultRateLimitPerMin),
+        ...(typeof rc.command === 'string' && rc.command.trim()
+          ? { command: rc.command.trim().slice(0, 512) }
+          : existing?.command
+            ? { command: existing.command }
+            : {}),
+        ...(rc.args !== undefined
+          ? { args: normalizeStringList(rc.args, existing?.args ?? []) }
+          : existing?.args
+            ? { args: [...existing.args] }
+            : {}),
+        ...(typeof rc.cwd === 'string' && rc.cwd.trim()
+          ? { cwd: rc.cwd.trim().slice(0, 1024) }
+          : existing?.cwd
+            ? { cwd: existing.cwd }
+            : {}),
+        ...(typeof rc.idleTimeoutMs === 'number' && Number.isFinite(rc.idleTimeoutMs)
+          ? { idleTimeoutMs: Math.min(3_600_000, Math.max(10_000, Math.round(rc.idleTimeoutMs))) }
+          : existing?.idleTimeoutMs !== undefined
+            ? { idleTimeoutMs: existing.idleTimeoutMs }
+            : {}),
+        ...(typeof rc.maxRestarts === 'number' && Number.isFinite(rc.maxRestarts)
+          ? { maxRestarts: Math.min(10, Math.max(0, Math.round(rc.maxRestarts))) }
+          : existing?.maxRestarts !== undefined
+            ? { maxRestarts: existing.maxRestarts }
+            : {}),
+        ...(typeof rc.toolPrefix === 'string' && rc.toolPrefix.trim()
+          ? { toolPrefix: rc.toolPrefix.trim().slice(0, 48) }
+          : existing?.toolPrefix
+            ? { toolPrefix: existing.toolPrefix }
+            : {}),
+        ...(typeof rc.exposeToolsDirectly === 'boolean'
+          ? { exposeToolsDirectly: rc.exposeToolsDirectly }
+          : existing?.exposeToolsDirectly !== undefined
+            ? { exposeToolsDirectly: existing.exposeToolsDirectly }
+            : {}),
+        ...(rc.allowedTools !== undefined
+          ? { allowedTools: normalizeStringList(rc.allowedTools, existing?.allowedTools ?? []) }
+          : existing?.allowedTools
+            ? { allowedTools: [...existing.allowedTools] }
+            : {}),
+        ...(rc.blockedTools !== undefined
+          ? { blockedTools: normalizeStringList(rc.blockedTools, existing?.blockedTools ?? []) }
+          : existing?.blockedTools
+            ? { blockedTools: [...existing.blockedTools] }
+            : {}),
+        ...(rc.readOnlyTools !== undefined
+          ? { readOnlyTools: normalizeStringList(rc.readOnlyTools, existing?.readOnlyTools ?? []) }
+          : existing?.readOnlyTools
+            ? { readOnlyTools: [...existing.readOnlyTools] }
+            : {}),
+        ...(typeof rc.trustUpstreamAnnotations === 'boolean'
+          ? { trustUpstreamAnnotations: rc.trustUpstreamAnnotations }
+          : existing?.trustUpstreamAnnotations !== undefined
+            ? { trustUpstreamAnnotations: existing.trustUpstreamAnnotations }
+            : {}),
+        ...(typeof rc.allowPrivate === 'boolean'
+          ? { allowPrivate: rc.allowPrivate }
+          : existing?.allowPrivate !== undefined
+            ? { allowPrivate: existing.allowPrivate }
+            : {}),
         auth: rc.auth !== undefined ? normalizeConnectorAuth(rc.auth) : normalizeConnectorAuth(existing?.auth),
         secrets: mergeConnectorSecrets(rc.secrets, existing?.secrets),
         createdAt: typeof rc.createdAt === 'string' && rc.createdAt ? rc.createdAt : (existing?.createdAt ?? nowIso),
@@ -2763,7 +2874,7 @@ export class SettingsStore {
    * leaves it unchanged.
    *
    * @param {string} connectionId
-   * @param {Partial<Record<keyof ConnectorSecrets, string | number | null | undefined>>} secretPatch
+   * @param {Partial<ConnectorSecrets>} secretPatch
    * @returns {Promise<ConnectorConnection>}
    */
   async setConnectorSecrets(connectionId, secretPatch) {

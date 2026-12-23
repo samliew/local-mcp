@@ -2222,6 +2222,55 @@ export const API_ENDPOINTS = [
       { code: 501, description: 'Local Connector service is not enabled.' },
     ],
   },
+  {
+    id: 'connector-mcp-status-get',
+    method: 'GET',
+    path: '/api/connector/mcp/status',
+    category: 'local-connector',
+    summary: 'List federated external MCP servers and live connection states',
+    description:
+      'Returns runtime status, tool counts, and restart telemetry for all configured mcp-stdio and mcp-http connections.',
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      servers: [{ id: 'github-mcp', kind: 'mcp-stdio', state: 'connected', toolCount: 12 }],
+    },
+    statusCodes: [
+      { code: 200, description: 'Federated MCP server status returned.' },
+      { code: 501, description: 'Local Connector service is not enabled.' },
+    ],
+  },
+  {
+    id: 'connector-mcp-refresh-post',
+    method: 'POST',
+    path: '/api/connector/mcp/refresh',
+    category: 'local-connector',
+    summary: 'Refresh tool catalogue for a federated external MCP server',
+    description:
+      'Connects (if idle) and re-fetches tools/list from the specified external MCP server, rebuilding projected tools.',
+    requestExample: { id: 'github-mcp' },
+    responseExample: { ok: true, id: 'github-mcp', toolCount: 12 },
+    statusCodes: [
+      { code: 200, description: 'MCP tool catalogue refreshed.' },
+      { code: 400, description: 'Invalid connection ID or upstream failure.' },
+      { code: 501, description: 'Local Connector service is not enabled.' },
+    ],
+  },
+  {
+    id: 'connector-mcp-disconnect-post',
+    method: 'POST',
+    path: '/api/connector/mcp/disconnect',
+    category: 'local-connector',
+    summary: 'Disconnect an active federated external MCP server',
+    description: 'Closes the upstream MCP transport and terminates any stdio child process tree.',
+    requestExample: { id: 'github-mcp' },
+    responseExample: { ok: true, disconnected: true, id: 'github-mcp' },
+    statusCodes: [
+      { code: 200, description: 'Federated MCP server disconnected.' },
+      { code: 400, description: 'Invalid connection ID.' },
+      { code: 501, description: 'Local Connector service is not enabled.' },
+    ],
+  },
   // 13. Local DB
   {
     id: 'db-state-get',

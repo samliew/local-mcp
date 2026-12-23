@@ -17,6 +17,8 @@ import { ConnectorHttpClient } from './http-client.js';
 import { ConnectorOAuthManager } from './oauth.js';
 import { sanitizeConnectorArgsForAudit, TokenBucketLimiter } from './policy.js';
 import { createConnectorTaskAgentTools } from './task-agent.js';
+import { McpFederationManager } from './mcp-federation.js';
+import { buildProjectedMcpTools, createMcpFederationTools } from './mcp-federation-tools.js';
 import { createConnectorTools } from './tools.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -88,6 +90,7 @@ export class LocalConnectorService extends McpServiceBase {
    *   isGlobalReadOnly?: () => boolean,
    *   lookupFn?: import('node:dns/promises').lookup,
    *   fetchFn?: typeof import('../shared/ssrf-guard.js').pinnedFetch,
+   *   mcpClientFactory?: ConstructorParameters<typeof McpFederationManager>[0]['clientFactory'],
    * }} [options]
    */
   constructor(options = {}) {
@@ -172,6 +175,21 @@ export class LocalConnectorService extends McpServiceBase {
       });
 
     this._rateLimiter = new TokenBucketLimiter();
+    /** @type {Set<string>} */
+    this._projectedMcpToolNames = new Set();
+
+    this._mcpFederation = new McpFederationManager({
+      connectionStore: this._connectionStore,
+      oauthManager: this._oauthManager,
+      getBlockedLocalPorts: getBlockedPortSet,
+      lookupFn: options.lookupFn,
+      fetchFn: options.fetchFn,
+      clientFactory: options.mcpClientFactory,
+      onToolsChanged: () => {
+        this._syncProjectedMcpTools();
+        this.notifyToolsListChanged();
+      },
+    });
 
     for (const t of [
       ...createConnectorTools({
@@ -190,6 +208,35 @@ export class LocalConnectorService extends McpServiceBase {
           else if (kind === 'approvalRequested') this._telemetry.approvalsRequested += 1;
         },
         onConnectionsChanged: () => this.notifyToolsListChanged(),
+      }),
+      ...createMcpFederationTools({
+        getStore: () => this._connectionStore,
+        getFederation: () => this._mcpFederation,
+        getRateLimiter: () => this._rateLimiter,
+        isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        requireApproval: async (toolName, summary, opts = {}) => {
+          if (!this._approvalQueue) return;
+          this._telemetry.approvalsRequested += 1;
+          const decision = await this._approvalQueue.requestApproval({
+            toolName,
+            argsSummary: summary,
+            clientIp: '127.0.0.1',
+            timeoutMs: this.approvalTimeoutMs,
+            signal: opts.signal,
+            scopeKey: opts.grantScopeKey,
+            grantable: true,
+            preview: /** @type {any} */ (opts.preview),
+          });
+          if (!decision.approved) {
+            throw new Error(decision.reason || `Operator denied ${toolName}.`);
+          }
+        },
+        onApiCall: () => {
+          this._telemetry.apiCalls += 1;
+        },
+        onWriteBlocked: () => {
+          this._telemetry.writesBlocked += 1;
+        },
       }),
       ...createConnectorTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
@@ -230,6 +277,7 @@ export class LocalConnectorService extends McpServiceBase {
           defaultRateLimitPerMin: cfg.defaultRateLimitPerMin,
         },
         connections: this._connectionStore.listPublic(),
+        federatedServers: this._mcpFederation.getStatus(),
         ...(activeTab ? { activeTab } : {}),
       };
     };
@@ -313,6 +361,67 @@ export class LocalConnectorService extends McpServiceBase {
   /** @returns {ConnectorHttpClient} */
   getHttpClient() {
     return this._httpClient;
+  }
+
+  /** @returns {McpFederationManager} */
+  getMcpFederation() {
+    return this._mcpFederation;
+  }
+
+  /**
+   * Re-synchronizes dynamically projected `mcp_<slug>_<toolName>` tools in the registry.
+   */
+  _syncProjectedMcpTools() {
+    for (const prevName of this._projectedMcpToolNames) {
+      this._tools.delete(prevName);
+    }
+    this._projectedMcpToolNames.clear();
+    const projected = buildProjectedMcpTools({
+      getStore: () => this._connectionStore,
+      getFederation: () => this._mcpFederation,
+      getRateLimiter: () => this._rateLimiter,
+      isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+      requireApproval: async (toolName, summary, opts = {}) => {
+        if (!this._approvalQueue) return;
+        this._telemetry.approvalsRequested += 1;
+        const decision = await this._approvalQueue.requestApproval({
+          toolName,
+          argsSummary: summary,
+          clientIp: '127.0.0.1',
+          timeoutMs: this.approvalTimeoutMs,
+          signal: opts.signal,
+          scopeKey: opts.grantScopeKey,
+          grantable: true,
+          preview: /** @type {any} */ (opts.preview),
+        });
+        if (!decision.approved) {
+          throw new Error(decision.reason || `Operator denied ${toolName}.`);
+        }
+      },
+      onApiCall: () => {
+        this._telemetry.apiCalls += 1;
+      },
+      onWriteBlocked: () => {
+        this._telemetry.writesBlocked += 1;
+      },
+    });
+    for (const tool of projected) {
+      if (this._tools.has(tool.name)) continue; // never collide with built-in tools
+      this.registerTool(tool);
+      this._projectedMcpToolNames.add(tool.name);
+    }
+  }
+
+  /** @override */
+  async _beforeListTools() {
+    this._syncProjectedMcpTools();
+    await super._beforeListTools();
+  }
+
+  /** @override */
+  async stop() {
+    await this._mcpFederation.stopAll();
+    await super.stop();
   }
 
   /**
