@@ -726,9 +726,12 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
   });
 
   it('elevated worker supports node-pty sessions and terminal.pty.resize RPC', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-pty-'));
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-pty-')));
     try {
-      const sockPath = path.join(tmpDir, `local-mcp-elevated-${'b'.repeat(32)}.sock`);
+      const sockPath =
+        process.platform === 'win32'
+          ? `\\\\.\\pipe\\local-mcp-elevated-${'b'.repeat(32)}`
+          : path.join(tmpDir, `local-mcp-elevated-${'b'.repeat(32)}.sock`);
       const secret = 'c'.repeat(64);
       const bootPath = path.join(tmpDir, 'boot.json');
       await writeFile(
@@ -760,7 +763,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       };
 
       const helper = new ElevatedHelper({
-        platform: 'linux',
+        platform: process.platform,
         runtimeDir: tmpDir,
         spawnDetachedFn: async () => ({ ok: true, method: 'runas', pid: process.pid, manualCommand: '', steps: [] }),
       });
@@ -772,7 +775,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
         server.once('connection', res);
         void createElevatedWorkerRuntime({
           bootstrapPath: bootPath,
-          platform: 'linux',
+          platform: process.platform,
           loadNodePtyFn: async () => fakeNodePty,
         });
       });
