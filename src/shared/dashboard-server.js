@@ -285,6 +285,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(version?: string | null) => Promise<Record<string, unknown>>} [dismissUpdate]
  * @property {(opts?: { auto?: boolean }) => Promise<{ ok: boolean, statusCode?: number, reason?: string, error?: string, targetVersion?: string, installMethod?: string }>} [requestUpdate]
  * @property {(maxLines?: number) => Promise<{ exists: boolean, lines: string[], text: string, logPath: string }>} [getUpdateLogTail]
+ * @property {() => Promise<import('./maintenance-manager.js').MaintenanceStatusSnapshot>} [getMaintenanceStatus]
+ * @property {(target: string, opts?: { authorized?: boolean, force?: boolean, clientIp?: string }) => Promise<import('./maintenance-manager.js').MaintenanceInstallResult>} [runMaintenanceInstall]
  */
 
 /**
@@ -782,6 +784,52 @@ function isLoopbackOnlyGetApiPath(pathname) {
   );
 }
 
+/**
+ * Returns true if the request carries reverse-proxy or tunnel forwarding headers
+ * that disqualify it from direct LAN maintenance authorisation.
+ *
+ * @param {http.IncomingMessage} req
+ * @returns {boolean}
+ */
+function hasProxyForwardingHeaders(req) {
+  const headers = req?.headers || {};
+  return Boolean(
+    headers['cf-connecting-ip'] ||
+    headers['true-client-ip'] ||
+    headers['tailscale-user-login'] ||
+    headers['forwarded'] ||
+    headers['x-forwarded-host'] ||
+    headers['x-forwarded-proto'] ||
+    headers['x-forwarded-for'] ||
+    headers['x-real-ip']
+  );
+}
+
+/**
+ * Returns true for POST `/api/*` maintenance endpoints (self-repair, sidecar installs/updates,
+ * dependency installs, and Local MCP app updates) that are permitted from allowlisted LAN
+ * clients when `dashboardLanEnabled` is ON.
+ *
+ * @param {string} pathname
+ * @returns {boolean}
+ */
+function isLanMaintenancePostPath(pathname) {
+  return (
+    pathname === '/api/self-repair' ||
+    /^\/api\/services\/[a-z0-9-]+\/self-repair$/.test(pathname) ||
+    pathname === '/api/download/install' ||
+    pathname === '/api/download/update-helpers' ||
+    pathname === '/api/download/self-check' ||
+    pathname === '/api/download/restart' ||
+    pathname === '/api/desktop/remote/launch' ||
+    pathname === '/api/desktop/remote/install-agent' ||
+    pathname === '/api/desktop/remote/uninstall-agent' ||
+    pathname === '/api/update/check' ||
+    pathname === '/api/update/apply' ||
+    pathname === '/api/maintenance/install'
+  );
+}
+
 export class DashboardServer {
   /**
    * @param {DashboardServerOptions} options
@@ -1072,6 +1120,23 @@ export class DashboardServer {
    *
    * @returns {number}
    */
+  /**
+   * Returns true when `req` is authorised to execute maintenance operations
+   * (self-repair, sidecar install/update, dependency install, app update):
+   * always allowed on direct same-machine loopback, and allowed from direct
+   * allowlisted LAN clients whenever `this.lanEnabled` is true (never via
+   * reverse-proxy/tunnel forwarding headers).
+   *
+   * @param {http.IncomingMessage} req
+   * @returns {boolean}
+   */
+  _isMaintenanceAuthorized(req) {
+    if (isSameMachineRequest(req)) return true;
+    if (!this.lanEnabled) return false;
+    if (hasProxyForwardingHeaders(req)) return false;
+    return isAllowedDashboardClientIp(req.socket?.remoteAddress || '', true, this.lanAllowlist);
+  }
+
   getPort() {
     const addr = this._server?.address();
     if (addr && typeof addr === 'object') {
@@ -1122,14 +1187,11 @@ export class DashboardServer {
           return;
         }
         if (!isSameMachineRequest(req)) {
-          // install-agent / uninstall-agent still reject LAN with 403 loopback_required + manualCommand;
-          // launch is intentionally LAN-accessible to open a MeshCentral share URL rewritten for the LAN host.
-          const isLanHandledRemotePost =
-            method === 'POST' &&
-            (pathname === '/api/desktop/remote/launch' ||
-              pathname === '/api/desktop/remote/install-agent' ||
-              pathname === '/api/desktop/remote/uninstall-agent');
-          if (isMutation && !isLanHandledRemotePost) {
+          // Maintenance POST routes (self-repair, sidecars, dependencies, app updates) and remote launch
+          // are permitted for direct allowlisted LAN clients when LAN access is enabled.
+          const isLanAllowedPost =
+            method === 'POST' && isLanMaintenancePostPath(pathname) && this._isMaintenanceAuthorized(req);
+          if (isMutation && !isLanAllowedPost) {
             sendJson(res, 403, {
               ok: false,
               error: 'Forbidden: dashboard mutations are restricted to same-machine loopback access.',
@@ -1440,6 +1502,9 @@ export class DashboardServer {
             : '';
         const proxyObj = /** @type {{ paused?: boolean, port?: number } | undefined} */ (snapshot.proxy);
         const activeTab = normalizeHubTab(parsedUrl.searchParams.get('tab'));
+        const maintenanceStatus = this._controller.getMaintenanceStatus
+          ? await this._controller.getMaintenanceStatus().catch(() => null)
+          : null;
         const html = renderDeveloperHubView({
           services,
           tools,
@@ -1460,7 +1525,9 @@ export class DashboardServer {
           update: updateStatus,
           releaseNotesHtml,
           updateLog,
+          maintenance: maintenanceStatus,
           isSameMachine: isSameMachineRequest(req),
+          canRunMaintenance: this._isMaintenanceAuthorized(req),
         });
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -2357,9 +2424,9 @@ export class DashboardServer {
           sendJson(res, 400, { error: `Unknown service "${serviceId}".` });
           return;
         }
-        if (!isSameMachineRequest(req)) {
+        if (!this._isMaintenanceAuthorized(req)) {
           sendJson(res, 403, {
-            error: 'Forbidden: service self-repair is restricted to same-machine loopback access.',
+            error: 'Forbidden: service self-repair requires loopback or enabled LAN access.',
           });
           return;
         }
@@ -2945,11 +3012,10 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isMaintenanceAuthorized(req);
         const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
+        const { statusCode: _statusCode, ...payload } = result;
         if (result.ok) {
           this.broadcastState(await this._controller.getStatusSnapshot());
         }
@@ -2963,7 +3029,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isMaintenanceAuthorized(req);
         const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -3027,6 +3093,7 @@ export class DashboardServer {
         sendCompressedJson,
         formatSafeErrorMessage,
         isSameMachineRequest,
+        isMaintenanceAuthorized: (r) => this._isMaintenanceAuthorized(r),
         normalizeIp,
       };
       if (await handleConnectorRoutes(routeCtx)) return;
@@ -3039,8 +3106,8 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Self-repair is not supported in this mode.' });
           return;
         }
-        if (!isSameMachineRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: self-repair is restricted to same-machine loopback access.' });
+        if (!this._isMaintenanceAuthorized(req)) {
+          sendJson(res, 403, { error: 'Forbidden: self-repair requires loopback or enabled LAN access.' });
           return;
         }
         const body = await readJsonBody(req);
@@ -3144,9 +3211,49 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/maintenance/status') {
+        if (!this._controller.getMaintenanceStatus) {
+          sendJson(res, 501, { error: 'Maintenance status is not supported in this mode.' });
+          return;
+        }
+        const status = await this._controller.getMaintenanceStatus();
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/maintenance/install') {
+        if (!this._isMaintenanceAuthorized(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: maintenance operations require loopback or enabled LAN access.',
+          });
+          return;
+        }
+        if (!this._controller.runMaintenanceInstall) {
+          sendJson(res, 501, { ok: false, error: 'Maintenance install is not supported in this mode.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const target = typeof body.target === 'string' ? body.target.trim() : '';
+        const force = body.force === true;
+        const clientIp = normalizeIp(req.socket.remoteAddress || '');
+        const result = await this._controller.runMaintenanceInstall(target, {
+          authorized: true,
+          force,
+          clientIp,
+        });
+        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+        const { statusCode: _sc, ...payload } = result;
+        if (result.ok) {
+          this.broadcastState(await this._controller.getStatusSnapshot());
+        }
+        sendJson(res, statusCode, payload);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/update/apply') {
-        if (!isSameMachineRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: software updates are restricted to same-machine loopback access.' });
+        if (!this._isMaintenanceAuthorized(req)) {
+          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or enabled LAN access.' });
           return;
         }
         if (!this._controller.requestUpdate) {

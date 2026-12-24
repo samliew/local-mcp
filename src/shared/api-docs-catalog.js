@@ -402,13 +402,65 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'maintenance-status-get',
+    method: 'GET',
+    path: '/api/maintenance/status',
+    category: 'status-lifecycle',
+    summary: 'Inspect sidecar and runtime dependency installation status',
+    description:
+      'Returns installation status, version metadata, and in-flight state for managed sidecars (MDM, MDM media helpers, MeshAgent, cloudflared) and runtime dependencies (npm dependencies, Playwright Chromium). Accessible on loopback and allowlisted LAN devices when LAN access is enabled.',
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      inFlight: null,
+      targets: [
+        {
+          id: 'cloudflared',
+          label: 'Cloudflare Tunnel (cloudflared)',
+          category: 'sidecar',
+          installed: true,
+          version: null,
+          detail: 'Available (~/.local-mcp/bin/cloudflared)',
+          actionLabel: 'Update Binary',
+          supported: true,
+        },
+      ],
+    },
+    statusCodes: [
+      { code: 200, description: 'Maintenance status snapshot returned.' },
+      { code: 501, description: 'Maintenance status is not supported in this mode.' },
+    ],
+  },
+  {
+    id: 'maintenance-install-post',
+    method: 'POST',
+    path: '/api/maintenance/install',
+    category: 'status-lifecycle',
+    summary: 'Install, update, or repair a managed sidecar or runtime dependency',
+    description:
+      'Executes a shell-free, single-flight install, update, or repair for an allowlisted target (`mdm`, `mdm-helpers`, `meshagent`, `cloudflared`, `npm-deps`, `playwright`). Permitted on loopback and direct allowlisted LAN clients when LAN access is enabled.',
+    requestExample: { target: 'cloudflared', force: true },
+    responseExample: {
+      ok: true,
+      target: 'cloudflared',
+      message: 'cloudflared binary ready at ~/.local-mcp/bin/cloudflared.',
+    },
+    statusCodes: [
+      { code: 200, description: 'Maintenance target installed or updated.' },
+      { code: 400, description: 'Invalid or unsupported target.' },
+      { code: 403, description: 'Forbidden: requires loopback or enabled LAN access.' },
+      { code: 409, description: 'Another maintenance operation is already in progress.' },
+      { code: 501, description: 'Maintenance install is not supported in this mode.' },
+    ],
+  },
+  {
     id: 'update-apply-post',
     method: 'POST',
     path: '/api/update/apply',
     category: 'status-lifecycle',
-    summary: 'Run pre-flight checks and apply the latest update (loopback-only)',
+    summary: 'Run pre-flight checks and apply the latest update (loopback or enabled LAN)',
     description:
-      'Restricted to same-machine loopback requests (permitted even when global Read-Only Mode is enabled). Launches the detached updater worker, stops the running instance, applies the update, and restarts.',
+      'Permitted on same-machine loopback and direct allowlisted LAN clients when LAN access is enabled (even when global Read-Only Mode is enabled). Launches the detached updater worker, stops the running instance, applies the update, and restarts.',
     requestExample: {},
     responseExample: {
       ok: true,
@@ -418,7 +470,7 @@ export const API_ENDPOINTS = [
     },
     statusCodes: [
       { code: 200, description: 'Update worker scheduled.' },
-      { code: 403, description: 'Forbidden: non-loopback request rejected.' },
+      { code: 403, description: 'Forbidden: requires loopback or enabled LAN access.' },
       { code: 409, description: 'Pre-flight check failed, already up to date, or update already in progress.' },
       { code: 501, description: 'Software update is not supported in this mode.' },
     ],

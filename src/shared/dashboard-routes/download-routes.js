@@ -22,8 +22,10 @@ export async function handleDownloadRoutes(ctx) {
     sendJson,
     formatSafeErrorMessage,
     isSameMachineRequest,
+    isMaintenanceAuthorized,
     normalizeIp,
   } = ctx;
+  const canRunMaintenance = isMaintenanceAuthorized ?? isSameMachineRequest;
   if (!pathname.startsWith('/api/download/')) return false;
 
   if (method === 'GET' && pathname === '/api/download/status') {
@@ -77,7 +79,7 @@ export async function handleDownloadRoutes(ctx) {
       return true;
     }
     const body = await readJsonBody(req);
-    const isLoopback = isSameMachineRequest(req);
+    const isLoopback = canRunMaintenance(req);
     const version = typeof body.version === 'string' ? body.version : undefined;
     const result = await controller.installMdmSidecar({ isLoopback, version });
     const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
@@ -110,7 +112,7 @@ export async function handleDownloadRoutes(ctx) {
       return true;
     }
     await readJsonBody(req);
-    const isLoopback = isSameMachineRequest(req);
+    const isLoopback = canRunMaintenance(req);
     const result = await controller.updateMdmHelpers({ isLoopback });
     const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
     const payload = { ...result };

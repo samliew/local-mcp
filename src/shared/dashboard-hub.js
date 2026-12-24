@@ -100,7 +100,9 @@ function buildReportBugUrl(runtime) {
  *   update?: Record<string, unknown> | null,
  *   releaseNotesHtml?: string,
  *   updateLog?: { exists: boolean, lines: string[], text: string, logPath: string } | null,
+ *   maintenance?: import('./maintenance-manager.js').MaintenanceStatusSnapshot | null,
  *   isSameMachine?: boolean,
+ *   canRunMaintenance?: boolean,
  * }} state
  * @returns {string}
  */
@@ -149,6 +151,39 @@ export function renderDeveloperHubView(state) {
   const releaseNotesHtml = typeof state.releaseNotesHtml === 'string' ? state.releaseNotesHtml : '';
   const updateLogText = state.updateLog?.exists && state.updateLog.text ? state.updateLog.text : '';
   const isSameMachine = state.isSameMachine !== false;
+  const canRunMaintenance = state.canRunMaintenance !== undefined ? Boolean(state.canRunMaintenance) : isSameMachine;
+  const maintenanceTargets = Array.isArray(state.maintenance?.targets) ? state.maintenance.targets : [];
+  const maintenanceRowsHtml =
+    maintenanceTargets.length > 0
+      ? maintenanceTargets
+          .map((t) => {
+            const pillCls = t.installed ? 'pill ok' : 'pill warn';
+            const pillTxt = t.installed ? 'Installed' : 'Not Installed';
+            const btnDisabled = !canRunMaintenance || !t.supported;
+            const tooltip = !canRunMaintenance
+              ? 'Requires loopback or enabled LAN access.'
+              : !t.supported
+                ? 'Target unavailable in current environment.'
+                : `${t.actionLabel} (${t.label})`;
+            return `<div class="hub-meta-row" data-maintenance-row="${escapeHtml(t.id)}">
+              <dt>
+                <div>${escapeHtml(t.label)}</div>
+                <div class="muted" data-maintenance-detail="${escapeHtml(t.id)}">${escapeHtml(t.detail)}</div>
+              </dt>
+              <dd class="row" style="gap:8px;align-items:center;justify-content:flex-end;">
+                <span class="${pillCls}" data-maintenance-pill="${escapeHtml(t.id)}">${escapeHtml(pillTxt)}</span>
+                <button
+                  type="button"
+                  class="btn btn-small"
+                  data-maintenance-install="${escapeHtml(t.id)}"
+                  data-maintenance-force="${t.installed && t.id === 'cloudflared' ? 'true' : 'false'}"
+                  data-tooltip="${escapeHtml(tooltip)}"${btnDisabled ? ' disabled' : ''}
+                >${escapeHtml(t.actionLabel)}</button>
+              </dd>
+            </div>`;
+          })
+          .join('\n            ')
+      : '<p class="muted">Click <strong>Refresh Status</strong> to inspect sidecars and runtime dependencies.</p>';
   const checkedTs = renderLocalTimestampAttrs(checkedAt, { mode: 'datetime', emptyText: 'Never' });
 
   const statusPillClass = updateAvailable ? 'pill warn' : 'pill ok';
@@ -337,7 +372,7 @@ export function renderDeveloperHubView(state) {
             <button
               type="button"
               id="btn-hub-apply-update"
-              class="btn primary${updateAvailable ? '' : ' hidden'}"${isSameMachine ? '' : ' disabled data-loopback-locked="true" data-tooltip="Applying updates is only available from this machine (loopback)."'}
+              class="btn primary${updateAvailable ? '' : ' hidden'}"${canRunMaintenance ? '' : ' disabled data-loopback-locked="true" data-tooltip="Applying updates requires loopback or enabled LAN access."'}
             >Update Now</button>
           </div>
 
@@ -359,6 +394,20 @@ export function renderDeveloperHubView(state) {
           </div>
         </section>
       </div>
+
+      <section class="panel hub-card" id="hub-maintenance-card">
+        <div class="section-head">
+          <h2>Sidecars &amp; Dependencies</h2>
+          <button type="button" id="btn-hub-refresh-maintenance" class="btn">Refresh Status</button>
+        </div>
+        <p class="muted" style="margin-top:0;">
+          Install, update, or repair Local MCP sidecars (MDM, yt-dlp/ffmpeg helpers, MeshAgent, cloudflared) and runtime dependencies (npm packages, Playwright Chromium). Available on loopback and allowlisted LAN devices when LAN access is enabled.
+        </p>
+        <dl class="hub-meta-list" id="hub-maintenance-list">
+          ${maintenanceRowsHtml}
+        </dl>
+        <pre id="hub-maintenance-output" class="hub-update-log mono hidden"></pre>
+      </section>
 
       <section class="panel hub-card" id="hub-release-notes-card">
         <div class="section-head">
@@ -615,6 +664,94 @@ export function renderDeveloperHubView(state) {
       } catch (err) {
         toggleAuto.checked = !nextVal;
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      }
+    });
+  }
+
+  function renderMaintenanceStatus(data) {
+    if (!data || !Array.isArray(data.targets)) return;
+    for (const t of data.targets) {
+      const pill = document.querySelector('[data-maintenance-pill="' + t.id + '"]');
+      if (pill) {
+        pill.className = t.installed ? 'pill ok' : 'pill warn';
+        pill.textContent = t.installed ? 'Installed' : 'Not Installed';
+      }
+      const detail = document.querySelector('[data-maintenance-detail="' + t.id + '"]');
+      if (detail && typeof t.detail === 'string') {
+        detail.textContent = t.detail;
+      }
+      const btn = document.querySelector('[data-maintenance-install="' + t.id + '"]');
+      if (btn instanceof HTMLButtonElement) {
+        btn.textContent = t.actionLabel || btn.textContent;
+        btn.setAttribute('data-maintenance-force', t.installed && t.id === 'cloudflared' ? 'true' : 'false');
+        btn.disabled = !t.supported || Boolean(data.inFlight);
+      }
+    }
+  }
+
+  async function refreshMaintenanceStatus() {
+    const res = await fetch('/api/maintenance/status', { headers: { accept: 'application/json' } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    renderMaintenanceStatus(data);
+    return data;
+  }
+
+  const refreshMaintBtn = document.getElementById('btn-hub-refresh-maintenance');
+  if (refreshMaintBtn) {
+    refreshMaintBtn.addEventListener('click', async () => {
+      if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = true;
+      try {
+        await refreshMaintenanceStatus();
+        window.showToast('Sidecar & dependency status refreshed');
+      } catch (err) {
+        window.showToast('Failed to refresh status: ' + (err && err.message ? err.message : String(err)), {
+          type: 'error',
+        });
+      } finally {
+        if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = false;
+      }
+    });
+  }
+
+  const maintList = document.getElementById('hub-maintenance-list');
+  const maintOutput = document.getElementById('hub-maintenance-output');
+  if (maintList) {
+    maintList.addEventListener('click', async (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest('[data-maintenance-install]') : null;
+      if (!(btn instanceof HTMLButtonElement) || btn.disabled) return;
+      const target = btn.getAttribute('data-maintenance-install') || '';
+      const force = btn.getAttribute('data-maintenance-force') === 'true';
+      if (!target) return;
+      const origLabel = btn.textContent || 'Install';
+      btn.disabled = true;
+      btn.textContent = 'Running...';
+      if (maintOutput) {
+        maintOutput.textContent = 'Running maintenance for ' + target + '...';
+        maintOutput.classList.remove('hidden');
+      }
+      try {
+        const res = await window.lmcpPostJson('/api/maintenance/install', { target, force });
+        if (maintOutput) {
+          const text =
+            (res && typeof res.output === 'string' && res.output.trim()) ||
+            (res && typeof res.message === 'string' && res.message) ||
+            'Completed successfully.';
+          maintOutput.textContent = text;
+          maintOutput.classList.remove('hidden');
+        }
+        window.showToast((res && res.message) || 'Maintenance completed for ' + target);
+        await refreshMaintenanceStatus().catch(() => {});
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        if (maintOutput) {
+          maintOutput.textContent = 'Error: ' + msg;
+          maintOutput.classList.remove('hidden');
+        }
+        window.showToast('Maintenance failed: ' + msg, { type: 'error' });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
       }
     });
   }

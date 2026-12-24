@@ -17,6 +17,7 @@
  * @property {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, status: number, payload: unknown, opts?: Record<string, unknown>) => Promise<void>} sendCompressedJson
  * @property {(err: unknown) => string} formatSafeErrorMessage
  * @property {(req: import('node:http').IncomingMessage) => boolean} isSameMachineRequest
+ * @property {(req: import('node:http').IncomingMessage) => boolean} [isMaintenanceAuthorized]
  * @property {(ip: string) => string} normalizeIp
  */
 

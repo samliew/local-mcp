@@ -540,21 +540,18 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
           'content-type': 'application/json',
         };
 
-        // 1. Non-loopback LAN clients MUST receive 403 loopback_required + manualCommand on install/uninstall
+        // 1. Proxied/forwarded non-loopback requests MUST still receive 403 even when LAN access is enabled
         for (const ep of ['/api/desktop/remote/install-agent', '/api/desktop/remote/uninstall-agent']) {
           const res = await invokeDashboardRequest(orchestrator.dashboard, {
             remoteAddress: '192.168.1.77',
             method: 'POST',
             url: ep,
-            headers: lanHeaders,
+            headers: { ...lanHeaders, 'x-forwarded-for': '203.0.113.10' },
             body: '{}',
           });
-          assert.equal(res.statusCode, 403, `${ep} must reject LAN client with 403`);
+          assert.equal(res.statusCode, 403, `${ep} must reject proxied request with 403`);
           const parsed = JSON.parse(res.body);
           assert.equal(parsed.ok, false);
-          assert.equal(parsed.reason, 'loopback_required');
-          assert.ok(typeof parsed.manualCommand === 'string' && parsed.manualCommand.length > 0);
-          assert.ok(Array.isArray(parsed.steps) && parsed.steps.length > 0);
         }
 
         // 2. Dashboard Launch URL rewriting: LAN Host -> LAN IP; Loopback Host -> 127.0.0.1; externalHost overrides both

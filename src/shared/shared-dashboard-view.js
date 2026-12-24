@@ -500,7 +500,7 @@ export function renderSharedDashboardView(state) {
                     <span class="toggle-title">Allow Local Network (LAN) Access</span>
                     <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Lets other devices on your local network open this dashboard without signing in. Keep OFF on untrusted networks.</div>
+                  <div class="field-desc">Lets other devices on your local network open this dashboard and run maintenance actions (self-repair, sidecar/dependency installs, and updates) without signing in. Keep OFF on untrusted networks.</div>
                   <div id="shared-lan-urls" class="field-desc mono" style="margin-top:6px;${dashboardLanEnabled ? '' : 'display:none;'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no local network IP detected).') : ''}</div>
                 </div>
               </div>

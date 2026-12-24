@@ -1,7 +1,7 @@
 // @ts-check
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { closeSync, openSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import { ElevatedHelper } from './elevated-helper.js';
 import { GatewayServer } from './gateway-server.js';
 import { forceKillPort } from './force-stop.js';
 import { KeyringStore } from './keyring-store.js';
+import { MaintenanceManager } from './maintenance-manager.js';
 import { runPresetProcess } from './preset-runner.js';
 import { processRegistry } from './process-registry.js';
 import { LlmProviderRouter } from './llm-providers.js';
@@ -3098,6 +3099,8 @@ export class LocalBrowserMcpOrchestrator {
         dismissUpdate: (version) => this.dismissUpdate(version),
         requestUpdate: (opts) => this.requestUpdate(opts),
         getUpdateLogTail: (maxLines) => this.getUpdateLogTail(maxLines),
+        getMaintenanceStatus: () => this.maintenanceManager.getStatus(),
+        runMaintenanceInstall: (target, opts) => this.maintenanceManager.runInstall(target, opts),
       },
     });
 
@@ -3112,6 +3115,57 @@ export class LocalBrowserMcpOrchestrator {
     this._stateBroadcastTimer = null;
     this._packageRoot = path.dirname(path.dirname(CLI_SCRIPT_PATH));
     this._installMethod = detectInstallMethod(this._packageRoot);
+    this.maintenanceManager = new MaintenanceManager({
+      packageRoot: this._packageRoot,
+      auditLog: this.auditLog,
+      getMdmStatus: () => {
+        const snap = this.mdmManager.getSnapshot();
+        return {
+          installed: Boolean(snap.installed),
+          version: snap.version || null,
+          detail: snap.installed
+            ? `${snap.state === 'running' ? 'Running' : 'Installed'}${snap.version ? ` (v${snap.version})` : ''}`
+            : 'Not installed',
+          supported: true,
+        };
+      },
+      installMdm: async ({ isLoopback }) => {
+        const ctrl = /** @type {any} */ (this.dashboard)._controller;
+        return ctrl.installMdmSidecar({ isLoopback });
+      },
+      updateMdmHelpers: async ({ isLoopback }) => {
+        const ctrl = /** @type {any} */ (this.dashboard)._controller;
+        return ctrl.updateMdmHelpers({ isLoopback });
+      },
+      getMeshAgentStatus: () => {
+        const snap = this.meshcentral.getSnapshot();
+        return {
+          installed: Boolean(snap.state === 'running' || snap.enabled),
+          version: null,
+          detail:
+            snap.state === 'running'
+              ? `MeshCentral running${snap.port ? ` (port ${snap.port})` : ''}`
+              : snap.enabled
+                ? `MeshCentral ${snap.state}`
+                : 'Remote Desktop disabled',
+          supported: true,
+        };
+      },
+      installMeshAgent: async ({ isLoopback }) => {
+        const ctrl = /** @type {any} */ (this.dashboard)._controller;
+        return ctrl.installRemoteDesktopAgent({ isLoopback });
+      },
+      getCloudflaredStatus: () => {
+        const snap = this.cloudflare.getStatus();
+        const binPath = snap.binaryPath || null;
+        const installed = Boolean(binPath && path.isAbsolute(binPath) && existsSync(binPath));
+        return { installed, binaryPath: installed ? binPath : null, active: snap.active };
+      },
+      installCloudflared: async ({ force } = {}) => {
+        const binaryPath = await this.cloudflare.ensureBinary({ force: Boolean(force) });
+        return { binaryPath };
+      },
+    });
     /** @type {import('./update-manager.js').UpdateCheckResult | null} */
     this._updateCheckResult = null;
     this._updateChecking = false;

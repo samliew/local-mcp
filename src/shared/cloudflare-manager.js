@@ -95,13 +95,15 @@ export class CloudflareManager {
 
   /**
    * Ensures `cloudflared` is available on disk, downloading the official release
-   * binary into `binDir` on first use when not found on `PATH`.
+   * binary into `binDir` on first use (or replacing it when `force` is true).
    *
+   * @param {{ force?: boolean }} [opts]
    * @returns {Promise<string>}
    */
-  async ensureBinary() {
+  async ensureBinary(opts = {}) {
+    const force = opts?.force === true;
     const resolved = this.resolveBinary();
-    if ((path.isAbsolute(resolved) && existsSync(resolved)) || !this.binDir || this._hasCustomSpawn) {
+    if ((!force && path.isAbsolute(resolved) && existsSync(resolved)) || !this.binDir || this._hasCustomSpawn) {
       return resolved;
     }
 
