@@ -15,6 +15,7 @@ import {
   isValidWorkerPipeName,
   readAndUnlinkBootstrap,
   splitBoundedChunks,
+  createWin32KillOnCloseJob,
   verifyPipeServerPeer,
 } from '../../src/shared/elevated-worker.js';
 import { ProcessRegistry } from '../../src/shared/process-registry.js';
@@ -684,6 +685,151 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       /** @type {any} */ (helper)._attachSocketListeners(fakeSock);
       fakeSock.emit('data', Buffer.alloc(70 * 1024, 'a'));
       assert.equal(destroyed, true);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('createWin32KillOnCloseJob configures JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and assigns PIDs', async () => {
+    const noop = await createWin32KillOnCloseJob(undefined, 'linux');
+    noop.assignPid(123);
+    noop.close();
+
+    /** @type {string[]} */
+    const ops = [];
+    const fakeKoffi = {
+      struct: () => ({}),
+      load: () => ({
+        func: (/** @type {string} */ sig) => {
+          const fn = sig.split('(')[0].trim().split(/\s+/).pop() || sig;
+          return (/** @type {unknown[]} */ ...args) => {
+            ops.push(fn);
+            if (fn === 'CreateJobObjectW') return { job: 1 };
+            if (fn === 'SetInformationJobObject') {
+              const buf = /** @type {Buffer} */ (args[2]);
+              assert.equal(buf.readUInt32LE(16), 0x2000);
+              return true;
+            }
+            if (fn === 'OpenProcess') return { proc: args[2] };
+            return true;
+          };
+        },
+      }),
+    };
+    const job = await createWin32KillOnCloseJob(async () => fakeKoffi, 'win32');
+    job.assignPid(4321);
+    job.close();
+    assert.ok(ops.includes('CreateJobObjectW'));
+    assert.ok(ops.includes('SetInformationJobObject'));
+    assert.ok(ops.includes('AssignProcessToJobObject'));
+    assert.ok(ops.includes('CloseHandle'));
+  });
+
+  it('elevated worker supports node-pty sessions and terminal.pty.resize RPC', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-pty-'));
+    try {
+      const sockPath = path.join(tmpDir, `local-mcp-elevated-${'b'.repeat(32)}.sock`);
+      const secret = 'c'.repeat(64);
+      const bootPath = path.join(tmpDir, 'boot.json');
+      await writeFile(
+        bootPath,
+        JSON.stringify({ pipeName: sockPath, secret, parentPid: process.pid, expiresAt: Date.now() + 15_000 }),
+        'utf8'
+      );
+
+      let resized = { cols: 0, rows: 0 };
+      let written = '';
+      let killed = false;
+      /** @type {Array<(d: string) => void>} */
+      const dataListeners = [];
+      const fakeNodePty = {
+        spawn: () => ({
+          pid: 9876,
+          write: (/** @type {string} */ d) => {
+            written += d;
+          },
+          resize: (/** @type {number} */ c, /** @type {number} */ r) => {
+            resized = { cols: c, rows: r };
+          },
+          kill: () => {
+            killed = true;
+          },
+          onData: (/** @type {(d: string) => void} */ cb) => dataListeners.push(cb),
+          onExit: () => {},
+        }),
+      };
+
+      const helper = new ElevatedHelper({
+        platform: 'linux',
+        runtimeDir: tmpDir,
+        spawnDetachedFn: async () => ({ ok: true, method: 'runas', pid: process.pid, manualCommand: '', steps: [] }),
+      });
+
+      const server = net.createServer();
+      await new Promise((res) => server.listen(sockPath, () => res(undefined)));
+      /** @type {net.Socket} */
+      const serverSock = await new Promise((res) => {
+        server.once('connection', res);
+        void createElevatedWorkerRuntime({
+          bootstrapPath: bootPath,
+          platform: 'linux',
+          loadNodePtyFn: async () => fakeNodePty,
+        });
+      });
+
+      /** @param {Record<string, unknown>} obj */
+      const sendReq = (obj) => serverSock.write(`${JSON.stringify(obj)}\n`);
+      const nextMsg = () =>
+        new Promise((res) => {
+          let buf = '';
+          const onData = (/** @type {Buffer} */ chunk) => {
+            buf += chunk.toString('utf8');
+            const nl = buf.indexOf('\n');
+            if (nl !== -1) {
+              serverSock.off('data', onData);
+              res(JSON.parse(buf.slice(0, nl)));
+            }
+          };
+          serverSock.on('data', onData);
+        });
+
+      const authMsg = await nextMsg();
+      assert.equal(authMsg.method, 'auth');
+      sendReq({ jsonrpc: '2.0', id: authMsg.id, result: { ok: true } });
+
+      sendReq({ jsonrpc: '2.0', id: 1, method: 'setCapabilities', params: { capabilities: ['terminal.pty'] } });
+      await nextMsg();
+
+      sendReq({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'terminal.pty.create',
+        params: { sessionId: 's1', cols: 100, rows: 25 },
+      });
+      const createRes = await nextMsg();
+      assert.equal(createRes.result.backend, 'node-pty');
+      assert.equal(createRes.result.pid, 9876);
+
+      sendReq({ jsonrpc: '2.0', id: 3, method: 'terminal.pty.write', params: { sessionId: 's1', data: 'ls\n' } });
+      await nextMsg();
+      assert.equal(written, 'ls\n');
+
+      sendReq({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'terminal.pty.resize',
+        params: { sessionId: 's1', cols: 140, rows: 40 },
+      });
+      const resizeRes = await nextMsg();
+      assert.deepEqual(resizeRes.result, { ok: true, cols: 140, rows: 40 });
+      assert.deepEqual(resized, { cols: 140, rows: 40 });
+
+      sendReq({ jsonrpc: '2.0', id: 5, method: 'shutdown', params: {} });
+      await nextMsg();
+      serverSock.destroy();
+      server.close();
+      void helper;
+      void killed;
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

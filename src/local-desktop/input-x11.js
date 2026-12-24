@@ -41,6 +41,25 @@ export const X11_KEYSYM_MAP = Object.freeze({
   f12: 0xffc9,
 });
 
+/** Characters that require holding Shift on standard X11 US layouts. */
+const X11_SHIFTED_CHARS = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?');
+
+/**
+ * Resolves a single typed character to its X11 KeySym and whether `Shift_L` must be held.
+ *
+ * @param {string} ch
+ * @returns {{ keysym: number, shift: boolean }}
+ */
+export function resolveX11TypedChar(ch) {
+  if (ch === '\n') return { keysym: X11_KEYSYM_MAP.enter, shift: false };
+  if (ch === '\t') return { keysym: X11_KEYSYM_MAP.tab, shift: false };
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp >= 0x20 && cp <= 0x7e) {
+    return { keysym: cp, shift: X11_SHIFTED_CHARS.has(ch) };
+  }
+  return { keysym: 0x01000000 | cp, shift: false };
+}
+
 /**
  * Resolves a canonical key name to an X11 KeySym value.
  *
@@ -222,15 +241,23 @@ export function createX11InputBackend(opts = {}) {
      */
     async keyboardType(text, delayMs = 8, signal) {
       const api = await ensureBindings();
-      const normalized = String(text ?? '').replace(/\r\n/g, '\n');
-      for (let i = 0; i < normalized.length; i += 1) {
+      const chars = Array.from(String(text ?? '').replace(/\r\n/g, '\n'));
+      for (let i = 0; i < chars.length; i += 1) {
         if (signal?.aborted) throw new Error('Keyboard typing aborted.');
-        const ch = normalized[i];
-        const sym = ch === '\n' ? X11_KEYSYM_MAP.enter : ch === '\t' ? X11_KEYSYM_MAP.tab : ch.charCodeAt(0);
-        api.fakeKeysym(sym, true);
-        api.fakeKeysym(sym, false);
+        const { keysym, shift } = resolveX11TypedChar(chars[i]);
+        if (shift) {
+          api.fakeKeysym(X11_KEYSYM_MAP.shift, true);
+        }
+        try {
+          api.fakeKeysym(keysym, true);
+          api.fakeKeysym(keysym, false);
+        } finally {
+          if (shift) {
+            api.fakeKeysym(X11_KEYSYM_MAP.shift, false);
+          }
+        }
         api.flush();
-        if (delayMs > 0 && i + 1 < normalized.length) {
+        if (delayMs > 0 && i + 1 < chars.length) {
           await new Promise((r) => setTimeout(r, delayMs));
         }
       }

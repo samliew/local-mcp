@@ -234,6 +234,11 @@ export class DesktopInputAdapter {
    */
   async _checkTakeover(expectedX, expectedY) {
     const live = await this._backend.getCursorPosition();
+    if (live.x === 0 && live.y === 0 && (expectedX !== 0 || expectedY !== 0)) {
+      throw new Error(
+        'PHYSICAL_TAKEOVER: Pointer moved to top-left (0, 0) emergency kill-switch corner; aborting automation.'
+      );
+    }
     const dist = Math.hypot(live.x - expectedX, live.y - expectedY);
     if (dist > this._takeoverDeadbandPx) {
       throw new Error(

@@ -836,8 +836,76 @@ async function tryKoffiShellExecute(params, loadKoffiFn) {
   try {
     const shell32 = koffi.load('shell32.dll');
     const kernel32 = koffi.load('kernel32.dll');
-    const ShellExecuteW = shell32.func('intptr __stdcall ShellExecuteW(void*, str16, str16, str16, str16, int)');
     const GetLastError = kernel32.func('uint32 __stdcall GetLastError()');
+
+    // Prefer ShellExecuteExW with SEE_MASK_NOCLOSEPROCESS so we capture the elevated PID immediately.
+    if (typeof koffi.struct === 'function' && typeof koffi.sizeof === 'function') {
+      try {
+        const SHELLEXECUTEINFOW = koffi.struct('LMCP_SHELLEXECUTEINFOW', {
+          cbSize: 'uint32',
+          fMask: 'uint32',
+          hwnd: 'void*',
+          lpVerb: 'str16',
+          lpFile: 'str16',
+          lpParameters: 'str16',
+          lpDirectory: 'str16',
+          nShow: 'int',
+          hInstApp: 'void*',
+          lpIDList: 'void*',
+          lpClass: 'str16',
+          hkeyClass: 'void*',
+          dwHotKey: 'uint32',
+          hIconOrMonitor: 'void*',
+          hProcess: 'void*',
+        });
+        const ShellExecuteExW = shell32.func('bool __stdcall ShellExecuteExW(_Inout_ LMCP_SHELLEXECUTEINFOW*)');
+        const GetProcessId = kernel32.func('uint32 __stdcall GetProcessId(void*)');
+        const CloseHandle = kernel32.func('bool __stdcall CloseHandle(void*)');
+        const SEE_MASK_NOCLOSEPROCESS = 0x00000040;
+        const sei = {
+          cbSize: koffi.sizeof(SHELLEXECUTEINFOW),
+          fMask: SEE_MASK_NOCLOSEPROCESS,
+          hwnd: null,
+          lpVerb: 'runas',
+          lpFile: params.file,
+          lpParameters: params.argsString,
+          lpDirectory: params.cwd || null,
+          nShow: params.showCmd,
+          hInstApp: null,
+          lpIDList: null,
+          lpClass: null,
+          hkeyClass: null,
+          dwHotKey: 0,
+          hIconOrMonitor: null,
+          hProcess: null,
+        };
+        const ok = Boolean(ShellExecuteExW(sei));
+        if (ok) {
+          /** @type {number | null} */
+          let pid = null;
+          if (sei.hProcess) {
+            try {
+              const rawPid = Number(GetProcessId(sei.hProcess));
+              if (Number.isInteger(rawPid) && rawPid > 0) pid = rawPid;
+            } finally {
+              CloseHandle(sei.hProcess);
+            }
+          }
+          return { ok: true, pid };
+        }
+        const lastErr = Number(GetLastError()) || 0;
+        return {
+          ok: false,
+          pid: null,
+          errorCode: lastErr,
+          error: `ShellExecuteExW failed (code ${lastErr})`,
+        };
+      } catch {
+        // Fall through to ShellExecuteW if struct/API is unavailable.
+      }
+    }
+
+    const ShellExecuteW = shell32.func('intptr __stdcall ShellExecuteW(void*, str16, str16, str16, str16, int)');
     const ret = Number(
       ShellExecuteW(null, 'runas', params.file, params.argsString, params.cwd || null, params.showCmd)
     );

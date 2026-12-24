@@ -702,4 +702,46 @@ describe('shared elevation helper', () => {
       await rm(psTmp, { recursive: true, force: true });
     }
   });
+
+  it('spawnElevatedDetached captures elevated PID via koffi ShellExecuteExW (SEE_MASK_NOCLOSEPROCESS)', async () => {
+    let closedHandle = false;
+    const fakeKoffi = {
+      struct: () => ({}),
+      sizeof: () => 112,
+      load: (/** @type {string} */ dll) => ({
+        func: (/** @type {string} */ sig) => {
+          const fn = sig.split('(')[0].trim().split(/\s+/).pop() || sig;
+          return (/** @type {unknown[]} */ ...args) => {
+            if (dll === 'shell32.dll' && fn === 'ShellExecuteExW') {
+              const sei = /** @type {Record<string, unknown>} */ (args[0]);
+              sei.hProcess = { handle: 1 };
+              return true;
+            }
+            if (dll === 'kernel32.dll' && fn === 'GetProcessId') return 7788;
+            if (dll === 'kernel32.dll' && fn === 'CloseHandle') {
+              closedHandle = true;
+              return true;
+            }
+            return 0;
+          };
+        },
+      }),
+    };
+
+    const res = await spawnElevatedDetached(
+      { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
+      {
+        platform: 'win32',
+        loadKoffiFn: async () => fakeKoffi,
+        execFileFn: async (_f, args) => {
+          const decoded = Buffer.from(args[args.length - 1], 'base64').toString('utf16le');
+          return { stdout: decoded.includes('IsInRole') ? 'False\r\n' : 'True\r\n' };
+        },
+      }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.method, 'runas');
+    assert.equal(res.pid, 7788);
+    assert.equal(closedHandle, true);
+  });
 });

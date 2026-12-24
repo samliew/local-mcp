@@ -13,7 +13,12 @@ import {
   resolveWin32Vk,
   toWin32AbsoluteCoords,
 } from '../../src/local-desktop/input-win32.js';
-import { createX11InputBackend, resolveX11Keysym } from '../../src/local-desktop/input-x11.js';
+import {
+  createX11InputBackend,
+  resolveX11Keysym,
+  resolveX11TypedChar,
+  X11_KEYSYM_MAP,
+} from '../../src/local-desktop/input-x11.js';
 
 describe('Desktop input backends & DesktopInputAdapter', () => {
   it('resolves Win32 virtual-key codes, absolute coordinates, and Unicode type events', () => {
@@ -292,5 +297,100 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     assert.ok(rpcCalls.some((c) => c.method === 'desktop.input.mouseMove'));
     assert.ok(rpcCalls.some((c) => c.method === 'desktop.input.mouseButton'));
     assert.ok(rpcCalls.some((c) => c.method === 'desktop.input.keyboardType'));
+  });
+
+  it('macOS CoreGraphics koffi loader wires mouse, scroll, keyboard, Unicode, Retina scale, and live cursor', async () => {
+    /** @type {Array<{ fn: string, args: unknown[] }>} */
+    const calls = [];
+    const fakeKoffi = {
+      struct: (/** @type {string} */ name, /** @type {unknown} */ def) => ({ name, def }),
+      load: (/** @type {string} */ lib) => ({
+        func: (/** @type {string} */ sig) => {
+          const fnName = sig.split('(')[0].trim().split(/\s+/).pop() || sig;
+          return (/** @type {unknown[]} */ ...args) => {
+            calls.push({ fn: `${lib.includes('Carbon') ? 'carbon' : 'cg'}.${fnName}`, args });
+            if (fnName === 'AXIsProcessTrusted' || fnName === 'CGPreflightScreenCaptureAccess') return true;
+            if (fnName === 'IsSecureEventInputEnabled') return false;
+            if (fnName === 'CGMainDisplayID') return 1;
+            if (fnName === 'CGDisplayPixelsWide') return 2880;
+            if (fnName === 'CGDisplayPixelsHigh') return 1800;
+            if (fnName === 'CGDisplayCopyDisplayMode') return { mode: 1 };
+            if (fnName === 'CGDisplayModeGetPixelWidth') return 2880;
+            if (fnName === 'CGDisplayModeGetWidth') return 1440;
+            if (fnName === 'CGEventCreate') return { ev: 'cur' };
+            if (fnName === 'CGEventGetLocation') return { x: 123, y: 456 };
+            if (fnName.startsWith('CGEventCreate')) return { ev: fnName };
+            return 0;
+          };
+        },
+      }),
+    };
+
+    const backend = createDarwinInputBackend({ loadKoffiFn: async () => fakeKoffi });
+    const pos = await backend.getCursorPosition();
+    assert.equal(pos.x, 123);
+    assert.equal(pos.y, 456);
+    assert.equal(pos.scaleFactor, 2);
+    await backend.mouseMove(200, 400);
+    await backend.mouseButton('left', 'down');
+    await backend.mouseButton('left', 'up');
+    await backend.mouseScroll(-3);
+    await backend.keyboardKey('enter', 'down');
+    await backend.keyboardType('A😀', 0);
+
+    assert.ok(calls.some((c) => c.fn === 'cg.CGEventCreateMouseEvent' && c.args[1] === 5));
+    assert.ok(calls.some((c) => c.fn === 'cg.CGEventCreateMouseEvent' && c.args[1] === 1));
+    assert.ok(calls.some((c) => c.fn === 'cg.CGEventCreateScrollWheelEvent' && c.args[3] === -3));
+    assert.ok(calls.some((c) => c.fn === 'cg.CGEventKeyboardSetUnicodeString' && c.args[1] === 2));
+  });
+
+  it('Linux X11 keyboardType synthesises Shift for uppercase/punctuation and Unicode keysyms', async () => {
+    assert.deepEqual(resolveX11TypedChar('A'), { keysym: 65, shift: true });
+    assert.deepEqual(resolveX11TypedChar('!'), { keysym: 33, shift: true });
+    assert.deepEqual(resolveX11TypedChar('a'), { keysym: 97, shift: false });
+    assert.deepEqual(resolveX11TypedChar('é'), { keysym: 0x010000e9, shift: false });
+
+    /** @type {Array<{ keysym: number, isPress: boolean }>} */
+    const keyEvents = [];
+    const x11 = createX11InputBackend({
+      bindings: {
+        queryPointer: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+        fakeMotion: () => {},
+        fakeButton: () => {},
+        fakeKeysym: (keysym, isPress) => keyEvents.push({ keysym, isPress }),
+        flush: () => {},
+      },
+    });
+    await x11.keyboardType('A!é', 0);
+    assert.equal(keyEvents[0].keysym, X11_KEYSYM_MAP.shift);
+    assert.equal(keyEvents[0].isPress, true);
+    assert.equal(keyEvents[3].keysym, X11_KEYSYM_MAP.shift);
+    assert.equal(keyEvents[3].isPress, false);
+    assert.ok(keyEvents.some((e) => e.keysym === 0x010000e9 && e.isPress === true));
+  });
+
+  it('DesktopInputAdapter triggers emergency kill-switch when pointer moves to (0, 0)', async () => {
+    let cur = { x: 10, y: 10 };
+    const mockBackend = {
+      name: 'mock',
+      getCursorPosition: async () => ({
+        x: cur.x,
+        y: cur.y,
+        virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 },
+      }),
+      mouseMove: async () => {
+        // User slams cursor to (0, 0) even though expected is only 10px away (< 24px deadband)
+        cur = { x: 0, y: 0 };
+      },
+      mouseButton: async () => {},
+      mouseScroll: async () => {},
+      keyboardKey: async () => {},
+      keyboardType: async () => {},
+    };
+    const adapter = new DesktopInputAdapter({ backend: mockBackend, dragStepDelayMs: 0 });
+    await assert.rejects(
+      () => adapter.mouse({ action: 'drag', x: 10, y: 10, toX: 15, toY: 15, steps: 2 }),
+      /emergency kill-switch/
+    );
   });
 });

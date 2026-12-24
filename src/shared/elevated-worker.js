@@ -205,6 +205,81 @@ export async function verifyPipeServerPeer(opts) {
 }
 
 /**
+ * Creates a best-effort Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+ * so all elevated child processes are automatically terminated if the worker exits abruptly.
+ *
+ * @param {() => Promise<any>} [loadKoffiFn]
+ * @param {NodeJS.Platform} [platform]
+ * @returns {Promise<{ assignPid: (pid: number | null | undefined) => void, close: () => void }>}
+ */
+export async function createWin32KillOnCloseJob(loadKoffiFn, platform = process.platform) {
+  const noop = { assignPid: () => {}, close: () => {} };
+  if (platform !== 'win32') return noop;
+  let koffi;
+  try {
+    koffi = loadKoffiFn ? await loadKoffiFn() : await import('koffi');
+    koffi = koffi?.default ?? koffi;
+  } catch {
+    return noop;
+  }
+  if (!koffi || typeof koffi.load !== 'function' || typeof koffi.struct !== 'function') {
+    return noop;
+  }
+  try {
+    const kernel32 = koffi.load('kernel32.dll');
+    const CreateJobObjectW = kernel32.func('void* __stdcall CreateJobObjectW(void*, str16)');
+    const SetInformationJobObject = kernel32.func('bool __stdcall SetInformationJobObject(void*, int, void*, uint32)');
+    const AssignProcessToJobObject = kernel32.func('bool __stdcall AssignProcessToJobObject(void*, void*)');
+    const OpenProcess = kernel32.func('void* __stdcall OpenProcess(uint32, bool, uint32)');
+    const CloseHandle = kernel32.func('bool __stdcall CloseHandle(void*)');
+
+    const job = CreateJobObjectW(null, null);
+    if (!job) return noop;
+
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (JobObjectExtendedLimitInformation = 9)
+    // BasicLimitInformation.LimitFlags sits at byte offset 16 (4 x uint32/int64 alignment: 8+8 = 16).
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const infoBuf = Buffer.alloc(144);
+    infoBuf.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 16);
+    const okInfo = Boolean(
+      SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, infoBuf, infoBuf.length)
+    );
+    if (!okInfo) {
+      CloseHandle(job);
+      return noop;
+    }
+
+    let closed = false;
+    const PROCESS_SET_QUOTA = 0x0100;
+    const PROCESS_TERMINATE = 0x0001;
+    return {
+      assignPid(pid) {
+        if (closed || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+        const proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid);
+        if (!proc) return;
+        try {
+          AssignProcessToJobObject(job, proc);
+        } finally {
+          CloseHandle(proc);
+        }
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        try {
+          CloseHandle(job);
+        } catch {
+          // Ignore close error.
+        }
+      },
+    };
+  } catch {
+    return noop;
+  }
+}
+
+/**
  * Splits a string into UTF-8 chunks capped at `maxBytes` without splitting surrogate pairs.
  *
  * @param {string} text
@@ -249,6 +324,8 @@ export function splitBoundedChunks(text, maxBytes = PTY_CHUNK_MAX_BYTES) {
  *   isParentAliveFn?: (pid: number) => boolean,
  *   verifyPeerFn?: (opts: { pipeHandle?: number | null, pipeName?: string, expectedPid: number, expectedNodePath: string }) => Promise<{ ok: boolean, reason?: string }>,
  *   killTreeFn?: (pid: number) => Promise<void>,
+ *   loadNodePtyFn?: () => Promise<any>,
+ *   loadKoffiFn?: () => Promise<any>,
  *   handlers?: Record<string, (params: Record<string, unknown>) => Promise<unknown>>,
  *   onExit?: (reason: string) => void,
  * }} options
@@ -289,9 +366,25 @@ export async function createElevatedWorkerRuntime(options) {
     }
     return win32InputPromise;
   };
-  /** @type {Map<string, { id: string, pid: number | null, child: import('node:child_process').ChildProcess, pendingOut: string, flushTimer: ReturnType<typeof setTimeout> | null }>} */
+  /** @type {Map<string, { id: string, pid: number | null, write: (data: string) => void, resize: (cols: number, rows: number) => void, kill: () => void, pendingOut: string, flushTimer: ReturnType<typeof setTimeout> | null }>} */
   const ptySessions = new Map();
+  const childJob = await createWin32KillOnCloseJob(options.loadKoffiFn, platform);
   let stopped = false;
+
+  // Verify the Named Pipe server PID & executable BEFORE opening the RPC socket in Scheduled Task mode.
+  if (scheduledTaskMode && expectedNodePath) {
+    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
+    const peerRes = await verifyFn({
+      pipeHandle: null,
+      pipeName: bootstrap.pipeName,
+      expectedPid: bootstrap.parentPid,
+      expectedNodePath,
+    });
+    if (!peerRes.ok) {
+      childJob.close();
+      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+    }
+  }
 
   /** @type {net.Socket} */
   const socket = await new Promise((resolve, reject) => {
@@ -307,22 +400,6 @@ export async function createElevatedWorkerRuntime(options) {
     conn.once('error', onErr);
     conn.once('connect', onConnect);
   });
-
-  if (scheduledTaskMode && expectedNodePath) {
-    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
-    const rawFd = /** @type {{ _handle?: { fd?: number } }} */ (/** @type {unknown} */ (socket))._handle?.fd;
-    const pipeHandle = typeof rawFd === 'number' && rawFd > 0 ? rawFd : null;
-    const peerRes = await verifyFn({
-      pipeHandle,
-      pipeName: bootstrap.pipeName,
-      expectedPid: bootstrap.parentPid,
-      expectedNodePath,
-    });
-    if (!peerRes.ok) {
-      socket.destroy();
-      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
-    }
-  }
 
   /** @param {Record<string, unknown>} msg */
   const sendFrame = (msg) => {
@@ -374,7 +451,7 @@ export async function createElevatedWorkerRuntime(options) {
       await killTreeFn(sess.pid).catch(() => {});
     } else {
       try {
-        sess.child.kill();
+        sess.kill();
       } catch {
         // Ignore.
       }
@@ -399,6 +476,7 @@ export async function createElevatedWorkerRuntime(options) {
       watchdogTimer = null;
     }
     await killAllPtys();
+    childJob.close();
     if (!socket.destroyed) {
       socket.end();
       socket.destroy();
@@ -495,6 +573,7 @@ export async function createElevatedWorkerRuntime(options) {
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
+        childJob.assignPid(child.pid);
         let stdout = '';
         let stderr = '';
         let timedOut = false;
@@ -552,6 +631,53 @@ export async function createElevatedWorkerRuntime(options) {
       }
       const args = Array.isArray(params?.args) ? params.args.map(String) : [];
       const cwd = await validateWorkingDir(params?.cwd);
+      const cols = Math.max(20, Math.min(400, Number(params?.cols) || 120));
+      const rows = Math.max(5, Math.min(200, Number(params?.rows) || 30));
+
+      /** @type {any} */
+      let ptyMod;
+      try {
+        ptyMod = options.loadNodePtyFn ? await options.loadNodePtyFn() : await import('node-pty');
+      } catch {
+        ptyMod = null;
+      }
+      const ptySpawn = ptyMod?.spawn ?? ptyMod?.default?.spawn;
+      if (typeof ptySpawn === 'function') {
+        try {
+          const ptyProc = ptySpawn(shell, args, {
+            name: 'xterm-256color',
+            cols,
+            rows,
+            cwd,
+            env: buildScrubbedEnv(),
+          });
+          const pid = typeof ptyProc.pid === 'number' ? ptyProc.pid : null;
+          childJob.assignPid(pid);
+          ptySessions.set(id, {
+            id,
+            pid,
+            write: (data) => ptyProc.write(data),
+            resize: (c, r) => ptyProc.resize(c, r),
+            kill: () => ptyProc.kill(),
+            pendingOut: '',
+            flushTimer: null,
+          });
+          ptyProc.onData((/** @type {string} */ chunk) => enqueuePtyOutput(id, String(chunk)));
+          ptyProc.onExit((/** @type {{ exitCode?: number }} */ ev) => {
+            flushPtyOutput(id);
+            ptySessions.delete(id);
+            sendFrame({
+              jsonrpc: '2.0',
+              method: 'pty.exit',
+              params: { sessionId: id, exitCode: typeof ev?.exitCode === 'number' ? ev.exitCode : null },
+            });
+          });
+          return { id, pid, shell, cwd, elevated: true, backend: 'node-pty' };
+        } catch {
+          // Fall back to child_process.spawn when node-pty fails to spawn.
+        }
+      }
+
       const child = spawn(shell, args, {
         cwd,
         env: buildScrubbedEnv(),
@@ -559,10 +685,17 @@ export async function createElevatedWorkerRuntime(options) {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
+      childJob.assignPid(child.pid);
       ptySessions.set(id, {
         id,
         pid: child.pid ?? null,
-        child,
+        write: (data) => {
+          child.stdin?.write(data);
+        },
+        resize: () => {},
+        kill: () => {
+          child.kill();
+        },
         pendingOut: '',
         flushTimer: null,
       });
@@ -593,7 +726,7 @@ export async function createElevatedWorkerRuntime(options) {
           params: { sessionId: id, exitCode: typeof code === 'number' ? code : null },
         });
       });
-      return { id, pid: child.pid ?? null, shell, cwd, elevated: true };
+      return { id, pid: child.pid ?? null, shell, cwd, elevated: true, backend: 'spawn' };
     }
 
     if (method === 'terminal.pty.write') {
@@ -603,8 +736,21 @@ export async function createElevatedWorkerRuntime(options) {
       const id = String(params?.sessionId ?? '');
       const sess = ptySessions.get(id);
       if (!sess) throw new Error(`Elevated PTY session "${id}" not found.`);
-      sess.child.stdin?.write(String(params?.data ?? ''));
+      sess.write(String(params?.data ?? ''));
       return { ok: true };
+    }
+
+    if (method === 'terminal.pty.resize') {
+      if (!activeCapabilities.has('terminal.pty')) {
+        throw new Error('CAPABILITY_DISABLED: terminal.pty is not enabled on the elevated worker.');
+      }
+      const id = String(params?.sessionId ?? '');
+      const sess = ptySessions.get(id);
+      if (!sess) throw new Error(`Elevated PTY session "${id}" not found.`);
+      const cols = Math.max(20, Math.min(400, Number(params?.cols) || 120));
+      const rows = Math.max(5, Math.min(200, Number(params?.rows) || 30));
+      sess.resize(cols, rows);
+      return { ok: true, cols, rows };
     }
 
     if (method === 'terminal.pty.kill') {

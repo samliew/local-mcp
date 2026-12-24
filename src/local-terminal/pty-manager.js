@@ -423,6 +423,8 @@ export class PtyManager {
       session.resize = (c, r) => {
         session.cols = c;
         session.rows = r;
+        if (!session.alive) return;
+        void this._elevatedHelper?.request('terminal.pty.resize', { sessionId: id, cols: c, rows: r }).catch(() => {});
       };
       session.kill = async () => {
         session.alive = false;

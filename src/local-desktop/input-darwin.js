@@ -76,6 +76,20 @@ export const DARWIN_KEYCODE_MAP = Object.freeze({
   up: 126,
 });
 
+// CoreGraphics event constants
+const kCGHIDEventTap = 0;
+const kCGEventLeftMouseDown = 1;
+const kCGEventLeftMouseUp = 2;
+const kCGEventRightMouseDown = 3;
+const kCGEventRightMouseUp = 4;
+const kCGEventMouseMoved = 5;
+const kCGEventOtherMouseDown = 25;
+const kCGEventOtherMouseUp = 26;
+const kCGMouseButtonLeft = 0;
+const kCGMouseButtonRight = 1;
+const kCGMouseButtonCenter = 2;
+const kCGScrollEventUnitLine = 1;
+
 /**
  * Resolves a canonical key name to a macOS CoreGraphics virtual keycode.
  *
@@ -121,13 +135,45 @@ async function loadDarwinBindings(loadKoffiFn) {
   const appServices = koffi.load('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices');
   const carbon = koffi.load('/System/Library/Frameworks/Carbon.framework/Carbon');
 
+  const CGPoint = koffi.struct('LMCP_CGPoint', { x: 'double', y: 'double' });
+
   const AXIsProcessTrusted = appServices.func('bool AXIsProcessTrusted()');
   const CGPreflightScreenCaptureAccess = appServices.func('bool CGPreflightScreenCaptureAccess()');
   const IsSecureEventInputEnabled = carbon.func('bool IsSecureEventInputEnabled()');
   const CGMainDisplayID = appServices.func('uint32 CGMainDisplayID()');
   const CGDisplayPixelsWide = appServices.func('size_t CGDisplayPixelsWide(uint32)');
   const CGDisplayPixelsHigh = appServices.func('size_t CGDisplayPixelsHigh(uint32)');
-  const CGWarpMouseCursorPosition = appServices.func('int CGWarpMouseCursorPosition(double, double)');
+  const CGDisplayCopyDisplayMode = appServices.func('void* CGDisplayCopyDisplayMode(uint32)');
+  const CGDisplayModeGetPixelWidth = appServices.func('size_t CGDisplayModeGetPixelWidth(void*)');
+  const CGDisplayModeGetWidth = appServices.func('size_t CGDisplayModeGetWidth(void*)');
+  const CGDisplayModeRelease = appServices.func('void CGDisplayModeRelease(void*)');
+
+  const CGEventCreate = appServices.func('void* CGEventCreate(void*)');
+  const CGEventGetLocation = appServices.func('LMCP_CGPoint CGEventGetLocation(void*)');
+  const CGEventCreateMouseEvent = appServices.func(
+    'void* CGEventCreateMouseEvent(void*, uint32, LMCP_CGPoint, uint32)'
+  );
+  const CGEventCreateScrollWheelEvent = appServices.func(
+    'void* CGEventCreateScrollWheelEvent(void*, uint32, uint32, int32)'
+  );
+  const CGEventCreateKeyboardEvent = appServices.func('void* CGEventCreateKeyboardEvent(void*, uint16, bool)');
+  const CGEventKeyboardSetUnicodeString = appServices.func(
+    'void CGEventKeyboardSetUnicodeString(void*, size_t, uint16*)'
+  );
+  const CGEventPost = appServices.func('void CGEventPost(uint32, void*)');
+  const CFRelease = appServices.func('void CFRelease(void*)');
+
+  // Keep CGPoint referenced so koffi registers the struct before func signatures.
+  void CGPoint;
+
+  const postAndRelease = (/** @type {unknown} */ ev) => {
+    if (!ev) return;
+    try {
+      CGEventPost(kCGHIDEventTap, ev);
+    } finally {
+      CFRelease(ev);
+    }
+  };
 
   let lastX = 0;
   let lastY = 0;
@@ -136,22 +182,98 @@ async function loadDarwinBindings(loadKoffiFn) {
     isAccessibilityTrusted: () => Boolean(AXIsProcessTrusted()),
     hasScreenCaptureAccess: () => Boolean(CGPreflightScreenCaptureAccess()),
     isSecureEventInputEnabled: () => Boolean(IsSecureEventInputEnabled()),
-    getBackingScaleFactor: () => 1,
+    getBackingScaleFactor: () => {
+      try {
+        const displayId = CGMainDisplayID();
+        const mode = CGDisplayCopyDisplayMode(displayId);
+        if (!mode) return 1;
+        try {
+          const pxW = Number(CGDisplayModeGetPixelWidth(mode)) || 0;
+          const ptW = Number(CGDisplayModeGetWidth(mode)) || 0;
+          if (pxW > 0 && ptW > 0) {
+            const ratio = pxW / ptW;
+            if (Number.isFinite(ratio) && ratio >= 1) return ratio;
+          }
+        } finally {
+          CGDisplayModeRelease(mode);
+        }
+      } catch {
+        // Fall back to 1x scale.
+      }
+      return 1;
+    },
     getCursorAndBounds: () => {
       const displayId = CGMainDisplayID();
       const width = Math.max(1, Number(CGDisplayPixelsWide(displayId)) || 1440);
       const height = Math.max(1, Number(CGDisplayPixelsHigh(displayId)) || 900);
-      return { x: lastX, y: lastY, width, height };
+      let x = lastX;
+      let y = lastY;
+      const ev = CGEventCreate(null);
+      if (ev) {
+        try {
+          const pt = CGEventGetLocation(ev);
+          if (pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.y))) {
+            x = Number(pt.x);
+            y = Number(pt.y);
+            lastX = x;
+            lastY = y;
+          }
+        } finally {
+          CFRelease(ev);
+        }
+      }
+      return { x, y, width, height };
     },
     postMouseMove: (x, y) => {
       lastX = x;
       lastY = y;
-      CGWarpMouseCursorPosition(x, y);
+      const ev = CGEventCreateMouseEvent(null, kCGEventMouseMoved, { x, y }, kCGMouseButtonLeft);
+      postAndRelease(ev);
     },
-    postMouseButton: () => {},
-    postScroll: () => {},
-    postKey: () => {},
-    postUnicodeString: () => {},
+    postMouseButton: (button, phase, x, y) => {
+      const isDown = phase === 'down';
+      const evType =
+        button === 'left'
+          ? isDown
+            ? kCGEventLeftMouseDown
+            : kCGEventLeftMouseUp
+          : button === 'right'
+            ? isDown
+              ? kCGEventRightMouseDown
+              : kCGEventRightMouseUp
+            : isDown
+              ? kCGEventOtherMouseDown
+              : kCGEventOtherMouseUp;
+      const cgBtn =
+        button === 'left' ? kCGMouseButtonLeft : button === 'right' ? kCGMouseButtonRight : kCGMouseButtonCenter;
+      const ev = CGEventCreateMouseEvent(null, evType, { x, y }, cgBtn);
+      postAndRelease(ev);
+    },
+    postScroll: (notches) => {
+      const ev = CGEventCreateScrollWheelEvent(null, kCGScrollEventUnitLine, 1, Math.trunc(notches));
+      postAndRelease(ev);
+    },
+    postKey: (keyCode, keyDown) => {
+      const ev = CGEventCreateKeyboardEvent(null, keyCode, Boolean(keyDown));
+      postAndRelease(ev);
+    },
+    postUnicodeString: (text) => {
+      if (!text) return;
+      const utf16 = new Uint16Array(text.length);
+      for (let i = 0; i < text.length; i += 1) {
+        utf16[i] = text.charCodeAt(i);
+      }
+      const down = CGEventCreateKeyboardEvent(null, 0, true);
+      if (down) {
+        CGEventKeyboardSetUnicodeString(down, utf16.length, utf16);
+        postAndRelease(down);
+      }
+      const up = CGEventCreateKeyboardEvent(null, 0, false);
+      if (up) {
+        CGEventKeyboardSetUnicodeString(up, utf16.length, utf16);
+        postAndRelease(up);
+      }
+    },
   };
 }
 
@@ -256,10 +378,10 @@ export function createDarwinInputBackend(opts = {}) {
           'MACOS_SECURE_INPUT_ACTIVE: Secure Event Input is enabled (password or secure field focused); synthetic typing is blocked by macOS.'
         );
       }
-      const normalized = String(text ?? '').replace(/\r\n/g, '\n');
-      for (let i = 0; i < normalized.length; i += 1) {
+      const chars = Array.from(String(text ?? '').replace(/\r\n/g, '\n'));
+      for (let i = 0; i < chars.length; i += 1) {
         if (signal?.aborted) throw new Error('Keyboard typing aborted.');
-        const ch = normalized[i];
+        const ch = chars[i];
         if (ch === '\n') {
           api.postKey(DARWIN_KEYCODE_MAP.enter, true);
           api.postKey(DARWIN_KEYCODE_MAP.enter, false);
@@ -269,7 +391,7 @@ export function createDarwinInputBackend(opts = {}) {
         } else {
           api.postUnicodeString(ch);
         }
-        if (delayMs > 0 && i + 1 < normalized.length) {
+        if (delayMs > 0 && i + 1 < chars.length) {
           await new Promise((r) => setTimeout(r, delayMs));
         }
       }
