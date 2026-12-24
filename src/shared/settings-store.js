@@ -506,6 +506,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
  * @property {boolean} dashboardSetupDismissed
+ * @property {boolean} updateCheckEnabled
+ * @property {boolean} autoUpdateEnabled
+ * @property {string | null} dismissedUpdateVersion
  * @property {Record<string, boolean>} dashboardSetupDismissedPages
  * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
  */
@@ -904,6 +907,9 @@ export const DEFAULT_USER_SETTINGS = {
   playwrightOutputDir: '',
   dashboardCollapsedSections: { 'sec-logs': true },
   dashboardSetupDismissed: false,
+  updateCheckEnabled: true,
+  autoUpdateEnabled: false,
+  dismissedUpdateVersion: null,
   dashboardSetupDismissedPages: {},
   dashboardSetupSteps: {},
 };
@@ -2625,6 +2631,16 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.dashboardSetupDismissed === 'boolean') {
     next.dashboardSetupDismissed = patch.dashboardSetupDismissed;
+  }
+  if (typeof patch.updateCheckEnabled === 'boolean') {
+    next.updateCheckEnabled = patch.updateCheckEnabled;
+  }
+  if (typeof patch.autoUpdateEnabled === 'boolean') {
+    next.autoUpdateEnabled = patch.autoUpdateEnabled;
+  }
+  if (patch.dismissedUpdateVersion === null || typeof patch.dismissedUpdateVersion === 'string') {
+    const trimmed = typeof patch.dismissedUpdateVersion === 'string' ? patch.dismissedUpdateVersion.trim() : null;
+    next.dismissedUpdateVersion = trimmed || null;
   }
   if (
     patch.dashboardSetupDismissedPages &&

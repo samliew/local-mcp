@@ -1,7 +1,7 @@
 // @ts-check
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { closeSync, openSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,21 @@ import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { validateMountPathSafety } from './path-safety.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
-import { consumeLastBuildError, restoreTunnelWithRenewal, runBoundedStep } from './self-repair.js';
+import {
+  consumeLastBuildError,
+  readLastUpdateErrorDiagnostic,
+  restoreTunnelWithRenewal,
+  runBoundedStep,
+} from './self-repair.js';
+import {
+  acquireUpdateLock,
+  checkForLatestRelease,
+  detectInstallMethod,
+  readLastUpdateError,
+  readUpdateLogTail,
+  releaseUpdateLock,
+  runUpdatePreflight,
+} from './update-manager.js';
 import {
   SELF_REPAIR_SERVICE_IDS,
   SERVICE_LABELS,
@@ -79,6 +93,18 @@ import { TrayManager } from './tray-manager.js';
 import { TunnelManager } from './tunnel-manager.js';
 
 const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'local-mcp.js');
+const PACKAGE_JSON_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
+const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const AUTO_UPDATE_BUSY_RETRY_MS = 60 * 1000;
+let cachedOrchestratorPkgVersion = '0.0.0';
+try {
+  const parsedPkg = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8'));
+  if (typeof parsedPkg?.version === 'string' && parsedPkg.version.trim()) {
+    cachedOrchestratorPkgVersion = parsedPkg.version.trim();
+  }
+} catch {
+  // Fallback to 0.0.0.
+}
 
 /**
  * @typedef {Object} OrchestratorOptions
@@ -190,6 +216,9 @@ export class LocalBrowserMcpOrchestrator {
       dashboardSetupDismissed: this.config.dashboardSetupDismissed,
       dashboardSetupDismissedPages: this.config.dashboardSetupDismissedPages,
       dashboardSetupSteps: this.config.dashboardSetupSteps,
+      updateCheckEnabled: this.config.updateCheckEnabled,
+      autoUpdateEnabled: this.config.autoUpdateEnabled,
+      dismissedUpdateVersion: null,
     });
 
     this.llmSecretsStore = new LlmSecretsStore(this.settingsStore);
@@ -2432,6 +2461,8 @@ export class LocalBrowserMcpOrchestrator {
           }
           if (typeof patch.trayEnabled === 'boolean') sPatch.trayEnabled = patch.trayEnabled;
           if (typeof patch.autoOpenDashboard === 'boolean') sPatch.autoOpenDashboard = patch.autoOpenDashboard;
+          if (typeof patch.updateCheckEnabled === 'boolean') sPatch.updateCheckEnabled = patch.updateCheckEnabled;
+          if (typeof patch.autoUpdateEnabled === 'boolean') sPatch.autoUpdateEnabled = patch.autoUpdateEnabled;
           if (typeof patch.dashboardLanEnabled === 'boolean') sPatch.dashboardLanEnabled = patch.dashboardLanEnabled;
           if (typeof patch.dashboardLanAllowlist === 'string')
             sPatch.dashboardLanAllowlist = patch.dashboardLanAllowlist;
@@ -2460,10 +2491,15 @@ export class LocalBrowserMcpOrchestrator {
           this.auditLog.retentionDays = updated.auditRetentionDays;
           this._syncDashboardLan(updated);
           this._syncTray();
+          if (typeof patch.autoUpdateEnabled === 'boolean') {
+            this._schedulePeriodicAutoUpdate();
+          }
           return {
             linkMode: updated.linkMode,
             cloudflareHostname: updated.cloudflareHostname,
             dashboardLanEnabled: updated.dashboardLanEnabled,
+            updateCheckEnabled: updated.updateCheckEnabled,
+            autoUpdateEnabled: updated.autoUpdateEnabled,
           };
         },
         setServiceEnabled: async (serviceId, enabled) => {
@@ -3020,6 +3056,11 @@ export class LocalBrowserMcpOrchestrator {
             this._onShutdown();
           }
         },
+        getUpdateStatus: () => this.getUpdateStatus(),
+        checkForUpdates: (opts) => this.checkForUpdates(opts),
+        dismissUpdate: (version) => this.dismissUpdate(version),
+        requestUpdate: (opts) => this.requestUpdate(opts),
+        getUpdateLogTail: (maxLines) => this.getUpdateLogTail(maxLines),
       },
     });
 
@@ -3032,6 +3073,20 @@ export class LocalBrowserMcpOrchestrator {
     this._stopPromise = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     this._stateBroadcastTimer = null;
+    this._packageRoot = path.dirname(path.dirname(CLI_SCRIPT_PATH));
+    this._installMethod = detectInstallMethod(this._packageRoot);
+    /** @type {import('./update-manager.js').UpdateCheckResult | null} */
+    this._updateCheckResult = null;
+    this._updateChecking = false;
+    /** @type {Promise<Record<string, unknown>> | null} */
+    this._updateCheckInFlight = null;
+    this._updating = false;
+    /** @type {import('./update-manager.js').LastUpdateError | null} */
+    this._lastUpdateError = null;
+    /** @type {ReturnType<typeof setInterval> | null} */
+    this._updateCheckTimer = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._updateRetryTimer = null;
 
     this.playwright.on('state', () => {
       this._scheduleStateBroadcast();
@@ -3811,6 +3866,7 @@ export class LocalBrowserMcpOrchestrator {
       urls: this._buildServiceUrls(activeSecret),
       audit: this.auditLog.getRecent(150),
       diagnostics: [...this._startupDiagnostics],
+      update: this.getUpdateStatus(),
     };
   }
 
@@ -4452,6 +4508,12 @@ export class LocalBrowserMcpOrchestrator {
       this._startupDiagnostics.push(buildWarning);
       this._log(`[build] WARNING: ${buildWarning.message}`);
     }
+    this._lastUpdateError = await readLastUpdateError(this.config.dataDir);
+    const updateWarning = await readLastUpdateErrorDiagnostic(this.config.dataDir);
+    if (updateWarning) {
+      this._startupDiagnostics.push(updateWarning);
+      this._log(`[update] WARNING: ${updateWarning.message}`);
+    }
 
     await this.auditLog.init();
     await this.recipeStore.load();
@@ -4736,6 +4798,17 @@ export class LocalBrowserMcpOrchestrator {
         void open(`http://127.0.0.1:${dashPort}`).catch(() => {});
       }
 
+      if (this.config.updateCheckEnabled && this.settingsStore.get().updateCheckEnabled !== false) {
+        void this.checkForUpdates({ bypassCache: false })
+          .then((res) => {
+            if (res.updateAvailable && this.settingsStore.get().autoUpdateEnabled) {
+              void this._maybeTriggerAutoUpdate(res);
+            }
+          })
+          .catch(() => {});
+      }
+      this._schedulePeriodicAutoUpdate();
+
       return this.getStatusSnapshot(false, false, { skipAgentProbe: true });
     } catch (err) {
       await this.stop();
@@ -4838,6 +4911,14 @@ export class LocalBrowserMcpOrchestrator {
       clearTimeout(this._statePersistTimer);
       this._statePersistTimer = null;
     }
+    if (this._updateCheckTimer) {
+      clearInterval(this._updateCheckTimer);
+      this._updateCheckTimer = null;
+    }
+    if (this._updateRetryTimer) {
+      clearTimeout(this._updateRetryTimer);
+      this._updateRetryTimer = null;
+    }
     this._unsubscribeProcessRegistry?.();
     this._unsubscribeProcessRegistry = null;
 
@@ -4893,6 +4974,250 @@ export class LocalBrowserMcpOrchestrator {
    * @param {typeof spawn} [spawnFn]
    * @returns {Promise<void>}
    */
+  /**
+   * Returns the current software update status snapshot for dashboard, SSE, and CLI.
+   *
+   * @returns {Record<string, unknown>}
+   */
+  getUpdateStatus() {
+    const s = this.settingsStore.get();
+    const res = this._updateCheckResult;
+    return {
+      currentVersion: cachedOrchestratorPkgVersion,
+      latestVersion: res?.latestVersion ?? null,
+      updateAvailable: Boolean(res?.updateAvailable),
+      release: res?.release ?? null,
+      checkedAt: res?.checkedAt ?? null,
+      fromCache: Boolean(res?.fromCache),
+      error: res?.error ?? null,
+      installMethod: this._installMethod,
+      checking: this._updateChecking,
+      updating: this._updating,
+      updateCheckEnabled: s.updateCheckEnabled !== false,
+      autoUpdateEnabled: Boolean(s.autoUpdateEnabled),
+      dismissedUpdateVersion: s.dismissedUpdateVersion ?? null,
+      lastError: this._lastUpdateError,
+    };
+  }
+
+  /**
+   * Checks GitHub Releases (with npm fallback) for a newer stable release.
+   *
+   * @param {{ bypassCache?: boolean }} [opts]
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async checkForUpdates(opts = {}) {
+    if (this._updateCheckInFlight) {
+      return this._updateCheckInFlight;
+    }
+    this._updateChecking = true;
+    this._scheduleStateBroadcast();
+    const run = (async () => {
+      try {
+        this._updateCheckResult = await checkForLatestRelease({
+          currentVersion: cachedOrchestratorPkgVersion,
+          dataDir: this.config.dataDir,
+          bypassCache: Boolean(opts.bypassCache),
+        });
+        this._lastUpdateError = await readLastUpdateError(this.config.dataDir);
+        return this.getUpdateStatus();
+      } finally {
+        this._updateChecking = false;
+        this._updateCheckInFlight = null;
+        this._scheduleStateBroadcast();
+      }
+    })();
+    this._updateCheckInFlight = run;
+    return run;
+  }
+
+  /**
+   * Persists a dismissed update version so the global banner stays hidden for that version.
+   *
+   * @param {string | null} [version]
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async dismissUpdate(version) {
+    const target =
+      typeof version === 'string' && version.trim() ? version.trim() : (this._updateCheckResult?.latestVersion ?? null);
+    await this.settingsStore.update({ dismissedUpdateVersion: target });
+    this._scheduleStateBroadcast();
+    return this.getUpdateStatus();
+  }
+
+  /**
+   * Reads the tail of `~/.local-mcp/logs/update.log`.
+   *
+   * @param {number} [maxLines]
+   */
+  async getUpdateLogTail(maxLines = 150) {
+    return readUpdateLogTail(this.config.logsDir, maxLines);
+  }
+
+  /**
+   * Returns true when no non-SSE gateway requests, pending approvals, or active automation runs are in flight.
+   *
+   * @returns {boolean}
+   */
+  _isIdleForAutoUpdate() {
+    if (this.gateway.getActiveRequestCount() > 0) return false;
+    if (this.approvalQueue.getPending().length > 0) return false;
+    return true;
+  }
+
+  /**
+   * Schedules (or cancels) the 6-hour periodic idle auto-update loop.
+   */
+  _schedulePeriodicAutoUpdate() {
+    if (this._updateCheckTimer) {
+      clearInterval(this._updateCheckTimer);
+      this._updateCheckTimer = null;
+    }
+    if (this._updateRetryTimer) {
+      clearTimeout(this._updateRetryTimer);
+      this._updateRetryTimer = null;
+    }
+    if (this._stopping || !this.settingsStore.get().autoUpdateEnabled) return;
+    const runCheck = () => {
+      if (this._stopping || !this.settingsStore.get().autoUpdateEnabled || this._updating) return;
+      if (!this._isIdleForAutoUpdate()) {
+        if (!this._updateRetryTimer) {
+          this._updateRetryTimer = setTimeout(() => {
+            this._updateRetryTimer = null;
+            runCheck();
+          }, AUTO_UPDATE_BUSY_RETRY_MS);
+          this._updateRetryTimer.unref?.();
+        }
+        return;
+      }
+      void this.checkForUpdates({ bypassCache: true })
+        .then((status) => {
+          if (status.updateAvailable) {
+            void this._maybeTriggerAutoUpdate(status);
+          }
+        })
+        .catch(() => {});
+    };
+    this._updateCheckTimer = setInterval(runCheck, AUTO_UPDATE_INTERVAL_MS);
+    this._updateCheckTimer.unref?.();
+  }
+
+  /**
+   * Automatically applies a newer stable release unless the exact same version already failed once.
+   *
+   * @param {Record<string, unknown>} status
+   */
+  async _maybeTriggerAutoUpdate(status) {
+    if (this._stopping || this._updating || !this.settingsStore.get().autoUpdateEnabled) return;
+    const latestVersion = typeof status.latestVersion === 'string' ? status.latestVersion : null;
+    if (!latestVersion) return;
+    if (this._lastUpdateError?.targetVersion === latestVersion) {
+      this._log(`[update] Skipping auto-update to v${latestVersion} because a previous attempt failed.`);
+      return;
+    }
+    if (!this._isIdleForAutoUpdate()) return;
+    const res = await this.requestUpdate({ auto: true });
+    if (!res.ok) {
+      this._log(`[update] Auto-update pre-flight deferred: ${res.error || res.reason || 'unknown'}`);
+    }
+  }
+
+  /**
+   * Runs pre-flight checks while live and launches the detached hidden updater worker.
+   *
+   * @param {{ auto?: boolean }} [opts]
+   * @returns {Promise<{ ok: boolean, statusCode?: number, reason?: string, error?: string, targetVersion?: string, installMethod?: string }>}
+   */
+  async requestUpdate(opts = {}) {
+    if (this._updating || this._restarting) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'update_in_progress',
+        error: 'An update or restart is already in progress.',
+      };
+    }
+    if (!this._updateCheckResult?.release) {
+      await this.checkForUpdates({ bypassCache: true });
+    }
+    const release = this._updateCheckResult?.release ?? null;
+    if (!this._updateCheckResult?.updateAvailable || !release) {
+      return { ok: false, statusCode: 409, reason: 'up_to_date', error: 'Local MCP is already up to date.' };
+    }
+    const preflight = await runUpdatePreflight({
+      packageRoot: this._packageRoot,
+      installMethod: this._installMethod,
+      release,
+    });
+    if (!preflight.ok) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: preflight.reason ?? 'preflight_failed',
+        error: preflight.message ?? 'Update pre-flight check failed.',
+      };
+    }
+    const lock = await acquireUpdateLock(this.config.dataDir);
+    if (!lock.acquired) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'update_locked',
+        error: `Another update is already running (PID ${lock.existingPid ?? 'unknown'}).`,
+      };
+    }
+    await releaseUpdateLock(this.config.dataDir);
+    this._updating = true;
+    this._scheduleStateBroadcast();
+    this._log(`[update] Launching detached updater for v${release.version} (auto=${Boolean(opts.auto)})...`);
+    setTimeout(() => {
+      void (async () => {
+        try {
+          await this.stop();
+          await this._spawnUpdateDaemon({
+            targetVersion: release.version,
+            forceCleanGit: Boolean(preflight.forceCleanGit),
+          });
+        } catch (err) {
+          this._log(`[update] Failed to launch detached updater: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          this._onShutdown();
+        }
+      })();
+    }, 150);
+    return {
+      ok: true,
+      targetVersion: release.version,
+      installMethod: this._installMethod,
+    };
+  }
+
+  /**
+   * Spawns a single detached, hidden Node.js updater worker (`bin/local-mcp.js update ... --daemon-child`).
+   *
+   * @param {{ targetVersion?: string, forceCleanGit?: boolean }} [opts]
+   * @param {typeof spawn} [spawnFn]
+   * @returns {Promise<void>}
+   */
+  async _spawnUpdateDaemon(opts = {}, spawnFn = spawn) {
+    await mkdir(this.config.logsDir, { recursive: true, mode: 0o700 });
+    const logFile = path.join(this.config.logsDir, 'update.log');
+    const childArgs = buildUpdateDaemonArgs(process.argv.slice(2), CLI_SCRIPT_PATH, opts);
+    const outFd = openSync(logFile, 'a', 0o600);
+    try {
+      const child = spawnFn(process.execPath, childArgs, {
+        cwd: this._packageRoot,
+        detached: true,
+        shell: false,
+        stdio: ['ignore', outFd, outFd],
+        windowsHide: true,
+      });
+      child.unref();
+    } finally {
+      closeSync(outFd);
+    }
+  }
+
   async _spawnRestartDaemon(spawnFn = spawn) {
     await mkdir(this.config.logsDir, { recursive: true, mode: 0o700 });
     const logFile = path.join(this.config.logsDir, 'daemon.log');
@@ -4930,6 +5255,27 @@ export function buildRestartDaemonArgs(rawArgv, cliScriptPath = CLI_SCRIPT_PATH)
   const mainArgs = rawMainArgs.length > 0 && !rawMainArgs[0].startsWith('-') ? rawMainArgs.slice(1) : rawMainArgs;
   const extraArgs = passthroughIdx === -1 ? [] : rawArgv.slice(passthroughIdx);
   return [cliScriptPath, 'restart', ...mainArgs, '--daemon-child', ...extraArgs];
+}
+
+/**
+ * Builds the `node` argv array for the hidden background updater worker (`bin/local-mcp.js update ... --daemon-child`).
+ *
+ * @param {string[]} rawArgv
+ * @param {string} [cliScriptPath]
+ * @param {{ targetVersion?: string, forceCleanGit?: boolean }} [opts]
+ * @returns {string[]}
+ */
+export function buildUpdateDaemonArgs(rawArgv, cliScriptPath = CLI_SCRIPT_PATH, opts = {}) {
+  const passthroughIdx = rawArgv.indexOf('--');
+  const rawMainArgs = (passthroughIdx === -1 ? rawArgv : rawArgv.slice(0, passthroughIdx)).filter(
+    (a) => a !== '--daemon' && a !== '--daemon-child' && a !== '--force-clean'
+  );
+  const mainArgs = rawMainArgs.length > 0 && !rawMainArgs[0].startsWith('-') ? rawMainArgs.slice(1) : rawMainArgs;
+  const extraArgs = passthroughIdx === -1 ? [] : rawArgv.slice(passthroughIdx);
+  const updateFlags = [];
+  if (opts.targetVersion) updateFlags.push('--target-version', opts.targetVersion);
+  if (opts.forceCleanGit) updateFlags.push('--force-clean');
+  return [cliScriptPath, 'update', ...mainArgs, ...updateFlags, '--daemon-child', ...extraArgs];
 }
 
 export const LocalMcpOrchestrator = LocalBrowserMcpOrchestrator;

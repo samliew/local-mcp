@@ -1,4 +1,7 @@
 // @ts-check
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { escapeHtml, getAuditClientScript } from './audit-formatter.js';
 import { getClipboardClientScript } from './dashboard-clipboard.js';
 import { getDateTimeClientScript } from './dashboard-datetime.js';
@@ -9,6 +12,17 @@ import {
 } from './dashboard-command-palette.js';
 
 export { escapeHtml };
+
+const SHELL_PKG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
+let cachedShellPackageVersion = '0.0.0';
+try {
+  const parsedPkg = JSON.parse(readFileSync(SHELL_PKG_PATH, 'utf8'));
+  if (typeof parsedPkg?.version === 'string' && parsedPkg.version.trim()) {
+    cachedShellPackageVersion = parsedPkg.version.trim();
+  }
+} catch {
+  // Fallback to 0.0.0.
+}
 
 /**
  * Shared HTML shell for the unified `local-mcp` loopback dashboard.
@@ -106,6 +120,7 @@ export function buildServiceNavItems(services, paused = false) {
  *   bodyHtml: string,
  *   scriptHtml?: string,
  *   paused?: boolean,
+ *   version?: string,
  * }} options
  * @returns {string}
  */
@@ -188,8 +203,15 @@ export function renderDashboardShell(options) {
       <div id="global-oauth-banner" role="status" aria-live="polite" class="card banner-card banner-accent"></div>
       <div id="global-approval-banner" role="alert" class="card banner-card banner-warn"></div>
       <div id="global-diagnostics-banner" role="status" aria-live="polite" class="card banner-card banner-diagnostics"></div>
+      <div id="global-update-banner" role="status" aria-live="polite" class="card banner-card banner-update"></div>
       ${options.bodyHtml}
     </main>
+    <footer class="dashboard-footer">
+      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
+        <span>Local MCP v${escapeHtml(options.version || cachedShellPackageVersion)}</span>
+        <span id="shell-update-dot" class="footer-update-dot hidden" aria-label="Update available"></span>
+      </a>
+    </footer>
   </div>
   <dialog id="lmcp-approval-preview-dialog" class="lmcp-payload-dialog lmcp-diff-dialog" aria-labelledby="lmcp-diff-dialog-title">
     <div class="lmcp-diff-header">
@@ -1293,6 +1315,104 @@ ${getAuditClientScript()}
       let activeGrants = [];
       let pendingOAuth = [];
       let startupDiagnostics = [];
+      let updateStatus = null;
+      let updateReconnectTimer = null;
+
+      function renderGlobalUpdateBanner() {
+        const box = document.getElementById('global-update-banner');
+        const dot = document.getElementById('shell-update-dot');
+        const avail = Boolean(updateStatus && updateStatus.updateAvailable && updateStatus.latestVersion);
+        if (dot) dot.classList.toggle('hidden', !avail);
+        if (!box) return;
+        if (!avail || (updateStatus.dismissedUpdateVersion && updateStatus.dismissedUpdateVersion === updateStatus.latestVersion)) {
+          box.classList.remove('show');
+          box.replaceChildren();
+          return;
+        }
+        box.classList.add('show');
+        const rawRelUrl = updateStatus.release && typeof updateStatus.release.releaseUrl === 'string' ? updateStatus.release.releaseUrl : '';
+        const safeRelUrl = rawRelUrl.toLowerCase().startsWith('https://') ? rawRelUrl : '';
+        const updating = Boolean(updateStatus.updating);
+        const relNotesBtn = safeRelUrl
+          ? '<a class="btn" href="' +
+            window.escapeHtml(safeRelUrl) +
+            '" target="_blank" rel="noopener noreferrer">Release Notes</a>'
+          : '';
+        box.innerHTML =
+          '<div class="row banner-row">' +
+          '<span><strong>Update available:</strong> Local MCP v' +
+          window.escapeHtml(updateStatus.latestVersion) +
+          ' (installed v' +
+          window.escapeHtml(updateStatus.currentVersion || '') +
+          ')</span>' +
+          '<div class="row">' +
+          relNotesBtn +
+          '<a class="btn" href="/hub?tab=system">Details</a>' +
+          '<button type="button" class="btn primary" data-global-update="apply"' +
+          (updating ? ' disabled' : '') +
+          '>' +
+          (updating ? 'Updating…' : 'Update Now') +
+          '</button>' +
+          '<button type="button" class="btn" data-global-update="dismiss" data-update-version="' +
+          window.escapeHtml(updateStatus.latestVersion) +
+          '">Dismiss</button>' +
+          '</div></div>';
+      }
+
+      window.lmcpApplyUpdate = async function (triggerBtn) {
+        if (triggerBtn instanceof HTMLButtonElement) {
+          triggerBtn.disabled = true;
+          triggerBtn.textContent = 'Updating…';
+        }
+        const prevVersion = (updateStatus && updateStatus.currentVersion) || null;
+        try {
+          const res = await window.lmcpPostJson('/api/update/apply', {});
+          const msg = (res && res.message) || 'Updating and restarting Local MCP…';
+          window.showToast(msg);
+          const box = document.getElementById('global-update-banner');
+          if (box) {
+            box.classList.add('show');
+            box.innerHTML =
+              '<div class="row banner-row"><span>' +
+              window.escapeHtml(msg) +
+              ' Waiting for Local MCP to come back online…</span></div>';
+          }
+          if (updateReconnectTimer) clearInterval(updateReconnectTimer);
+          let sawOffline = false;
+          let attempts = 0;
+          updateReconnectTimer = setInterval(async () => {
+            attempts += 1;
+            if (attempts > 120) {
+              clearInterval(updateReconnectTimer);
+              updateReconnectTimer = null;
+              window.showToast('Update is taking longer than expected. Refresh manually or inspect the update log.', {
+                type: 'warn',
+              });
+              return;
+            }
+            try {
+              const probe = await fetch('/api/status', { cache: 'no-store' });
+              if (probe.ok) {
+                const st = await probe.json().catch(() => null);
+                const nextVersion = st && st.update && st.update.currentVersion ? st.update.currentVersion : null;
+                if (sawOffline || (prevVersion && nextVersion && nextVersion !== prevVersion)) {
+                  clearInterval(updateReconnectTimer);
+                  updateReconnectTimer = null;
+                  window.location.reload();
+                }
+              }
+            } catch {
+              sawOffline = true;
+            }
+          }, 1500);
+        } catch (err) {
+          window.showToast('Update error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          if (triggerBtn instanceof HTMLButtonElement) {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = 'Update Now';
+          }
+        }
+      };
 
       function renderGlobalDiagnosticsBanner() {
         const box = document.getElementById('global-diagnostics-banner');
@@ -1503,8 +1623,29 @@ ${getAuditClientScript()}
       }
 
       document.addEventListener('click', async (ev) => {
-        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-global-diagnostics],[data-copy-text]') : null;
+        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-global-diagnostics],[data-global-update],[data-copy-text]') : null;
         if (!target) return;
+        const updateAction = target.getAttribute('data-global-update');
+        if (updateAction) {
+          if (updateAction === 'apply') {
+            await window.lmcpApplyUpdate(target);
+            return;
+          }
+          if (updateAction === 'dismiss') {
+            const ver = target.getAttribute('data-update-version') || (updateStatus && updateStatus.latestVersion) || null;
+            if (target instanceof HTMLButtonElement) target.disabled = true;
+            try {
+              updateStatus = await window.lmcpPostJson('/api/update/dismiss', { version: ver });
+              renderGlobalUpdateBanner();
+              window.showToast('Update notice dismissed');
+            } catch (err) {
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            } finally {
+              if (target instanceof HTMLButtonElement) target.disabled = false;
+            }
+            return;
+          }
+        }
         const diagAction = target.getAttribute('data-global-diagnostics');
         if (diagAction) {
           if (diagAction === 'repair') {
@@ -1518,14 +1659,7 @@ ${getAuditClientScript()}
                     startupDiagnostics = res.diagnostics;
                     renderGlobalDiagnosticsBanner();
                   }
-                  window.__lmcpGetPendingApprovals = function () {
-        return Array.isArray(pendingApprovals) ? pendingApprovals : [];
-      };
-      window.__lmcpRefreshApprovals = function () {
-        refreshGlobalBanners();
-      };
-
-      refreshGlobalBanners();
+                  refreshGlobalBanners();
                   window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
                 },
               });
@@ -1669,6 +1803,15 @@ ${getAuditClientScript()}
             }
           })
           .catch(() => {});
+        fetch('/api/update/status')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data || reqSeq !== bannerSeq) return;
+            updateStatus = data;
+            renderGlobalUpdateBanner();
+            window.dispatchEvent(new CustomEvent('lmcp:update-status', { detail: data }));
+          })
+          .catch(() => {});
         fetch('/api/approvals')
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
@@ -1683,6 +1826,13 @@ ${getAuditClientScript()}
           })
           .catch(() => {});
       }
+
+      window.__lmcpGetPendingApprovals = function () {
+        return Array.isArray(pendingApprovals) ? pendingApprovals : [];
+      };
+      window.__lmcpRefreshApprovals = function () {
+        refreshGlobalBanners();
+      };
 
       refreshGlobalBanners();
 
@@ -1745,6 +1895,11 @@ ${getAuditClientScript()}
             startupDiagnostics = detail.diagnostics;
             renderGlobalDiagnosticsBanner();
           }
+          if (detail.update && typeof detail.update === 'object') {
+            updateStatus = detail.update;
+            renderGlobalUpdateBanner();
+            window.dispatchEvent(new CustomEvent('lmcp:update-status', { detail: detail.update }));
+          }
           if (Array.isArray(detail.services)) {
             const paused = Boolean(detail.proxy && detail.proxy.paused);
             detail.services.forEach((svc) => {
@@ -1771,8 +1926,25 @@ ${getAuditClientScript()}
                     : rawState === 'RUNNING' && !isReadOnly
                       ? 'ok'
                       : 'warn';
-              badgeEl.textContent = statusText;
-              badgeEl.className = 'pill ' + pillClass;
+              const dotClass =
+                pillClass === 'ok'
+                  ? 'dot-ok'
+                  : pillClass === 'warn'
+                    ? 'dot-warn'
+                    : pillClass === 'err'
+                      ? 'dot-err'
+                      : 'dot-muted';
+              const showTextTag = !/^(RUNNING|ACTIVE)$/i.test(statusText);
+              const svcLabel = String(svc.label || svc.id || '');
+              badgeEl.className = 'nav-status-wrap';
+              badgeEl.setAttribute('data-tooltip', svcLabel + ': ' + statusText);
+              badgeEl.innerHTML =
+                '<span class="nav-status-dot ' +
+                dotClass +
+                '" aria-hidden="true"></span>' +
+                (showTextTag
+                  ? '<span class="nav-status-tag ' + pillClass + '">' + window.escapeHtml(statusText) + '</span>'
+                  : '');
             });
           }
           window.dispatchEvent(new CustomEvent('lmcp:state', { detail }));

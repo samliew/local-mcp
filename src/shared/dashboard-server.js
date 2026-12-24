@@ -22,7 +22,7 @@ import { buildServiceNavItems, escapeHtml } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
 import { sendJson as sendHttpJson } from './http-utils.js';
 import { redactToken } from './keyring-store.js';
-import { loadReadmeHtml } from './markdown-renderer.js';
+import { loadReadmeHtml, renderMarkdownToHtml } from './markdown-renderer.js';
 import { isSameMachineRequest } from './rate-limiter.js';
 import { SELF_REPAIR_SERVICE_IDS } from './service-self-repair.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
@@ -231,6 +231,11 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Record<string, unknown> | Promise<Record<string, unknown>>} [dismissDiagnostics]
  * @property {() => Promise<void>} requestShutdown
  * @property {() => Promise<void>} [requestRestart]
+ * @property {() => Record<string, unknown> | Promise<Record<string, unknown>>} [getUpdateStatus]
+ * @property {(opts?: { bypassCache?: boolean }) => Promise<Record<string, unknown>>} [checkForUpdates]
+ * @property {(version?: string | null) => Promise<Record<string, unknown>>} [dismissUpdate]
+ * @property {(opts?: { auto?: boolean }) => Promise<{ ok: boolean, statusCode?: number, reason?: string, error?: string, targetVersion?: string, installMethod?: string }>} [requestUpdate]
+ * @property {(maxLines?: number) => Promise<{ exists: boolean, lines: string[], text: string, logPath: string }>} [getUpdateLogTail]
  */
 
 /**
@@ -1198,12 +1203,23 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/hub') {
         const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
-        const [tools, snapshot, readme, version] = await Promise.all([
+        const [tools, snapshot, readme, version, updateLog] = await Promise.all([
           this._collectPlaygroundTools(),
           this._controller.getStatusSnapshot(),
           loadReadmeHtml(README_PATH, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }),
           getPackageVersion(),
+          this._controller.getUpdateLogTail
+            ? this._controller.getUpdateLogTail(150).catch(() => null)
+            : Promise.resolve(null),
         ]);
+        const updateStatus = /** @type {Record<string, unknown> | null} */ (
+          (this._controller.getUpdateStatus ? await this._controller.getUpdateStatus() : snapshot.update) ?? null
+        );
+        const releaseObj = /** @type {{ releaseNotes?: string } | null | undefined} */ (updateStatus?.release);
+        const releaseNotesHtml =
+          typeof releaseObj?.releaseNotes === 'string' && releaseObj.releaseNotes.trim()
+            ? renderMarkdownToHtml(releaseObj.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
+            : '';
         const proxyObj = /** @type {{ paused?: boolean, port?: number } | undefined} */ (snapshot.proxy);
         const activeTab = normalizeHubTab(parsedUrl.searchParams.get('tab'));
         const html = renderDeveloperHubView({
@@ -1223,6 +1239,10 @@ export class DashboardServer {
             totalServices: services.length,
           },
           proxy: proxyObj,
+          update: updateStatus,
+          releaseNotesHtml,
+          updateLog,
+          isSameMachine: isSameMachineRequest(req),
         });
         sendHtml(res, 200, html);
         return;
@@ -3437,6 +3457,103 @@ export class DashboardServer {
         }
         const result = await this._controller.dismissDiagnostics();
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/update/status') {
+        if (!this._controller.getUpdateStatus) {
+          const version = await getPackageVersion();
+          sendJson(res, 200, {
+            currentVersion: version,
+            latestVersion: null,
+            updateAvailable: false,
+            release: null,
+            checkedAt: null,
+            fromCache: false,
+            error: null,
+            installMethod: 'manual',
+            checking: false,
+            updating: false,
+            updateCheckEnabled: true,
+            autoUpdateEnabled: false,
+            dismissedUpdateVersion: null,
+            lastError: null,
+          });
+          return;
+        }
+        const status = await this._controller.getUpdateStatus();
+        const rel = /** @type {{ releaseNotes?: string } | null | undefined} */ (status?.release);
+        const releaseNotesHtml =
+          typeof rel?.releaseNotes === 'string' && rel.releaseNotes.trim()
+            ? renderMarkdownToHtml(rel.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
+            : '';
+        sendJson(res, 200, { ...status, releaseNotesHtml });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/update/log') {
+        if (!this._controller.getUpdateLogTail) {
+          sendJson(res, 200, { exists: false, lines: [], text: '', logPath: '' });
+          return;
+        }
+        const rawLines = Number(parsedUrl.searchParams.get('lines') || '150');
+        const maxLines = Number.isFinite(rawLines) ? Math.max(1, Math.min(500, Math.floor(rawLines))) : 150;
+        const logTail = await this._controller.getUpdateLogTail(maxLines);
+        sendJson(res, 200, logTail);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/update/check') {
+        if (!this._controller.checkForUpdates) {
+          sendJson(res, 501, { error: 'Update check is not supported in this mode.' });
+          return;
+        }
+        const status = await this._controller.checkForUpdates({ bypassCache: true });
+        const rel = /** @type {{ releaseNotes?: string } | null | undefined} */ (status?.release);
+        const releaseNotesHtml =
+          typeof rel?.releaseNotes === 'string' && rel.releaseNotes.trim()
+            ? renderMarkdownToHtml(rel.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
+            : '';
+        sendJson(res, 200, { ...status, releaseNotesHtml });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/update/dismiss') {
+        if (!this._controller.dismissUpdate) {
+          sendJson(res, 501, { error: 'Update dismissal is not supported in this mode.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const ver = typeof body?.version === 'string' ? body.version : null;
+        const status = await this._controller.dismissUpdate(ver);
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/update/apply') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: software updates are restricted to same-machine loopback access.' });
+          return;
+        }
+        if (!this._controller.requestUpdate) {
+          sendJson(res, 501, { error: 'Software update is not supported in this mode.' });
+          return;
+        }
+        const result = await this._controller.requestUpdate({ auto: false });
+        if (!result.ok) {
+          sendJson(res, result.statusCode ?? 409, {
+            ok: false,
+            reason: result.reason ?? 'preflight_failed',
+            error: result.error ?? 'Update could not be started.',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          targetVersion: result.targetVersion,
+          installMethod: result.installMethod,
+          message: `Updating Local MCP to v${result.targetVersion || 'latest'} and restarting...`,
+        });
         return;
       }
 

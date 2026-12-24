@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'help'} CliCommand
  */
 
 /**
@@ -119,6 +119,10 @@ import {
  * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
  * @property {boolean} daemon
  * @property {boolean} daemonChild
+ * @property {boolean} updateCheckEnabled
+ * @property {boolean} autoUpdateEnabled
+ * @property {string | null} updateTargetVersion
+ * @property {boolean} updateForceClean
  * @property {number} rateLimitMaxFailures
  * @property {number} rateLimitWindowMs
  * @property {number} rateLimitLockoutMs
@@ -147,6 +151,7 @@ const VALID_COMMANDS = new Set([
   'rotate-token',
   'stop',
   'restart',
+  'update',
   'install-startup',
   'uninstall-startup',
   'tunnel',
@@ -522,6 +527,13 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let enableOpenApi = false;
   let tui = false;
   let pickFolder = false;
+  const rawNoUpdateCheck = env.LOCAL_MCP_NO_UPDATE_CHECK;
+  let updateCheckEnabled =
+    rawNoUpdateCheck === '1' || rawNoUpdateCheck === 'true' ? false : persisted.updateCheckEnabled !== false;
+  const autoUpdateEnabled = Boolean(persisted.autoUpdateEnabled);
+  /** @type {string | null} */
+  let updateTargetVersion = null;
+  let updateForceClean = false;
 
   let idx = 0;
   if (mainArgs.length > 0 && !mainArgs[0].startsWith('-')) {
@@ -589,6 +601,18 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         break;
       case '--no-funnel':
         funnelEnabled = false;
+        break;
+      case '--no-update-check':
+        updateCheckEnabled = false;
+        break;
+      case '--update-check':
+        updateCheckEnabled = true;
+        break;
+      case '--target-version':
+        updateTargetVersion = nextValue(arg);
+        break;
+      case '--force-clean':
+        updateForceClean = true;
         break;
       case '--funnel':
         funnelEnabled = true;
@@ -967,6 +991,10 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     dashboardSetupSteps,
     daemon,
     daemonChild,
+    updateCheckEnabled,
+    autoUpdateEnabled,
+    updateTargetVersion,
+    updateForceClean,
     rateLimitMaxFailures,
     rateLimitWindowMs,
     rateLimitLockoutMs,
@@ -1008,6 +1036,7 @@ export function formatHelpText() {
     '  rotate-token       Rotate the secret token and live-reload a running instance',
     '  stop               Gracefully stop the running orchestrator and remove our Funnel mount',
     '  restart            Stop, rebuild assets (npm run build), and restart the background daemon',
+    '  update             Check for and apply the latest Local MCP release, then restart',
     '  install-startup    Register detached daemon autostart on Windows login (Funnel ON by default)',
     '  uninstall-startup  Remove Windows login autostart launcher',
     '  tunnel setup       Interactive wizard to configure a Cloudflare Named Tunnel',
@@ -1022,6 +1051,8 @@ export function formatHelpText() {
     '  --tray / --no-tray         Enable/disable desktop system tray icon (default: on)',
     '  --notify / --no-notify     Enable/disable desktop toast notifications (default: on)',
     '  --no-funnel                Run locally without enabling Tailscale Funnel',
+    '  --no-update-check          Disable startup update check (or set LOCAL_MCP_NO_UPDATE_CHECK=1)',
+    '  --update-check             Force-enable startup update check',
     '  --tunnel-health-interval <s> Quick Tunnel probe interval in seconds (default: 30, 0 disables)',
     '  --no-tunnel-health-check   Disable automatic Quick Tunnel health probing',
     '  --enable-openapi           Enable OpenAPI 3.1 / REST Action endpoints on all services',

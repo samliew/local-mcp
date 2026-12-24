@@ -75,6 +75,7 @@ export class GatewayServer {
     });
     /** @type {http.Server | null} */
     this._server = null;
+    this._activeRequests = 0;
   }
 
   /**
@@ -84,6 +85,16 @@ export class GatewayServer {
    */
   getUnifiedMcp() {
     return this._unifiedMcp;
+  }
+
+  /**
+   * Returns the count of currently in-flight non-SSE HTTP/MCP requests.
+   * Excludes persistent GET SSE streams so idle auto-update detection works while clients stay connected.
+   *
+   * @returns {number}
+   */
+  getActiveRequestCount() {
+    return this._activeRequests;
   }
 
   /**
@@ -185,6 +196,15 @@ export class GatewayServer {
         pathname.startsWith('/sse/') ||
         (isSsePath && acceptHeader.includes('text/event-stream')));
     if (!isSseStream) {
+      this._activeRequests += 1;
+      let decremented = false;
+      const decActive = () => {
+        if (decremented) return;
+        decremented = true;
+        this._activeRequests = Math.max(0, this._activeRequests - 1);
+      };
+      res.once('finish', decActive);
+      res.once('close', decActive);
       req.setTimeout(120_000, () => {
         if (!res.headersSent) {
           sendJson(res, 408, { error: 'Request timeout' }, DEFAULT_SECURITY_HEADERS);

@@ -215,7 +215,7 @@ export function getCommandPaletteClientScript() {
         navLinks.forEach((a) => {
           const href = a.getAttribute('href') || '/';
           const textEl = a.querySelector('span');
-          const badgeEl = a.querySelector('.pill');
+          const badgeEl = a.querySelector('.pill, .nav-status-tag');
           const label = (textEl ? textEl.textContent : a.textContent || href).trim();
           const badge = badgeEl ? (badgeEl.textContent || '').trim() : '';
           items.push({
@@ -228,6 +228,17 @@ export function getCommandPaletteClientScript() {
               window.location.href = href;
             },
           });
+        });
+
+        items.push({
+          id: 'nav-hub-system',
+          group: 'Navigation',
+          label: 'System & Software Updates',
+          keywords: 'system update version release notes changelog hub',
+          hint: '/hub?tab=system',
+          run: () => {
+            window.location.href = '/hub?tab=system';
+          },
         });
 
         // 3. Operator Controls
@@ -276,6 +287,33 @@ export function getCommandPaletteClientScript() {
           run: () => {
             if (typeof window.lmcpRunSelfRepair === 'function') {
               void window.lmcpRunSelfRepair({});
+            }
+          },
+        });
+
+        items.push({
+          id: 'op-check-updates',
+          group: 'Operator Controls',
+          label: 'Check for Updates',
+          keywords: 'update check version upgrade latest release',
+          hint: 'POST /api/update/check',
+          run: async () => {
+            try {
+              const data = await window.lmcpPostJson('/api/update/check', {});
+              window.dispatchEvent(new CustomEvent('lmcp:update-status', { detail: data }));
+              if (typeof window.showToast === 'function') {
+                if (data && data.error) {
+                  window.showToast('Update check warning: ' + data.error, { type: 'error' });
+                } else if (data && data.updateAvailable) {
+                  window.showToast('Update available: v' + data.latestVersion);
+                } else {
+                  window.showToast('Local MCP is up to date');
+                }
+              }
+            } catch (err) {
+              if (typeof window.showToast === 'function') {
+                window.showToast('Update check failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+              }
             }
           },
         });

@@ -14,6 +14,15 @@ import { forceKillPidIfNameMatches, forceKillPort } from '../src/shared/force-st
 import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
 import { clearLastBuildError, writeLastBuildError } from '../src/shared/self-repair.js';
 import {
+  acquireUpdateLock,
+  checkForLatestRelease,
+  detectInstallMethod,
+  executeUpdate,
+  releaseUpdateLock,
+  runUpdatePreflight,
+  writeLastUpdateError,
+} from '../src/shared/update-manager.js';
+import {
   getElevatedWorkerTaskStatus,
   installElevatedWorkerTask,
   installWindowsStartup,
@@ -94,6 +103,16 @@ function printReadyBanner(snap, daemonLogFile = null, redactSecrets = false) {
     console.log(` Task Agent LLM   : ${agent.activeProvider} (${agent.activeModel || 'default'})`);
   } else {
     console.log(' Task Agent LLM   : STANDBY (auto-detecting local runners / cloud keys)');
+  }
+  const upd =
+    /** @type {{ updateAvailable?: boolean, currentVersion?: string, latestVersion?: string, release?: { releaseUrl?: string } } | undefined} */ (
+      snap.update
+    );
+  if (upd?.updateAvailable && upd.latestVersion) {
+    const relHint = upd.release?.releaseUrl ? ` — ${upd.release.releaseUrl}` : '';
+    console.log(
+      ` Update Available : v${upd.currentVersion || '?'} -> v${upd.latestVersion} (run "local-mcp update"${relHint})`
+    );
   }
   if (daemonLogFile) {
     console.log(` Daemon Log       : ${daemonLogFile}`);
@@ -669,6 +688,107 @@ async function main() {
   if (config.command === 'stop') {
     await stopRunningInstance(config);
     return;
+  }
+
+  if (config.command === 'update') {
+    const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    let currentVersion = '0.0.0';
+    try {
+      const pkg = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf8'));
+      if (typeof pkg?.version === 'string') currentVersion = pkg.version.trim();
+    } catch {
+      // Fallback to 0.0.0.
+    }
+    const lock = await acquireUpdateLock(config.dataDir);
+    if (!lock.acquired) {
+      throw new Error(`Another update is already running (PID ${lock.existingPid ?? 'unknown'}).`);
+    }
+    let stoppedOldInstance = false;
+    let targetVersion = config.updateTargetVersion;
+    const spawnFreshDaemon = async () => {
+      const scriptPath = fileURLToPath(import.meta.url);
+      const cleanArgs = rawArgv.filter(
+        (a, idx) =>
+          a !== 'update' &&
+          a !== '--daemon' &&
+          a !== '--daemon-child' &&
+          a !== '--force-clean' &&
+          a !== '--target-version' &&
+          rawArgv[idx - 1] !== '--target-version'
+      );
+      if (!config.daemonChild) {
+        await launchDaemon(config, ['start', ...cleanArgs]);
+        return;
+      }
+      await mkdir(config.logsDir, { recursive: true, mode: 0o700 });
+      const daemonLog = path.join(config.logsDir, 'daemon.log');
+      const outFd = openSync(daemonLog, 'a', 0o600);
+      try {
+        const child = spawn(process.execPath, [scriptPath, 'start', ...cleanArgs, '--daemon-child'], {
+          cwd: projectRoot,
+          detached: true,
+          shell: false,
+          stdio: ['ignore', outFd, outFd],
+          windowsHide: true,
+        });
+        child.unref();
+      } finally {
+        closeSync(outFd);
+      }
+    };
+    try {
+      const checkRes = await checkForLatestRelease({
+        currentVersion,
+        dataDir: config.dataDir,
+        bypassCache: true,
+      });
+      if (checkRes.error || !checkRes.release) {
+        throw new Error(checkRes.error || 'Could not resolve latest release metadata.');
+      }
+      targetVersion = checkRes.release.version;
+      if (!checkRes.updateAvailable && !config.updateTargetVersion) {
+        console.log(`Local MCP is already up to date (v${currentVersion}).`);
+        return;
+      }
+      const installMethod = detectInstallMethod(projectRoot);
+      const preflight = await runUpdatePreflight({
+        packageRoot: projectRoot,
+        installMethod,
+        release: checkRes.release,
+        forceClean: Boolean(config.updateForceClean),
+      });
+      if (!preflight.ok) {
+        throw new Error(preflight.message || `Pre-flight failed (${preflight.reason || 'unknown'}).`);
+      }
+      console.log(`Updating Local MCP v${currentVersion} -> v${checkRes.release.version} (${installMethod})...`);
+      await stopRunningInstance(config);
+      stoppedOldInstance = true;
+      await executeUpdate({
+        packageRoot: projectRoot,
+        dataDir: config.dataDir,
+        logsDir: config.logsDir,
+        release: checkRes.release,
+        installMethod,
+        preflight,
+        currentVersion,
+      });
+      await clearLastBuildError(config.dataDir);
+      console.log(`Successfully updated Local MCP to v${checkRes.release.version}. Starting updated daemon...`);
+      await releaseUpdateLock(config.dataDir);
+      await spawnFreshDaemon();
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await writeLastUpdateError(config.dataDir, { targetVersion, message: msg }).catch(() => {});
+      await releaseUpdateLock(config.dataDir);
+      if (stoppedOldInstance) {
+        console.error(`Update failed (${msg}). Attempting to restart previous Local MCP daemon...`);
+        await spawnFreshDaemon().catch(() => {});
+      }
+      throw err;
+    } finally {
+      await releaseUpdateLock(config.dataDir);
+    }
   }
 
   if (config.command === 'restart') {

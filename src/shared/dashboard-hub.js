@@ -1,5 +1,6 @@
 // @ts-check
 import { renderApiDocsParts } from './dashboard-api-docs.js';
+import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import { renderPlaygroundParts } from './dashboard-playground.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 
@@ -8,7 +9,7 @@ const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const MCP_SPEC_URL = 'https://modelcontextprotocol.io';
 
 /**
- * @typedef {'docs' | 'api' | 'playground'} DeveloperHubTab
+ * @typedef {'docs' | 'api' | 'playground' | 'system'} DeveloperHubTab
  */
 
 /**
@@ -34,7 +35,7 @@ export function normalizeHubTab(raw) {
   const val = String(raw ?? '')
     .trim()
     .toLowerCase();
-  if (val === 'api' || val === 'playground' || val === 'docs') return val;
+  if (val === 'api' || val === 'playground' || val === 'docs' || val === 'system') return val;
   return 'docs';
 }
 
@@ -84,9 +85,10 @@ function buildReportBugUrl(runtime) {
 
 /**
  * Renders the unified Developer Hub page (`/hub`) combining:
- * - Documentation (`README.md` + Quick Links + Runtime & Environment + TOC)
+ * - Documentation (`README.md` + Quick Links + TOC)
  * - API Reference (`renderApiDocsParts()`)
  * - Tool Playground (`renderPlaygroundParts()`)
+ * - System (`Runtime & Environment`, `Software Updates`, `Release Notes Preview`, `Update Log`)
  *
  * @param {{
  *   services: import('./service-plugin.js').ServiceHealthStatus[],
@@ -95,6 +97,10 @@ function buildReportBugUrl(runtime) {
  *   readme: import('./markdown-renderer.js').RenderedMarkdown,
  *   runtime: DeveloperHubRuntimeInfo,
  *   proxy?: { paused?: boolean },
+ *   update?: Record<string, unknown> | null,
+ *   releaseNotesHtml?: string,
+ *   updateLog?: { exists: boolean, lines: string[], text: string, logPath: string } | null,
+ *   isSameMachine?: boolean,
  * }} state
  * @returns {string}
  */
@@ -120,6 +126,37 @@ export function renderDeveloperHubView(state) {
 
   const enabledCount = state.runtime.enabledServices.length;
   const totalCount = state.runtime.totalServices;
+
+  const upd = state.update ?? {};
+  const currentVersion = typeof upd.currentVersion === 'string' ? upd.currentVersion : state.runtime.version;
+  const latestVersion = typeof upd.latestVersion === 'string' ? upd.latestVersion : null;
+  const updateAvailable = Boolean(upd.updateAvailable && latestVersion);
+  const installMethod = typeof upd.installMethod === 'string' ? upd.installMethod : 'manual';
+  const updateCheckEnabled = upd.updateCheckEnabled !== false;
+  const autoUpdateEnabled = Boolean(upd.autoUpdateEnabled);
+  const checkedAt = typeof upd.checkedAt === 'string' ? upd.checkedAt : null;
+  const release =
+    /** @type {{ releaseUrl?: string, publishedAt?: string, releaseNotesTruncated?: boolean, source?: string } | null} */ (
+      upd.release && typeof upd.release === 'object' ? upd.release : null
+    );
+  const lastError = /** @type {{ timestamp?: string, targetVersion?: string | null, message?: string } | null} */ (
+    upd.lastError && typeof upd.lastError === 'object' ? upd.lastError : null
+  );
+  const releaseUrl =
+    typeof release?.releaseUrl === 'string' && /^https:\/\//i.test(release.releaseUrl)
+      ? release.releaseUrl
+      : GITHUB_RELEASES_URL;
+  const releaseNotesHtml = typeof state.releaseNotesHtml === 'string' ? state.releaseNotesHtml : '';
+  const updateLogText = state.updateLog?.exists && state.updateLog.text ? state.updateLog.text : '';
+  const isSameMachine = state.isSameMachine !== false;
+  const checkedTs = renderLocalTimestampAttrs(checkedAt, { mode: 'datetime', emptyText: 'Never' });
+
+  const statusPillClass = updateAvailable ? 'pill warn' : 'pill ok';
+  const statusPillLabel = updateAvailable
+    ? `Update Available (v${latestVersion})`
+    : latestVersion
+      ? 'Up to Date'
+      : 'Not Checked';
 
   const bodyHtml = `
     <div class="hub-tabs" role="tablist" aria-label="Developer Hub Sections">
@@ -153,6 +190,16 @@ export function renderDeveloperHubView(state) {
         aria-controls="hub-panel-playground"
         tabindex="${activeTab === 'playground' ? '0' : '-1'}"
       >Tool Playground</button>
+      <button
+        type="button"
+        role="tab"
+        id="hub-tab-system"
+        class="hub-tab${activeTab === 'system' ? ' active' : ''}"
+        data-hub-tab="system"
+        aria-selected="${activeTab === 'system' ? 'true' : 'false'}"
+        aria-controls="hub-panel-system"
+        tabindex="${activeTab === 'system' ? '0' : '-1'}"
+      >System <span id="hub-tab-system-dot" class="hub-tab-dot${updateAvailable ? '' : ' hidden'}" aria-label="Update available"></span></button>
     </div>
 
     <div
@@ -173,45 +220,6 @@ export function renderDeveloperHubView(state) {
               <a class="btn" href="${escapeHtml(GITHUB_RELEASES_URL)}" target="_blank" rel="noopener noreferrer">Releases</a>
               <a class="btn" href="${escapeHtml(MCP_SPEC_URL)}" target="_blank" rel="noopener noreferrer">MCP Spec</a>
             </div>
-          </section>
-
-          <section class="panel hub-card hub-meta-card">
-            <div class="section-head">
-              <h2>Runtime &amp; Environment</h2>
-              <button
-                type="button"
-                id="hub-copy-sysinfo"
-                class="btn apidocs-copy-btn"
-                data-copy-text="${escapeHtml(systemInfoText)}"
-                data-tooltip="Copy redacted version, Node.js, OS, ports, and enabled services."
-              >Copy System Info</button>
-            </div>
-            <dl class="hub-meta-list">
-              <div class="hub-meta-row">
-                <dt>Version</dt>
-                <dd class="mono">v${escapeHtml(state.runtime.version)}</dd>
-              </div>
-              <div class="hub-meta-row">
-                <dt>Node.js</dt>
-                <dd class="mono">${escapeHtml(state.runtime.nodeVersion)}</dd>
-              </div>
-              <div class="hub-meta-row">
-                <dt>OS / Arch</dt>
-                <dd class="mono">${escapeHtml(state.runtime.osPlatform)} / ${escapeHtml(state.runtime.osArch)}</dd>
-              </div>
-              <div class="hub-meta-row">
-                <dt>Dashboard</dt>
-                <dd class="mono">:${escapeHtml(String(state.runtime.dashboardPort))}</dd>
-              </div>
-              <div class="hub-meta-row">
-                <dt>Gateway</dt>
-                <dd class="mono">${state.runtime.gatewayPort ? `:${escapeHtml(String(state.runtime.gatewayPort))}` : 'n/a'}</dd>
-              </div>
-              <div class="hub-meta-row">
-                <dt>Services</dt>
-                <dd class="mono">${enabledCount} / ${totalCount} enabled</dd>
-              </div>
-            </dl>
           </section>
 
           <section class="panel hub-card hub-toc-card">
@@ -249,6 +257,130 @@ export function renderDeveloperHubView(state) {
     >
       ${playgroundParts.bodyHtml}
     </div>
+
+    <div
+      id="hub-panel-system"
+      class="hub-panel${activeTab === 'system' ? '' : ' hidden'}"
+      role="tabpanel"
+      aria-labelledby="hub-tab-system"
+    >
+      <div class="hub-system-grid">
+        <section class="panel hub-card hub-meta-card">
+          <div class="section-head">
+            <h2>Runtime &amp; Environment</h2>
+            <button
+              type="button"
+              id="hub-copy-sysinfo"
+              class="btn apidocs-copy-btn"
+              data-copy-text="${escapeHtml(systemInfoText)}"
+              data-tooltip="Copy redacted version, Node.js, OS, ports, and enabled services."
+            >Copy System Info</button>
+          </div>
+          <dl class="hub-meta-list">
+            <div class="hub-meta-row">
+              <dt>Version</dt>
+              <dd class="mono">v${escapeHtml(state.runtime.version)}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Node.js</dt>
+              <dd class="mono">${escapeHtml(state.runtime.nodeVersion)}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>OS / Arch</dt>
+              <dd class="mono">${escapeHtml(state.runtime.osPlatform)} / ${escapeHtml(state.runtime.osArch)}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Dashboard</dt>
+              <dd class="mono">:${escapeHtml(String(state.runtime.dashboardPort))}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Gateway</dt>
+              <dd class="mono">${state.runtime.gatewayPort ? `:${escapeHtml(String(state.runtime.gatewayPort))}` : 'n/a'}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Services</dt>
+              <dd class="mono">${enabledCount} / ${totalCount} enabled</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="panel hub-card" id="hub-updates-card">
+          <div class="section-head">
+            <h2>Software Updates</h2>
+            <span id="hub-update-status-pill" class="${statusPillClass}">${escapeHtml(statusPillLabel)}</span>
+          </div>
+          <dl class="hub-meta-list">
+            <div class="hub-meta-row">
+              <dt>Installed</dt>
+              <dd class="mono" id="hub-update-current">v${escapeHtml(currentVersion)}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Latest</dt>
+              <dd class="mono" id="hub-update-latest">${latestVersion ? `v${escapeHtml(latestVersion)}` : 'Not checked'}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Install Method</dt>
+              <dd class="mono" id="hub-update-method">${escapeHtml(installMethod)}</dd>
+            </div>
+            <div class="hub-meta-row">
+              <dt>Last Checked</dt>
+              <dd class="mono" id="hub-update-checked"${checkedTs.attrs ? ` ${checkedTs.attrs}` : ''}>${escapeHtml(checkedTs.text)}</dd>
+            </div>
+          </dl>
+
+          <div id="hub-update-error-box" class="hub-update-error${lastError ? '' : ' hidden'}" role="alert">
+            ${lastError ? `Last update failed${lastError.targetVersion ? ` (v${escapeHtml(lastError.targetVersion)})` : ''}: ${escapeHtml(lastError.message || '')}` : ''}
+          </div>
+
+          <div class="row hub-update-actions">
+            <button type="button" id="btn-hub-check-updates" class="btn">Check for Updates</button>
+            <button
+              type="button"
+              id="btn-hub-apply-update"
+              class="btn primary${updateAvailable ? '' : ' hidden'}"${isSameMachine ? '' : ' disabled data-loopback-locked="true" data-tooltip="Applying updates is only available from this machine (loopback)."'}
+            >Update Now</button>
+          </div>
+
+          <div class="hub-update-toggles">
+            <label class="toggle-row">
+              <span>Check for updates on startup</span>
+              <span class="switch">
+                <input type="checkbox" id="toggle-update-check-enabled" data-no-autosave="true"${updateCheckEnabled ? ' checked' : ''} />
+                <span class="slider"></span>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <span>Auto-install updates (checks every 6 hours while idle and restarts automatically)</span>
+              <span class="switch">
+                <input type="checkbox" id="toggle-auto-update-enabled" data-no-autosave="true"${autoUpdateEnabled ? ' checked' : ''} />
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel hub-card" id="hub-release-notes-card">
+        <div class="section-head">
+          <h2>Release Notes Preview</h2>
+          <a id="link-hub-full-notes" class="btn" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">Read Full Release Notes</a>
+        </div>
+        <div id="hub-release-notes-body" class="markdown-body hub-release-notes-body">
+          ${releaseNotesHtml || '<p class="muted">No release notes loaded yet. Click <strong>Check for Updates</strong> to fetch the latest release details.</p>'}
+        </div>
+        <p id="hub-release-notes-truncated" class="muted${release?.releaseNotesTruncated ? '' : ' hidden'}">
+          Release notes truncated for preview. Open GitHub for the full changelog.
+        </p>
+      </section>
+
+      <section class="panel hub-card" id="hub-update-log-card">
+        <div class="section-head">
+          <h2>Update Log</h2>
+          <button type="button" id="btn-hub-refresh-update-log" class="btn">Refresh Log</button>
+        </div>
+        <pre id="hub-update-log-pre" class="hub-update-log mono">${escapeHtml(updateLogText || 'No update log entries yet (~/.local-mcp/logs/update.log).')}</pre>
+      </section>
+    </div>
   `;
 
   const hubScriptHtml = `<script>
@@ -258,6 +390,7 @@ export function renderDeveloperHubView(state) {
     docs: document.getElementById('hub-panel-docs'),
     api: document.getElementById('hub-panel-api'),
     playground: document.getElementById('hub-panel-playground'),
+    system: document.getElementById('hub-panel-system'),
   };
 
   function activateTab(tabId, updateHistory) {
@@ -324,6 +457,171 @@ export function renderDeveloperHubView(state) {
       }, 1500);
     }
   });
+
+  function renderSystemUpdateUi(data) {
+    if (!data || typeof data !== 'object') return;
+    const pill = document.getElementById('hub-update-status-pill');
+    const latestEl = document.getElementById('hub-update-latest');
+    const methodEl = document.getElementById('hub-update-method');
+    const checkedEl = document.getElementById('hub-update-checked');
+    const applyBtn = document.getElementById('btn-hub-apply-update');
+    const errBox = document.getElementById('hub-update-error-box');
+    const notesBody = document.getElementById('hub-release-notes-body');
+    const notesTrunc = document.getElementById('hub-release-notes-truncated');
+    const fullNotesLink = document.getElementById('link-hub-full-notes');
+    const tabDot = document.getElementById('hub-tab-system-dot');
+    const checkCb = document.getElementById('toggle-update-check-enabled');
+    const autoCb = document.getElementById('toggle-auto-update-enabled');
+
+    const avail = Boolean(data.updateAvailable && data.latestVersion);
+    if (tabDot) tabDot.classList.toggle('hidden', !avail);
+    if (pill) {
+      pill.className = avail ? 'pill warn' : 'pill ok';
+      pill.textContent = avail
+        ? 'Update Available (v' + data.latestVersion + ')'
+        : data.latestVersion
+          ? 'Up to Date'
+          : 'Not Checked';
+    }
+    if (latestEl) latestEl.textContent = data.latestVersion ? 'v' + data.latestVersion : 'Not checked';
+    if (methodEl && data.installMethod) methodEl.textContent = String(data.installMethod);
+    if (checkedEl) {
+      if (data.checkedAt) {
+        checkedEl.setAttribute('data-local-ts', String(data.checkedAt));
+        checkedEl.setAttribute('data-local-ts-mode', 'datetime');
+        checkedEl.textContent = String(data.checkedAt);
+        if (typeof window.lmcpLocalizeTimestamps === 'function') {
+          window.lmcpLocalizeTimestamps(checkedEl.parentElement || document);
+        }
+      } else {
+        checkedEl.removeAttribute('data-local-ts');
+        checkedEl.removeAttribute('data-tooltip');
+        checkedEl.removeAttribute('title');
+        checkedEl.textContent = 'Never';
+      }
+    }
+    if (applyBtn) applyBtn.classList.toggle('hidden', !avail);
+    if (errBox) {
+      if (data.lastError && data.lastError.message) {
+        const ver = data.lastError.targetVersion ? ' (v' + data.lastError.targetVersion + ')' : '';
+        errBox.textContent = 'Last update failed' + ver + ': ' + data.lastError.message;
+        errBox.classList.remove('hidden');
+      } else {
+        errBox.textContent = '';
+        errBox.classList.add('hidden');
+      }
+    }
+    const rawRelUrl = data.release && typeof data.release.releaseUrl === 'string' ? data.release.releaseUrl : '';
+    const relUrl = rawRelUrl.toLowerCase().startsWith('https://') ? rawRelUrl : '${escapeHtml(GITHUB_RELEASES_URL)}';
+    if (fullNotesLink instanceof HTMLAnchorElement) fullNotesLink.href = relUrl;
+    if (notesBody && typeof data.releaseNotesHtml === 'string' && data.releaseNotesHtml.trim()) {
+      notesBody.innerHTML = data.releaseNotesHtml;
+    }
+    if (notesTrunc) {
+      notesTrunc.classList.toggle('hidden', !(data.release && data.release.releaseNotesTruncated));
+    }
+    if (checkCb instanceof HTMLInputElement && typeof data.updateCheckEnabled === 'boolean') {
+      checkCb.checked = data.updateCheckEnabled;
+    }
+    if (autoCb instanceof HTMLInputElement && typeof data.autoUpdateEnabled === 'boolean') {
+      autoCb.checked = data.autoUpdateEnabled;
+    }
+  }
+
+  const checkBtn = document.getElementById('btn-hub-check-updates');
+  if (checkBtn) {
+    checkBtn.addEventListener('click', async () => {
+      if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = true;
+      try {
+        const data = await window.lmcpPostJson('/api/update/check', {});
+        renderSystemUpdateUi(data);
+        if (data && data.error) {
+          window.showToast('Update check warning: ' + data.error, { type: 'error' });
+        } else if (data && data.updateAvailable) {
+          window.showToast('Update available: v' + data.latestVersion);
+        } else {
+          window.showToast('Local MCP is up to date');
+        }
+      } catch (err) {
+        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      } finally {
+        if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = false;
+      }
+    });
+  }
+
+  const applyBtn = document.getElementById('btn-hub-apply-update');
+  if (applyBtn) {
+    applyBtn.addEventListener('click', async () => {
+      if (applyBtn instanceof HTMLButtonElement && applyBtn.disabled) return;
+      if (typeof window.lmcpApplyUpdate === 'function') {
+        await window.lmcpApplyUpdate(applyBtn);
+      }
+    });
+  }
+
+  const refreshLogBtn = document.getElementById('btn-hub-refresh-update-log');
+  if (refreshLogBtn) {
+    refreshLogBtn.addEventListener('click', async () => {
+      if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = true;
+      try {
+        const res = await fetch('/api/update/log?lines=150');
+        const data = await res.json();
+        const pre = document.getElementById('hub-update-log-pre');
+        if (pre) {
+          pre.textContent = data && data.exists && data.text ? data.text : 'No update log entries yet (~/.local-mcp/logs/update.log).';
+        }
+      } catch (err) {
+        window.showToast('Failed to refresh update log', { type: 'error' });
+      } finally {
+        if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = false;
+      }
+    });
+  }
+
+  const toggleCheck = document.getElementById('toggle-update-check-enabled');
+  if (toggleCheck instanceof HTMLInputElement) {
+    toggleCheck.addEventListener('change', async () => {
+      const nextVal = toggleCheck.checked;
+      try {
+        await window.lmcpPostJson('/api/shared/settings', { updateCheckEnabled: nextVal });
+        window.showToast(nextVal ? 'Startup update checks enabled' : 'Startup update checks disabled');
+      } catch (err) {
+        toggleCheck.checked = !nextVal;
+        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      }
+    });
+  }
+
+  const toggleAuto = document.getElementById('toggle-auto-update-enabled');
+  if (toggleAuto instanceof HTMLInputElement) {
+    toggleAuto.addEventListener('change', async () => {
+      const nextVal = toggleAuto.checked;
+      if (nextVal && typeof window.lmcpConfirm === 'function') {
+        const ok = await window.lmcpConfirm({
+          title: 'Enable Automatic Updates?',
+          message:
+            'Local MCP will check for updates every 6 hours while idle and automatically install new releases and restart the daemon.',
+          confirmLabel: 'Enable Auto-Update',
+        });
+        if (!ok) {
+          toggleAuto.checked = false;
+          return;
+        }
+      }
+      try {
+        await window.lmcpPostJson('/api/shared/settings', { autoUpdateEnabled: nextVal });
+        window.showToast(nextVal ? 'Automatic updates enabled (every 6h while idle)' : 'Automatic updates disabled');
+      } catch (err) {
+        toggleAuto.checked = !nextVal;
+        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      }
+    });
+  }
+
+  window.addEventListener('lmcp:update-status', (ev) => {
+    if (ev && ev.detail) renderSystemUpdateUi(ev.detail);
+  });
 })();
 </script>`;
 
@@ -336,5 +634,6 @@ export function renderDeveloperHubView(state) {
     bodyHtml,
     scriptHtml,
     paused: state.proxy?.paused,
+    version: state.runtime.version,
   });
 }

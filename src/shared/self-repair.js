@@ -6,6 +6,7 @@ import path from 'node:path';
 import { findListeningPids, forceKillPidWithStatus, killProcessTreeWithStatus } from './force-stop.js';
 
 export const LAST_BUILD_ERROR_FILENAME = 'last-build-error.json';
+export const LAST_UPDATE_ERROR_FILENAME = 'last-update-error.json';
 
 /**
  * @typedef {'repaired' | 'degraded' | 'warning'} DiagnosticSeverity
@@ -348,6 +349,34 @@ export async function consumeLastBuildError(dataDir) {
       severity: 'warning',
       message: `Last asset build failed${exitPart}${detail}. Running with previously built assets.`,
       repairAction: 'Fix the build error and click Restart Local MCP to rebuild assets.',
+      timestamp: typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads `last-update-error.json` on daemon startup without deleting it, returning a `warning` diagnostic if present.
+ *
+ * @param {string} dataDir
+ * @returns {Promise<DiagnosticEntry | null>}
+ */
+export async function readLastUpdateErrorDiagnostic(dataDir) {
+  const filePath = path.join(dataDir, LAST_UPDATE_ERROR_FILENAME);
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    const parsed = /** @type {{ timestamp?: string, targetVersion?: string | null, message?: string }} */ (
+      JSON.parse(raw)
+    );
+    const verPart =
+      typeof parsed.targetVersion === 'string' && parsed.targetVersion ? ` to v${parsed.targetVersion}` : '';
+    const detail = typeof parsed.message === 'string' && parsed.message.trim() ? `: ${parsed.message.trim()}` : '';
+    return {
+      component: 'update',
+      severity: 'warning',
+      message: `Last software update${verPart} failed${detail}.`,
+      repairAction: 'Open Developer Hub -> System (/hub?tab=system) to inspect update.log or retry.',
       timestamp: typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString(),
     };
   } catch {
