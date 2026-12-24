@@ -366,7 +366,7 @@ export function createConnectorTools(deps) {
       requiredScope: 'connector:write',
       readOnlyAllowed: false,
       description: 'Update non-secret fields on an existing Local Connector connection.',
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           id: z.string().regex(CONNECTOR_SLUG_RE),
@@ -385,9 +385,31 @@ export function createConnectorTools(deps) {
         const store = deps.getStore();
         const existing = store.get(String(args.id));
         if (!existing) throw new Error(`Connection "${args.id}" not found.`);
+        const fields = Object.keys(args).filter((k) => k !== 'id');
+        /** @type {Record<string, { from: unknown, to: unknown }>} */
+        const changes = {};
+        for (const field of fields) {
+          const prevVal = /** @type {Record<string, unknown>} */ (existing)[field];
+          const nextVal = /** @type {Record<string, unknown>} */ (args)[field];
+          if (field === 'defaultHeaders') {
+            changes[field] = {
+              from:
+                prevVal && typeof prevVal === 'object'
+                  ? Object.keys(/** @type {Record<string, unknown>} */ (prevVal))
+                  : [],
+              to:
+                nextVal && typeof nextVal === 'object'
+                  ? Object.keys(/** @type {Record<string, unknown>} */ (nextVal))
+                  : [],
+            };
+          } else {
+            changes[field] = { from: prevVal ?? null, to: nextVal ?? null };
+          }
+        }
         await requireConfigApproval(ctx, 'connection_update', {
           id: existing.id,
-          fields: Object.keys(args).filter((k) => k !== 'id'),
+          fields,
+          changes,
         });
         const merged = {
           ...existing,

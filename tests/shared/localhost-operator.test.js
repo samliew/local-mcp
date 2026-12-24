@@ -229,7 +229,12 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
             readOnlyMode: true,
             service: 'terminal',
             serviceReadOnly: true,
-            settingsPatch: { tunnelSecrets: { cloudflareToken: 'secret' } },
+            settingsPatch: {
+              approvalEnabled: false,
+              allowRemoteCdp: true,
+              tunnelSecrets: { cloudflareToken: 'secret' },
+              services: { folder: { secretGuardEnabled: false } },
+            },
           },
         },
       },
