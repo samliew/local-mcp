@@ -2,7 +2,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { installLocalMeshAgent } from '../../src/local-desktop/meshagent-installer.js';
-import { diagnoseAndFixRemoteDesktop } from '../../src/local-desktop/remote-desktop-doctor.js';
+import {
+  checkAndRepairRuntimeDeps,
+  diagnoseAndFixRemoteDesktop,
+} from '../../src/local-desktop/remote-desktop-doctor.js';
 
 const VALID_HEX_KEY = 'a'.repeat(160);
 const SECRET_KEY_FILE = '/tmp/secret-dir/mcp-loginkey.txt';
@@ -158,6 +161,7 @@ function healthyOpts(overrides = {}) {
     inspectListenersFn: async () => [],
     isPortOpenFn: async () => false,
     findNextPortFn: async (/** @type {number} */ p) => p + 1,
+    checkRuntimeDeps: false,
     pollAttempts: 2,
     pollIntervalMs: 0,
     ...overrides,
@@ -1325,5 +1329,61 @@ describe('diagnoseAndFixRemoteDesktop', () => {
     assert.equal(installRes.ok, true);
     assert.equal(certCalled, false);
     assert.equal(restartCalled, false);
+  });
+});
+
+describe('checkAndRepairRuntimeDeps', () => {
+  it('reverts mutated package.json, patches meshcentral.js, reinstalls optional deps, and rebuilds', async () => {
+    /** @type {string[]} */
+    const calls = [];
+    let modulesPresent = false;
+    const res = await checkAndRepairRuntimeDeps({
+      repoRoot: '/repo',
+      platform: 'win32',
+      existsSyncFn: () => true,
+      patchMeshCentralFn: () => ({ exists: true, patched: true, changes: ['node-windows@1.0.0-beta.8'] }),
+      checkModuleFn: () => modulesPresent,
+      cleanupSharpTempFn: async () => 1,
+      execFileFn: async (file, args) => {
+        calls.push(`${file} ${args.join(' ')}`);
+        if (file === 'git' && args[0] === 'diff') {
+          return { stdout: '- "node-windows": "^1.0.0-beta.8"\n+ "node-windows": "0.1.14"\n', stderr: '' };
+        }
+        if (args.includes('--include=optional')) {
+          modulesPresent = true;
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    assert.equal(res.needsRestart, true);
+    assert.equal(res.check.id, 'runtime_deps');
+    assert.equal(res.check.status, 'fixed');
+    assert.ok(calls.some((c) => c === 'git checkout -- package.json package-lock.json'));
+    assert.ok(calls.some((c) => c.includes('install --include=optional')));
+    assert.ok(calls.some((c) => c.includes('run build')));
+    assert.match(res.check.actionTaken ?? '', /reverted package\.json and package-lock\.json/);
+    assert.match(res.check.actionTaken ?? '', /removed 1 stale sharp temp directory/);
+  });
+
+  it('returns ok when deps, patch, and build:check are healthy', async () => {
+    /** @type {string[]} */
+    const calls = [];
+    const res = await checkAndRepairRuntimeDeps({
+      repoRoot: '/repo',
+      platform: 'win32',
+      existsSyncFn: () => true,
+      patchMeshCentralFn: () => ({ exists: true, patched: false, changes: [] }),
+      checkModuleFn: () => true,
+      execFileFn: async (file, args) => {
+        calls.push(`${file} ${args.join(' ')}`);
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    assert.equal(res.needsRestart, false);
+    assert.equal(res.check.status, 'ok');
+    assert.ok(!calls.some((c) => c.includes('checkout')));
+    assert.ok(!calls.some((c) => c.includes('install')));
   });
 });

@@ -1,8 +1,12 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, readFile, stat } from 'node:fs/promises';
+import { chmod, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { patchMeshCentral } from '../../scripts/patch-meshcentral.mjs';
 import {
   ensureDefaultDeviceGroup,
   inspectMeshCentralWebCert,
@@ -13,10 +17,13 @@ import {
 } from '../../scripts/setup-meshcentral.mjs';
 import { buildManualElevationCommand, getSystemPowerShellPath, runElevated } from '../shared/elevation.js';
 import { buildServiceSelfRepairResult, resolvePortConflict } from '../shared/self-repair.js';
+import { resolveNpmInvocation } from '../shared/update-manager.js';
 import { buildManualAgentCommand, installLocalMeshAgent } from './meshagent-installer.js';
 import { MESHCENTRAL_NOT_INSTALLED_MESSAGE, redactMeshCentralLog } from './meshcentral-manager.js';
 
 const execFileAsync = promisify(execFile);
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const defaultRequire = createRequire(import.meta.url);
 
 const LOGIN_KEY_RE = /^[0-9a-f]{160,}$/i;
 const CERT_RENEW_THRESHOLD_DAYS = 14;
@@ -75,7 +82,12 @@ const POSIX_AGENT_SERVICE_NAME = 'meshagent';
  * @property {(opts: { platform: NodeJS.Platform }) => Promise<OsAgentServiceStartResult>} [startOsServiceFn]
  * @property {(opts: Parameters<typeof installLocalMeshAgent>[0]) => Promise<import('./meshagent-installer.js').MeshAgentActionResult>} [installAgentFn]
  * @property {typeof runElevated} [runElevatedFn]
- * @property {(file: string, args: string[], options: { timeout?: number, windowsHide?: boolean, maxBuffer?: number }) => Promise<{ stdout: string, stderr: string }>} [execFileFn]
+ * @property {(file: string, args: string[], options: { timeout?: number, windowsHide?: boolean, maxBuffer?: number, cwd?: string }) => Promise<{ stdout: string, stderr: string }>} [execFileFn]
+ * @property {boolean} [checkRuntimeDeps]
+ * @property {string} [repoRoot]
+ * @property {(targetPath?: string) => { exists: boolean, patched: boolean, changes: string[] }} [patchMeshCentralFn]
+ * @property {(moduleName: string) => boolean} [checkModuleFn]
+ * @property {(file: string, args: string[], options: { timeout?: number, windowsHide?: boolean, maxBuffer?: number, cwd?: string }) => Promise<{ stdout: string, stderr: string }>} [runtimeExecFileFn]
  * @property {(port: number) => Promise<boolean>} [isPortOpenFn]
  * @property {NonNullable<Parameters<typeof resolvePortConflict>[0]['inspectListenersFn']>} [inspectListenersFn]
  * @property {(pid: number) => Promise<void>} [killTreeFn]
@@ -90,7 +102,7 @@ const POSIX_AGENT_SERVICE_NAME = 'meshagent';
  *
  * @param {string} file
  * @param {string[]} args
- * @param {{ timeout?: number, windowsHide?: boolean, maxBuffer?: number }} options
+ * @param {{ timeout?: number, windowsHide?: boolean, maxBuffer?: number, cwd?: string }} options
  * @returns {Promise<{ stdout: string, stderr: string }>}
  */
 async function defaultExecFile(file, args, options) {
@@ -314,6 +326,207 @@ async function pollUntilOnline(client, maxAttempts, intervalMs) {
     }
   }
   return latest;
+}
+
+/**
+ * Reverts MeshCentral-induced `package.json`/`package-lock.json` mutations,
+ * re-applies `scripts/patch-meshcentral.mjs`, reinstalls missing optional runtime
+ * modules (`sharp`, and `node-windows`/`loadavg-windows` on Windows), and rebuilds
+ * generated assets when needed.
+ *
+ * @param {{
+ *   repoRoot: string,
+ *   platform: NodeJS.Platform,
+ *   existsSyncFn: (p: string) => boolean,
+ *   patchMeshCentralFn: (targetPath?: string) => { exists: boolean, patched: boolean, changes: string[] },
+ *   checkModuleFn: (moduleName: string) => boolean,
+ *   execFileFn: (file: string, args: string[], options: { timeout?: number, windowsHide?: boolean, maxBuffer?: number, cwd?: string }) => Promise<{ stdout: string, stderr: string }>,
+ *   cleanupSharpTempFn?: (imgDir: string) => Promise<number>,
+ * }} opts
+ * @returns {Promise<{ check: SelfRepairCheck, needsRestart: boolean }>}
+ */
+export async function checkAndRepairRuntimeDeps(opts) {
+  const { repoRoot, platform, existsSyncFn, patchMeshCentralFn, checkModuleFn, execFileFn } = opts;
+  const actions = /** @type {string[]} */ ([]);
+  const issues = /** @type {string[]} */ ([]);
+  const errors = /** @type {string[]} */ ([]);
+  let revertedPackageFiles = false;
+  let reinstalledDeps = false;
+  let needsRestart = false;
+
+  // 1. Revert MeshCentral-induced mutations to package.json / package-lock.json
+  const hasGitDir = existsSyncFn(path.join(repoRoot, '.git'));
+  const hasPackageJson = existsSyncFn(path.join(repoRoot, 'package.json'));
+  if (hasGitDir && hasPackageJson) {
+    try {
+      const diffRes = await execFileFn('git', ['diff', '--', 'package.json'], {
+        cwd: repoRoot,
+        timeout: 15_000,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+      });
+      const diffText = String(diffRes.stdout ?? '');
+      const hasMeshMutation = diffText.length > 0 && /node-windows|loadavg-windows|0\.1\.14/.test(diffText);
+      if (hasMeshMutation) {
+        issues.push('package.json had MeshCentral-induced dependency mutations');
+        const filesToRestore = ['package.json'];
+        if (existsSyncFn(path.join(repoRoot, 'package-lock.json'))) {
+          filesToRestore.push('package-lock.json');
+        }
+        await execFileFn('git', ['checkout', '--', ...filesToRestore], {
+          cwd: repoRoot,
+          timeout: 15_000,
+          windowsHide: true,
+          maxBuffer: 1024 * 1024,
+        });
+        revertedPackageFiles = true;
+        needsRestart = true;
+        actions.push(`reverted ${filesToRestore.join(' and ')}`);
+      }
+    } catch (err) {
+      errors.push(`failed to check/revert package.json: ${errMsg(err)}`);
+    }
+  }
+
+  // 2. Ensure MeshCentral entrypoint patch is applied
+  const meshEntry = path.join(repoRoot, 'node_modules', 'meshcentral', 'meshcentral.js');
+  if (existsSyncFn(meshEntry)) {
+    try {
+      const patchRes = patchMeshCentralFn(meshEntry);
+      if (patchRes.patched) {
+        issues.push('node_modules/meshcentral/meshcentral.js was unpatched');
+        needsRestart = true;
+        actions.push(`patched meshcentral.js (${patchRes.changes.join(', ')})`);
+      }
+    } catch (err) {
+      errors.push(`failed to patch meshcentral.js: ${errMsg(err)}`);
+    }
+  }
+
+  // 3. Check required runtime modules (optional native/Windows deps)
+  const requiredModules = platform === 'win32' ? ['sharp', 'node-windows', 'loadavg-windows'] : ['sharp'];
+  const missingModules = requiredModules.filter((mod) => !checkModuleFn(mod));
+  if (missingModules.length > 0 || revertedPackageFiles) {
+    if (missingModules.length > 0) {
+      issues.push(`missing/unloadable modules: ${missingModules.join(', ')}`);
+    }
+    try {
+      const imgDir = path.join(repoRoot, 'node_modules', '@img');
+      const cleanupTemp =
+        opts.cleanupSharpTempFn ??
+        (async (dir) => {
+          if (!existsSyncFn(dir)) return 0;
+          let removed = 0;
+          for (const entry of await readdir(dir, { withFileTypes: true })) {
+            if (entry.isDirectory() && entry.name.startsWith('.sharp-')) {
+              await rm(path.join(dir, entry.name), { recursive: true, force: true });
+              removed += 1;
+            }
+          }
+          return removed;
+        });
+      const removedTemp = await cleanupTemp(imgDir);
+      if (removedTemp > 0) {
+        actions.push(`removed ${removedTemp} stale sharp temp director${removedTemp === 1 ? 'y' : 'ies'}`);
+      }
+
+      const npmInstall = resolveNpmInvocation(['install', '--include=optional', '--no-audit', '--no-fund'], {
+        platform,
+        existsFn: existsSyncFn,
+      });
+      await execFileFn(npmInstall.bin, npmInstall.args, {
+        cwd: repoRoot,
+        timeout: 180_000,
+        windowsHide: true,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      reinstalledDeps = true;
+      needsRestart = true;
+      actions.push('ran npm install --include=optional');
+
+      // Re-apply patch in case npm install replaced meshcentral.js without running postinstall
+      if (existsSyncFn(meshEntry)) {
+        const rePatch = patchMeshCentralFn(meshEntry);
+        if (rePatch.patched) {
+          actions.push(`re-patched meshcentral.js (${rePatch.changes.join(', ')})`);
+        }
+      }
+
+      const stillMissing = requiredModules.filter((mod) => !checkModuleFn(mod));
+      if (stillMissing.length > 0) {
+        errors.push(`still missing/unloadable after reinstall: ${stillMissing.join(', ')}`);
+      }
+    } catch (err) {
+      errors.push(`npm install --include=optional failed: ${errMsg(err)}`);
+    }
+  }
+
+  // 4. Rebuild generated assets if necessary (after revert/reinstall or if build:check fails)
+  if (hasPackageJson) {
+    let needBuild = revertedPackageFiles || reinstalledDeps;
+    if (!needBuild) {
+      try {
+        const buildCheck = resolveNpmInvocation(['run', 'build:check'], { platform, existsFn: existsSyncFn });
+        await execFileFn(buildCheck.bin, buildCheck.args, {
+          cwd: repoRoot,
+          timeout: 60_000,
+          windowsHide: true,
+          maxBuffer: 1024 * 1024,
+        });
+      } catch {
+        needBuild = true;
+        issues.push('generated assets are out of date');
+      }
+    }
+    if (needBuild) {
+      try {
+        const npmBuild = resolveNpmInvocation(['run', 'build'], { platform, existsFn: existsSyncFn });
+        await execFileFn(npmBuild.bin, npmBuild.args, {
+          cwd: repoRoot,
+          timeout: 120_000,
+          windowsHide: true,
+          maxBuffer: 2 * 1024 * 1024,
+        });
+        actions.push('rebuilt assets (npm run build)');
+      } catch (err) {
+        errors.push(`npm run build failed: ${errMsg(err)}`);
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      needsRestart,
+      check: {
+        id: 'runtime_deps',
+        label: 'Runtime dependencies & patch',
+        status: 'failed',
+        detail: `${errors.join('; ')}.`,
+        ...(actions.length > 0 ? { actionTaken: actions.join('; ') } : {}),
+      },
+    };
+  }
+  if (actions.length > 0) {
+    return {
+      needsRestart,
+      check: {
+        id: 'runtime_deps',
+        label: 'Runtime dependencies & patch',
+        status: 'fixed',
+        detail: `Repaired runtime dependencies (${issues.join('; ')}).`,
+        actionTaken: actions.join('; '),
+      },
+    };
+  }
+  return {
+    needsRestart: false,
+    check: {
+      id: 'runtime_deps',
+      label: 'Runtime dependencies & patch',
+      status: 'ok',
+      detail: `Required runtime modules (${requiredModules.join(', ')}) and MeshCentral patch are healthy.`,
+    },
+  };
 }
 
 /**
@@ -704,6 +917,31 @@ export async function diagnoseAndFixRemoteDesktop(opts = {}) {
   }
   if (!portRes.resolved) {
     portConflict = portRes.portConflict;
+  }
+
+  // 6b. Runtime dependencies, MeshCentral patch, package.json revert & rebuild
+  if (opts.checkRuntimeDeps !== false) {
+    const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
+    const defaultCheckModule = (/** @type {string} */ mod) => {
+      try {
+        defaultRequire(mod);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const runtimeRes = await checkAndRepairRuntimeDeps({
+      repoRoot,
+      platform,
+      existsSyncFn: checkExists,
+      patchMeshCentralFn: opts.patchMeshCentralFn ?? patchMeshCentral,
+      checkModuleFn: opts.checkModuleFn ?? defaultCheckModule,
+      execFileFn: opts.runtimeExecFileFn ?? defaultExecFile,
+    });
+    pushCheck(runtimeRes.check);
+    if (runtimeRes.needsRestart) {
+      needsRestart = true;
+    }
   }
 
   // 7. Sidecar process state / restart
