@@ -236,7 +236,7 @@ describe('BrowserTaskAgent', () => {
         'token=[REDACTED]'
       );
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -362,7 +362,7 @@ describe('BrowserTaskAgent', () => {
       assert.ok(entries.some((e) => e.outcome === 'policy_blocked' && e.toolName === 'browser_navigate'));
       assert.ok(entries.some((e) => e.outcome === 'approval_denied' && e.toolName === 'browser_evaluate'));
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -496,7 +496,7 @@ describe('BrowserTaskAgent', () => {
       const timeoutOut = JSON.parse(timeoutRes.content[0].text);
       assert.equal(timeoutOut.status, 'timeout');
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -638,7 +638,7 @@ describe('BrowserTaskAgent', () => {
       assert.deepEqual(seenMessageArrays[1][1], seenMessageArrays[0][1]);
       assert.ok(seenMessageArrays[1].length > seenMessageArrays[0].length);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -728,7 +728,7 @@ describe('BrowserTaskAgent', () => {
       assert.equal(blockedRes.isError, true);
       assert.equal(JSON.parse(/** @type {{ text: string }} */ (blockedRes.content[0]).text).stepsExecuted, 1);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -870,7 +870,7 @@ describe('BrowserTaskAgent', () => {
       assert.equal(llmCalled, 1);
       assert.match(/** @type {{ text: string }} */ (escalated.content[0]).text, /Recovered via LLM/);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -1058,7 +1058,7 @@ describe('BrowserTaskAgent', () => {
         'Download CSV Report'
       );
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -1166,7 +1166,7 @@ describe('BrowserTaskAgent', () => {
       assert.equal(batchRes.content.length, 2);
       assert.equal(batchRes.content[1].type, 'image');
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -1268,7 +1268,7 @@ describe('BrowserTaskAgent', () => {
       assert.ok(evalCall);
       assert.match(String(evalCall.args.function), /WheelEvent/);
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -1450,7 +1450,7 @@ describe('BrowserTaskAgent', () => {
         assert.equal(upstreamToolCalls.includes(synth), false);
       }
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -1603,7 +1603,7 @@ describe('BrowserTaskAgent', () => {
         false
       );
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -1770,7 +1770,7 @@ describe('BrowserTaskAgent', () => {
       assert.ok(extractScript.includes('try') && extractScript.includes('catch'));
       assert.ok(extractErrRes.content[0].text.includes('Invalid selector'));
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });
