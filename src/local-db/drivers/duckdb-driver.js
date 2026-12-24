@@ -288,42 +288,51 @@ const inflightPoolCreates = new Map();
 async function acquireDuckDbPool(conn, opts = {}) {
   const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   const wantExternal = Boolean(opts.requireExternalAccess && conn.allowMountedFiles);
-  const poolKey = `${resolvedPath}\0${wantExternal ? 'ext' : 'noext'}`;
 
-  let entry = poolByPath.get(poolKey);
+  // Wait for any in-flight open on the same file path (Windows enforces exclusive per-file locks)
+  while (inflightPoolCreates.has(resolvedPath)) {
+    try {
+      await inflightPoolCreates.get(resolvedPath);
+    } catch {
+      // ignore prior failed open and retry below
+    }
+  }
+
+  let entry = poolByPath.get(resolvedPath);
+  if (entry && entry.externalAccess !== wantExternal) {
+    // Close the existing handle before reopening with the requested enable_external_access mode
+    closeEntry(resolvedPath, entry);
+    entry = undefined;
+  }
+
   if (!entry) {
-    let pending = inflightPoolCreates.get(poolKey);
-    if (!pending) {
-      pending = (async () => {
-        const mod = await loadDuckDbModule();
-        const instance = await mod.DuckDBInstance.create(resolvedPath, {
-          enable_external_access: wantExternal ? 'true' : 'false',
-        });
-        const connection = await instance.connect();
-        const created = {
-          instance,
-          connection,
-          filePath: resolvedPath,
-          connIds: new Set(),
-          externalAccess: wantExternal,
-        };
-        poolByPath.set(poolKey, created);
-        return created;
-      })();
-      inflightPoolCreates.set(poolKey, pending);
-      try {
-        entry = await pending;
-      } finally {
-        inflightPoolCreates.delete(poolKey);
-      }
-    } else {
+    const pending = (async () => {
+      const mod = await loadDuckDbModule();
+      const instance = await mod.DuckDBInstance.create(resolvedPath, {
+        enable_external_access: wantExternal ? 'true' : 'false',
+      });
+      const connection = await instance.connect();
+      const created = {
+        instance,
+        connection,
+        filePath: resolvedPath,
+        connIds: new Set(),
+        externalAccess: wantExternal,
+      };
+      poolByPath.set(resolvedPath, created);
+      return created;
+    })();
+    inflightPoolCreates.set(resolvedPath, pending);
+    try {
       entry = await pending;
+    } finally {
+      inflightPoolCreates.delete(resolvedPath);
     }
   }
 
   if (!entry) throw new Error(`Failed to acquire DuckDB pool for ${resolvedPath}`);
   entry.connIds.add(conn.id);
-  pathByConnId.set(conn.id, poolKey);
+  pathByConnId.set(conn.id, resolvedPath);
   return entry;
 }
 
