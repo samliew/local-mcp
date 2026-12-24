@@ -136,6 +136,7 @@ function sleepAbortable(ms, signal) {
  *   getMeshCentralManager?: () => import('./meshcentral-manager.js').MeshCentralManager | null,
  *   getMeshCtrlClient?: () => import('./meshctrl-client.js').MeshCtrlClient | null,
  *   getMeshCentralSettings?: () => import('../shared/settings-store.js').MeshCentralSettings,
+ *   getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
@@ -193,6 +194,7 @@ export function createDesktopTaskAgentTools(deps) {
         const resp = await runSingleLlmTurn({
           llmRouter,
           serviceId: 'desktop',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You analyze desktop screenshots for an MCP client. Be concise, factual, and quote visible UI text/errors accurately.',
           userPrompt: `${question}${activeWindowText}`,
@@ -271,6 +273,7 @@ export function createDesktopTaskAgentTools(deps) {
           const resp = await runSingleLlmTurn({
             llmRouter,
             serviceId: 'desktop',
+            telemetry: deps.getTelemetry?.() ?? null,
             systemPrompt:
               'You watch desktop screenshots for a condition. Respond with JSON only: {"matched": boolean, "observation": string}.',
             userPrompt: `Condition: ${condition}`,
@@ -369,6 +372,7 @@ export function createDesktopTaskAgentTools(deps) {
         const resp = await runSingleLlmTurn({
           llmRouter,
           serviceId: 'desktop',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You transform clipboard text according to the user instruction. Output ONLY the transformed text with no extra commentary.',
           userPrompt: `Instruction: ${instruction}\n\nClipboard text:\n${sanitizeToolOutputForLlm(clipText, 12000)}`,
@@ -501,6 +505,7 @@ export function createDesktopTaskAgentTools(deps) {
         const resp = await runSingleLlmTurn({
           llmRouter,
           serviceId: 'desktop',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You analyze desktop screenshots to prepare a concise human handoff. Respond with JSON only: {"blocker": string, "suggestedAction": string}. Keep each field to 1-2 short factual sentences.',
           userPrompt: `${userContext ? `Agent context: ${userContext}\n` : ''}Identify what is currently blocking progress on screen and what action the human operator should take.${activeWindowText}`,
@@ -693,6 +698,7 @@ export function createDesktopTaskAgentTools(deps) {
         const resp = await runSingleLlmTurn({
           llmRouter,
           serviceId: 'desktop',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You diagnose local MeshCentral remote desktop issues for an operator. Respond with JSON only: {"healthy": boolean, "summary": string, "probableCause": string | null, "recommendedSteps": string[]}. Base conclusions strictly on the provided diagnostics.',
           userPrompt: `Question: ${question}\n\nDiagnostics:\n${sanitizeToolOutputForLlm(scrubbedJson, 12_000)}`,

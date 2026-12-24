@@ -36,6 +36,7 @@ const WRITE_LOOP_TOOL_NAMES = ['edit_file', 'apply_patch', 'write_file', 'create
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ *   getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
@@ -114,6 +115,7 @@ export function createFolderTaskAgentTools(deps) {
         const result = await runLlmToolLoop({
           llmRouter,
           serviceId: 'folder',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt: `You are Local Folder Task Agent. Accomplish the user's workspace task using the provided file/git tools. Be concise, cite exact file paths and line numbers, and stop as soon as you have the answer.${mountHint}\n${modeHint}`,
           userPrompt: task,
           tools: llmTools,
@@ -230,6 +232,7 @@ export function createFolderTaskAgentTools(deps) {
         const resp = await runSingleLlmTurn({
           llmRouter,
           serviceId: 'folder',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt: 'You are a senior code reviewer. Respond with concise, accurate JSON only.',
           userPrompt: prompt,
           timeoutMs: ta.timeoutMs,

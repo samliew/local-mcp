@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { selectResponseEncoding } from './mcp-transport.js';
@@ -35,6 +36,77 @@ export class PayloadTooLargeError extends Error {
 }
 
 /**
+ * Computes a weak HTTP ETag (`W/"<sha256-16hex>"`) from a Buffer or UTF-8 string.
+ *
+ * @param {Buffer | string} payload
+ * @returns {string}
+ */
+export function computeWeakEtag(payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+  const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  return `W/"${hash}"`;
+}
+
+/**
+ * Evaluates an incoming `If-None-Match` header against a target ETag using
+ * RFC 9110 weak comparison (supports comma-separated ETag lists and `*`).
+ *
+ * @param {import('node:http').IncomingMessage | { headers?: Record<string, string | string[] | undefined> }} req
+ * @param {string} etag
+ * @returns {boolean}
+ */
+export function matchesIfNoneMatch(req, etag) {
+  const raw = req?.headers?.['if-none-match'];
+  const header = Array.isArray(raw) ? raw.join(', ') : typeof raw === 'string' ? raw : '';
+  if (!header.trim()) return false;
+  const stripWeak = (/** @type {string} */ tag) => tag.trim().replace(/^W\//i, '');
+  const target = stripWeak(etag);
+  for (const part of header.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (trimmed === '*') return true;
+    if (stripWeak(trimmed) === target) return true;
+  }
+  return false;
+}
+
+/**
+ * Asynchronously compresses a payload using Brotli (quality 4, text mode by default)
+ * or Gzip (level 6) based on the client's `Accept-Encoding` header.
+ *
+ * @param {Buffer} raw
+ * @param {string | string[] | undefined} acceptEncoding
+ * @param {{ minCompressBytes?: number, textMode?: boolean, brotliQuality?: number, gzipLevel?: number }} [opts]
+ * @returns {Promise<{ body: Buffer, encoding: 'br' | 'gzip' | null }>}
+ */
+export async function compressPayload(raw, acceptEncoding, opts = {}) {
+  const minCompressBytes = opts.minCompressBytes ?? 512;
+  if (raw.length < minCompressBytes) {
+    return { body: raw, encoding: null };
+  }
+  const encoding = selectResponseEncoding(acceptEncoding);
+  if (encoding === 'br') {
+    /** @type {Record<number, number>} */
+    const params = {
+      [zlib.constants.BROTLI_PARAM_QUALITY]: opts.brotliQuality ?? 4,
+      [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+    };
+    if (opts.textMode !== false) {
+      params[zlib.constants.BROTLI_PARAM_MODE] = zlib.constants.BROTLI_MODE_TEXT;
+    }
+    const body = await brotliCompressAsync(raw, { params });
+    if (body.length >= raw.length) return { body: raw, encoding: null };
+    return { body, encoding: 'br' };
+  }
+  if (encoding === 'gzip') {
+    const body = await gzipAsync(raw, { level: opts.gzipLevel ?? 6 });
+    if (body.length >= raw.length) return { body: raw, encoding: null };
+    return { body, encoding: 'gzip' };
+  }
+  return { body: raw, encoding: null };
+}
+
+/**
  * Sends a JSON HTTP response with standard security headers.
  *
  * @param {import('node:http').ServerResponse} res
@@ -54,34 +126,48 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}) {
 }
 
 /**
- * Sends a JSON HTTP response with standard security headers and optional Brotli/Gzip
- * compression when the serialized UTF-8 payload is at least `minCompressBytes`.
+ * Sends a JSON HTTP response with standard security headers, optional weak `ETag` / `304`,
+ * and async Brotli (q=4, text mode) or Gzip compression.
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {number} statusCode
  * @param {unknown} payload
- * @param {{ minCompressBytes?: number, extraHeaders?: Record<string, string> }} [opts]
+ * @param {{ minCompressBytes?: number, etag?: boolean, extraHeaders?: Record<string, string> }} [opts]
  */
 export async function sendCompressedJson(req, res, statusCode, payload, opts = {}) {
   if (res.headersSent || res.writableEnded || res.destroyed) return;
-  const minCompressBytes = opts.minCompressBytes ?? 512;
   const raw = Buffer.from(JSON.stringify(payload), 'utf8');
-  const encoding = raw.length >= minCompressBytes ? selectResponseEncoding(req.headers['accept-encoding']) : null;
   /** @type {Record<string, string>} */
   const headers = {
     ...DEFAULT_SECURITY_HEADERS,
+    ...(opts.etag ? { 'cache-control': 'private, no-cache' } : {}),
     ...(opts.extraHeaders ?? {}),
     'content-type': 'application/json; charset=utf-8',
   };
-  let out = raw;
-  if (encoding === 'br') {
-    out = await brotliCompressAsync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
-    headers['content-encoding'] = 'br';
+  if (opts.etag && statusCode >= 200 && statusCode < 300) {
+    const etag = computeWeakEtag(raw);
+    headers.etag = etag;
     headers.vary = 'Accept-Encoding';
-  } else if (encoding === 'gzip') {
-    out = await gzipAsync(raw, { level: 6 });
-    headers['content-encoding'] = 'gzip';
+    if (matchesIfNoneMatch(req, etag)) {
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
+      res.writeHead(304, {
+        etag,
+        vary: 'Accept-Encoding',
+        'cache-control': headers['cache-control'],
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+      });
+      res.end();
+      return;
+    }
+  }
+  const { body: out, encoding } = await compressPayload(raw, req.headers['accept-encoding'], {
+    minCompressBytes: opts.minCompressBytes ?? 512,
+    textMode: true,
+  });
+  if (encoding) {
+    headers['content-encoding'] = encoding;
     headers.vary = 'Accept-Encoding';
   }
   headers['content-length'] = String(out.length);
@@ -91,16 +177,71 @@ export async function sendCompressedJson(req, res, statusCode, payload, opts = {
 }
 
 /**
- * Reads an incoming HTTP request body up to `maxBytes`, throwing {@link PayloadTooLargeError}
- * if exceeded and pausing (or destroying when `destroyOnOverflow` is true) the request stream.
- * Rejects with a 408 error and destroys the stream if reading stalls past `timeoutMs`.
+ * Sends an HTML HTTP response with CSP/security headers, optional weak `ETag` / `304`,
+ * and async Brotli (q=4, text mode) or Gzip compression.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {number} statusCode
+ * @param {string} html
+ * @param {{ csp?: string, etag?: boolean, minCompressBytes?: number, extraHeaders?: Record<string, string> }} [opts]
+ */
+export async function sendCompressedHtml(req, res, statusCode, html, opts = {}) {
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
+  const raw = Buffer.from(html, 'utf8');
+  /** @type {Record<string, string>} */
+  const headers = {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': opts.etag ? 'private, no-cache' : 'no-store',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    ...(opts.csp ? { 'content-security-policy': opts.csp } : {}),
+    ...(opts.extraHeaders ?? {}),
+  };
+  if (opts.etag && statusCode >= 200 && statusCode < 300) {
+    const etag = computeWeakEtag(raw);
+    headers.etag = etag;
+    headers.vary = 'Accept-Encoding';
+    if (matchesIfNoneMatch(req, etag)) {
+      if (res.headersSent || res.writableEnded || res.destroyed) return;
+      res.writeHead(304, {
+        etag,
+        vary: 'Accept-Encoding',
+        'cache-control': headers['cache-control'],
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+        'referrer-policy': 'no-referrer',
+        ...(opts.csp ? { 'content-security-policy': opts.csp } : {}),
+      });
+      res.end();
+      return;
+    }
+  }
+  const { body: out, encoding } = await compressPayload(raw, req.headers['accept-encoding'], {
+    minCompressBytes: opts.minCompressBytes ?? 512,
+    textMode: true,
+  });
+  if (encoding) {
+    headers['content-encoding'] = encoding;
+    headers.vary = 'Accept-Encoding';
+  }
+  headers['content-length'] = String(out.length);
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
+  res.writeHead(statusCode, headers);
+  res.end(out);
+}
+
+/**
+ * Reads an incoming HTTP request body as a raw `Buffer` up to `maxBytes`, throwing
+ * {@link PayloadTooLargeError} if exceeded. Used for exact HMAC-SHA256 verification.
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {number} [maxBytes]
  * @param {{ tooLargeMessage?: string, disconnectMessage?: string, destroyOnOverflow?: boolean, timeoutMs?: number }} [opts]
- * @returns {Promise<string>}
+ * @returns {Promise<Buffer>}
  */
-export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}) {
+export async function readBoundedRawBody(req, maxBytes = 2 * 1024 * 1024, opts = {}) {
   const tooLargeMessage = opts.tooLargeMessage ?? 'Request body exceeds maximum allowed size.';
   const disconnectMessage = opts.disconnectMessage ?? 'Client disconnected before completing request body';
   const destroyOnOverflow = opts.destroyOnOverflow ?? false;
@@ -123,7 +264,7 @@ export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}
       req.removeListener?.('error', onError);
       req.removeListener?.('close', onClose);
     };
-    const finish = (/** @type {Error | null} */ err, /** @type {string} */ value = '') => {
+    const finish = (/** @type {Error | null} */ err, /** @type {Buffer} */ value = Buffer.alloc(0)) => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -168,7 +309,7 @@ export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}
       }
       chunks.push(buf);
     };
-    const onEnd = () => finish(null, Buffer.concat(chunks).toString('utf8'));
+    const onEnd = () => finish(null, Buffer.concat(chunks));
     const onError = (/** @type {unknown} */ err) => finish(err instanceof Error ? err : new Error(String(err)));
     const onClose = () => {
       if (!settled) {
@@ -181,4 +322,18 @@ export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}
     req.on('error', onError);
     req.on('close', onClose);
   });
+}
+
+/**
+ * Reads an incoming HTTP request body up to `maxBytes` as a UTF-8 string, throwing
+ * {@link PayloadTooLargeError} if exceeded.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} [maxBytes]
+ * @param {{ tooLargeMessage?: string, disconnectMessage?: string, destroyOnOverflow?: boolean, timeoutMs?: number }} [opts]
+ * @returns {Promise<string>}
+ */
+export async function readBoundedBody(req, maxBytes = 2 * 1024 * 1024, opts = {}) {
+  const buf = await readBoundedRawBody(req, maxBytes, opts);
+  return buf.toString('utf8');
 }

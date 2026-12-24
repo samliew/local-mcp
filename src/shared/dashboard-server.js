@@ -20,9 +20,18 @@ import { redactInlineCredentials } from './audit-log.js';
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
 import { buildServiceNavItems, escapeHtml } from './dashboard-shell.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
-import { sendJson as sendHttpJson } from './http-utils.js';
+import {
+  compressPayload,
+  computeWeakEtag,
+  matchesIfNoneMatch,
+  sendCompressedHtml,
+  sendCompressedJson,
+  sendJson as sendHttpJson,
+} from './http-utils.js';
 import { redactToken } from './keyring-store.js';
 import { loadReadmeHtml, renderMarkdownToHtml } from './markdown-renderer.js';
+import { selectResponseEncoding } from './mcp-transport.js';
+import { formatPrometheusMetrics } from './metrics-exporter.js';
 import { isSameMachineRequest } from './rate-limiter.js';
 import { SELF_REPAIR_SERVICE_IDS } from './service-self-repair.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
@@ -36,17 +45,20 @@ const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
 const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
 const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
 const IDIOMORPH_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'idiomorph.bundle.js');
+const UPLOT_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'uplot.css');
+const UPLOT_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'uplot.bundle.js');
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
 
 /** @type {string | null} */
 let cachedPackageVersion = null;
 
-/** @type {Map<string, { mtimeMs: number, size: number, body: Buffer, etag: string }>} */
+/** @type {Map<string, { mtimeMs: number, size: number, body: Buffer, etag: string, br?: Buffer, gzip?: Buffer }>} */
 const staticAssetCache = new Map();
 
 /**
- * Serves a built static dashboard asset with mtime-validated in-memory caching and `ETag` / `304` support.
+ * Serves a built static dashboard asset with mtime-validated in-memory caching,
+ * lazy pre-compressed Brotli/Gzip variants, and RFC 9110 weak `ETag` / `304` support.
  *
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
@@ -60,28 +72,58 @@ async function serveCachedStaticAsset(req, res, filePath, contentType, missingEr
     let entry = staticAssetCache.get(filePath);
     if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
       const body = await readFile(filePath);
-      const hash = crypto.createHash('sha256').update(body).digest('hex').slice(0, 16);
-      entry = { mtimeMs: st.mtimeMs, size: st.size, body, etag: `"${hash}"` };
+      entry = { mtimeMs: st.mtimeMs, size: st.size, body, etag: computeWeakEtag(body) };
       staticAssetCache.set(filePath, entry);
     }
-    const ifNoneMatch = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : '';
-    if (ifNoneMatch === entry.etag) {
+    if (matchesIfNoneMatch(req, entry.etag)) {
       res.writeHead(304, {
         etag: entry.etag,
+        vary: 'Accept-Encoding',
         'cache-control': 'no-cache',
         'x-content-type-options': 'nosniff',
       });
       res.end();
       return;
     }
-    res.writeHead(200, {
+    let out = entry.body;
+    /** @type {'br' | 'gzip' | null} */
+    let encoding = null;
+    if (entry.body.byteLength >= 512) {
+      const preferred = selectResponseEncoding(req.headers['accept-encoding']);
+      if (preferred === 'br') {
+        if (!entry.br) {
+          const compressed = await compressPayload(entry.body, 'br', { minCompressBytes: 512, textMode: true });
+          entry.br = compressed.encoding === 'br' ? compressed.body : entry.body;
+        }
+        if (entry.br.byteLength < entry.body.byteLength) {
+          out = entry.br;
+          encoding = 'br';
+        }
+      } else if (preferred === 'gzip') {
+        if (!entry.gzip) {
+          const compressed = await compressPayload(entry.body, 'gzip', { minCompressBytes: 512, textMode: true });
+          entry.gzip = compressed.encoding === 'gzip' ? compressed.body : entry.body;
+        }
+        if (entry.gzip.byteLength < entry.body.byteLength) {
+          out = entry.gzip;
+          encoding = 'gzip';
+        }
+      }
+    }
+    /** @type {Record<string, string>} */
+    const headers = {
       'content-type': contentType,
-      'content-length': String(entry.body.byteLength),
+      'content-length': String(out.byteLength),
       etag: entry.etag,
+      vary: 'Accept-Encoding',
       'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff',
-    });
-    res.end(entry.body);
+    };
+    if (encoding) {
+      headers['content-encoding'] = encoding;
+    }
+    res.writeHead(200, headers);
+    res.end(out);
   } catch {
     sendJson(res, 404, { error: missingError });
   }
@@ -114,6 +156,7 @@ const MAX_SSE_CLIENTS = 50;
 /**
  * @typedef {Object} DashboardController
  * @property {() => Promise<Record<string, unknown>>} getStatusSnapshot
+ * @property {() => Record<string, unknown> | Promise<Record<string, unknown>>} [getMetricsSnapshot]
  * @property {(paused?: boolean) => Promise<Record<string, unknown>>} setPaused
  * @property {(enabled: boolean) => Promise<Record<string, unknown>>} setFunnelEnabled
  * @property {(enabled: boolean) => Promise<Record<string, unknown>>} [setStartupEnabled]
@@ -195,6 +238,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateAutomationSettings]
  * @property {(payload: Record<string, unknown>) => Promise<Record<string, unknown>>} [automationSaveWorkflow]
  * @property {(id: string) => Promise<Record<string, unknown>>} [automationDeleteWorkflow]
+ * @property {(id: string) => Promise<{ workflowId: string, secret: string }>} [automationRotateWebhookSecret]
+ * @property {(id: string) => Promise<{ workflowId: string, deleted: boolean }>} [automationDeleteWebhookSecret]
  * @property {(id: string, inputs?: Record<string, unknown>) => Promise<Record<string, unknown>>} [automationDryRunWorkflow]
  * @property {(id: string, inputs?: Record<string, unknown>) => Promise<Record<string, unknown>>} [automationRunWorkflow]
  * @property {(runId: string) => Promise<Record<string, unknown>>} [automationCancelRun]
@@ -624,23 +669,19 @@ function renderDisabledServiceHtml(serviceName) {
 }
 
 /**
- * Sends a UTF-8 HTML response with strict dashboard CSP and anti-clickjacking headers.
+ * Sends a compressed dashboard HTML response with CSP, security headers, and optional weak ETag.
  *
+ * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  * @param {number} statusCode
  * @param {string} html
+ * @param {{ etag?: boolean }} [opts]
  */
-function sendHtml(res, statusCode, html) {
-  res.writeHead(statusCode, {
-    'content-type': 'text/html; charset=utf-8',
-    'content-length': String(Buffer.byteLength(html)),
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
-    'referrer-policy': 'no-referrer',
-    'content-security-policy': DASHBOARD_HTML_CSP,
+async function sendDashboardHtml(req, res, statusCode, html, opts = {}) {
+  await sendCompressedHtml(req, res, statusCode, html, {
+    csp: DASHBOARD_HTML_CSP,
+    etag: opts.etag ?? statusCode === 200,
   });
-  res.end(html);
 }
 
 /**
@@ -1013,6 +1054,48 @@ export class DashboardServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/assets/uplot.css') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          UPLOT_CSS_PATH,
+          'text/css; charset=utf-8',
+          'uplot.css not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/uplot.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          UPLOT_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'uplot.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/metrics') {
+        if (!isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))) {
+          sendJson(res, 403, { error: 'Prometheus /metrics endpoint is restricted to loopback requests only.' });
+          return;
+        }
+        const status = this._controller.getMetricsSnapshot
+          ? await this._controller.getMetricsSnapshot()
+          : await this._controller.getStatusSnapshot();
+        const body = formatPrometheusMetrics(status);
+        res.writeHead(200, {
+          'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+          'content-length': String(Buffer.byteLength(body)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+        });
+        res.end(body);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/') {
         const html = this._controller.getSharedDashboardState
           ? renderSharedDashboardView(
@@ -1023,7 +1106,7 @@ export class DashboardServer {
               })
             )
           : renderDashboardHtml(this._buildNavItems());
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
@@ -1031,13 +1114,13 @@ export class DashboardServer {
         const snap = await this._controller.getStatusSnapshot();
         const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
         const html = renderDashboardHtml(this._buildNavItems(), { paused: Boolean(proxyInfo?.paused) });
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/folder') {
         if (!this._controller.getFolderDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local Folder service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Folder service'));
           return;
         }
         const html = renderFolderDashboardView(
@@ -1045,13 +1128,13 @@ export class DashboardServer {
             await this._controller.getFolderDashboardState()
           )
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/terminal') {
         if (!this._controller.getTerminalDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local Terminal service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Terminal service'));
           return;
         }
         const html = renderTerminalDashboardView(
@@ -1061,13 +1144,13 @@ export class DashboardServer {
             isWindows: process.platform === 'win32',
           })
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/desktop') {
         if (!this._controller.getDesktopDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local Desktop service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Desktop service'));
           return;
         }
         const html = renderDesktopDashboardView(
@@ -1077,13 +1160,13 @@ export class DashboardServer {
             isWindows: process.platform === 'win32',
           })
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/download') {
         if (!this._controller.getDownloadDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local Download service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Download service'));
           return;
         }
         const html = renderDownloadDashboardView(
@@ -1091,13 +1174,13 @@ export class DashboardServer {
             await this._controller.getDownloadDashboardState()
           )
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/connector') {
         if (!this._controller.getConnectorDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local Connector service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Connector service'));
           return;
         }
         const connectorState = await this._controller.getConnectorDashboardState();
@@ -1107,25 +1190,25 @@ export class DashboardServer {
             ...connectorState,
           })
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/db') {
         if (!this._controller.getDbDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local DB service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local DB service'));
           return;
         }
         const html = renderDbDashboardView(
           /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (await this._controller.getDbDashboardState())
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
       if (method === 'GET' && pathname === '/automation') {
         if (!this._controller.getAutomationDashboardState) {
-          sendHtml(res, 501, renderDisabledServiceHtml('Local Automation service'));
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Automation service'));
           return;
         }
         const html = renderAutomationDashboardView(
@@ -1133,7 +1216,7 @@ export class DashboardServer {
             await this._controller.getAutomationDashboardState()
           )
         );
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
@@ -1160,7 +1243,7 @@ export class DashboardServer {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const html = `<!doctype html><meta charset="utf-8"><title>OAuth Error</title><p>${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
-          sendHtml(res, 400, html);
+          await sendDashboardHtml(req, res, 400, html);
         }
         return;
       }
@@ -1196,7 +1279,7 @@ export class DashboardServer {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const html = `<!doctype html><meta charset="utf-8"><title>OAuth Sign-In Failed</title><p>OAuth sign-in failed: ${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
-          sendHtml(res, 400, html);
+          await sendDashboardHtml(req, res, 400, html);
         }
         return;
       }
@@ -1244,7 +1327,7 @@ export class DashboardServer {
           updateLog,
           isSameMachine: isSameMachineRequest(req),
         });
-        sendHtml(res, 200, html);
+        await sendDashboardHtml(req, res, 200, html);
         return;
       }
 
@@ -1279,7 +1362,7 @@ export class DashboardServer {
           res.end(body);
           return;
         }
-        sendJson(res, 200, payload);
+        await sendCompressedJson(req, res, 200, payload, { etag: true });
         return;
       }
 
@@ -1443,7 +1526,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/status') {
         const status = await this._controller.getStatusSnapshot();
-        sendJson(res, 200, status);
+        await sendCompressedJson(req, res, 200, status, { etag: true });
         return;
       }
 
@@ -1583,7 +1666,7 @@ export class DashboardServer {
           limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined,
           offset: rawOffset !== undefined && Number.isFinite(rawOffset) ? rawOffset : undefined,
         });
-        sendJson(res, 200, result);
+        await sendCompressedJson(req, res, 200, result, { etag: true });
         return;
       }
 
@@ -1592,7 +1675,7 @@ export class DashboardServer {
         const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
         const service = sp.get('service') || undefined;
         const rows = this._auditLog.queryTelemetryHistory(Number.isFinite(hours) ? hours : 24, service);
-        sendJson(res, 200, { hours: Number.isFinite(hours) ? hours : 24, rows });
+        await sendCompressedJson(req, res, 200, { hours: Number.isFinite(hours) ? hours : 24, rows }, { etag: true });
         return;
       }
 
@@ -1606,7 +1689,7 @@ export class DashboardServer {
           service,
           limit: Number.isFinite(rawLimit) ? rawLimit : 15,
         });
-        sendJson(res, 200, result);
+        await sendCompressedJson(req, res, 200, result, { etag: true });
         return;
       }
 
@@ -3100,7 +3183,7 @@ export class DashboardServer {
           return;
         }
         const state = await this._controller.getAutomationDashboardState();
-        sendJson(res, 200, { ok: true, ...state });
+        await sendCompressedJson(req, res, 200, { ok: true, ...state }, { etag: true });
         return;
       }
 
@@ -3128,6 +3211,40 @@ export class DashboardServer {
         const body = await readJsonBody(req);
         try {
           const result = await this._controller.automationSaveWorkflow(body);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      const webhookRotateMatch =
+        method === 'POST' ? /^\/api\/automation\/workflows\/([^/]+)\/webhook-secret\/rotate$/.exec(pathname) : null;
+      if (webhookRotateMatch) {
+        if (!this._controller.automationRotateWebhookSecret) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        try {
+          const result = await this._controller.automationRotateWebhookSecret(webhookRotateMatch[1]);
+          this.broadcastState(await this._controller.getStatusSnapshot());
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      const webhookDeleteMatch =
+        method === 'DELETE' ? /^\/api\/automation\/workflows\/([^/]+)\/webhook-secret$/.exec(pathname) : null;
+      if (webhookDeleteMatch) {
+        if (!this._controller.automationDeleteWebhookSecret) {
+          sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
+          return;
+        }
+        try {
+          const result = await this._controller.automationDeleteWebhookSecret(webhookDeleteMatch[1]);
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {

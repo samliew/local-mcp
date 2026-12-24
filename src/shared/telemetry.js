@@ -30,6 +30,12 @@
  * @property {number} agentVisionFallbacks
  * @property {number} agentHandoffs
  * @property {number} agentTimeouts
+ * @property {number} llmInputTokens
+ * @property {number} llmOutputTokens
+ * @property {number} llmCacheReadTokens
+ * @property {number} llmCacheWriteTokens
+ * @property {number} snapshotDiffHits
+ * @property {number} snapshotCharsSaved
  * @property {Array<{ tool: string, count: number }>} topTools
  */
 
@@ -80,6 +86,12 @@ export class TelemetryTracker {
     this._agentVisionFallbacks = 0;
     this._agentHandoffs = 0;
     this._agentTimeouts = 0;
+    this._llmInputTokens = 0;
+    this._llmOutputTokens = 0;
+    this._llmCacheReadTokens = 0;
+    this._llmCacheWriteTokens = 0;
+    this._snapshotDiffHits = 0;
+    this._snapshotCharsSaved = 0;
   }
 
   /**
@@ -200,6 +212,36 @@ export class TelemetryTracker {
   }
 
   /**
+   * Records cumulative LLM token usage (input, output, cache reads, cache writes).
+   *
+   * @param {{ inputTokens?: number, outputTokens?: number, cacheReadTokens?: number, cacheWriteTokens?: number } | null | undefined} usage
+   */
+  recordLlmUsage(usage) {
+    if (!usage || typeof usage !== 'object') return;
+    const add = (/** @type {unknown} */ v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+    };
+    this._llmInputTokens += add(usage.inputTokens);
+    this._llmOutputTokens += add(usage.outputTokens);
+    this._llmCacheReadTokens += add(usage.cacheReadTokens);
+    this._llmCacheWriteTokens += add(usage.cacheWriteTokens);
+  }
+
+  /**
+   * Records an ARIA snapshot diff hit and characters saved vs. sending a full snapshot.
+   *
+   * @param {number} savedChars
+   */
+  recordSnapshotDiff(savedChars) {
+    this._snapshotDiffHits++;
+    const n = Number(savedChars);
+    if (Number.isFinite(n) && n > 0) {
+      this._snapshotCharsSaved += Math.round(n);
+    }
+  }
+
+  /**
    * Returns a snapshot of performance metrics for the local dashboard.
    *
    * @returns {TelemetrySnapshot}
@@ -244,6 +286,12 @@ export class TelemetryTracker {
       agentVisionFallbacks: this._agentVisionFallbacks,
       agentHandoffs: this._agentHandoffs,
       agentTimeouts: this._agentTimeouts,
+      llmInputTokens: this._llmInputTokens,
+      llmOutputTokens: this._llmOutputTokens,
+      llmCacheReadTokens: this._llmCacheReadTokens,
+      llmCacheWriteTokens: this._llmCacheWriteTokens,
+      snapshotDiffHits: this._snapshotDiffHits,
+      snapshotCharsSaved: this._snapshotCharsSaved,
       topTools,
     };
   }

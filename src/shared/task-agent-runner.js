@@ -100,6 +100,7 @@ function createDeadlineController(timeoutMs, callerSignal) {
  *
  * @param {{
  *   llmRouter: LlmProviderRouter,
+ *   telemetry?: import('./telemetry.js').TelemetryTracker | null,
  *   serviceId: string,
  *   systemPrompt: string,
  *   userPrompt: string,
@@ -133,6 +134,7 @@ export async function runSingleLlmTurn(opts) {
       deadline.signal,
       { serviceId: opts.serviceId }
     );
+    if (resp.usage) opts.telemetry?.recordLlmUsage?.(resp.usage);
     return {
       text: resp.text,
       providerId: resp.providerId,
@@ -156,6 +158,7 @@ export async function runSingleLlmTurn(opts) {
  *
  * @param {{
  *   llmRouter: LlmProviderRouter,
+ *   telemetry?: import('./telemetry.js').TelemetryTracker | null,
  *   serviceId: string,
  *   systemPrompt: string,
  *   userPrompt: string,
@@ -225,6 +228,7 @@ export async function runLlmToolLoop(opts) {
         deadline.signal,
         { serviceId: opts.serviceId }
       );
+      if (resp.usage) opts.telemetry?.recordLlmUsage?.(resp.usage);
       lastProviderId = resp.providerId;
       lastModel = resp.model;
       lastKind = resp.kind;

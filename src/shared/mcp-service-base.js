@@ -896,7 +896,29 @@ export class McpServiceBase {
     const isStreamableGet =
       subPath === '/mcp' && httpMethod === 'GET' && String(req.headers.accept ?? '').includes('text/event-stream');
     if ((subPath === '/sse' && httpMethod === 'GET') || isStreamableGet) {
-      const sessionId = crypto.randomUUID();
+      const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
+      const rawReqSid = req.headers['mcp-session-id'];
+      const requestedSid = Array.isArray(rawReqSid) ? rawReqSid[0] : (rawReqSid ?? null);
+      const rawLastEventId = req.headers['last-event-id'];
+      const lastEventId = Array.isArray(rawLastEventId) ? rawLastEventId[0] : (rawLastEventId ?? null);
+
+      /** @type {string} */
+      let sessionId = crypto.randomUUID();
+      let canReplay = false;
+      if (isStreamableGet && requestedSid) {
+        if (!/^[A-Za-z0-9._-]{1,128}$/.test(requestedSid)) {
+          sendJson(res, 400, { error: 'Invalid Mcp-Session-Id header.' });
+          return;
+        }
+        const existingOwner = this._sseManager.getRetainedOwner(requestedSid);
+        if (existingOwner && existingOwner !== callerIdentity) {
+          sendJson(res, 403, { error: 'Forbidden: session belongs to another caller.' });
+          return;
+        }
+        sessionId = requestedSid;
+        canReplay = Boolean(lastEventId && (!existingOwner || existingOwner === callerIdentity));
+      }
+
       const tokenSeg = authContext.pathToken ? `/${encodeURIComponent(authContext.pathToken)}` : '';
       res.setTimeout(0);
       res.writeHead(200, {
@@ -905,18 +927,36 @@ export class McpServiceBase {
         connection: 'keep-alive',
         'x-accel-buffering': 'no',
         'x-content-type-options': 'nosniff',
+        ...(isStreamableGet ? { 'mcp-session-id': sessionId } : {}),
       });
       if (!isStreamableGet) {
         res.write(`event: endpoint\ndata: ${this.routePrefix}/messages${tokenSeg}?sessionId=${sessionId}\n\n`);
       } else {
         res.write(': connected\n\n');
       }
-      const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
       this._sseManager.add(sessionId, res, req, { owner: callerIdentity });
+      if (canReplay && lastEventId) {
+        this._sseManager.replaySince(sessionId, lastEventId, res, callerIdentity);
+      }
       return;
     }
 
     if (subPath === '/mcp' && httpMethod === 'DELETE') {
+      const callerIdentity = authContext.keyId ?? authContext.clientId ?? clientIp;
+      const rawReqSid = req.headers['mcp-session-id'];
+      const requestedSid = Array.isArray(rawReqSid) ? rawReqSid[0] : (rawReqSid ?? null);
+      if (requestedSid) {
+        if (!/^[A-Za-z0-9._-]{1,128}$/.test(requestedSid)) {
+          sendJson(res, 400, { error: 'Invalid Mcp-Session-Id header.' });
+          return;
+        }
+        const existingOwner = this._sseManager.getRetainedOwner(requestedSid);
+        if (existingOwner && existingOwner !== callerIdentity) {
+          sendJson(res, 403, { error: 'Forbidden: session belongs to another caller.' });
+          return;
+        }
+        this._sseManager.deleteSession(requestedSid);
+      }
       sendJson(res, 200, { ok: true });
       return;
     }

@@ -2535,6 +2535,37 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'automation-webhook-secret-rotate-post',
+    method: 'POST',
+    path: '/api/automation/workflows/:id/webhook-secret/rotate',
+    category: 'local-automation',
+    summary: 'Generate or rotate HMAC-SHA256 webhook signing secret',
+    description:
+      'Generates a fresh 256-bit hex HMAC-SHA256 signing secret for the specified workflow and stores it in 0o600 webhook-secrets.json. Returned once in the response.',
+    requestExample: {},
+    responseExample: { ok: true, workflowId: 'daily-brief', secret: '<64-hex-chars>' },
+    statusCodes: [
+      { code: 200, description: 'New secret generated and persisted.' },
+      { code: 400, description: 'Workflow not found.' },
+      { code: 501, description: 'Local Automation service is not enabled.' },
+    ],
+  },
+  {
+    id: 'automation-webhook-secret-delete',
+    method: 'DELETE',
+    path: '/api/automation/workflows/:id/webhook-secret',
+    category: 'local-automation',
+    summary: 'Delete stored webhook signing secret for a workflow',
+    description:
+      'Removes the persisted HMAC-SHA256 signing secret for the specified workflow, immediately revoking inbound webhook access.',
+    requestExample: null,
+    responseExample: { ok: true, workflowId: 'daily-brief', deleted: true },
+    statusCodes: [
+      { code: 200, description: 'Secret deleted.' },
+      { code: 501, description: 'Local Automation service is not enabled.' },
+    ],
+  },
+  {
     id: 'automation-workflows-dry-run-post',
     method: 'POST',
     path: '/api/automation/workflows/dry-run',

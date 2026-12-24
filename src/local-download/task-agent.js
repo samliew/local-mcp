@@ -30,7 +30,7 @@ const INNER_DOWNLOAD_TOOLS = [
 /**
  * Creates the `download_run_task` Task Agent tool for `LocalDownloadService`.
  *
- * @param {{ getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null, getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings, getSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getReadOnly: () => boolean, getDisabledTools?: () => Set<string>, getToolsMap: () => Map<string, McpToolEntry>, buildContext: (signal?: AbortSignal) => Record<string, unknown> }} deps
+ * @param {{ getLlmRouter: () => import('../shared/llm-providers.js').LlmProviderRouter | null, getTaskAgentSettings: () => import('../shared/settings-store.js').TaskAgentSettings, getSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getReadOnly: () => boolean, getDisabledTools?: () => Set<string>, getToolsMap: () => Map<string, McpToolEntry>, buildContext: (signal?: AbortSignal) => Record<string, unknown>, getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null }} deps
  * @returns {McpToolEntry[]}
  */
 export function createDownloadTaskAgentTools(deps) {
@@ -108,6 +108,7 @@ export function createDownloadTaskAgentTools(deps) {
         const result = await runLlmToolLoop({
           llmRouter,
           serviceId: 'download',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You are a disciplined download automation assistant operating Mister Download Manager via MCP tools. Inspect URLs/formats before downloading when helpful, respect folder and policy guardrails, wait for active downloads when asked, and report concise factual results.',
           userPrompt: task,

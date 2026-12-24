@@ -15,6 +15,7 @@ import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
 import { CronScheduler } from './scheduler.js';
 import { buildMacroTools, createAutomationTools } from './tools.js';
+import { handleInboundWebhook, WebhookSecretStore } from './webhook-trigger.js';
 import { WorkflowRunner } from './workflow-runner.js';
 import { WorkflowStore } from './workflow-store.js';
 
@@ -99,12 +100,19 @@ export class LocalAutomationService extends McpServiceBase {
 
     const dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
 
+    this._webhookSecrets = new WebhookSecretStore(path.join(dataDir, 'webhook-secrets.json'));
+    this._webhookNotifier = options.webhookNotifier ?? null;
+    this._webhookInFlight = { count: 0 };
+
     this._workflowStore =
       options.workflowStore ??
       new WorkflowStore({
         dataDir,
         workflowsDir: options.workflowsDir,
         auditStore: options.auditStore ?? null,
+        onDelete: (id) => {
+          this._webhookSecrets.deleteSecret(id);
+        },
       });
 
     /** @type {import('./workflow-runner.js').DispatchToolFn} */
@@ -158,6 +166,8 @@ export class LocalAutomationService extends McpServiceBase {
           writeStepCount: analysis.writeSteps.length,
           requiredScopes: analysis.requiredScopes,
           schedule: wf.schedule ?? null,
+          webhook: wf.webhook ?? null,
+          webhookSecretConfigured: this._webhookSecrets.hasSecret(wf.id),
         };
       });
       return {
@@ -320,11 +330,8 @@ export class LocalAutomationService extends McpServiceBase {
   getTelemetry() {
     const snap = this._telemetryTracker.getSnapshot();
     return {
+      ...snap,
       ...this._telemetry,
-      sampleCount: snap.sampleCount,
-      p50Ms: snap.p50Ms,
-      p95Ms: snap.p95Ms,
-      topTools: snap.topTools,
     };
   }
 
@@ -338,5 +345,58 @@ export class LocalAutomationService extends McpServiceBase {
     if (tool.name === 'automation_workflow_run' || tool.name.startsWith('macro_')) {
       this._telemetry.workflowRuns += 1;
     }
+  }
+
+  /**
+   * Generates or rotates the HMAC-SHA256 signing secret for `workflowId`.
+   *
+   * @param {string} workflowId
+   * @returns {{ workflowId: string, secret: string }}
+   */
+  rotateWebhookSecret(workflowId) {
+    const wf = this._workflowStore.get(workflowId);
+    if (!wf) {
+      throw new Error(`Workflow "${workflowId}" not found.`);
+    }
+    const secret = this._webhookSecrets.generateSecret(wf.id);
+    return { workflowId: wf.id, secret };
+  }
+
+  /**
+   * Deletes the stored webhook secret for `workflowId`.
+   *
+   * @param {string} workflowId
+   * @returns {{ workflowId: string, deleted: boolean }}
+   */
+  deleteWebhookSecret(workflowId) {
+    const deleted = this._webhookSecrets.deleteSecret(workflowId);
+    return { workflowId, deleted };
+  }
+
+  /**
+   * Handles an inbound `POST /automation/hook/:workflowId` webhook request from `GatewayServer`.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {string} workflowId
+   * @param {{
+   *   isPaused: () => boolean,
+   *   rateLimiter: import('../shared/rate-limiter.js').RateLimiter,
+   *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   sync?: boolean,
+   * }} deps
+   */
+  async handleWebhookRequest(req, res, workflowId, deps) {
+    await handleInboundWebhook(req, res, workflowId, {
+      isPaused: deps.isPaused,
+      rateLimiter: deps.rateLimiter,
+      secretStore: this._webhookSecrets,
+      getWorkflow: (id) => this._workflowStore.get(id),
+      workflowRunner: this._runner,
+      webhookNotifier: this._webhookNotifier,
+      auditLog: deps.auditLog ?? this._auditLog,
+      sync: deps.sync,
+      inFlightCounter: this._webhookInFlight,
+    });
   }
 }

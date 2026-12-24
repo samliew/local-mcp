@@ -35,12 +35,14 @@ export class WorkflowStore {
    *   dataDir?: string,
    *   workflowsDir?: string,
    *   auditStore?: import('../shared/audit-store.js').AuditStore | null,
+   *   onDelete?: (id: string) => void,
    * }} [opts]
    */
   constructor(opts = {}) {
     const baseDataDir = opts.dataDir ?? path.join(os.homedir(), '.local-mcp');
     this._workflowsDir = opts.workflowsDir ?? path.join(baseDataDir, 'automation', 'workflows');
     this._auditStore = opts.auditStore ?? null;
+    this._onDelete = opts.onDelete ?? null;
     /** @type {Map<string, import('./schema.js').WorkflowDefinition>} */
     this._workflows = new Map();
     /** @type {import('./schema.js').WorkflowRunRecord[]} */
@@ -174,6 +176,13 @@ export class WorkflowStore {
         } catch {
           // ignore
         }
+      }
+    }
+    if (existed) {
+      try {
+        this._onDelete?.(cleanId);
+      } catch {
+        // Ignore cleanup callback errors.
       }
     }
     return existed;

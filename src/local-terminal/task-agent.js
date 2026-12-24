@@ -44,6 +44,7 @@ function sleepAbortable(ms, signal) {
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ *   getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
@@ -112,6 +113,7 @@ export function createTerminalTaskAgentTools(deps) {
         const result = await runLlmToolLoop({
           llmRouter,
           serviceId: 'terminal',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt: `You are Local Terminal Task Agent. Drive the PTY tools to achieve the user's goal cleanly and concisely. Always verify command output via terminal_read or terminal_exec before concluding.${contextHints ? `\n${contextHints}` : ''}`,
           userPrompt: goal,
           tools: llmTools,
@@ -258,6 +260,7 @@ export function createTerminalTaskAgentTools(deps) {
             const resp = await runSingleLlmTurn({
               llmRouter,
               serviceId: 'terminal',
+              telemetry: deps.getTelemetry?.() ?? null,
               systemPrompt:
                 'You monitor terminal logs. Respond with JSON only: {"matched": boolean, "status": "matched"|"error"|"waiting", "reason": string}.',
               userPrompt: `Condition: ${condition}\n\nRecent terminal output:\n${sanitizeToolOutputForLlm(accumulated, 6000)}`,
@@ -350,6 +353,7 @@ export function createTerminalTaskAgentTools(deps) {
         const resp = await runSingleLlmTurn({
           llmRouter,
           serviceId: 'terminal',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You diagnose failed terminal commands. Respond with JSON only: {"rootCause": string, "category": string, "suggestedFix": string, "relevantLines": string[]}.',
           userPrompt: `${meta ? `${meta}\n\n` : ''}Terminal output:\n${sanitizeToolOutputForLlm(text.slice(-10000), 10000)}`,

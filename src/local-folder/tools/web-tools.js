@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
+// @ts-expect-error — turndown-plugin-gfm ships no TypeScript declaration file
+import turndownPluginGfm from 'turndown-plugin-gfm';
 import { z } from 'zod';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
 import { LruCache } from '../perf.js';
@@ -14,6 +16,12 @@ const turndown = new TurndownService({
   codeBlockStyle: 'fenced',
   bulletListMarker: '-',
 });
+const gfmPlugin = /** @type {{ gfm?: Parameters<TurndownService['use']>[0] }} */ (
+  /** @type {unknown} */ (turndownPluginGfm)
+).gfm;
+if (typeof gfmPlugin === 'function') {
+  turndown.use(gfmPlugin);
+}
 turndown.remove(['script', 'style', 'noscript', 'template']);
 
 /**

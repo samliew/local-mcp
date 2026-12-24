@@ -3667,3 +3667,19 @@ dialog.lmcp-diff-dialog {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+// uPlot dark-mode overrides for Overview telemetry charts
+.telemetry-uplot-host {
+  width: 100%;
+  min-height: 170px;
+}
+
+.telemetry-uplot-host .uplot {
+  font-family: inherit;
+  color: var(--text, #e2e8f0);
+}
+
+.telemetry-uplot-host .u-legend {
+  font-size: 0.78rem;
+  color: var(--muted, #94a3b8);
+}

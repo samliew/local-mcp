@@ -158,9 +158,15 @@ function renderWorkflowRowsHtml(workflows) {
       const stepCount = Number(wf.stepCount || 0);
       const writeSteps = Number(wf.writeStepCount || 0);
       const schedule = /** @type {Record<string, unknown> | null} */ (wf.schedule || null);
+      const webhook = /** @type {Record<string, unknown> | null} */ (wf.webhook || null);
+      const hasWebhookSecret = Boolean(wf.webhookSecretConfigured);
       const schedPill = schedule
         ? `<span class="pill ${schedule.enabled ? 'ok' : ''}">${escapeHtml(String(schedule.cron || ''))}</span>`
         : '<span class="muted">Manual</span>';
+      const webhookPath = `/automation/hook/${id}`;
+      const webhookPill = webhook?.enabled
+        ? ` <button type="button" class="pill ${hasWebhookSecret ? 'ok' : 'warn'}" data-action="wf-webhook-copy-url" data-url="${escapeHtml(webhookPath)}" data-tooltip="Click to copy inbound webhook path: POST ${escapeHtml(webhookPath)}">Webhook${hasWebhookSecret ? ' • HMAC' : ' • No Secret'}</button>`
+        : '';
 
       return `<tr>
         <td>
@@ -172,13 +178,15 @@ function renderWorkflowRowsHtml(workflows) {
           <span class="pill ${writeSteps > 0 ? 'warn' : 'info'}">${writeSteps > 0 ? `${writeSteps} write` : 'Read-Only'}</span>
           ${exposeAsTool ? `<span class="pill info">macro_${escapeHtml(id)}</span>` : ''}
         </td>
-        <td class="nowrap">${schedPill}</td>
+        <td class="nowrap">${schedPill}${webhookPill}</td>
         <td class="nowrap"><span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span></td>
         <td class="text-right nowrap">
           <div class="controls mt-0">
             <button type="button" class="btn btn-icon" data-action="wf-dry-run" data-wf-id="${escapeHtml(id)}" aria-label="Dry Run ${escapeHtml(name)}" data-tooltip="Dry Run — preview execution layers and write steps">${ICONS.zap}</button>
             <button type="button" class="btn btn-icon primary" data-action="wf-run" data-wf-id="${escapeHtml(id)}" aria-label="Run ${escapeHtml(name)}" data-tooltip="Run workflow">${ICONS.play}</button>
             <button type="button" class="btn btn-icon" data-action="wf-edit" data-wf-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit workflow">${ICONS.pencil}</button>
+            <button type="button" class="btn btn-icon" data-action="wf-webhook-rotate" data-wf-id="${escapeHtml(id)}" data-wf-name="${escapeHtml(name)}" aria-label="Rotate Webhook Secret for ${escapeHtml(name)}" data-tooltip="Generate or rotate HMAC-SHA256 webhook secret (${hasWebhookSecret ? 'configured' : 'not set'})">${ICONS.key || ICONS.shield || ICONS.zap}</button>
+            ${hasWebhookSecret ? `<button type="button" class="btn btn-icon btn-danger-hover" data-action="wf-webhook-revoke" data-wf-id="${escapeHtml(id)}" data-wf-name="${escapeHtml(name)}" aria-label="Revoke Webhook Secret for ${escapeHtml(name)}" data-tooltip="Revoke stored HMAC-SHA256 webhook secret">${ICONS.lock || ICONS.trash}</button>` : ''}
             <button type="button" class="btn btn-icon btn-danger-hover" data-action="wf-delete" data-wf-id="${escapeHtml(id)}" data-wf-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete workflow">${ICONS.trash}</button>
           </div>
         </td>
@@ -456,9 +464,34 @@ export function renderAutomationDashboardView(data) {
             </div>
             <div class="controls">
               <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
+              <button type="button" class="btn" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
             </div>
             <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
           </div>
+
+          <dialog id="wf-webhook-secret-dialog" class="modal-dialog" data-idiomorph-ignore="true" aria-labelledby="wf-webhook-secret-title">
+            <div class="modal-card">
+              <h3 id="wf-webhook-secret-title">Inbound Webhook Signing Secret</h3>
+              <p class="field-desc mt-8">This HMAC-SHA256 secret is shown once and cannot be retrieved later. Store it securely in your webhook sender (e.g. GitHub Actions, n8n, Zapier, or Home Assistant).</p>
+              <div class="field mt-10">
+                <label for="wf-webhook-endpoint-value">Inbound Endpoint Path</label>
+                <div class="controls mt-4">
+                  <input id="wf-webhook-endpoint-value" type="text" readonly class="mono" style="flex:1" />
+                  <button type="button" class="btn" id="wf-webhook-endpoint-copy">Copy Path</button>
+                </div>
+              </div>
+              <div class="field mt-10">
+                <label for="wf-webhook-secret-value">HMAC-SHA256 Secret</label>
+                <div class="controls mt-4">
+                  <input id="wf-webhook-secret-value" type="text" readonly class="mono" style="flex:1" />
+                  <button type="button" class="btn primary" id="wf-webhook-secret-copy">Copy Secret</button>
+                </div>
+              </div>
+              <div class="controls mt-12">
+                <button type="button" class="btn" id="wf-webhook-secret-close">Close</button>
+              </div>
+            </div>
+          </dialog>
 
           <div class="subpanel mt-10">
             <div class="subpanel-title">Audit-to-Macro Builder</div>
@@ -739,6 +772,135 @@ export function renderAutomationDashboardView(data) {
           await refreshView();
         } catch (err) {
           window.showToast('Run failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'wf-webhook-copy-url') {
+        const urlPath = btn.getAttribute('data-url') || '';
+        if (urlPath && typeof window.lmcpCopyText === 'function') {
+          window.lmcpCopyText(urlPath).then(
+            () => window.showToast('Copied webhook path: POST ' + urlPath, { type: 'success' }),
+            () => window.showToast('Copy failed', { type: 'error' })
+          );
+        }
+        return;
+      }
+      if (action === 'wf-insert-webhook') {
+        const formatEl = document.getElementById('wf-editor-format');
+        const sourceEl = document.getElementById('wf-editor-source');
+        const fmt = formatEl instanceof HTMLSelectElement ? formatEl.value : 'yaml';
+        if (sourceEl instanceof HTMLTextAreaElement) {
+          const cur = sourceEl.value || '';
+          if (fmt === 'json') {
+            try {
+              const obj = JSON.parse(cur || '{}');
+              obj.webhook = Object.assign(
+                { enabled: true, allowUnattendedWrite: false, maxPayloadBytes: 65536, maxSkewSeconds: 300, requireTimestamp: false, notifyOn: 'failure' },
+                obj.webhook || {},
+                { enabled: true }
+              );
+              sourceEl.value = JSON.stringify(obj, null, 2);
+              window.showToast('Enabled webhook block in JSON editor.', { type: 'success' });
+            } catch {
+              window.showToast('Editor JSON is not valid yet; fix JSON syntax first.', { type: 'error' });
+            }
+          } else {
+            if (/^webhook:/m.test(cur)) {
+              sourceEl.value = cur.replace(/(^webhook:[\\s\\S]*?\\n\\s*enabled:\\s*)false/m, '$1true');
+              window.showToast('Webhook block enabled in YAML editor.', { type: 'success' });
+            } else {
+              const snippet = '\\nwebhook:\\n  enabled: true\\n  allowUnattendedWrite: false\\n  maxPayloadBytes: 65536\\n  maxSkewSeconds: 300\\n  requireTimestamp: false\\n  notifyOn: failure\\n';
+              sourceEl.value = cur.replace(/\\s*$/, '') + snippet;
+              window.showToast('Inserted webhook block in YAML editor.', { type: 'success' });
+            }
+          }
+        }
+        return;
+      }
+      if (action === 'wf-webhook-rotate') {
+        const wfId = btn.getAttribute('data-wf-id') || '';
+        const wfName = btn.getAttribute('data-wf-name') || wfId;
+        const ok = await window.lmcpConfirm({
+          title: 'Rotate Webhook Secret',
+          message: 'Generate a new HMAC-SHA256 signing secret for "' + wfName + '" (' + wfId + ')? Any previous secret will stop working immediately.',
+          confirmLabel: 'Rotate Secret',
+        });
+        if (!ok) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const res = await window.lmcpPostJson('/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret/rotate', {});
+          const sec = res && res.secret ? String(res.secret) : '';
+          const endpointPath = '/automation/hook/' + wfId;
+          const dlg = document.getElementById('wf-webhook-secret-dialog');
+          const secInput = document.getElementById('wf-webhook-secret-value');
+          const epInput = document.getElementById('wf-webhook-endpoint-value');
+          const copyBtn = document.getElementById('wf-webhook-secret-copy');
+          const epCopyBtn = document.getElementById('wf-webhook-endpoint-copy');
+          const closeBtn = document.getElementById('wf-webhook-secret-close');
+          if (dlg instanceof HTMLDialogElement && secInput instanceof HTMLInputElement && epInput instanceof HTMLInputElement) {
+            secInput.value = sec;
+            epInput.value = 'POST ' + endpointPath;
+            if (copyBtn) {
+              copyBtn.onclick = () => {
+                if (typeof window.lmcpCopyText === 'function') {
+                  window.lmcpCopyText(sec).then(() => window.showToast('Webhook secret copied.', { type: 'success' }), () => {});
+                }
+              };
+            }
+            if (epCopyBtn) {
+              epCopyBtn.onclick = () => {
+                if (typeof window.lmcpCopyText === 'function') {
+                  window.lmcpCopyText(endpointPath).then(() => window.showToast('Webhook path copied.', { type: 'success' }), () => {});
+                }
+              };
+            }
+            if (closeBtn) {
+              closeBtn.onclick = () => dlg.close();
+            }
+            dlg.onclose = () => {
+              secInput.value = '';
+            };
+            dlg.showModal();
+          } else {
+            if (sec && typeof window.lmcpCopyText === 'function') {
+              window.lmcpCopyText(sec).catch(() => {});
+            }
+            window.showToast('New webhook secret generated for ' + wfId + ' (copied to clipboard).', { type: 'success' });
+          }
+          await refreshView();
+        } catch (err) {
+          window.showToast('Rotate secret failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'wf-webhook-revoke') {
+        const wfId = btn.getAttribute('data-wf-id') || '';
+        const wfName = btn.getAttribute('data-wf-name') || wfId;
+        const ok = await window.lmcpConfirm({
+          title: 'Revoke Webhook Secret',
+          message: 'Revoke the HMAC-SHA256 signing secret for "' + wfName + '" (' + wfId + ')? Inbound webhook calls will return 401 until a new secret is generated.',
+          confirmLabel: 'Revoke Secret',
+          danger: true,
+        });
+        if (!ok) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const resp = await fetch('/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret', {
+            method: 'DELETE',
+            headers: { 'x-lmcp-csrf': '1' },
+          });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => ({}));
+            throw new Error(errJson.error || 'HTTP ' + resp.status);
+          }
+          window.showToast('Revoked webhook secret for ' + wfId, { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Revoke secret failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }

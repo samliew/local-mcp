@@ -257,6 +257,32 @@ export class GatewayServer {
       if (handled) return;
     }
 
+    // 1b. Inbound HMAC-SHA256 automation webhook trigger: POST /automation/hook/:workflowId
+    const webhookMatch = /^\/automation\/hook\/([a-z0-9][a-z0-9_-]{0,63})\/?$/i.exec(pathname);
+    if (webhookMatch) {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Use POST /automation/hook/:workflowId.' }, DEFAULT_SECURITY_HEADERS);
+        return;
+      }
+      const autoPlugin = /** @type {any} */ (this.registry.get('automation'));
+      if (!autoPlugin || typeof autoPlugin.handleWebhookRequest !== 'function') {
+        sendJson(
+          res,
+          404,
+          { ok: false, error: 'Automation webhook handler is not available.' },
+          DEFAULT_SECURITY_HEADERS
+        );
+        return;
+      }
+      await autoPlugin.handleWebhookRequest(req, res, webhookMatch[1], {
+        isPaused: this._isPaused,
+        rateLimiter: this.rateLimiter,
+        auditLog: this._auditLog,
+        sync: url.searchParams.get('sync') === '1',
+      });
+      return;
+    }
+
     // 2. Unified root MCP routing: /(mcp|sse|messages)[/<token>]
     const rootEpMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(pathname);
     if (rootEpMatch) {

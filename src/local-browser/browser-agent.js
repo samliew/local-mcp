@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
+import { createTwoFilesPatch } from 'diff';
 import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
 import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanConfig, sleepHuman } from './humanize.js';
 import { isVisionCapableModel } from '../shared/llm-providers.js';
@@ -11,6 +12,47 @@ import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-e
 import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
+/**
+ * Computes a compact unified diff between consecutive compacted ARIA snapshots
+ * to reduce multi-step LLM input tokens while preserving full-snapshot fallbacks.
+ *
+ * @param {string} prevSnapshot
+ * @param {string} nextSnapshot
+ * @param {{ forceFull?: boolean, maxDiffRatio?: number, contextLines?: number }} [opts]
+ * @returns {{ mode: 'unchanged' | 'diff' | 'full', text: string, savedChars: number }}
+ */
+export function buildAriaSnapshotDelta(prevSnapshot, nextSnapshot, opts = {}) {
+  const prev = String(prevSnapshot ?? '');
+  const next = String(nextSnapshot ?? '');
+  const maxDiffRatio = opts.maxDiffRatio ?? 0.7;
+  const contextLines = opts.contextLines ?? 2;
+
+  if (opts.forceFull || !prev) {
+    return { mode: 'full', text: next, savedChars: 0 };
+  }
+  if (prev === next) {
+    const unchangedText = '(Page ARIA snapshot unchanged since previous step.)';
+    return {
+      mode: 'unchanged',
+      text: unchangedText,
+      savedChars: Math.max(0, next.length - unchangedText.length),
+    };
+  }
+  const rawPatch = createTwoFilesPatch('prev', 'next', prev, next, '', '', { context: contextLines });
+  // Strip the 4-line unified diff header (Index / === / --- / +++)
+  const patchLines = rawPatch.split('\n');
+  const firstHunkIdx = patchLines.findIndex((line) => line.startsWith('@@'));
+  const diffText = (firstHunkIdx >= 0 ? patchLines.slice(firstHunkIdx) : patchLines).join('\n').trim();
+  if (!diffText || diffText.length >= next.length * maxDiffRatio) {
+    return { mode: 'full', text: next, savedChars: 0 };
+  }
+  return {
+    mode: 'diff',
+    text: diffText,
+    savedChars: Math.max(0, next.length - diffText.length),
+  };
+}
+
 /** @type {AsyncLocalStorage<boolean>} */
 const readOnlyContextStore = new AsyncLocalStorage();
 const MAX_OBSERVATION_CHARS = 3_000;
@@ -2845,6 +2887,8 @@ export class BrowserTaskAgent {
     /** @type {TaskStepTrace[]} */
     const trace = [];
     let lastSnapshot = '';
+    let lastSentSnapshot = '';
+    let lastSnapshotUrl = '';
     /** @type {string | null} */
     let reusableSnapshot = null;
     let lastProvider = '';
@@ -3333,14 +3377,44 @@ export class BrowserTaskAgent {
           }
         }
 
+        // Bound conversation length BEFORE computing snapshot delta so a spliced baseline
+        // always forces a fresh full snapshot and never leaves the model with an unanchored diff.
+        let splicedHistory = false;
+        if (conversation.length + 1 > MAX_CONVERSATION_MESSAGES) {
+          const excess = conversation.length + 1 - MAX_CONVERSATION_MESSAGES;
+          const removeCount = excess % 2 === 0 ? excess : excess + 1;
+          conversation.splice(1, Math.min(removeCount, Math.max(0, conversation.length - 1)));
+          splicedHistory = true;
+        }
+
+        const currentSnapUrlMatch = lastSnapshot.match(/^Page URL:\s*(.+)$/m);
+        const currentSnapUrl = currentSnapUrlMatch ? currentSnapUrlMatch[1].trim() : '';
+        const urlChanged = Boolean(lastSnapshotUrl && currentSnapUrl && currentSnapUrl !== lastSnapshotUrl);
+
+        const delta =
+          step === 1
+            ? { mode: 'full', text: lastSnapshot, savedChars: 0 }
+            : buildAriaSnapshotDelta(lastSentSnapshot, lastSnapshot, {
+                forceFull: splicedHistory || urlChanged,
+              });
+        lastSentSnapshot = lastSnapshot;
+        if (currentSnapUrl) lastSnapshotUrl = currentSnapUrl;
+        if (delta.mode === 'diff' || delta.mode === 'unchanged') {
+          this._telemetry?.recordSnapshotDiff?.(delta.savedChars);
+        }
+
         const priorContext =
           step === 1 && priorDeterministicNotes.length > 0
             ? `\nALREADY COMPLETED BEFORE ESCALATION: ${priorDeterministicNotes.join(' -> ')}`
             : '';
+        const snapshotHeader =
+          delta.mode === 'diff'
+            ? `STEP ${step}/${maxSteps} SNAPSHOT DIFF (relative to prior step):`
+            : `STEP ${step}/${maxSteps} SNAPSHOT:`;
         const stepMessageText =
           step === 1
-            ? `TASK: ${safeTask}${priorContext}\n\nSTEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nEmit one or more ordered tool calls to advance the task (or agent_complete / agent_handoff).`
-            : `STEP ${step}/${maxSteps} SNAPSHOT:\n${lastSnapshot}\n\nContinue with the next tool call(s) (or agent_complete / agent_handoff).`;
+            ? `TASK: ${safeTask}${priorContext}\n\n${snapshotHeader}\n${delta.text}\n\nEmit one or more ordered tool calls to advance the task (or agent_complete / agent_handoff).`
+            : `${snapshotHeader}\n${delta.text}\n\nContinue with the next tool call(s) (or agent_complete / agent_handoff).`;
 
         // Strip older vision screenshots so only the most recent turn carries imageBase64.
         for (const msg of conversation) {
@@ -3356,14 +3430,6 @@ export class BrowserTaskAgent {
           imageMimeType,
         });
 
-        // Bound conversation length while keeping Turn 1 (TASK) intact as stable KV-cache anchor
-        // and splicing an EVEN number of messages so user/assistant alternation stays intact.
-        if (conversation.length > MAX_CONVERSATION_MESSAGES) {
-          const excess = conversation.length - MAX_CONVERSATION_MESSAGES;
-          const removeCount = excess % 2 === 0 ? excess : excess + 1;
-          conversation.splice(1, Math.min(removeCount, conversation.length - 1));
-        }
-
         let llmResp;
         try {
           llmResp = await this._llmRouter.completeWithFallback(
@@ -3378,6 +3444,9 @@ export class BrowserTaskAgent {
             taskSignal,
             { serviceId: 'browser' }
           );
+          if (llmResp?.usage) {
+            this._telemetry?.recordLlmUsage?.(llmResp.usage);
+          }
         } catch (err) {
           if (timedOut || Date.now() >= deadlineMs) {
             return await formatOutcome(

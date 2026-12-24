@@ -68,7 +68,7 @@ flowchart LR
 - Add `"turndown-plugin-gfm"` to `dependencies` (and `"@types/turndown-plugin-gfm"` if needed, or local JSDoc cast in `web-tools.js`).
 
 #### [MODIFY] [web-tools.js](file:///home/antigravity/samliew/local-mcp/src/local-folder/tools/web-tools.js)
-- Import `{ gfm }` from `'turndown-plugin-gfm'` and register `turndown.use(gfm)` right after constructing `TurndownService` (lines 12–17).
+- Import `turndown-plugin-gfm` via default-import interop (`import turndownPluginGfm from 'turndown-plugin-gfm'`) with a local JSDoc cast so ESM runtime and `// @ts-check` pass cleanly, then register `turndown.use(gfm)` right after constructing `TurndownService` (lines 12–17).
 - Ensure tables, `<del>`/`<s>`, and `<input type="checkbox">` task lists convert cleanly to GFM without breaking existing `<script>`/`<style>` stripping or fallback `htmlToText()`.
 
 ---
@@ -80,13 +80,13 @@ flowchart LR
   - `BROTLI_PARAM_QUALITY: 4`, `BROTLI_PARAM_MODE: BROTLI_MODE_TEXT` (for JSON/HTML/CSS/JS/text), `BROTLI_PARAM_SIZE_HINT: raw.length`
   - `gzipAsync(raw, { level: 6 })` fallback
 - Add `computeWeakEtag(buf)` (`W/"<sha256-16hex>"`) and `matchesIfNoneMatch(req, etag)` (handling comma-separated ETag lists and `*`).
-- Extend `sendCompressedJson(req, res, statusCode, payload, opts)` with optional `etag?: boolean` (when `true`, computes ETag from uncompressed UTF-8 buffer before compressing; returns `304 Not Modified` with `etag` + `vary: Accept-Encoding` on match).
+- Extend `sendCompressedJson(req, res, statusCode, payload, opts)` with optional `etag?: boolean` (when `true`, overrides `cache-control` to `private, no-cache` so browsers perform conditional revalidation, computes weak `ETag` from the uncompressed UTF-8 buffer before compressing, and returns `304 Not Modified` with `etag`, `cache-control: private, no-cache`, and `vary: Accept-Encoding` on match). Also add `readBoundedRawBody(req, maxBytes, opts)` returning a raw `Buffer` for exact HMAC verification.
 - Add `sendCompressedHtml(req, res, statusCode, html, opts)` with CSP/security headers, optional weak `ETag` / `304`, and async Brotli/Gzip compression.
 
 #### [MODIFY] [dashboard-server.js](file:///home/antigravity/samliew/local-mcp/src/shared/dashboard-server.js)
-- Upgrade `serveCachedStaticAsset()` (lines 45–88) to cache pre-compressed `{ br, gzip }` variants lazily per `mtimeMs`/`size` alongside `body` and `etag`, setting `Vary: Accept-Encoding` and `Content-Encoding` while keeping `304` fast-path.
+- Upgrade `serveCachedStaticAsset()` (lines 45–88) to emit weak ETags (`W/"<hash>"`), use `matchesIfNoneMatch()` (comma-separated & weak RFC 9110 comparison), cache pre-compressed `{ br, gzip }` variants lazily per `mtimeMs`/`size` alongside `body` and `etag`, and always send `Vary: Accept-Encoding` on both `200` and `304` responses.
 - Update `sendHtml()` (line 628) to accept `req` and use `sendCompressedHtml()` (or keep `sendHtml(res, ...)` backward-compatible and add `sendDashboardHtml(req, res, statusCode, html)`).
-- Switch large read-only JSON routes (`/api/status`, `/api/docs`, `/api/telemetry/history`, `/api/telemetry/tools`, `/api/audit`, `/api/keys`, `/api/automation/workflows`) to `sendCompressedJson(req, res, 200, payload, { etag: true })`.
+- Switch large read-only JSON routes (`/api/status`, `/api/docs`, `/api/telemetry/history`, `/api/telemetry/tools`, `/api/audit`, `/api/automation/workflows`) to `sendCompressedJson(req, res, 200, payload, { etag: true })`, while keeping `cache-control: no-store` (no `ETag`) on secret-bearing routes such as `/api/keys`, and `await` all async `sendCompressedHtml()` call sites.
 
 ---
 
@@ -101,7 +101,7 @@ flowchart LR
   - Falls back to `{ mode: 'full', text: nextSnapshot, savedChars: 0 }` when `prevSnapshot` is empty, `diffText.length >= nextSnapshot.length * 0.7`, or `forceFull` is true (e.g., right after conversation history truncation/splicing so the model never loses its baseline).
 - In `browser_run_task` (lines 3336–3365):
   - Track `let lastSentSnapshot = ''`.
-  - On Step 1 (or immediately after any conversation splice), send full `lastSnapshot` and set `lastSentSnapshot = lastSnapshot`.
+  - Perform the `MAX_CONVERSATION_MESSAGES` splice check **before** calling `buildAriaSnapshotDelta()` (checking `conversation.length + 1 > MAX_CONVERSATION_MESSAGES`), and pass `forceFull: true` on Step 1, whenever a splice occurs, or whenever the page URL changes between steps so cumulative diffs never drift or lose their baseline.
   - On Steps >= 2, compute `buildAriaSnapshotDelta(lastSentSnapshot, lastSnapshot)` and inject `STEP ${step}/${maxSteps} SNAPSHOT DIFF (relative to prior step):` when `mode === 'diff'`, or `STEP ${step}/${maxSteps} SNAPSHOT:` when `mode === 'full'` / `'unchanged'`.
   - Always keep `lastSnapshot` as the **full** compacted snapshot so `findNodeByRef()`, `isSnapshotSparseForVision()`, and `formatOutcome()` remain 100% accurate.
   - Record `snapshotDiffHits` / `snapshotCharsSaved` in telemetry (optional additive counters).
@@ -127,10 +127,10 @@ flowchart LR
   - When `request.enablePromptCache !== false`:
     - Send `body.system` as `[{ type: 'text', text: request.systemPrompt, cache_control: { type: 'ephemeral' } }]` (when `systemPrompt` is >= 1024 chars or tools are present).
     - Attach `cache_control: { type: 'ephemeral' }` to the last tool in `body.tools`.
-    - Attach `cache_control: { type: 'ephemeral' }` to the last message content block of the stable prefix (e.g., Turn 1 `TASK` user message when `messages.length >= 3`).
+    - Attach `cache_control: { type: 'ephemeral' }` to the last non-empty block of the stable prefix (e.g., Turn 1 `TASK` user message when `messages.length >= 3`), capping total breakpoints at <= 3 and never tagging empty text blocks.
   - Parse `parsed.usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`) into `LlmTokenUsage`.
 - **OpenAI-compatible (`_callOpenAiCompatible`, lines 1089–1252)**:
-  - Parse `parsed.usage` (`prompt_tokens`, `completion_tokens`, `prompt_tokens_details?.cached_tokens`, `total_tokens`) into `LlmTokenUsage`.
+  - Parse `parsed.usage` (`prompt_tokens`, `completion_tokens`, `prompt_tokens_details?.cached_tokens`, `total_tokens`) via a defensive `normalizeTokenUsage()` helper (`Math.max(0, Number(v) || 0)`) so local OpenAI-compatible servers never produce `NaN`.
   - Keep system prompt + tool definitions in deterministic order for automatic OpenAI/DeepSeek/OpenRouter prefix caching.
 - **Gemini / Vertex (`_callGeminiProtocol`, lines 1262–1418)**:
   - Parse `parsed.usageMetadata` (`promptTokenCount`, `candidatesTokenCount`, `cachedContentTokenCount`, `totalTokenCount`) into `LlmTokenUsage`.
@@ -148,10 +148,10 @@ flowchart LR
 - Add `SseEventStore` class:
   - Bounded per-session ring buffer (`maxEventsPerSession = 200`, `maxSessions = 256`, `ttlMs = 15 * 60_000`) storing `{ id: string, frame: string, at: number }`.
   - `append(sessionId, eventName, payload)` → assigns monotonic event ID `${sessionId}:${seq}`, builds `id: ${eventId}\nevent: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`, stores in ring buffer, and returns `{ eventId, frame }`.
-  - `getEventsAfter(sessionId, lastEventId)` → returns ordered frames strictly after `lastEventId` (or `null` if unknown/evicted), enforcing session ownership check before replay.
+  - `getEventsAfter(sessionId, lastEventId)` → verifies `lastEventId.startsWith(`${sessionId}:`)` and returns ordered frames strictly after `lastEventId` (or `null` if unknown/evicted), retaining per-session `owner` inside `SseEventStore` across socket disconnects (until TTL or `DELETE /mcp`) so ownership verification remains fail-closed.
   - `deleteSession(sessionId)` and periodic TTL pruning.
 - Integrate `SseEventStore` into `McpSseSessionManager`:
-  - `sendMessage(sessionId, payload, eventName = 'message')` records in `SseEventStore` and writes the `id:`-tagged frame.
+  - Route `sendMessage()`, `sendFrame()`, and `broadcastMessage()` through `SseEventStore` so all session notifications receive `id:` tags and are buffered for replay.
   - `broadcastMessage(payload)` assigns per-session IDs via `SseEventStore` when enabled so reconnecting clients can resume broadcasts.
   - `replaySince(sessionId, lastEventId, res)` writes missed frames upon reconnect and returns the count replayed.
   - Retain `SseEventStore` buffer briefly after `remove(sessionId)` (until TTL or explicit `DELETE /mcp`) so a dropped tunnel connection can reconnect with `Mcp-Session-Id` + `Last-Event-ID`!
@@ -183,8 +183,8 @@ flowchart LR
 
 #### [MODIFY] [dashboard-server.js](file:///home/antigravity/samliew/local-mcp/src/shared/dashboard-server.js), [api-docs-catalog.js](file:///home/antigravity/samliew/local-mcp/src/shared/api-docs-catalog.js), [shared-dashboard-view.js](file:///home/antigravity/samliew/local-mcp/src/shared/shared-dashboard-view.js) & [common.scss](file:///home/antigravity/samliew/local-mcp/src/shared/css/common.scss)
 - Serve `/assets/uplot.bundle.js` and `/assets/uplot.css` via `serveCachedStaticAsset()`.
-- Add `GET /metrics` route on `DashboardServer` (loopback/dashboard-only, never tunnel-exposed; documented in `api-docs-catalog.js` so CI route-parity test passes).
-- Upgrade `renderTelemetryCharts()` in `shared-dashboard-view.js` to render two interactive `uPlot` charts (Calls/Errors throughput + Avg/Max latency) with dark-mode styling in `common.scss`, responsive `ResizeObserver` sizing, and clean destruction/re-creation on Idiomorph `lmcp:view-refreshed` (with graceful fallback to existing message when empty).
+- Add `GET /metrics` route on `DashboardServer` explicitly gated by `isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))` (`403` to LAN clients even when `allowLan` is enabled; never mounted on `GatewayServer`; documented in `api-docs-catalog.js` so CI route-parity test passes).
+- Upgrade `renderTelemetryCharts()` in `shared-dashboard-view.js` to render two interactive `uPlot` charts (Calls/Errors throughput + Avg/Max latency) with dark-mode styling in `common.scss`, module-scoped instance + `ResizeObserver` cleanup on `lmcp:view-refreshed`, and zero-width guard when the Overview tab is hidden (`clientWidth === 0`), re-fitting on tab activation.
 
 ---
 
@@ -212,9 +212,9 @@ flowchart LR
   - If `X-LMCP-Timestamp` is present (or `requireTimestamp: true`), validates Unix epoch seconds within `±maxSkewSeconds` and computes HMAC over `${timestamp}.${rawBody}` (or raw body when timestamp header is absent and optional).
   - Uses `crypto.timingSafeEqual` on equal-length digest buffers.
 - `handleInboundWebhook(req, res, workflowId, deps)`:
-  - Checks `GatewayServer` pause state (`503`), IP `RateLimiter` (`429`), workflow existence + `enabled` + `webhook.enabled` (`404` without leaking workflow existence on invalid signature/missing hook), bounded raw body read (`maxPayloadBytes`, `413`), HMAC verification (`401` + rate-limiter strike on failure).
+  - Mounted on `GatewayServer` ahead of Bearer/OAuth auth immediately after `isPaused()` (`503`) and IP `RateLimiter` (`429`); reads raw `Buffer` bytes via `readBoundedRawBody()` (`maxPayloadBytes`, `413`), verifies HMAC-SHA256 over raw bytes (with bounded 5-minute TTL deduplication for `X-Hub-Delivery` / timestamp+digest replay mitigation), and returns a uniform `401` + rate-limiter strike on invalid signature or missing/disabled webhook to prevent workflow-ID enumeration.
   - Enforces fail-closed write policy: if `analyzeWorkflow(wf).writeSteps.length > 0 && !wf.webhook.allowUnattendedWrite`, rejects with `403` and logs an audit entry.
-  - Dispatches `workflowRunner.run(wf, inputs, { trigger: 'webhook', triggerMeta: { headers, receivedAt }, ... })` asynchronously (returning `202 Accepted` with `{ ok: true, runId, workflowId }` so external webhook senders don't time out) or synchronously when `?sync=1` is requested (bounded by `30s`).
+  - Dispatches `workflowRunner.run(wf, { inputs, trigger: 'webhook', triggerMeta: { headers, receivedAt }, ... })` (matching the 2-argument `run(workflow, opts)` signature; extending `workflow-runner.js` unattended write grant from `cron` to `webhook` only when `allowUnattendedWrite === true`) asynchronously (`202 Accepted`) or synchronously when `?sync=1` is requested (bounded by `30s`). Also clean up `webhook-secrets.json` entries when deleting a workflow in `WorkflowStore`.
 
 #### [MODIFY] [service.js](file:///home/antigravity/samliew/local-mcp/src/local-automation/service.js), [workflow-runner.js](file:///home/antigravity/samliew/local-mcp/src/local-automation/workflow-runner.js), [gateway-server.js](file:///home/antigravity/samliew/local-mcp/src/shared/gateway-server.js), [dashboard-server.js](file:///home/antigravity/samliew/local-mcp/src/shared/dashboard-server.js), [dashboard-view.js](file:///home/antigravity/samliew/local-mcp/src/local-automation/dashboard-view.js), [api-docs-catalog.js](file:///home/antigravity/samliew/local-mcp/src/shared/api-docs-catalog.js) & [secret-guard.js](file:///home/antigravity/samliew/local-mcp/src/local-folder/secret-guard.js)
 - Block `webhook-secrets.json` in `secret-guard.js`.

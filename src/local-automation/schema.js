@@ -62,6 +62,15 @@ export const WorkflowScheduleSchema = z.object({
   notifyOn: z.enum(['never', 'failure', 'always']).default('failure'),
 });
 
+export const WorkflowWebhookSchema = z.object({
+  enabled: z.boolean().default(false),
+  allowUnattendedWrite: z.boolean().default(false),
+  maxPayloadBytes: z.number().int().min(1024).max(262_144).default(65_536),
+  maxSkewSeconds: z.number().int().min(30).max(3600).default(300),
+  requireTimestamp: z.boolean().default(false),
+  notifyOn: z.enum(['never', 'failure', 'always']).default('failure'),
+});
+
 export const WorkflowDefinitionSchema = z
   .object({
     id: z.string().regex(WORKFLOW_ID_RE, 'Workflow id must match /^[a-z0-9][a-z0-9_-]{0,63}$/'),
@@ -72,6 +81,7 @@ export const WorkflowDefinitionSchema = z
     inputs: z.record(z.string(), WorkflowInputSchema).default({}),
     steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS),
     schedule: WorkflowScheduleSchema.nullable().optional(),
+    webhook: WorkflowWebhookSchema.nullable().optional(),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),
   })
@@ -145,6 +155,7 @@ export const WorkflowDefinitionSchema = z
 /**
  * @typedef {z.infer<typeof WorkflowStepSchema>} WorkflowStep
  * @typedef {z.infer<typeof WorkflowScheduleSchema>} WorkflowSchedule
+ * @typedef {z.infer<typeof WorkflowWebhookSchema>} WorkflowWebhook
  * @typedef {z.infer<typeof WorkflowDefinitionSchema>} WorkflowDefinition
  */
 
@@ -166,7 +177,7 @@ export const WorkflowDefinitionSchema = z
  * @property {string} runId
  * @property {string} workflowId
  * @property {string} workflowName
- * @property {'manual' | 'mcp' | 'cron' | 'rest'} trigger
+ * @property {'manual' | 'mcp' | 'cron' | 'rest' | 'webhook'} trigger
  * @property {'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'} status
  * @property {string} startedAt
  * @property {string | null} finishedAt

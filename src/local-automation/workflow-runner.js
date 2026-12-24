@@ -164,7 +164,7 @@ export class WorkflowRunner {
    *       workflowRunId: string,
    *       stepId: string,
    *       grantToken?: object | null,
-   *       trigger: 'manual' | 'mcp' | 'cron' | 'rest',
+   *       trigger: 'manual' | 'mcp' | 'cron' | 'rest' | 'webhook',
    *     }
    *   ) => Promise<unknown>,
    *   inspectTool?: (serviceId: string, toolName: string) => StepToolDescriptor | null,
@@ -360,7 +360,8 @@ export class WorkflowRunner {
    * @param {import('./schema.js').WorkflowDefinition} workflow
    * @param {{
    *   inputs?: Record<string, unknown>,
-   *   trigger?: 'manual' | 'mcp' | 'cron' | 'rest',
+   *   trigger?: 'manual' | 'mcp' | 'cron' | 'rest' | 'webhook',
+   *   triggerMeta?: Record<string, unknown>,
    *   callerScopes?: string[],
    *   signal?: AbortSignal,
    *   onProgress?: (info: { progress: number, total: number, message: string }) => void,
@@ -446,7 +447,7 @@ export class WorkflowRunner {
         expiresAt: Date.now() + this._totalTimeoutMs,
       });
     } else if (analysis.writeSteps.length > 0 && opts.skipApproval) {
-      // Unattended cron runs that passed allowUnattendedWrite also receive a scoped grant token
+      // Unattended cron/webhook runs that passed allowUnattendedWrite also receive a scoped grant token
       grantToken = Object.freeze({ runId });
       WORKFLOW_APPROVAL_GRANTS.set(grantToken, {
         workflowRunId: runId,
@@ -520,7 +521,12 @@ export class WorkflowRunner {
               const evalCtx = {
                 inputs,
                 steps: stepContext,
-                trigger: { type: trigger, timestamp: startedAt, runId },
+                trigger: {
+                  type: trigger,
+                  timestamp: startedAt,
+                  runId,
+                  ...(opts.triggerMeta ? { meta: opts.triggerMeta } : {}),
+                },
               };
 
               // Evaluate `when` predicate

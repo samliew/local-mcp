@@ -245,6 +245,7 @@ export class LocalConnectorService extends McpServiceBase {
         getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
         buildContext: (signal) => this._buildToolContext({ signal }),
+        getTelemetry: () => this._telemetryTracker,
       }),
     ]) {
       this.registerTool(t);
@@ -457,11 +458,8 @@ export class LocalConnectorService extends McpServiceBase {
   getTelemetry() {
     const snap = this._telemetryTracker.getSnapshot();
     return {
+      ...snap,
       ...this._telemetry,
-      sampleCount: snap.sampleCount,
-      p50Ms: snap.p50Ms,
-      p95Ms: snap.p95Ms,
-      topTools: snap.topTools,
     };
   }
 

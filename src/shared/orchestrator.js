@@ -894,6 +894,7 @@ export class LocalBrowserMcpOrchestrator {
       registry: this.registry,
       controller: {
         getStatusSnapshot: () => this.getStatusSnapshot(true, true),
+        getMetricsSnapshot: () => this.getMetricsSnapshot(),
         setPaused: async (paused) => {
           const next = paused === undefined ? !this.proxy.isPaused() : paused;
           this.proxy.setPaused(next);
@@ -1849,8 +1850,17 @@ export class LocalBrowserMcpOrchestrator {
           this.automationService.syncWorkflows();
           return { workflow: saved };
         },
+        automationRotateWebhookSecret: async (id) => {
+          if (!this.automationService) throw new Error('Local Automation service is not enabled.');
+          return this.automationService.rotateWebhookSecret(id);
+        },
+        automationDeleteWebhookSecret: async (id) => {
+          if (!this.automationService) throw new Error('Local Automation service is not enabled.');
+          return this.automationService.deleteWebhookSecret(id);
+        },
         automationDeleteWorkflow: async (id) => {
           const deleted = this.automationService.getWorkflowStore().delete(id);
+          if (deleted) this.automationService.deleteWebhookSecret(id);
           this.automationService.syncWorkflows();
           return { deleted, id };
         },
@@ -3867,6 +3877,27 @@ export class LocalBrowserMcpOrchestrator {
       audit: this.auditLog.getRecent(150),
       diagnostics: [...this._startupDiagnostics],
       update: this.getUpdateStatus(),
+    };
+  }
+
+  /**
+   * Returns a lightweight, purely in-memory snapshot for Prometheus `/metrics` scraping
+   * (zero external CLI calls or LLM health probes).
+   *
+   * @returns {Record<string, unknown>}
+   */
+  getMetricsSnapshot() {
+    const services = this.registry.list().map((s) => {
+      const status = s.getStatus();
+      const maybeSvc = /** @type {{ getTelemetry?: () => Record<string, unknown> }} */ (/** @type {unknown} */ (s));
+      const tel = typeof maybeSvc.getTelemetry === 'function' ? maybeSvc.getTelemetry() : undefined;
+      return tel ? { ...status, telemetry: tel } : status;
+    });
+    return {
+      services,
+      proxy: this.proxy.getStats(),
+      approvals: this.approvalQueue.getPending(),
+      telemetry: this.telemetry.getSnapshot(),
     };
   }
 

@@ -2036,28 +2036,129 @@ export function renderSharedDashboardView(state) {
         }
       }
 
-      function renderTelemetryCharts() {
-        drawTelemetryCanvas(
-          'telemetry-canvas-calls',
-          'telemetry-tooltip-calls',
-          [
-            { key: 'calls', label: 'Calls', color: '#60a5fa' },
-            { key: 'errors', label: 'Errors', color: '#f87171' },
-          ],
-          cachedTelemetryBuckets,
-          ''
-        );
-        drawTelemetryCanvas(
-          'telemetry-canvas-latency',
-          'telemetry-tooltip-latency',
-          [
-            { key: 'avgMs', label: 'Avg', color: '#34d399' },
-            { key: 'maxMs', label: 'Max', color: '#fbbf24' },
-          ],
-          cachedTelemetryBuckets,
-          ' ms'
-        );
+      const activeUplotCharts = new Map();
+      const activeUplotObservers = new Map();
+
+      function destroyUplotChart(canvasId) {
+        const obs = activeUplotObservers.get(canvasId);
+        if (obs) {
+          try { obs.disconnect(); } catch {}
+          activeUplotObservers.delete(canvasId);
+        }
+        const chart = activeUplotCharts.get(canvasId);
+        if (chart) {
+          try { chart.destroy(); } catch {}
+          activeUplotCharts.delete(canvasId);
+        }
       }
+
+      function renderUplotTelemetryChart(canvasId, tooltipId, seriesList, buckets, unit) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas || !canvas.parentElement) return false;
+        const UPlotCtor = window.uPlot;
+        if (typeof UPlotCtor !== 'function') return false;
+        const wrap = canvas.parentElement;
+        destroyUplotChart(canvasId);
+        let host = wrap.querySelector('.telemetry-uplot-host');
+        if (!buckets || buckets.length === 0) {
+          if (host) host.remove();
+          canvas.style.display = '';
+          return false;
+        }
+        const width = Math.floor(wrap.clientWidth || 0);
+        if (width <= 0) {
+          if (typeof ResizeObserver === 'function') {
+            const pendingRo = new ResizeObserver(() => {
+              if (Math.floor(wrap.clientWidth || 0) > 0) {
+                pendingRo.disconnect();
+                if (activeUplotObservers.get(canvasId) === pendingRo) {
+                  activeUplotObservers.delete(canvasId);
+                }
+                renderTelemetryCharts();
+              }
+            });
+            pendingRo.observe(wrap);
+            activeUplotObservers.set(canvasId, pendingRo);
+          }
+          return true;
+        }
+        canvas.style.display = 'none';
+        const tooltip = document.getElementById(tooltipId);
+        if (tooltip) tooltip.style.display = 'none';
+        if (!host) {
+          host = document.createElement('div');
+          host.className = 'telemetry-uplot-host';
+          host.setAttribute('data-idiomorph-ignore', 'true');
+          wrap.insertBefore(host, canvas);
+        }
+        host.innerHTML = '';
+
+        const xs = buckets.map((b, i) => {
+          const parsed = Date.parse(String(b.bucket || ''));
+          return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : Math.floor(Date.now() / 1000) + i * 3600;
+        });
+        const data = [xs, ...seriesList.map((sr) => buckets.map((b) => Number(b[sr.key]) || 0))];
+        const opts = {
+          width: Math.max(220, width),
+          height: 170,
+          scales: { x: { time: true } },
+          axes: [
+            { stroke: '#94a3b8', grid: { stroke: 'rgba(148,163,184,0.12)' }, ticks: { stroke: 'rgba(148,163,184,0.2)' } },
+            {
+              stroke: '#94a3b8',
+              grid: { stroke: 'rgba(148,163,184,0.12)' },
+              ticks: { stroke: 'rgba(148,163,184,0.2)' },
+              values: (_u, vals) => vals.map((v) => (v == null ? '' : Math.round(v) + (unit || ''))),
+            },
+          ],
+          series: [
+            { label: 'Time' },
+            ...seriesList.map((sr) => ({
+              label: sr.label,
+              stroke: sr.color,
+              width: 2,
+              fill: sr.color + '22',
+              value: (_u, v) => (v == null ? '-' : v + (unit || '')),
+            })),
+          ],
+        };
+        const chart = new UPlotCtor(opts, data, host);
+        activeUplotCharts.set(canvasId, chart);
+        if (typeof ResizeObserver === 'function') {
+          const ro = new ResizeObserver(() => {
+            const nextW = Math.floor(wrap.clientWidth || 0);
+            if (nextW > 0 && activeUplotCharts.get(canvasId) === chart) {
+              try { chart.setSize({ width: Math.max(220, nextW), height: 170 }); } catch {}
+            }
+          });
+          ro.observe(wrap);
+          activeUplotObservers.set(canvasId, ro);
+        }
+        return true;
+      }
+
+      function renderTelemetryCharts() {
+        const callsSeries = [
+          { key: 'calls', label: 'Calls', color: '#60a5fa' },
+          { key: 'errors', label: 'Errors', color: '#f87171' },
+        ];
+        const latencySeries = [
+          { key: 'avgMs', label: 'Avg', color: '#34d399' },
+          { key: 'maxMs', label: 'Max', color: '#fbbf24' },
+        ];
+        if (!renderUplotTelemetryChart('telemetry-canvas-calls', 'telemetry-tooltip-calls', callsSeries, cachedTelemetryBuckets, '')) {
+          drawTelemetryCanvas('telemetry-canvas-calls', 'telemetry-tooltip-calls', callsSeries, cachedTelemetryBuckets, '');
+        }
+        if (!renderUplotTelemetryChart('telemetry-canvas-latency', 'telemetry-tooltip-latency', latencySeries, cachedTelemetryBuckets, ' ms')) {
+          drawTelemetryCanvas('telemetry-canvas-latency', 'telemetry-tooltip-latency', latencySeries, cachedTelemetryBuckets, ' ms');
+        }
+      }
+
+      window.addEventListener('lmcp:view-refreshed', () => {
+        if (cachedTelemetryBuckets.length > 0) {
+          renderTelemetryCharts();
+        }
+      });
 
       function renderTelemetryToolsTable() {
         const tbody = document.getElementById('telemetry-tools-tbody');
@@ -2496,12 +2597,13 @@ export function renderSharedDashboardView(state) {
   </script>`;
 
   return renderDashboardShell({
+    extraStylesheets: ['/assets/uplot.css'],
     title: 'Shared Settings',
     activeId: 'shared',
     navItems,
     topbarActionsHtml,
     bodyHtml,
-    scriptHtml,
+    scriptHtml: '<script src="/assets/uplot.bundle.js"></script>\n' + scriptHtml,
     paused: isPaused,
   });
 }

@@ -102,6 +102,7 @@ const execFileAsync = promisify(execFile);
  * @property {number} [temperature]
  * @property {number} [maxTokens]
  * @property {boolean} [preferVision]
+ * @property {boolean} [enablePromptCache]
  */
 
 /**
@@ -111,6 +112,15 @@ const execFileAsync = promisify(execFile);
  * @property {boolean} ok
  * @property {number} latencyMs
  * @property {string | null} error
+ */
+
+/**
+ * @typedef {Object} LlmTokenUsage
+ * @property {number} inputTokens
+ * @property {number} outputTokens
+ * @property {number} cacheReadTokens
+ * @property {number} cacheWriteTokens
+ * @property {number} totalTokens
  */
 
 /**
@@ -124,7 +134,32 @@ const execFileAsync = promisify(execFile);
  * @property {number} latencyMs
  * @property {boolean} fellBack
  * @property {LlmAttemptRecord[]} attempts
+ * @property {LlmTokenUsage} [usage]
  */
+
+/**
+ * Normalises raw provider token usage counters defensively so missing or null fields never yield NaN.
+ *
+ * @param {{ inputTokens?: unknown, outputTokens?: unknown, cacheReadTokens?: unknown, cacheWriteTokens?: unknown, totalTokens?: unknown }} raw
+ * @returns {LlmTokenUsage | undefined}
+ */
+export function normalizeTokenUsage(raw) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const toInt = (/** @type {unknown} */ v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  const inputTokens = toInt(raw.inputTokens);
+  const outputTokens = toInt(raw.outputTokens);
+  const cacheReadTokens = toInt(raw.cacheReadTokens);
+  const cacheWriteTokens = toInt(raw.cacheWriteTokens);
+  const totalRaw = toInt(raw.totalTokens);
+  const totalTokens = totalRaw > 0 ? totalRaw : inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+  if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0 && totalTokens === 0) {
+    return undefined;
+  }
+  return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens };
+}
 
 /**
  * @typedef {Object} ResolvedCandidate
@@ -1084,7 +1119,7 @@ export class LlmProviderRouter {
    * @param {ResolvedCandidate} candidate
    * @param {LlmCompletionRequest} request
    * @param {AbortSignal} signal
-   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[], usage?: LlmTokenUsage }>}
    */
   async _callOpenAiCompatible(candidate, request, signal) {
     /** @type {Array<Record<string, unknown>>} */
@@ -1240,15 +1275,31 @@ export class LlmProviderRouter {
       }
     }
 
+    const rawUsage =
+      parsed.usage && typeof parsed.usage === 'object' ? /** @type {Record<string, unknown>} */ (parsed.usage) : null;
+    const promptDetails =
+      rawUsage?.prompt_tokens_details && typeof rawUsage.prompt_tokens_details === 'object'
+        ? /** @type {Record<string, unknown>} */ (rawUsage.prompt_tokens_details)
+        : null;
+    const usage = rawUsage
+      ? normalizeTokenUsage({
+          inputTokens: rawUsage.prompt_tokens,
+          outputTokens: rawUsage.completion_tokens,
+          cacheReadTokens: promptDetails?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens,
+          cacheWriteTokens: rawUsage.prompt_cache_miss_tokens,
+          totalTokens: rawUsage.total_tokens,
+        })
+      : undefined;
+
     if (toolCalls.length === 0 && text && request.tools && request.tools.length > 0) {
       const allowedNames = new Set(request.tools.map((t) => t.name));
       const fallbackCalls = parseFallbackToolCallsFromText(text).filter((c) => allowedNames.has(c.name));
       if (fallbackCalls.length > 0) {
-        return { text: '', toolCalls: fallbackCalls };
+        return usage ? { text: '', toolCalls: fallbackCalls, usage } : { text: '', toolCalls: fallbackCalls };
       }
     }
 
-    return { text, toolCalls };
+    return usage ? { text, toolCalls, usage } : { text, toolCalls };
   }
 
   /**
@@ -1257,7 +1308,7 @@ export class LlmProviderRouter {
    * @param {ResolvedCandidate} candidate
    * @param {LlmCompletionRequest} request
    * @param {AbortSignal} signal
-   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[], usage?: LlmTokenUsage }>}
    */
   async _callGeminiProtocol(candidate, request, signal) {
     /** @type {Array<{ role: string, parts: Array<Record<string, unknown>> }>} */
@@ -1414,7 +1465,21 @@ export class LlmProviderRouter {
       }
     }
 
-    return { text: textOut, toolCalls };
+    const rawMeta =
+      parsed.usageMetadata && typeof parsed.usageMetadata === 'object'
+        ? /** @type {Record<string, unknown>} */ (parsed.usageMetadata)
+        : null;
+    const usage = rawMeta
+      ? normalizeTokenUsage({
+          inputTokens: rawMeta.promptTokenCount,
+          outputTokens: rawMeta.candidatesTokenCount,
+          cacheReadTokens: rawMeta.cachedContentTokenCount,
+          cacheWriteTokens: 0,
+          totalTokens: rawMeta.totalTokenCount,
+        })
+      : undefined;
+
+    return usage ? { text: textOut, toolCalls, usage } : { text: textOut, toolCalls };
   }
 
   /**
@@ -1423,7 +1488,7 @@ export class LlmProviderRouter {
    * @param {ResolvedCandidate} candidate
    * @param {LlmCompletionRequest} request
    * @param {AbortSignal} signal
-   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[], usage?: LlmTokenUsage }>}
    */
   async _callAnthropicProtocol(candidate, request, signal) {
     if (!candidate.apiKey) throw new Error('Missing Anthropic API key.');
@@ -1489,6 +1554,24 @@ export class LlmProviderRouter {
       }
     }
 
+    const enablePromptCache = request.enablePromptCache !== false;
+    const hasTools = Boolean(request.tools && request.tools.length > 0);
+    if (enablePromptCache && messages.length >= 3) {
+      const firstUser = messages[0];
+      if (firstUser && firstUser.role === 'user') {
+        const blocks = toBlocks(firstUser.content);
+        for (let bi = blocks.length - 1; bi >= 0; bi--) {
+          const blk = blocks[bi];
+          const isNonEmptyText = blk.type === 'text' && typeof blk.text === 'string' && blk.text.length > 0;
+          if (isNonEmptyText || blk.type !== 'text') {
+            blocks[bi] = { ...blk, cache_control: { type: 'ephemeral' } };
+            firstUser.content = blocks;
+            break;
+          }
+        }
+      }
+    }
+
     /** @type {Record<string, unknown>} */
     const body = {
       model: candidate.model,
@@ -1497,13 +1580,20 @@ export class LlmProviderRouter {
       messages,
     };
     if (request.systemPrompt) {
-      body.system = request.systemPrompt;
+      if (enablePromptCache && (request.systemPrompt.length >= 1024 || hasTools)) {
+        body.system = [{ type: 'text', text: request.systemPrompt, cache_control: { type: 'ephemeral' } }];
+      } else {
+        body.system = request.systemPrompt;
+      }
     }
     if (request.tools && request.tools.length > 0) {
-      body.tools = request.tools.map((t) => ({
+      body.tools = request.tools.map((t, idx) => ({
         name: t.name,
         description: t.description,
         input_schema: t.parameters,
+        ...(enablePromptCache && idx === (request.tools?.length ?? 0) - 1
+          ? { cache_control: { type: 'ephemeral' } }
+          : {}),
       }));
     }
 
@@ -1547,7 +1637,18 @@ export class LlmProviderRouter {
       }
     }
 
-    return { text: textOut, toolCalls };
+    const rawUsage =
+      parsed.usage && typeof parsed.usage === 'object' ? /** @type {Record<string, unknown>} */ (parsed.usage) : null;
+    const usage = rawUsage
+      ? normalizeTokenUsage({
+          inputTokens: rawUsage.input_tokens,
+          outputTokens: rawUsage.output_tokens,
+          cacheReadTokens: rawUsage.cache_read_input_tokens,
+          cacheWriteTokens: rawUsage.cache_creation_input_tokens,
+        })
+      : undefined;
+
+    return usage ? { text: textOut, toolCalls, usage } : { text: textOut, toolCalls };
   }
 
   /**
@@ -1557,7 +1658,7 @@ export class LlmProviderRouter {
    * @param {LlmCompletionRequest} request
    * @param {AbortSignal} [callerSignal]
    * @param {string} [serviceId='browser']
-   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[] }>}
+   * @returns {Promise<{ text: string, toolCalls: LlmToolCall[], usage?: LlmTokenUsage }>}
    */
   async _executeCandidate(candidate, request, callerSignal, serviceId = 'browser') {
     const settings = this._getSettings();
@@ -1635,6 +1736,7 @@ export class LlmProviderRouter {
           latencyMs,
           fellBack: i > 0,
           attempts,
+          ...(result.usage ? { usage: result.usage } : {}),
         };
       } catch (err) {
         const latencyMs = Date.now() - t0;

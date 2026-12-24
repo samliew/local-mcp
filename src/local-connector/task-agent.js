@@ -54,6 +54,7 @@ const READ_ONLY_ALLOWED_INNER = new Set([
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, McpToolEntry>,
  *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ *   getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null,
  * }} deps
  * @returns {McpToolEntry[]}
  */
@@ -131,6 +132,7 @@ export function createConnectorTaskAgentTools(deps) {
         return runLlmToolLoop({
           llmRouter,
           serviceId: 'connector',
+          telemetry: deps.getTelemetry?.() ?? null,
           systemPrompt:
             'You are a disciplined API and webhook automation assistant operating Local Connector via MCP tools. Inspect available connections and Saved Actions first, prefer Saved Actions and read-only queries where appropriate, respect policy/approval guardrails, and report concise factual results.',
           userPrompt: task,

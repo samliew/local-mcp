@@ -16,6 +16,7 @@ const SENSITIVE_BASENAMES = new Set([
   'mcp-loginkey.txt',
   'ipc.json',
   'aria2-secret',
+  'webhook-secrets.json',
 ]);
 const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
 

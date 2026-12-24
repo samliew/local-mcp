@@ -68,9 +68,185 @@ export function formatJsonRpcError(id, code, message, data) {
  * Manages active Server-Sent Events (SSE) / Streamable HTTP GET connections,
  * session ownership, keepalive heartbeats, and safe backpressure/closed-stream writes.
  */
+/**
+ * Bounded per-session SSE event ring buffer supporting `Last-Event-ID` resumption
+ * with fail-closed caller ownership retention across temporary disconnects.
+ */
+export class SseEventStore {
+  /**
+   * @param {{ maxEventsPerSession?: number, maxSessions?: number, ttlMs?: number }} [opts]
+   */
+  constructor(opts = {}) {
+    this.maxEventsPerSession = Math.max(1, opts.maxEventsPerSession ?? 200);
+    this.maxSessions = Math.max(1, opts.maxSessions ?? 256);
+    this.ttlMs = Math.max(1_000, opts.ttlMs ?? 15 * 60_000);
+    /** @type {Map<string, { owner: string | null, seq: number, updatedAt: number, events: Array<{ id: string, frame: string, at: number }> }>} */
+    this._sessions = new Map();
+  }
+
+  /**
+   * Prunes expired sessions and enforces the global `maxSessions` cap (oldest-updated evicted first).
+   *
+   * @param {number} [now]
+   */
+  prune(now = Date.now()) {
+    for (const [sid, entry] of this._sessions.entries()) {
+      if (now - entry.updatedAt > this.ttlMs) {
+        this._sessions.delete(sid);
+      }
+    }
+    while (this._sessions.size > this.maxSessions) {
+      const oldestKey = this._sessions.keys().next().value;
+      if (oldestKey === undefined) break;
+      this._sessions.delete(oldestKey);
+    }
+  }
+
+  /**
+   * Registers or refreshes a session's owner in the store.
+   *
+   * @param {string} sessionId
+   * @param {string | null} [owner]
+   */
+  registerSession(sessionId, owner = null) {
+    const now = Date.now();
+    this.prune(now);
+    const existing = this._sessions.get(sessionId);
+    if (existing) {
+      if (owner !== null && existing.owner === null) existing.owner = owner;
+      existing.updatedAt = now;
+      this._sessions.delete(sessionId);
+      this._sessions.set(sessionId, existing);
+      return;
+    }
+    this._sessions.set(sessionId, { owner, seq: 0, updatedAt: now, events: [] });
+    this.prune(now);
+  }
+
+  /**
+   * Returns the retained caller owner for a session (even while disconnected until TTL or deletion).
+   *
+   * @param {string} sessionId
+   * @returns {string | null | undefined}
+   */
+  getOwner(sessionId) {
+    this.prune();
+    return this._sessions.get(sessionId)?.owner;
+  }
+
+  /**
+   * Returns `true` if `sessionId` is currently tracked in the event store.
+   *
+   * @param {string} sessionId
+   * @returns {boolean}
+   */
+  hasSession(sessionId) {
+    this.prune();
+    return this._sessions.has(sessionId);
+  }
+
+  /**
+   * Lists all non-expired session IDs currently retained in the event store.
+   *
+   * @returns {string[]}
+   */
+  listSessionIds() {
+    this.prune();
+    return [...this._sessions.keys()];
+  }
+
+  /**
+   * Appends a structured SSE event to a session's ring buffer and returns the `id:`-tagged frame.
+   *
+   * @param {string} sessionId
+   * @param {string} eventName
+   * @param {unknown} payload
+   * @param {string | null} [owner]
+   * @returns {{ eventId: string, frame: string }}
+   */
+  append(sessionId, eventName, payload, owner = null) {
+    const dataStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    const rawBody = `event: ${eventName}\ndata: ${dataStr}\n\n`;
+    return this.appendRawFrame(sessionId, rawBody, owner);
+  }
+
+  /**
+   * Tags an existing raw SSE frame with a monotonic `id:` line (if not already tagged) and buffers it.
+   *
+   * @param {string} sessionId
+   * @param {string} rawFrame
+   * @param {string | null} [owner]
+   * @returns {{ eventId: string, frame: string }}
+   */
+  appendRawFrame(sessionId, rawFrame, owner = null) {
+    const now = Date.now();
+    let entry = this._sessions.get(sessionId);
+    if (!entry) {
+      entry = { owner, seq: 0, updatedAt: now, events: [] };
+      this._sessions.set(sessionId, entry);
+      this.prune(now);
+    } else {
+      if (owner !== null && entry.owner === null) entry.owner = owner;
+      entry.updatedAt = now;
+      this._sessions.delete(sessionId);
+      this._sessions.set(sessionId, entry);
+    }
+    entry.seq += 1;
+    const eventId = `${sessionId}:${entry.seq}`;
+    const bodyWithoutId = rawFrame.replace(/^(?:id:[^\r\n]*\r?\n)+/i, '');
+    const frame = `id: ${eventId}\n${bodyWithoutId}`;
+    entry.events.push({ id: eventId, frame, at: now });
+    if (entry.events.length > this.maxEventsPerSession) {
+      entry.events.splice(0, entry.events.length - this.maxEventsPerSession);
+    }
+    return { eventId, frame };
+  }
+
+  /**
+   * Returns ordered buffered frames strictly after `lastEventId` for `sessionId`,
+   * enforcing strict session-prefix matching and optional caller-owner verification.
+   * Returns `null` when the session or `lastEventId` is unknown, evicted, or cross-session/cross-owner.
+   *
+   * @param {string} sessionId
+   * @param {string} lastEventId
+   * @param {string | null} [callerOwner]
+   * @returns {string[] | null}
+   */
+  getEventsAfter(sessionId, lastEventId, callerOwner = null) {
+    this.prune();
+    if (!sessionId || !lastEventId || !lastEventId.startsWith(`${sessionId}:`)) {
+      return null;
+    }
+    const entry = this._sessions.get(sessionId);
+    if (!entry) return null;
+    if (entry.owner !== null && entry.owner !== callerOwner) {
+      return null;
+    }
+    const idx = entry.events.findIndex((ev) => ev.id === lastEventId);
+    if (idx === -1) return null;
+    entry.updatedAt = Date.now();
+    return entry.events.slice(idx + 1).map((ev) => ev.frame);
+  }
+
+  /**
+   * Deletes all buffered events and ownership state for a session (e.g. on `DELETE /mcp`).
+   *
+   * @param {string} sessionId
+   */
+  deleteSession(sessionId) {
+    this._sessions.delete(sessionId);
+  }
+
+  /** @returns {number} */
+  get sessionCount() {
+    this.prune();
+    return this._sessions.size;
+  }
+}
+
 export class McpSseSessionManager {
   /**
-   * @param {{ keepaliveIntervalMs?: number }} [opts]
+   * @param {{ keepaliveIntervalMs?: number, eventStore?: SseEventStore | null }} [opts]
    */
   constructor(opts = {}) {
     this.keepaliveIntervalMs = opts.keepaliveIntervalMs ?? 25_000;
@@ -80,6 +256,8 @@ export class McpSseSessionManager {
     this._owners = new Map();
     /** @type {Map<string, ReturnType<typeof setInterval>>} */
     this._timers = new Map();
+    /** @type {SseEventStore} */
+    this.eventStore = opts.eventStore ?? new SseEventStore();
   }
 
   /** @returns {number} */
@@ -141,6 +319,7 @@ export class McpSseSessionManager {
     if (opts.owner !== undefined) {
       this._owners.set(sessionId, opts.owner);
     }
+    this.eventStore.registerSession(sessionId, opts.owner ?? null);
 
     let closed = false;
     const cleanup = () => {
@@ -190,13 +369,77 @@ export class McpSseSessionManager {
   }
 
   /**
-   * Writes a raw frame to a single session if open; returns `true` when written.
+   * Returns the owner for an active or recently disconnected (buffered) session.
+   *
+   * @param {string} sessionId
+   * @returns {string | null | undefined}
+   */
+  getRetainedOwner(sessionId) {
+    return this._owners.get(sessionId) ?? this.eventStore.getOwner(sessionId);
+  }
+
+  /**
+   * Closes an active stream (if any) and clears its resumable `SseEventStore` buffer.
+   *
+   * @param {string} sessionId
+   */
+  deleteSession(sessionId) {
+    const res = this._clients.get(sessionId);
+    this.remove(sessionId);
+    this.eventStore.deleteSession(sessionId);
+    if (res && !res.writableEnded && !res.destroyed) {
+      try {
+        if (typeof res.destroy === 'function') res.destroy();
+        else res.end();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  /**
+   * Records a structured SSE event in `SseEventStore` and writes the `id:`-tagged frame to the session.
+   *
+   * @param {string} sessionId
+   * @param {unknown} payload
+   * @param {string} [eventName='message']
+   * @returns {boolean}
+   */
+  sendMessage(sessionId, payload, eventName = 'message') {
+    if (!this._clients.has(sessionId) && !this.eventStore.hasSession(sessionId)) {
+      return false;
+    }
+    const owner = this._owners.get(sessionId) ?? this.eventStore.getOwner(sessionId) ?? null;
+    const { frame } = this.eventStore.append(sessionId, eventName, payload, owner);
+    return this._writePreparedFrame(sessionId, frame);
+  }
+
+  /**
+   * Writes a raw frame to a single session (buffering non-comment frames in `SseEventStore` with a monotonic `id:`).
    *
    * @param {string} sessionId
    * @param {string} rawFrame
    * @returns {boolean}
    */
   sendFrame(sessionId, rawFrame) {
+    if (!this._clients.has(sessionId) && !this.eventStore.hasSession(sessionId)) {
+      return false;
+    }
+    const owner = this._owners.get(sessionId) ?? this.eventStore.getOwner(sessionId) ?? null;
+    const frame = rawFrame.startsWith(':')
+      ? rawFrame
+      : this.eventStore.appendRawFrame(sessionId, rawFrame, owner).frame;
+    return this._writePreparedFrame(sessionId, frame);
+  }
+
+  /**
+   * Writes an already-prepared SSE frame to an active stream without double-buffering.
+   *
+   * @param {string} sessionId
+   * @param {string} frame
+   * @returns {boolean}
+   */
+  _writePreparedFrame(sessionId, frame) {
     const res = this._clients.get(sessionId);
     if (!res || res.writableEnded || res.destroyed || (res.writableLength ?? 0) > 1024 * 1024) {
       this.remove(sessionId);
@@ -211,7 +454,7 @@ export class McpSseSessionManager {
       return false;
     }
     try {
-      res.write(rawFrame);
+      res.write(frame);
       return true;
     } catch {
       this.remove(sessionId);
@@ -220,29 +463,42 @@ export class McpSseSessionManager {
   }
 
   /**
-   * Broadcasts an SSE `message` event across all connected streams.
+   * Replays buffered SSE frames strictly after `lastEventId` onto `res` upon reconnect.
+   *
+   * @param {string} sessionId
+   * @param {string} lastEventId
+   * @param {import('node:http').ServerResponse} res
+   * @param {string | null} [callerOwner]
+   * @returns {number}
+   */
+  replaySince(sessionId, lastEventId, res, callerOwner = null) {
+    const frames = this.eventStore.getEventsAfter(sessionId, lastEventId, callerOwner);
+    if (!frames || frames.length === 0) return 0;
+    let replayed = 0;
+    for (const frame of frames) {
+      if (res.writableEnded || res.destroyed) break;
+      try {
+        res.write(frame);
+        replayed += 1;
+      } catch {
+        break;
+      }
+    }
+    return replayed;
+  }
+
+  /**
+   * Broadcasts an SSE `message` event across all connected streams (assigning per-session IDs for replay).
    *
    * @param {unknown} payload
    */
   broadcastMessage(payload) {
-    const frame = `event: message\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const [sessionId, res] of [...this._clients.entries()]) {
-      if (res.writableEnded || res.destroyed || (res.writableLength ?? 0) > 1024 * 1024) {
-        this.remove(sessionId);
-        if (!res.writableEnded && !res.destroyed) {
-          try {
-            if (typeof res.destroy === 'function') res.destroy();
-            else res.end();
-          } catch {
-            // Ignore close errors.
-          }
-        }
-        continue;
-      }
-      try {
-        res.write(frame);
-      } catch {
-        this.remove(sessionId);
+    const targets = new Set([...this._clients.keys(), ...this.eventStore.listSessionIds()]);
+    for (const sessionId of targets) {
+      if (this._clients.has(sessionId)) {
+        this.sendMessage(sessionId, payload, 'message');
+      } else {
+        this.eventStore.append(sessionId, 'message', payload, this.eventStore.getOwner(sessionId) ?? null);
       }
     }
   }
