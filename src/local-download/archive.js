@@ -11,7 +11,7 @@
  * Enforces pre-extraction Zip-Slip / Tar-Slip path checks, rejects symlinks, hardlinks,
  * device nodes, FIFOs, encrypted entries, and enforces entry-count & uncompressed byte caps.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
@@ -848,6 +848,53 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
       } else {
         await runCpuTask('extractZip', { archivePath, stagingDir, maxTotalBytes }, { signal: options.signal });
       }
+    } else if (!options.execFileFn && inspection.format === 'tar.gz') {
+      const tarArgs = ['-xf', '-', '-C', stagingDir];
+      if (process.platform !== 'win32') {
+        tarArgs.push('--no-same-owner', '--no-same-permissions');
+      }
+      const streamByteLimit = maxTotalBytes + Math.min(maxTotalBytes, 64 * 1024 * 1024);
+      await new Promise((resolve, reject) => {
+        const child = spawn('tar', tarArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+        const src = createReadStream(path.resolve(archivePath));
+        const gunzip = zlib.createGunzip({ maxOutputLength: streamByteLimit });
+        let streamedBytes = 0;
+        let stderr = '';
+        let settled = false;
+        const fail = (/** @type {Error} */ err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          src.destroy();
+          gunzip.destroy();
+          child.kill();
+          reject(err);
+        };
+        const timer = setTimeout(() => fail(new Error('tar extraction timed out.')), TAR_EXEC_TIMEOUT_MS);
+        child.stderr?.on('data', (d) => {
+          if (stderr.length < 2048) stderr += String(d);
+        });
+        gunzip.on('data', (chunk) => {
+          streamedBytes += chunk.length;
+          if (streamedBytes > streamByteLimit) {
+            fail(new Error(`Archive decompressed stream exceeds ${maxTotalBytes} byte cap.`));
+          }
+        });
+        src.on('error', fail);
+        gunzip.on('error', fail);
+        child.on('error', fail);
+        child.stdin?.on('error', () => {
+          // Ignore EPIPE when child exits early; close handler reports exit status.
+        });
+        child.on('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (code === 0) resolve(undefined);
+          else reject(new Error(`tar exited with code ${code}: ${stderr.trim()}`));
+        });
+        src.pipe(gunzip).pipe(child.stdin);
+      });
     } else {
       const execFn = options.execFileFn ?? defaultExecFile;
       const extractFlag = inspection.format === 'tar.gz' ? '-xzf' : '-xf';

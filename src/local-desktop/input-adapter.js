@@ -22,7 +22,7 @@ export function isBlockedHotkey(modifiers, key) {
   const k = String(key ?? '')
     .trim()
     .toLowerCase();
-  const hasMeta = mods.has('meta') || mods.has('win') || mods.has('super');
+  const hasMeta = mods.has('meta') || mods.has('win') || mods.has('super') || mods.has('cmd') || mods.has('command');
   const hasCtrl = mods.has('ctrl') || mods.has('control');
   const hasAlt = mods.has('alt');
   if (hasMeta && k === 'l') return true;
@@ -148,7 +148,9 @@ export class DesktopInputAdapter {
 
   /** @returns {boolean} */
   get isElevated() {
-    return Boolean(this._elevatedHelper?.hasCapability('desktop.input'));
+    if (!this._elevatedHelper) return false;
+    const st = this._elevatedHelper.getStatus?.();
+    return Boolean(st?.active && this._elevatedHelper.hasCapability('desktop.input'));
   }
 
   /**
@@ -363,12 +365,14 @@ export class DesktopInputAdapter {
     try {
       if (params.action === 'scroll') {
         const clamped = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
+        /** @type {{ x: number, y: number } | undefined} */
+        let scrollPt;
         if (params.x !== undefined && params.y !== undefined) {
-          const pt = resolvePt(params.x, params.y);
-          await this._dispatchMouseMove(pt.x, pt.y);
+          scrollPt = resolvePt(params.x, params.y);
+          await this._dispatchMouseMove(scrollPt.x, scrollPt.y);
         }
         await this._dispatchMouseScroll(clamped);
-        return { ok: true, action: 'scroll', deltaY: clamped, elevated: this.isElevated };
+        return { ok: true, action: 'scroll', deltaY: clamped, ...(scrollPt ?? {}), elevated: this.isElevated };
       }
 
       if (params.action === 'drag') {
@@ -434,7 +438,7 @@ export class DesktopInputAdapter {
     } finally {
       params.signal?.removeEventListener('abort', onOuterAbort);
       if (this._activeAbort === localAc) this._activeAbort = null;
-      if (params.action !== 'down') {
+      if (params.action !== 'down' || localAc.signal.aborted) {
         await this.releaseAllHeld();
       }
     }
@@ -501,6 +505,9 @@ export class DesktopInputAdapter {
       const key = String(params.key ?? '').trim();
       if (!key) throw new Error(`${params.action} requires a key.`);
       if (params.action === 'down') {
+        if (isBlockedHotkey([...this._heldKeys], key)) {
+          throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
+        }
         await this._dispatchKey(key, 'down');
         this._heldKeys.add(key);
         return { ok: true, action: 'down', key, elevated: this.isElevated };
@@ -511,6 +518,9 @@ export class DesktopInputAdapter {
         return { ok: true, action: 'up', key, elevated: this.isElevated };
       }
       if (params.action === 'press') {
+        if (isBlockedHotkey([...this._heldKeys], key)) {
+          throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
+        }
         await this._dispatchKey(key, 'down');
         this._heldKeys.add(key);
         await this._dispatchKey(key, 'up');
@@ -521,7 +531,7 @@ export class DesktopInputAdapter {
     } finally {
       params.signal?.removeEventListener('abort', onOuterAbort);
       if (this._activeAbort === localAc) this._activeAbort = null;
-      if (params.action !== 'down') {
+      if (params.action !== 'down' || localAc.signal.aborted) {
         await this.releaseAllHeld();
       }
     }

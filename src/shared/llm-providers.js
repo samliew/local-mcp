@@ -1987,12 +1987,24 @@ export class LlmProviderRouter {
           headers.authorization = `Bearer ${cand.apiKey}`;
         }
         const url = cand.kind === 'ollama' ? `${cand.baseUrl}/api/embed` : `${cand.baseUrl}/v1/embeddings`;
-        const res = await this._fetch(url, {
+        /** @type {Record<string, unknown>} */
+        const fetchOpts = {
           method: 'POST',
           headers,
           body: JSON.stringify({ model: cand.model, input: texts }),
           signal: ac.signal,
-        });
+        };
+        if (cand.providerId === 'custom_cloud') {
+          const ssrfCheck = await validateOutboundUrl(url);
+          if (!ssrfCheck.ok) {
+            throw new Error(`Custom cloud embedding URL blocked by SSRF guard: ${ssrfCheck.reason}`);
+          }
+          fetchOpts.redirect = 'error';
+          if (this._fetch === fetch && ssrfCheck.resolvedIps.length > 0) {
+            fetchOpts.dispatcher = getPinnedPool(ssrfCheck.url, ssrfCheck.resolvedIps[0]);
+          }
+        }
+        const res = await this._fetch(url, /** @type {RequestInit} */ (fetchOpts));
         if (!res.ok) {
           const bodyText = await res.text().catch(() => '');
           throw new Error(`HTTP ${res.status}: ${bodyText.slice(0, 200)}`);

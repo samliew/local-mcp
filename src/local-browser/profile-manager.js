@@ -1,4 +1,5 @@
 // @ts-check
+import { realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defaultProfileDirForEngine, VALID_BROWSER_ENGINES } from '../shared/config.js';
@@ -58,6 +59,37 @@ function assertConfined(baseDir, targetPath, label) {
   const resolvedTarget = path.resolve(targetPath);
   if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
     throw new Error(`Refusing ${label} outside confined directory.`);
+  }
+  // Verify realpath containment for the deepest existing ancestor chain to defeat symlink escapes.
+  let realBase = resolvedBase;
+  try {
+    realBase = realpathSync(resolvedBase);
+  } catch {
+    // Base dir may not exist yet; check deepest existing ancestor of baseDir.
+    let probeBase = resolvedBase;
+    while (probeBase !== path.dirname(probeBase)) {
+      try {
+        const rp = realpathSync(probeBase);
+        realBase = path.join(rp, path.relative(probeBase, resolvedBase));
+        break;
+      } catch {
+        probeBase = path.dirname(probeBase);
+      }
+    }
+  }
+  let probeTarget = resolvedTarget;
+  while (probeTarget !== path.dirname(probeTarget)) {
+    try {
+      const realProbe = realpathSync(probeTarget);
+      const effectiveTarget = path.join(realProbe, path.relative(probeTarget, resolvedTarget));
+      if (!effectiveTarget.startsWith(realBase + path.sep) && effectiveTarget !== realBase) {
+        throw new Error(`Refusing ${label} symbolic link outside confined directory.`);
+      }
+      break;
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Refusing ')) throw err;
+      probeTarget = path.dirname(probeTarget);
+    }
   }
   return resolvedTarget;
 }

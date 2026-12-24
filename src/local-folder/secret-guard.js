@@ -17,6 +17,12 @@ const SENSITIVE_BASENAMES = new Set([
   'ipc.json',
   'aria2-secret',
   'webhook-secrets.json',
+  'oauth.json',
+  'keyring.json',
+  'elevated-bootstrap.json',
+  'worker-policy.json',
+  'secrets.json',
+  'credentials.json',
 ]);
 const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
 

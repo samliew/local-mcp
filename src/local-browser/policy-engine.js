@@ -417,7 +417,10 @@ export function evaluateToolCallPolicy(bodyText, policy) {
       }
     }
 
-    if (policy.approvalEnabled && policy.approvalTools.includes(item.toolName.toLowerCase())) {
+    if (
+      policy.approvalEnabled &&
+      policy.approvalTools.some((t) => String(t).toLowerCase() === item.toolName.toLowerCase())
+    ) {
       needsApproval.push(item.toolName);
     }
   }

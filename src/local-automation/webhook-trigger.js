@@ -196,8 +196,8 @@ export class WebhookSecretStore {
       ? `${workflowId}:delivery:${deliveryId}`
       : tsRaw
         ? `${workflowId}:ts:${tsRaw}:${providedHex}`
-        : null;
-    if (replayKey && this._isReplay(replayKey, nowMs)) {
+        : `${workflowId}:sig:${providedHex}`;
+    if (this._isReplay(replayKey, nowMs)) {
       return { ok: false, reason: 'replay_detected' };
     }
 
@@ -282,9 +282,12 @@ export async function handleInboundWebhook(req, res, workflowId, deps) {
     return;
   }
 
+  const isNativeLmcpSig = Boolean(req.headers['x-lmcp-signature']);
+  const requireTimestamp =
+    typeof webhookCfg.requireTimestamp === 'boolean' ? webhookCfg.requireTimestamp : isNativeLmcpSig;
   const verify = deps.secretStore.verifySignature(wf.id, rawBodyBuf, sigHeader, tsHeader, {
     maxSkewSeconds: webhookCfg.maxSkewSeconds,
-    requireTimestamp: webhookCfg.requireTimestamp,
+    requireTimestamp,
     deliveryId,
   });
   if (!verify.ok) {

@@ -108,19 +108,21 @@ function openReadOnlyDb(filePath, timeoutMs) {
  */
 export async function testSqliteConnection(conn) {
   const t0 = Date.now();
-  const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
-  try {
-    const row = /** @type {{ version?: string } | undefined} */ (
-      db.prepare('SELECT sqlite_version() AS version').get()
-    );
-    return {
-      ok: true,
-      version: `SQLite ${row?.version ?? 'unknown'}`,
-      latencyMs: Date.now() - t0,
-    };
-  } finally {
-    db.close();
-  }
+  return runWithBusyRetry(conn.timeoutMs, () => {
+    const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
+    try {
+      const row = /** @type {{ version?: string } | undefined} */ (
+        db.prepare('SELECT sqlite_version() AS version').get()
+      );
+      return {
+        ok: true,
+        version: `SQLite ${row?.version ?? 'unknown'}`,
+        latencyMs: Date.now() - t0,
+      };
+    } finally {
+      db.close();
+    }
+  });
 }
 
 /**
@@ -130,23 +132,25 @@ export async function testSqliteConnection(conn) {
  * @returns {Promise<Array<{ schema: string, name: string, type: string }>>}
  */
 export async function listSqliteSchemas(conn) {
-  const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
-  try {
-    const rows = /** @type {Array<{ name: string, type: string }>} */ (
-      db
-        .prepare(
-          "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
-        )
-        .all()
-    );
-    return rows.map((r) => ({
-      schema: 'main',
-      name: String(r.name),
-      type: String(r.type),
-    }));
-  } finally {
-    db.close();
-  }
+  return runWithBusyRetry(conn.timeoutMs, () => {
+    const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
+    try {
+      const rows = /** @type {Array<{ name: string, type: string }>} */ (
+        db
+          .prepare(
+            "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+          )
+          .all()
+      );
+      return rows.map((r) => ({
+        schema: 'main',
+        name: String(r.name),
+        type: String(r.type),
+      }));
+    } finally {
+      db.close();
+    }
+  });
 }
 
 /**
@@ -162,35 +166,37 @@ export async function listSqliteSchemas(conn) {
  * }>}
  */
 export async function describeSqliteTable(conn, tableName) {
-  const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
-  try {
-    const exists = db
-      .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?")
-      .get(tableName);
-    if (!exists) {
-      throw new Error(`Table or view "${tableName}" not found.`);
+  return runWithBusyRetry(conn.timeoutMs, () => {
+    const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
+    try {
+      const exists = db
+        .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?")
+        .get(tableName);
+      if (!exists) {
+        throw new Error(`Table or view "${tableName}" not found.`);
+      }
+      const quoted = quoteSqliteIdent(tableName);
+      const cols = /** @type {Array<Record<string, unknown>>} */ (db.prepare(`PRAGMA table_info(${quoted})`).all());
+      const idxs = /** @type {Array<Record<string, unknown>>} */ (db.prepare(`PRAGMA index_list(${quoted})`).all());
+      return {
+        schema: 'main',
+        table: tableName,
+        columns: cols.map((c) => ({
+          name: String(c.name ?? ''),
+          type: String(c.type ?? ''),
+          nullable: Number(c.notnull ?? 0) === 0,
+          defaultValue: c.dflt_value ?? null,
+          primaryKey: Number(c.pk ?? 0) > 0,
+        })),
+        indexes: idxs.map((i) => ({
+          name: String(i.name ?? ''),
+          unique: Number(i.unique ?? 0) === 1,
+        })),
+      };
+    } finally {
+      db.close();
     }
-    const quoted = quoteSqliteIdent(tableName);
-    const cols = /** @type {Array<Record<string, unknown>>} */ (db.prepare(`PRAGMA table_info(${quoted})`).all());
-    const idxs = /** @type {Array<Record<string, unknown>>} */ (db.prepare(`PRAGMA index_list(${quoted})`).all());
-    return {
-      schema: 'main',
-      table: tableName,
-      columns: cols.map((c) => ({
-        name: String(c.name ?? ''),
-        type: String(c.type ?? ''),
-        nullable: Number(c.notnull ?? 0) === 0,
-        defaultValue: c.dflt_value ?? null,
-        primaryKey: Number(c.pk ?? 0) > 0,
-      })),
-      indexes: idxs.map((i) => ({
-        name: String(i.name ?? ''),
-        unique: Number(i.unique ?? 0) === 1,
-      })),
-    };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /**
@@ -241,20 +247,22 @@ export async function querySqlite(conn, sql, params, maxRows) {
  * @returns {Promise<Array<Record<string, unknown>>>}
  */
 export async function explainSqlite(conn, sql, params) {
-  const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
-  try {
-    const stmt = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
-    const bound = Array.isArray(params) ? params : [];
-    const raw = /** @type {Array<Record<string, unknown>>} */ (stmt.all(.../** @type {any[]} */ (bound)));
-    return raw.map((r) => {
-      /** @type {Record<string, unknown>} */
-      const out = {};
-      for (const [k, v] of Object.entries(r)) out[k] = normaliseCell(v);
-      return out;
-    });
-  } finally {
-    db.close();
-  }
+  return runWithBusyRetry(conn.timeoutMs, () => {
+    const db = openReadOnlyDb(conn.filePath, conn.timeoutMs);
+    try {
+      const stmt = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+      const bound = Array.isArray(params) ? params : [];
+      const raw = /** @type {Array<Record<string, unknown>>} */ (stmt.all(.../** @type {any[]} */ (bound)));
+      return raw.map((r) => {
+        /** @type {Record<string, unknown>} */
+        const out = {};
+        for (const [k, v] of Object.entries(r)) out[k] = normaliseCell(v);
+        return out;
+      });
+    } finally {
+      db.close();
+    }
+  });
 }
 
 /**

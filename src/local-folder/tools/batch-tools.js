@@ -561,6 +561,21 @@ export function createBatchTools() {
         const ops = Array.isArray(args.ops) ? args.ops : [];
         if (ops.length === 0) throw new Error('ops must be a non-empty array.');
         if (ops.length > 50) throw new Error('batch_file_ops supports at most 50 operations per call.');
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const summary = ops.map((o) => `${String(o?.op || '?')}:${String(o?.path || '')}`).join(', ');
+          const decision = await ctx.requestApproval(
+            'batch_file_ops',
+            `${ops.length} op(s): ${summary.slice(0, 160)}`,
+            { grantable: false }
+          );
+          if (!decision.approved) {
+            throw new Error(`Operator denied batch_file_ops: ${decision.reason}`);
+          }
+          if (ctx.getSecurity().readOnly) {
+            throw new Error('batch_file_ops blocked: Local Folder entered Read-Only mode while awaiting approval.');
+          }
+        }
+        const innerCtx = { ...ctx, requestApproval: undefined };
         const continueOnError = args.continueOnError === true;
         /** @type {Array<{ op: string, path: string, ok: boolean, result?: unknown, error?: string }>} */
         const results = [];
@@ -576,15 +591,18 @@ export function createBatchTools() {
             /** @type {unknown} */
             let result;
             if (op === 'mkdir') {
-              result = await mkdirTool.handler({ ...(mount ? { mount } : {}), path: itemPath }, ctx);
+              result = await mkdirTool.handler({ ...(mount ? { mount } : {}), path: itemPath }, innerCtx);
             } else if (op === 'move') {
               const destination = String(item.destination ?? '');
               if (!destination) throw new Error('destination is required for move operations.');
-              result = await moveTool.handler({ ...(mount ? { mount } : {}), from: itemPath, to: destination }, ctx);
+              result = await moveTool.handler(
+                { ...(mount ? { mount } : {}), from: itemPath, to: destination },
+                innerCtx
+              );
             } else if (op === 'delete') {
               result = await deleteTool.handler(
                 { ...(mount ? { mount } : {}), path: itemPath, ...(item.recursive ? { recursive: true } : {}) },
-                ctx
+                innerCtx
               );
             } else {
               throw new Error(`Unsupported file operation "${op}".`);

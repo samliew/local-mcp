@@ -17,7 +17,18 @@ async function runGit(cwd, args, signal) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
-      ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args],
+      [
+        '--no-pager',
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'core.quotepath=false',
+        '-c',
+        'core.attributesfile=/dev/null',
+        '-c',
+        'diff.textconv=',
+        ...args,
+      ],
       {
         cwd,
         shell: false,
@@ -185,7 +196,7 @@ export function createGitTools() {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const gitArgs = ['diff', '--no-ext-diff', '--relative'];
+        const gitArgs = ['diff', '--no-ext-diff', '--no-textconv', '--relative'];
         if (args.staged) gitArgs.push('--staged');
         if (typeof args.ref === 'string' && args.ref.trim()) {
           const ref = args.ref.trim();
@@ -254,7 +265,7 @@ export function createGitTools() {
         await validateGitRef(ref, mount.name, ctx, sgEnabled, 'git_show');
         const rawOutput = await runGit(
           absPath,
-          ['show', '--no-ext-diff', '--stat', '--patch', '--relative', ref, '--', '.'],
+          ['show', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--relative', ref, '--', '.'],
           ctx.signal
         );
         const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
@@ -304,7 +315,7 @@ export function createGitTools() {
         const includeBranches = args.includeBranches !== false;
         const logLimit = Math.min(50, Math.max(1, Number(args.logLimit) || 5));
 
-        const diffArgs = ['diff', '--no-ext-diff', '--relative'];
+        const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--relative'];
         if (statOnly) diffArgs.push('--stat');
         if (typeof args.ref === 'string' && args.ref.trim()) {
           const ref = args.ref.trim();

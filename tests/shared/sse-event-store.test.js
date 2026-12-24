@@ -110,4 +110,17 @@ describe('SseEventStore & McpSseSessionManager Last-Event-ID resumption', () => 
     assert.match(w2[0], /"n":2/);
     mgr.closeAll();
   });
+  it('rejects cross-owner registerSession conflicts and strips embedded id: lines', () => {
+    const store = new SseEventStore();
+    assert.deepEqual(store.registerSession('s-own', 'owner-a'), { ok: true });
+    assert.deepEqual(store.registerSession('s-own', 'owner-b'), { ok: false, conflict: true });
+    assert.equal(store.getOwner('s-own'), 'owner-a');
+    const { frame: tagged } = store.appendRawFrame(
+      's-own',
+      'event: message\nid: spoofed\ndata: {"ok":true}\n\n',
+      'owner-a'
+    );
+    assert.ok(tagged.startsWith('id: s-own:1\n'));
+    assert.ok(!tagged.includes('id: spoofed'));
+  });
 });

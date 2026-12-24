@@ -264,6 +264,12 @@ export function createDownloadTools(deps) {
       if (!approval?.approved) {
         throw new Error(`Approval denied for download_add${approval?.reason ? `: ${approval.reason}` : '.'}`);
       }
+      if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+        throw new Error('download_add blocked: Local Download entered Read-Only mode while awaiting approval.');
+      }
+      if (urlCheck.isMagnet && !deps.getSettings().allowTorrents) {
+        throw new Error('download_add blocked: magnet downloads were disabled while awaiting approval.');
+      }
     }
 
     const existingIds = new Set(listBefore.downloads.map((d) => d.id));
@@ -682,6 +688,9 @@ export function createDownloadTools(deps) {
           if (!approval?.approved) {
             throw new Error(`Approval denied for download_remove${approval?.reason ? `: ${approval.reason}` : '.'}`);
           }
+          if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+            throw new Error('download_remove blocked: Local Download entered Read-Only mode while awaiting approval.');
+          }
         }
 
         if (args.pause_first === true) {
@@ -1080,6 +1089,11 @@ export function createDownloadTools(deps) {
           if (!approval?.approved) {
             throw new Error(`Approval denied for download_add_batch${approval?.reason ? `: ${approval.reason}` : '.'}`);
           }
+          if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+            throw new Error(
+              'download_add_batch blocked: Local Download entered Read-Only mode while awaiting approval.'
+            );
+          }
         }
 
         /** @type {Array<{ url: string, id: number | null }>} */
@@ -1435,6 +1449,12 @@ export function createDownloadTools(deps) {
           if (!approval?.approved) {
             throw new Error(`Approval denied for download_video${approval?.reason ? `: ${approval.reason}` : '.'}`);
           }
+          if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+            throw new Error('download_video blocked: Local Download entered Read-Only mode while awaiting approval.');
+          }
+          if (!deps.getSettings().allowMediaDownload) {
+            throw new Error('download_video blocked: video downloads were disabled while awaiting approval.');
+          }
         }
 
         const cli = deps.getCliClient();
@@ -1606,6 +1626,14 @@ export function createDownloadTools(deps) {
           throw new Error(
             `Approval denied for download_extract_archive${approval?.reason ? `: ${approval.reason}` : '.'}`
           );
+        }
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error(
+            'download_extract_archive blocked: Local Download entered Read-Only mode while awaiting approval.'
+          );
+        }
+        if (!deps.getSettings().allowArchiveExtract) {
+          throw new Error('download_extract_archive blocked: archive extraction was disabled while awaiting approval.');
         }
 
         const extracted = await extractArchiveSafely(fileCheck.filePath, targetDirRes.dir, {
@@ -1796,6 +1824,11 @@ export function createDownloadTools(deps) {
           if (!approval?.approved) {
             throw new Error(
               `Approval denied for download_control_batch${approval?.reason ? `: ${approval.reason}` : '.'}`
+            );
+          }
+          if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+            throw new Error(
+              'download_control_batch blocked: Local Download entered Read-Only mode while awaiting approval.'
             );
           }
         }

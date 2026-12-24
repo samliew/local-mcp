@@ -246,6 +246,16 @@ export function createDesktopInputTools(options) {
               });
               break;
             }
+            const liveSec = ctx?.getDesktopSecurity?.();
+            if (liveSec?.readOnly || liveSec?.allowDesktopInput === false) {
+              results.push({
+                index: i,
+                kind: String(steps[i]?.kind ?? ''),
+                ok: false,
+                error: 'Batch halted: Local Desktop security policy revoked input permission mid-batch.',
+              });
+              break;
+            }
             const step = steps[i];
             try {
               if (lastExpectedPos) {
@@ -278,13 +288,15 @@ export function createDesktopInputTools(options) {
                 results.push({ index: i, kind: 'keyboard', ok: true, result: res });
               }
             } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
               results.push({
                 index: i,
                 kind: String(step?.kind ?? ''),
                 ok: false,
-                error: err instanceof Error ? err.message : String(err),
+                error: errMsg,
               });
-              if (stopOnError) break;
+              const isKillSwitch = /PHYSICAL_TAKEOVER|KILL_SWITCH|corner|aborted/i.test(errMsg);
+              if (stopOnError || isKillSwitch) break;
             }
           }
         });

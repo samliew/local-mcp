@@ -148,7 +148,7 @@ function render(st) {
           'div',
           {
             className: 'row-between',
-            style: 'padding:6px 0;border-bottom:1px solid var(--color-border-primary,#e5e7eb);',
+            style: 'padding:6px 0;border-bottom:1px solid var(--border, var(--color-border-primary, #2a2f3a));',
           },
           [el('span', {}, [label]), el('span', { className: 'badge' }, [val])]
         )

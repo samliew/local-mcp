@@ -174,9 +174,34 @@ export class CloudflareManager {
         if (contentLen > maxBytes) {
           throw new Error(`cloudflared binary exceeds maximum allowed size (${contentLen} bytes).`);
         }
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.byteLength > maxBytes) {
-          throw new Error(`cloudflared binary exceeds maximum allowed size (${buf.byteLength} bytes).`);
+        /** @type {Buffer} */
+        let buf;
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          /** @type {Buffer[]} */
+          const chunks = [];
+          let totalBytes = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              const chunkBuf = Buffer.from(value);
+              totalBytes += chunkBuf.byteLength;
+              if (totalBytes > maxBytes) {
+                await reader.cancel().catch(() => {});
+                throw new Error(`cloudflared binary exceeds maximum allowed size (${totalBytes} bytes).`);
+              }
+              chunks.push(chunkBuf);
+            }
+          } finally {
+            reader.releaseLock?.();
+          }
+          buf = Buffer.concat(chunks, totalBytes);
+        } else {
+          buf = Buffer.from(await res.arrayBuffer());
+          if (buf.byteLength > maxBytes) {
+            throw new Error(`cloudflared binary exceeds maximum allowed size (${buf.byteLength} bytes).`);
+          }
         }
         const actualSha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
         if (actualSha256 !== expectedSha256) {
@@ -324,9 +349,18 @@ export class CloudflareManager {
     }
     await this.stop();
     this._mode = 'named';
-    this._publicUrl = publicHostname
-      ? `https://${publicHostname.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
-      : null;
+    if (publicHostname) {
+      const cleanedHost = publicHostname
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/+$/, '')
+        .trim();
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(cleanedHost)) {
+        throw new Error(`Invalid Cloudflare public hostname: "${publicHostname}"`);
+      }
+      this._publicUrl = `https://${cleanedHost}`;
+    } else {
+      this._publicUrl = null;
+    }
     this._lastError = null;
 
     let bin;
@@ -362,7 +396,8 @@ export class CloudflareManager {
           settled = true;
           clearTimeout(readyTimer);
           child.stderr?.off('data', onStderr);
-          this._lastError = `cloudflared named tunnel failed: ${rollingErr.trim().slice(0, 300)}`;
+          const safeErr = tunnelToken ? rollingErr.split(tunnelToken).join('[REDACTED]') : rollingErr;
+          this._lastError = `cloudflared named tunnel failed: ${safeErr.trim().slice(0, 300)}`;
           void this.stop().catch(() => {});
           reject(new Error(this._lastError));
         }
@@ -398,7 +433,8 @@ export class CloudflareManager {
           settled = true;
           clearTimeout(readyTimer);
           child.stderr?.off('data', onStderr);
-          const detail = rollingErr.trim() ? `: ${rollingErr.trim().slice(0, 200)}` : '';
+          const safeRolling = tunnelToken ? rollingErr.split(tunnelToken).join('[REDACTED]') : rollingErr;
+          const detail = safeRolling.trim() ? `: ${safeRolling.trim().slice(0, 200)}` : '';
           this._lastError = `cloudflared named tunnel exited immediately (code=${code ?? 'null'})${detail}.`;
           reject(new Error(this._lastError));
         }

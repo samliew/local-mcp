@@ -1055,6 +1055,12 @@ export class BrowserTaskAgent {
       }
 
       if (ctx.toolName === 'browser_fill_form' && Array.isArray(ctx.rawArgs.fields) && ctx.rawArgs.fields.length > 1) {
+        const initialPolicy = this._getEffectivePolicy();
+        const wasApprovalRequired = Boolean(
+          initialPolicy.approvalEnabled &&
+          Array.isArray(initialPolicy.approvalTools) &&
+          initialPolicy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_fill_form')
+        );
         const auth = await this._authorizeToolCall(ctx);
         if (!auth.authorized) {
           return auth.result;
@@ -1065,6 +1071,40 @@ export class BrowserTaskAgent {
         for (let i = 0; i < fields.length; i++) {
           if (i > 0) {
             await sleepHuman(randLog(humanCfg.field_switch_delay), ctx.signal);
+            if (this._isPaused()) {
+              return {
+                ok: false,
+                outcome: 'error',
+                text: 'Local Browser MCP proxy was paused by operator.',
+                images: [],
+              };
+            }
+            const midPolicy = this._getEffectivePolicy();
+            const midDecision = await evaluateToolCallPolicyAsync(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: 0,
+                method: 'tools/call',
+                params: { name: ctx.toolName, arguments: { ...ctx.rawArgs, fields: [fields[i]] } },
+              }),
+              midPolicy,
+              this._dnsLookupFn
+            );
+            if (midDecision.action === 'block') {
+              return {
+                ok: false,
+                outcome: 'policy_blocked',
+                text: midDecision.reason ?? 'Tool blocked by updated proxy policy.',
+                images: [],
+              };
+            }
+            if (midDecision.action === 'require_approval' && !wasApprovalRequired) {
+              const midAuth = await this._authorizeToolCall({
+                ...ctx,
+                rawArgs: { ...ctx.rawArgs, fields: [fields[i]] },
+              });
+              if (!midAuth.authorized) return midAuth.result;
+            }
           } else {
             await sleepHuman(randLog(humanCfg.click_aim_delay_input), ctx.signal);
           }
@@ -2458,7 +2498,7 @@ export class BrowserTaskAgent {
         clientIp: ctx.clientIp,
         timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
-        scopeKey: 'browser:browser_evaluate',
+        scopeKey: 'browser:browser_extract',
       });
       if (!approvalRes.approved) {
         this._auditLog.record(
@@ -2489,8 +2529,11 @@ export class BrowserTaskAgent {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
       const postPolicy = this._getEffectivePolicy();
-      if (postPolicy.disabledTools?.includes('browser_evaluate')) {
-        return { isError: true, content: [{ type: 'text', text: 'browser_evaluate is disabled by policy.' }] };
+      if (
+        postPolicy.disabledTools?.includes('browser_evaluate') ||
+        postPolicy.disabledTools?.includes('browser_extract')
+      ) {
+        return { isError: true, content: [{ type: 'text', text: 'browser_extract is disabled by policy.' }] };
       }
     }
     /** @type {Record<string, unknown>} */
@@ -2678,7 +2721,7 @@ export class BrowserTaskAgent {
         clientIp: ctx.clientIp,
         timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
-        scopeKey: 'browser:browser_evaluate',
+        scopeKey: 'browser:browser_scroll_capture',
       });
       if (!approvalRes.approved) {
         this._auditLog.record(
@@ -2709,8 +2752,11 @@ export class BrowserTaskAgent {
         return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
       }
       const postPolicy = this._getEffectivePolicy();
-      if (postPolicy.disabledTools?.includes('browser_evaluate')) {
-        return { isError: true, content: [{ type: 'text', text: 'browser_evaluate is disabled by policy.' }] };
+      if (
+        postPolicy.disabledTools?.includes('browser_evaluate') ||
+        postPolicy.disabledTools?.includes('browser_scroll_capture')
+      ) {
+        return { isError: true, content: [{ type: 'text', text: 'browser_scroll_capture is disabled by policy.' }] };
       }
     }
     /** @type {Record<string, unknown>} */

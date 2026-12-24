@@ -69,7 +69,7 @@
     "test": "node scripts/run-tests.mjs",
     "test:coverage": "node scripts/run-tests.mjs --experimental-test-coverage \"--test-coverage-include=src/**\"",
     "test:coverage:ci": "node scripts/run-tests.mjs --experimental-test-coverage \"--test-coverage-include=src/**\" --test-coverage-lines=75 --test-coverage-branches=75 --test-coverage-functions=75",
-    "test:integration": "node --test tests/integration/*.test.js",
+    "test:integration": "node --test --test-timeout=90000 tests/integration/*.test.js",
     "check:invariants": "node scripts/check-invariants.mjs",
     "ci": "npm run build:check && npm run check:invariants && npm run lint && npm run format:check && npm run typecheck && npm run test:coverage:ci"
   },

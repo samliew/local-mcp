@@ -118,6 +118,8 @@ const MAX_REDIS_OUTPUT_BYTES = 64 * 1024;
 
 /** @type {Map<string, { client: any, signature: string }>} */
 const redisPools = new Map();
+/** @type {Map<string, { signature: string, promise: Promise<any> }>} */
+const inflightRedisConnects = new Map();
 
 /** @type {((options: Record<string, unknown>) => any) | null} */
 let customRedisClientFactory = null;
@@ -293,34 +295,49 @@ async function acquireRedisClient(conn) {
   if (cached && cached.signature === sig) {
     return cached.client;
   }
+  const inflight = inflightRedisConnects.get(conn.id);
+  if (inflight && inflight.signature === sig) {
+    return inflight.promise;
+  }
   if (cached) {
     await closeRedisPool(conn.id);
   }
 
-  let client;
-  if (customRedisClientFactory) {
-    client = customRedisClientFactory(opts);
-  } else {
-    const mod = await import('ioredis');
-    const RedisCtor = /** @type {any} */ (mod.default || mod.Redis || mod);
-    if (opts.connectionString) {
-      const { connectionString, ...rest } = opts;
-      client = new RedisCtor(String(connectionString), rest);
+  const connectPromise = (async () => {
+    let client;
+    if (customRedisClientFactory) {
+      client = customRedisClientFactory(opts);
     } else {
-      client = new RedisCtor(opts);
+      const mod = await import('ioredis');
+      const RedisCtor = /** @type {any} */ (mod.default || mod.Redis || mod);
+      if (opts.connectionString) {
+        const { connectionString, ...rest } = opts;
+        client = new RedisCtor(String(connectionString), rest);
+      } else {
+        client = new RedisCtor(opts);
+      }
+    }
+
+    if (typeof client.on === 'function') {
+      client.on('error', () => {
+        // Prevent unhandled 'error' events from terminating the daemon on transient disconnects
+      });
+    }
+    if (typeof client.connect === 'function' && client.status === 'wait') {
+      await client.connect();
+    }
+    redisPools.set(conn.id, { client, signature: sig });
+    return client;
+  })();
+
+  inflightRedisConnects.set(conn.id, { signature: sig, promise: connectPromise });
+  try {
+    return await connectPromise;
+  } finally {
+    if (inflightRedisConnects.get(conn.id)?.promise === connectPromise) {
+      inflightRedisConnects.delete(conn.id);
     }
   }
-
-  if (typeof client.on === 'function') {
-    client.on('error', () => {
-      // Prevent unhandled 'error' events from terminating the daemon on transient disconnects
-    });
-  }
-  if (typeof client.connect === 'function' && client.status === 'wait') {
-    await client.connect();
-  }
-  redisPools.set(conn.id, { client, signature: sig });
-  return client;
 }
 
 /**
@@ -367,8 +384,10 @@ function capRedisOutput(value) {
     return { value, truncated: false };
   }
   if (typeof value === 'string') {
+    const buf = Buffer.from(value, 'utf8');
+    const sliced = buf.subarray(0, Math.max(0, MAX_REDIS_OUTPUT_BYTES - 256)).toString('utf8');
     return {
-      value: `${value.slice(0, MAX_REDIS_OUTPUT_BYTES - 256)}... [truncated]`,
+      value: `${sliced}... [truncated]`,
       truncated: true,
     };
   }

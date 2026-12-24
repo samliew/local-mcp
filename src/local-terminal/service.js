@@ -302,7 +302,12 @@ export class LocalTerminalService extends McpServiceBase {
         }
         const decision = await this._approvalQueue.requestApproval({
           toolName,
-          argsSummary: JSON.stringify(args).slice(0, 200),
+          argsSummary: (() => {
+            const raw = JSON.stringify(args);
+            return raw.length <= 600
+              ? raw
+              : `${raw.slice(0, 350)} ...[${raw.length - 550} chars omitted]... ${raw.slice(-200)}`;
+          })(),
           clientIp: 'mcp',
           timeoutMs: this.approvalTimeoutMs,
           signal: runtime.signal,

@@ -289,8 +289,11 @@ export function cosineSimilarity(a, b) {
  * @returns {RegExp}
  */
 function globToRegExp(glob) {
-  const escaped = glob
+  const normalized = glob
     .replace(/\\/g, '/')
+    .replace(/\*{3,}/g, '**')
+    .replace(/(?:\*\*\/)+/g, '**/');
+  const escaped = normalized
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*\*/g, '___DOUBLESTAR___')
     .replace(/\*/g, '[^/]*')

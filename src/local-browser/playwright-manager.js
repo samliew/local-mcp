@@ -197,6 +197,9 @@ export async function isPlaywrightExtensionInstalled(userDataDirs = getDefaultBr
   return false;
 }
 
+const PLAYWRIGHT_SENSITIVE_ENV_RE =
+  /^(?:LOCAL_MCP_|LMCP_|ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)/i;
+
 /**
  * Builds the child process environment for `@playwright/mcp` when `PLAYWRIGHT_MCP_EXTENSION_TOKEN`
  * needs to be injected or explicitly cleared from an inherited shell environment.
@@ -207,15 +210,23 @@ export async function isPlaywrightExtensionInstalled(userDataDirs = getDefaultBr
  */
 export function buildPlaywrightEnv(extensionToken, baseEnv = process.env) {
   const trimmed = typeof extensionToken === 'string' ? extensionToken.trim() : '';
+  const hasSensitive = Object.keys(baseEnv).some((k) => PLAYWRIGHT_SENSITIVE_ENV_RE.test(k));
+  const hasInheritedExtToken = Object.prototype.hasOwnProperty.call(baseEnv, 'PLAYWRIGHT_MCP_EXTENSION_TOKEN');
+  if (!trimmed && !hasInheritedExtToken && !hasSensitive) {
+    return undefined;
+  }
+  /** @type {NodeJS.ProcessEnv} */
+  const nextEnv = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (PLAYWRIGHT_SENSITIVE_ENV_RE.test(k)) continue;
+    nextEnv[k] = v;
+  }
   if (trimmed) {
-    return { ...baseEnv, PLAYWRIGHT_MCP_EXTENSION_TOKEN: trimmed };
-  }
-  if (Object.prototype.hasOwnProperty.call(baseEnv, 'PLAYWRIGHT_MCP_EXTENSION_TOKEN')) {
-    const nextEnv = { ...baseEnv };
+    nextEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN = trimmed;
+  } else {
     delete nextEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
-    return nextEnv;
   }
-  return undefined;
+  return nextEnv;
 }
 
 /**
@@ -741,8 +752,14 @@ export class PlaywrightManager extends EventEmitter {
   _appendLog(stream, rawText) {
     const lines = rawText.split(/\r?\n/);
     const activeToken = this._getActiveToken();
+    const extToken =
+      typeof this.options.playwrightExtensionToken === 'string' ? this.options.playwrightExtensionToken.trim() : '';
     for (const rawLine of lines) {
-      const cleaned = redactToken(rawLine, activeToken).trimEnd();
+      let cleaned = redactToken(rawLine, activeToken);
+      if (extToken) {
+        cleaned = redactToken(cleaned, extToken);
+      }
+      cleaned = cleaned.trimEnd();
       if (!cleaned) continue;
       /** @type {PlaywrightLogLine} */
       const entry = {

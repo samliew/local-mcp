@@ -106,7 +106,9 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     const perm = await backend.checkPermissions?.();
     assert.equal(perm?.accessibilityTrusted, true);
     const pos = await backend.getCursorPosition();
-    assert.equal(pos.x, 40);
+    // CoreGraphics returns logical points (40, 50) at scaleFactor=2; getCursorPosition normalises to physical pixels (80, 100) to match mouseMove/checkTakeover.
+    assert.equal(pos.x, 80);
+    assert.equal(pos.y, 100);
     await backend.mouseMove(120, 220);
     await backend.mouseButton('left', 'down');
     await backend.mouseButton('left', 'up');
@@ -328,8 +330,8 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
 
     const backend = createDarwinInputBackend({ loadKoffiFn: async () => fakeKoffi });
     const pos = await backend.getCursorPosition();
-    assert.equal(pos.x, 123);
-    assert.equal(pos.y, 456);
+    assert.equal(pos.x, 246);
+    assert.equal(pos.y, 912);
     assert.equal(pos.scaleFactor, 2);
     await backend.mouseMove(200, 400);
     await backend.mouseButton('left', 'down');

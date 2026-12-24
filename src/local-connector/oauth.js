@@ -397,7 +397,14 @@ export class ConnectorOAuthManager {
     }
 
     if (res.status < 200 || res.status >= 300) {
-      const errCode = String(data.error_description || data.error || `HTTP ${res.status}`);
+      let errCode = String(data.error_description || data.error || `HTTP ${res.status}`);
+      if (clientSecret && errCode.includes(clientSecret)) {
+        errCode = errCode.split(clientSecret).join('[REDACTED]');
+      }
+      errCode = errCode.replace(
+        /\b(?:Bearer|access_token|refresh_token)\s*[:=]?\s*[A-Za-z0-9._~+/-]{12,}\b/gi,
+        '[REDACTED]'
+      );
       throw new Error(`OAuth token request failed (${res.status}): ${errCode}`);
     }
 

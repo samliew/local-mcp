@@ -598,6 +598,7 @@ async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, time
   const reqPromise = Promise.resolve(plugin.handleMcpRequest(req, res, '/mcp', authContext));
   reqStream.end(payload);
   if (timeoutMs > 0) {
+    reqPromise.catch(() => {});
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
     try {
@@ -609,7 +610,6 @@ async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, time
             resEmitter.emit('close');
             reject(new Error(`Plugin "${plugin.id}" timed out after ${timeoutMs}ms`));
           }, timeoutMs);
-          timer.unref?.();
         }),
       ]);
     } finally {
@@ -779,7 +779,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     const writeScope = plugin.scopes.find((s) => s.endsWith(':write'));
     const isReadOnly = writeScope ? !svcAuthContext.scopes.includes(writeScope) : false;
-    const sessionCacheKey = `${plugin.id}:${isReadOnly ? 'ro' : 'rw'}`;
+    const callerId = svcAuthContext.keyId ?? svcAuthContext.clientId ?? 'anon';
+    const sessionCacheKey = `${plugin.id}:${callerId}:${isReadOnly ? 'ro' : 'rw'}`;
 
     const ensureSession = async () => {
       const existing = this._bridgeSessions.get(sessionCacheKey) ?? null;
@@ -1361,7 +1362,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/list') {
       try {
-        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${Array.isArray(authContext.allowedServices) ? authContext.allowedServices.join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? authContext.allowedTools.join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
         const cached = this._toolsCache.get(cacheKey);
         let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
         if (!collected) {
@@ -1495,7 +1496,14 @@ export class UnifiedMcpGateway extends McpServiceBase {
           }
         }
         if (activated.length > 0) {
-          this.notifyToolsListChanged();
+          if (rpcCtx.sessionKey && this._sseManager?.has?.(rpcCtx.sessionKey)) {
+            this._sseManager.sendMessage(rpcCtx.sessionKey, {
+              jsonrpc: '2.0',
+              method: 'notifications/tools/list_changed',
+            });
+          } else {
+            this.notifyToolsListChanged();
+          }
         }
         return {
           jsonrpc: '2.0',
@@ -1506,7 +1514,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           },
         };
       }
-      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}:${authContext.toolProfile ?? 'all'}:${(authContext.allowedTools ?? []).join(',')}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${Array.isArray(authContext.allowedServices) ? authContext.allowedServices.join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? authContext.allowedTools.join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
       const cached = this._toolsCache.get(cacheKey);
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {
@@ -1634,7 +1642,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'prompts/get') {
       const promptName = String(params.name || '');
-      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${(authContext.allowedServices ?? []).join(',')}`;
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${Array.isArray(authContext.allowedServices) ? authContext.allowedServices.join(',') : '*'}`;
       const cached = this._promptsCache.get(cacheKey);
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {

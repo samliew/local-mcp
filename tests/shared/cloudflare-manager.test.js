@@ -247,3 +247,11 @@ test('CloudflareManager.startNamedTunnel validates token, normalizes hostname, a
   });
   await assert.rejects(() => mgrExit.startNamedTunnel('tok-123'), /named tunnel exited immediately/);
 });
+
+test('CloudflareManager.startNamedTunnel rejects invalid publicHostname values', async () => {
+  const mgr = new CloudflareManager({ binDir: '/tmp', proxyPort: 3100 });
+  await assert.rejects(
+    () => mgr.startNamedTunnel('eyJ_valid_token_1234567890', 'bad host/path?x=1'),
+    /Invalid Cloudflare public hostname/i
+  );
+});

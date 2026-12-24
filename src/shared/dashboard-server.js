@@ -696,6 +696,86 @@ function sendJson(res, statusCode, data) {
 /**
  * Loopback-only local control & live audit dashboard server (NEVER exposed via Tailscale Funnel).
  */
+const MAX_STREAM_BACKPRESSURE_BYTES = 1024 * 1024;
+
+/**
+ * Formats an error message with inline credentials and bearer tokens redacted.
+ *
+ * @param {unknown} err
+ * @returns {string}
+ */
+function formatSafeErrorMessage(err) {
+  const raw = err instanceof Error ? err.message : String(err);
+  return redactInlineCredentials(redactToken(raw));
+}
+
+/**
+ * Redacts raw bearer tokens and sensitive grants from status payloads served to
+ * non-loopback LAN dashboard clients.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+export function redactLanStatusPayload(value) {
+  if (!value || typeof value !== 'object') return value;
+  const clone = structuredClone(value);
+  const scrubObject = (/** @type {Record<string, unknown>} */ obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (Array.isArray(obj)) {
+      for (const item of obj) {
+        if (item && typeof item === 'object') scrubObject(/** @type {Record<string, unknown>} */ (item));
+      }
+      return;
+    }
+    for (const [key, val] of Object.entries(obj)) {
+      if (key === 'approvalGrants') {
+        obj[key] = [];
+        continue;
+      }
+      if (key === 'secret' || key === 'activeSecret' || key === 'token' || key === 'accessToken') {
+        if (typeof val === 'string' && val.length > 0) {
+          obj[key] = '[REDACTED]';
+        }
+        continue;
+      }
+      if (typeof val === 'string') {
+        if (key.toLowerCase().includes('url') || val.includes('token=') || val.includes('/t/')) {
+          obj[key] = redactInlineCredentials(
+            redactToken(
+              val.replace(/([?&]token=)[^&#\s]+/gi, '$1[REDACTED]').replace(/(\/t\/)[^/?#\s]+/gi, '$1[REDACTED]')
+            )
+          );
+        }
+      } else if (val && typeof val === 'object') {
+        scrubObject(/** @type {Record<string, unknown>} */ (val));
+      }
+    }
+  };
+  scrubObject(/** @type {Record<string, unknown>} */ (clone));
+  return clone;
+}
+
+/**
+ * Returns true if a GET `/api/*` endpoint exposes secrets, grants, or live
+ * terminal streams and must therefore remain loopback-only.
+ *
+ * @param {string} pathname
+ * @returns {boolean}
+ */
+function isLoopbackOnlyGetApiPath(pathname) {
+  return (
+    pathname === '/api/terminal/stream' ||
+    pathname === '/api/approvals/grants' ||
+    pathname === '/api/settings/export' ||
+    pathname.startsWith('/api/keyring') ||
+    pathname.startsWith('/api/oauth') ||
+    pathname.startsWith('/api/connector/secrets') ||
+    pathname.startsWith('/api/db/secrets') ||
+    pathname.startsWith('/api/agent/secrets') ||
+    pathname.startsWith('/api/elevated')
+  );
+}
+
 export class DashboardServer {
   /**
    * @param {DashboardServerOptions} options
@@ -714,6 +794,8 @@ export class DashboardServer {
     this._server = null;
     /** @type {Set<http.ServerResponse>} */
     this._sseClients = new Set();
+    /** @type {WeakSet<http.ServerResponse>} */
+    this._lanSseClients = new WeakSet();
     /** @type {Set<http.ServerResponse>} */
     this._terminalStreams = new Set();
     /** @type {Set<import('node:net').Socket>} */
@@ -791,13 +873,30 @@ export class DashboardServer {
   _broadcast(eventName, payload) {
     if (this._sseClients.size === 0) return;
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    /** @type {string | null} */
+    let lanFrame = null;
     for (const client of this._sseClients) {
-      if (client.writableEnded || client.destroyed) {
+      if (client.writableEnded || client.destroyed || client.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
         this._sseClients.delete(client);
+        if (!client.writableEnded && !client.destroyed) {
+          try {
+            client.end();
+          } catch {
+            // Ignore teardown write errors.
+          }
+        }
         continue;
       }
       try {
-        client.write(frame);
+        const isLan = this._lanSseClients.has(client);
+        if (isLan) {
+          if (lanFrame === null) {
+            lanFrame = `event: ${eventName}\ndata: ${JSON.stringify(redactLanStatusPayload(payload))}\n\n`;
+          }
+          client.write(lanFrame);
+        } else {
+          client.write(frame);
+        }
       } catch {
         this._sseClients.delete(client);
       }
@@ -860,8 +959,15 @@ export class DashboardServer {
 
     this._keepaliveTimer = setInterval(() => {
       for (const client of this._sseClients) {
-        if (client.writableEnded || client.destroyed) {
+        if (client.writableEnded || client.destroyed || client.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
           this._sseClients.delete(client);
+          if (!client.writableEnded && !client.destroyed) {
+            try {
+              client.end();
+            } catch {
+              // Ignore teardown write errors.
+            }
+          }
           continue;
         }
         try {
@@ -1008,6 +1114,29 @@ export class DashboardServer {
         if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation, this.lanEnabled)) {
           sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
           return;
+        }
+        if (!isSameMachineRequest(req)) {
+          // install-agent / uninstall-agent still reject LAN with 403 loopback_required + manualCommand;
+          // launch is intentionally LAN-accessible to open a MeshCentral share URL rewritten for the LAN host.
+          const isLanHandledRemotePost =
+            method === 'POST' &&
+            (pathname === '/api/desktop/remote/launch' ||
+              pathname === '/api/desktop/remote/install-agent' ||
+              pathname === '/api/desktop/remote/uninstall-agent');
+          if (isMutation && !isLanHandledRemotePost) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Forbidden: dashboard mutations are restricted to same-machine loopback access.',
+            });
+            return;
+          }
+          if (isLoopbackOnlyGetApiPath(pathname)) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Forbidden: this endpoint is restricted to same-machine loopback access.',
+            });
+            return;
+          }
         }
       }
       if (method === 'GET' && pathname === '/assets/common.css') {
@@ -1241,7 +1370,7 @@ export class DashboardServer {
           });
           res.end();
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSafeErrorMessage(err);
           const html = `<!doctype html><meta charset="utf-8"><title>OAuth Error</title><p>${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
           await sendDashboardHtml(req, res, 400, html);
         }
@@ -1277,7 +1406,7 @@ export class DashboardServer {
           });
           res.end();
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSafeErrorMessage(err);
           const html = `<!doctype html><meta charset="utf-8"><title>OAuth Sign-In Failed</title><p>OAuth sign-in failed: ${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
           await sendDashboardHtml(req, res, 400, html);
         }
@@ -1413,7 +1542,7 @@ export class DashboardServer {
             params: { name: toolName, arguments: toolArgs },
           },
           { method: 'token', scopes: [...(svc.scopes ?? [])] },
-          '127.0.0.1',
+          normalizeIp(req.socket?.remoteAddress || '127.0.0.1'),
           'POST',
           '/playground'
         );
@@ -1465,7 +1594,7 @@ export class DashboardServer {
             res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
           }
           unsub = termSvc.pty.subscribe(sid, (chunk) => {
-            if (cleaned || res.writableEnded || res.destroyed) {
+            if (cleaned || res.writableEnded || res.destroyed || res.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
               cleanup();
               return;
             }
@@ -1525,7 +1654,8 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/status') {
-        const status = await this._controller.getStatusSnapshot();
+        const rawStatus = await this._controller.getStatusSnapshot();
+        const status = isSameMachineRequest(req) ? rawStatus : redactLanStatusPayload(rawStatus);
         await sendCompressedJson(req, res, 200, status, { etag: true });
         return;
       }
@@ -1768,6 +1898,9 @@ export class DashboardServer {
         res.flushHeaders();
         res.write(': connected\n\n');
         if (!req.destroyed && !res.writableEnded && !res.destroyed) {
+          if (!isSameMachineRequest(req)) {
+            this._lanSseClients.add(res);
+          }
           this._sseClients.add(res);
         }
         return;
@@ -1825,11 +1958,13 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/approvals') {
         const status = await this._controller.getStatusSnapshot();
         const pending = Array.isArray(status.approvals) ? status.approvals : [];
-        const grants = Array.isArray(status.approvalGrants)
-          ? status.approvalGrants
-          : this._controller.listApprovalGrants
-            ? await this._controller.listApprovalGrants()
-            : [];
+        const grants = !isSameMachineRequest(req)
+          ? []
+          : Array.isArray(status.approvalGrants)
+            ? status.approvalGrants
+            : this._controller.listApprovalGrants
+              ? await this._controller.listApprovalGrants()
+              : [];
         sendJson(res, 200, { ok: true, pending, grants });
         return;
       }
@@ -1971,7 +2106,7 @@ export class DashboardServer {
           });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -1988,7 +2123,7 @@ export class DashboardServer {
           const result = await this._controller.deleteBrowserProfile({ engine, name });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2006,7 +2141,7 @@ export class DashboardServer {
           const result = await this._controller.deleteBrowserProfile({ engine, name });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2027,7 +2162,7 @@ export class DashboardServer {
           const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2042,7 +2177,7 @@ export class DashboardServer {
           const result = await this._controller.listBrowserStorageStates({ engine });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2063,7 +2198,7 @@ export class DashboardServer {
           const result = await this._controller.exportBrowserStorageState({ engine, name, isLoopback });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2090,7 +2225,7 @@ export class DashboardServer {
           });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2107,7 +2242,7 @@ export class DashboardServer {
           const result = await this._controller.deleteBrowserStorageState({ engine, name });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2131,7 +2266,8 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Shared multi-service status is not enabled.' });
           return;
         }
-        sendJson(res, 200, await this._controller.getSharedDashboardState());
+        const sharedState = await this._controller.getSharedDashboardState();
+        sendJson(res, 200, isSameMachineRequest(req) ? sharedState : redactLanStatusPayload(sharedState));
         return;
       }
 
@@ -2866,7 +3002,7 @@ export class DashboardServer {
             err && typeof err === 'object' && 'statusCode' in err && typeof err.statusCode === 'number'
               ? err.statusCode
               : 503;
-          sendJson(res, statusCode, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, statusCode, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2892,7 +3028,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2908,7 +3044,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSafeErrorMessage(err);
           const code = /already exists|conflict/i.test(msg) ? 409 : /blocked|loopback|metadata/i.test(msg) ? 403 : 400;
           sendJson(res, code, { ok: false, error: msg });
         }
@@ -2931,7 +3067,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSafeErrorMessage(err);
           const code = /blocked|loopback|metadata/i.test(msg) ? 403 : 400;
           sendJson(res, code, { ok: false, error: msg });
         }
@@ -2949,7 +3085,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2968,7 +3104,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -2984,7 +3120,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, result.ok === false ? 503 : 200, result);
         } catch (err) {
-          sendJson(res, 503, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 503, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3000,7 +3136,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3016,7 +3152,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3042,7 +3178,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3058,7 +3194,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3084,7 +3220,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3100,7 +3236,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3121,7 +3257,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3137,7 +3273,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3156,7 +3292,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3172,7 +3308,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, result.ok === false ? 503 : 200, result);
         } catch (err) {
-          sendJson(res, 503, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 503, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3198,7 +3334,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3214,7 +3350,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3231,7 +3367,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3248,7 +3384,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3264,7 +3400,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3283,7 +3419,7 @@ export class DashboardServer {
           const result = await this._controller.automationDryRunWorkflow(String(body.id ?? ''), inputs);
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3303,7 +3439,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3319,7 +3455,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3335,7 +3471,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
-          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }
@@ -3456,7 +3592,7 @@ export class DashboardServer {
           this.broadcastState(await this._controller.getStatusSnapshot());
           sendJson(res, statusCode, payload);
         } catch (err) {
-          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          sendJson(res, 500, { ok: false, error: formatSafeErrorMessage(err) });
         }
         return;
       }

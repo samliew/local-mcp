@@ -1203,6 +1203,7 @@ export class OAuthServer {
    */
   async _issueTokenPair(clientId, scopes, resource, restrictions = {}) {
     const now = Date.now();
+    this._pruneExpired(now);
     capMap(this.accessTokens, MAX_ACCESS_TOKENS);
     capMap(this.refreshTokens, MAX_REFRESH_TOKENS);
     const accessToken = `lmcp_at_${crypto.randomBytes(32).toString('base64url')}`;

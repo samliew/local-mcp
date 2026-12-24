@@ -180,7 +180,7 @@ export function createPresetAndShellTools(options) {
         if (!sec.shellEnabled) {
           throw new Error('Preset creation requires Shell execution enabled in Local Folder settings.');
         }
-        if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
+        if (!Array.isArray(scopes) || !scopes.includes('folder:shell')) {
           throw new Error('Insufficient scope: preset creation requires "folder:shell".');
         }
         if (fromSuggested) {
@@ -293,7 +293,7 @@ export function createPresetAndShellTools(options) {
                 'Raw commands in folder_run_checks require Shell execution enabled in Local Folder settings.'
               );
             }
-            if (Array.isArray(scopes) && !scopes.includes('folder:shell')) {
+            if (!Array.isArray(scopes) || !scopes.includes('folder:shell')) {
               throw new Error('Insufficient scope: raw commands in folder_run_checks require "folder:shell".');
             }
             const command = String(item.command || '').trim();

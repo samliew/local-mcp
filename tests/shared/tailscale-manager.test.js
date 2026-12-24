@@ -243,4 +243,21 @@ describe('TailscaleManager', () => {
       false
     );
   });
+  it('detects port+path conflict even when dnsName is null', () => {
+    const snap = parseTailscaleFunnelJson(
+      JSON.stringify({
+        Web: {
+          'host.ts.net:443': {
+            Handlers: { '/mcp': { Proxy: 'http://127.0.0.1:9999' } },
+          },
+        },
+        AllowFunnel: { 'host.ts.net:443': true },
+      }),
+      null,
+      443,
+      '/mcp',
+      'http://127.0.0.1:3100'
+    );
+    assert.ok(snap.conflict && snap.conflict.includes('already mapped'));
+  });
 });

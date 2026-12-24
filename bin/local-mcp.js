@@ -429,11 +429,13 @@ async function main() {
       }
       console.log(`  Dashboard      : ${urls.dashboard}`);
       console.log(`  Tailscale      : ${ts.active ? 'PUBLIC (ON)' : 'OFF'} (:${ts.httpsPort}${ts.funnelPath || '/'})`);
+      const redactUrlToken = (/** @type {string} */ u) =>
+        u.replace(/(\/mcp\/)[^/?#]+/i, '$1<redacted>').replace(/([?&]token=)[^&#]+/i, '$1<redacted>');
       if (urls.sharedPublicMcp) {
-        console.log(`  Public MCP     : ${urls.sharedPublicMcp}`);
+        console.log(`  Public MCP     : ${redactUrlToken(urls.sharedPublicMcp)}`);
       }
       if (urls.sharedLocalMcp) {
-        console.log(`  Local MCP      : ${urls.sharedLocalMcp}`);
+        console.log(`  Local MCP      : ${redactUrlToken(urls.sharedLocalMcp)}`);
       }
       return;
     }
@@ -548,7 +550,7 @@ async function main() {
         for (const p of [
           state?.proxyPort ?? config.proxyPort,
           state?.playwrightPort ?? config.playwrightPort,
-          state?.meshcentralPort ?? 4430,
+          typeof state?.meshcentralPort === 'number' ? state.meshcentralPort : null,
           fallbackMdmPort,
         ]) {
           if (typeof p === 'number' && p !== dashPort) killed.push(...(await forceKillPort(p)));

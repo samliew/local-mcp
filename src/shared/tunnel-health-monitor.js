@@ -116,6 +116,7 @@ export class TunnelHealthMonitor {
    */
   stop() {
     this._stopped = true;
+    this._recoveryGen += 1;
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;
@@ -286,6 +287,9 @@ export class TunnelHealthMonitor {
 
       const newUrl = await this._onRecover();
       if (this._stopped || this._recoveryGen !== myGen) return;
+      if (!newUrl) {
+        throw new Error('Tunnel recovery completed without a public URL.');
+      }
 
       this._consecutiveFailures = 0;
       this._recoveryAttempt = 0;

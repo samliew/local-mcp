@@ -317,13 +317,19 @@ export function createDarwinInputBackend(opts = {}) {
     async getCursorPosition() {
       const api = await ensureBindings();
       const info = api.getCursorAndBounds();
+      const scale = Math.max(1, api.getBackingScaleFactor());
       lastX = info.x;
       lastY = info.y;
       return {
-        x: info.x,
-        y: info.y,
-        virtualBounds: { left: 0, top: 0, width: info.width, height: info.height },
-        scaleFactor: api.getBackingScaleFactor(),
+        x: Math.round(info.x * scale),
+        y: Math.round(info.y * scale),
+        virtualBounds: {
+          left: 0,
+          top: 0,
+          width: Math.round(info.width * scale),
+          height: Math.round(info.height * scale),
+        },
+        scaleFactor: scale,
       };
     },
     /**

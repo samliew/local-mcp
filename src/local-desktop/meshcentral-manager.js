@@ -97,6 +97,7 @@ export function redactMeshCentralLog(rawText, extraSecrets = []) {
     }
   }
   out = out.replace(/(--(?:loginkeyfile|loginkey|loginpass|pass)(?:=|\s+))(?:"[^"]+"|'[^']+'|\S+)/gi, '$1[REDACTED]');
+  out = out.replace(/("(?:loginpass|loginkey|password|pass)"\s*:\s*")([^"]*)(")/gi, '$1[REDACTED]$3');
   out = out.replace(/(Authorization\s*:\s*Bearer\s+)\S+/gi, '$1[REDACTED]');
   out = out.replace(/([?&](?:share|login|token|key|pass|c)=)[^&\s"'<>]+/gi, '$1[REDACTED]');
   out = out.replace(/\b[0-9a-f]{64,}\b/gi, '[REDACTED_HEX]');

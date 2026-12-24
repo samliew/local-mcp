@@ -147,11 +147,10 @@ function renderDownloadWidgetsScript(opts) {
       const esc = (v) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(v) : String(v ?? ''));
 
       function fmtBytes(bytes) {
-        const n = typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
-        if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-        if (n >= 1024) return Math.round(n / 1024) + ' KB';
-        return Math.round(n) + ' B';
+        if (typeof window.lmcpFmtBytes === 'function') {
+          return window.lmcpFmtBytes(bytes);
+        }
+        return String(bytes || 0) + ' B';
       }
 
       function syncMetaFromDom() {

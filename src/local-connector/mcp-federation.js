@@ -126,7 +126,8 @@ export function matchesToolGlob(name, pattern) {
   const p = String(pattern || '').trim();
   if (!p) return false;
   if (p === '*') return true;
-  const escaped = p
+  const collapsed = p.replace(/\*+/g, '*');
+  const escaped = collapsed
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*/g, '.*')
     .replace(/\?/g, '.');
@@ -593,7 +594,27 @@ export class McpFederationManager {
         if (!check.ok) {
           throw new Error(`SSRF guard blocked upstream MCP URL: ${check.reason}`);
         }
-        const targetOrigin = new URL(urlStr).origin;
+        const parsedTarget = new URL(urlStr);
+        const targetPort = parsedTarget.port
+          ? Number(parsedTarget.port)
+          : parsedTarget.protocol === 'https:'
+            ? 443
+            : 80;
+        if (blockedPorts.has(targetPort) && Array.isArray(check.resolvedIps)) {
+          for (const resolved of check.resolvedIps) {
+            const ip = typeof resolved === 'string' ? resolved : resolved.address;
+            const synthHost = ip.includes(':') ? `[${ip}]` : ip;
+            if (
+              isSelfFederationUrl(
+                `${parsedTarget.protocol}//${synthHost}:${targetPort}${parsedTarget.pathname}`,
+                blockedPorts
+              )
+            ) {
+              throw new Error('Blocked self-federation loop: upstream MCP URL resolves to local-mcp itself.');
+            }
+          }
+        }
+        const targetOrigin = parsedTarget.origin;
         /** @type {Record<string, string>} */
         const headers = {};
         if (init?.headers) {
@@ -616,6 +637,7 @@ export class McpFederationManager {
             const lower = k.toLowerCase();
             if (
               lower === 'authorization' ||
+              lower === 'proxy-authorization' ||
               lower === 'x-api-key' ||
               lower === 'cookie' ||
               (customApiKeyHeader && lower === customApiKeyHeader)

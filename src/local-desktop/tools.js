@@ -718,6 +718,13 @@ export function createDesktopTools(providers = {}) {
         })
         .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
       handler: async (args, ctx) => {
+        const sec = ctx.getDesktopSecurity();
+        if (sec.readOnly) {
+          throw new Error('Tool "window_focus" is blocked: Local Desktop is in Read-Only mode.');
+        }
+        if (sec.allowWindowControl === false) {
+          throw new Error('Window control is disabled in Local Desktop settings.');
+        }
         const useElevatedWindow =
           process.platform === 'win32' &&
           Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
@@ -734,8 +741,12 @@ export function createDesktopTools(providers = {}) {
           if (decision && decision.approved === false) {
             throw new Error(decision.reason || 'window_focus denied by operator.');
           }
-          if (ctx.getDesktopSecurity().readOnly) {
+          const liveSec = ctx.getDesktopSecurity();
+          if (liveSec.readOnly) {
             throw new Error('Tool "window_focus" is blocked: Local Desktop is now in Read-Only mode.');
+          }
+          if (liveSec.allowWindowControl === false) {
+            throw new Error('Tool "window_focus" is blocked: Window control was disabled while awaiting approval.');
           }
         }
         if (useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')) {
@@ -784,6 +795,13 @@ export function createDesktopTools(providers = {}) {
         })
         .refine((v) => Boolean(v.id || v.title), { message: 'Either id or title is required' }),
       handler: async (args, ctx) => {
+        const sec = ctx.getDesktopSecurity();
+        if (sec.readOnly) {
+          throw new Error('Tool "window_resize" is blocked: Local Desktop is in Read-Only mode.');
+        }
+        if (sec.allowWindowControl === false) {
+          throw new Error('Window control is disabled in Local Desktop settings.');
+        }
         const useElevatedWindow =
           process.platform === 'win32' &&
           Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
@@ -807,8 +825,12 @@ export function createDesktopTools(providers = {}) {
           if (decision && decision.approved === false) {
             throw new Error(decision.reason || 'window_resize denied by operator.');
           }
-          if (ctx.getDesktopSecurity().readOnly) {
+          const liveSec = ctx.getDesktopSecurity();
+          if (liveSec.readOnly) {
             throw new Error('Tool "window_resize" is blocked: Local Desktop is now in Read-Only mode.');
+          }
+          if (liveSec.allowWindowControl === false) {
+            throw new Error('Tool "window_resize" is blocked: Window control was disabled while awaiting approval.');
           }
         }
         if (useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')) {
@@ -919,7 +941,13 @@ export function createDesktopTools(providers = {}) {
             clip
               .read()
               .then((text) => {
-                out.clipboard = { text, length: text.length };
+                const MAX_CLIP = 64 * 1024;
+                const truncated = text.length > MAX_CLIP;
+                out.clipboard = {
+                  text: truncated ? text.slice(0, MAX_CLIP) : text,
+                  length: text.length,
+                  ...(truncated ? { truncated: true } : {}),
+                };
               })
               .catch((err) => {
                 errors.clipboard = err instanceof Error ? err.message : String(err);

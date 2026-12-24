@@ -213,6 +213,40 @@ function applyTextEdit(source, oldText, newText, replaceAll) {
  *
  * @returns {FolderToolDefinition[]}
  */
+/**
+ * Re-validates live readOnly, mount writability, symlink confinement, and SecretGuard
+ * after an operator approval resolves (closes approval-wait TOCTOU).
+ *
+ * @param {any} ctx
+ * @param {string | undefined} mountName
+ * @param {string} targetPath
+ * @param {{ mustExist?: boolean }} [opts]
+ */
+async function revalidateWriteAfterApproval(ctx, mountName, targetPath, opts = {}) {
+  const liveSec = ctx.getSecurity();
+  if (liveSec.readOnly) {
+    throw new Error('Local Folder entered Read-Only mode while awaiting approval.');
+  }
+  const resolved = await ctx.mounts.resolvePath({
+    mount: mountName,
+    path: targetPath,
+    ...(opts.mustExist ? { mustExist: true } : {}),
+  });
+  if (resolved.mount.readOnly) {
+    throw new Error(`Mount "${resolved.mount.name}" became read-only while awaiting approval.`);
+  }
+  const liveGuard = checkSecretGuard(resolved.relPath, {
+    isWrite: true,
+    shellEnabled: liveSec.shellEnabled,
+    enabled: liveSec.secretGuardEnabled !== false,
+  });
+  if (liveGuard.blocked) throw new Error(liveGuard.reason);
+  return resolved;
+}
+
+/**
+ * @returns {FolderToolDefinition[]}
+ */
 export function createFsTools() {
   /** @type {FolderToolDefinition[]} */
   return [
@@ -1002,6 +1036,11 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied write_file: ${decision.reason}`);
           }
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.path || '')
+          );
         }
         await mkdir(path.dirname(absPath), { recursive: true });
         await writeFile(absPath, afterContent, 'utf8');
@@ -1044,6 +1083,22 @@ export function createFsTools() {
         const files = Array.isArray(args.files) ? args.files : [];
         if (files.length > 20) {
           throw new Error(`write_files accepts at most 20 files per call (received ${files.length}).`);
+        }
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function' && files.length > 0) {
+          const pathsPreview = files.map((f) => String(f?.path || '')).join(', ');
+          const decision = await ctx.requestApproval(
+            'write_files',
+            `${files.length} file(s): ${pathsPreview.slice(0, 160)}`,
+            {
+              grantable: false,
+            }
+          );
+          if (!decision.approved) {
+            throw new Error(`Operator denied write_files: ${decision.reason}`);
+          }
+          if (ctx.getSecurity().readOnly) {
+            throw new Error('Local Folder entered Read-Only mode while awaiting approval.');
+          }
         }
         const written = [];
         for (const item of files) {
@@ -1227,6 +1282,12 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied edit_file: ${decision.reason}`);
           }
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.path || ''),
+            { mustExist: true }
+          );
         }
         await writeFile(absPath, afterContent, 'utf8');
         const snap = ctx.snapshots.record({
@@ -1318,6 +1379,12 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied apply_patch: ${decision.reason}`);
           }
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.path || ''),
+            { mustExist: true }
+          );
         }
         await writeFile(absPath, patched, 'utf8');
         const snap = ctx.snapshots.record({
@@ -1365,6 +1432,19 @@ export function createFsTools() {
           enabled: sec.secretGuardEnabled !== false,
         });
         if (guard.blocked) throw new Error(guard.reason);
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const decision = await ctx.requestApproval('create_directory', `${mount.name}:${relPath}`, {
+            scopeKey: `folder:${mount.name}:${relPath}`,
+          });
+          if (!decision.approved) {
+            throw new Error(`Operator denied create_directory: ${decision.reason}`);
+          }
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.path || '')
+          );
+        }
         await mkdir(absPath, { recursive: true });
         return { ok: true, mount: mount.name, path: relPath };
       },
@@ -1397,6 +1477,13 @@ export function createFsTools() {
           path: String(args.to || ''),
         });
         if (src.mount.readOnly || dst.mount.readOnly) throw new Error('Mount is read-only.');
+        const sgOpts = { isWrite: true, shellEnabled: sec.shellEnabled, enabled: sec.secretGuardEnabled !== false };
+        if (checkSecretGuard(src.relPath, sgOpts).blocked) {
+          throw new Error('Secret Guard blocked source path.');
+        }
+        if (checkSecretGuard(dst.relPath, sgOpts).blocked) {
+          throw new Error('Secret Guard blocked destination path.');
+        }
         const srcStat = await stat(src.absPath);
         if (!srcStat.isFile()) {
           throw new Error('move_file only supports regular files, not directories.');
@@ -1411,12 +1498,26 @@ export function createFsTools() {
         if (dstExists) {
           throw new Error(`Destination "${dst.relPath}" already exists.`);
         }
-        const sgOpts = { isWrite: true, shellEnabled: sec.shellEnabled, enabled: sec.secretGuardEnabled !== false };
-        if (checkSecretGuard(src.relPath, sgOpts).blocked) {
-          throw new Error('Secret Guard blocked source path.');
-        }
-        if (checkSecretGuard(dst.relPath, sgOpts).blocked) {
-          throw new Error('Secret Guard blocked destination path.');
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const decision = await ctx.requestApproval(
+            'move_file',
+            `${src.mount.name}:${src.relPath} -> ${dst.mount.name}:${dst.relPath}`,
+            { grantable: false }
+          );
+          if (!decision.approved) {
+            throw new Error(`Operator denied move_file: ${decision.reason}`);
+          }
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.from || ''),
+            { mustExist: true }
+          );
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.to || '')
+          );
         }
         await mkdir(path.dirname(dst.absPath), { recursive: true });
         try {
@@ -1474,6 +1575,20 @@ export function createFsTools() {
           enabled: sec.secretGuardEnabled !== false,
         });
         if (guard.blocked) throw new Error(guard.reason);
+        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+          const decision = await ctx.requestApproval('delete_file', `${mount.name}:${relPath}`, {
+            grantable: false,
+          });
+          if (!decision.approved) {
+            throw new Error(`Operator denied delete_file: ${decision.reason}`);
+          }
+          await revalidateWriteAfterApproval(
+            ctx,
+            typeof args.mount === 'string' ? args.mount : undefined,
+            String(args.path || ''),
+            { mustExist: true }
+          );
+        }
         const beforeContent = await readSnapshotTextIfSafe(absPath);
         await rm(absPath, { recursive: false, force: false });
         const snap = ctx.snapshots.record({

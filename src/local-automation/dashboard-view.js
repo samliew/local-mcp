@@ -779,11 +779,8 @@ export function renderAutomationDashboardView(data) {
       }
       if (action === 'wf-webhook-copy-url') {
         const urlPath = btn.getAttribute('data-url') || '';
-        if (urlPath && typeof window.lmcpCopyText === 'function') {
-          window.lmcpCopyText(urlPath).then(
-            () => window.showToast('Copied webhook path: POST ' + urlPath, { type: 'success' }),
-            () => window.showToast('Copy failed', { type: 'error' })
-          );
+        if (urlPath && typeof window.lmcpCopyWithToast === 'function') {
+          await window.lmcpCopyWithToast(urlPath, { successMessage: 'Copied webhook path: POST ' + urlPath });
         }
         return;
       }
@@ -797,7 +794,7 @@ export function renderAutomationDashboardView(data) {
             try {
               const obj = JSON.parse(cur || '{}');
               obj.webhook = Object.assign(
-                { enabled: true, allowUnattendedWrite: false, maxPayloadBytes: 65536, maxSkewSeconds: 300, requireTimestamp: false, notifyOn: 'failure' },
+                { enabled: true, allowUnattendedWrite: false, maxPayloadBytes: 65536, maxSkewSeconds: 300, requireTimestamp: true, notifyOn: 'failure' },
                 obj.webhook || {},
                 { enabled: true }
               );
@@ -844,15 +841,15 @@ export function renderAutomationDashboardView(data) {
             epInput.value = 'POST ' + endpointPath;
             if (copyBtn) {
               copyBtn.onclick = () => {
-                if (typeof window.lmcpCopyText === 'function') {
-                  window.lmcpCopyText(sec).then(() => window.showToast('Webhook secret copied.', { type: 'success' }), () => {});
+                if (typeof window.lmcpCopyWithToast === 'function') {
+                  void window.lmcpCopyWithToast(sec, { successMessage: 'Webhook secret copied.' });
                 }
               };
             }
             if (epCopyBtn) {
               epCopyBtn.onclick = () => {
-                if (typeof window.lmcpCopyText === 'function') {
-                  window.lmcpCopyText(endpointPath).then(() => window.showToast('Webhook path copied.', { type: 'success' }), () => {});
+                if (typeof window.lmcpCopyWithToast === 'function') {
+                  void window.lmcpCopyWithToast(endpointPath, { successMessage: 'Webhook path copied.' });
                 }
               };
             }
@@ -864,10 +861,9 @@ export function renderAutomationDashboardView(data) {
             };
             dlg.showModal();
           } else {
-            if (sec && typeof window.lmcpCopyText === 'function') {
-              window.lmcpCopyText(sec).catch(() => {});
+            if (sec && typeof window.lmcpCopyWithToast === 'function') {
+              await window.lmcpCopyWithToast(sec, { successMessage: 'New webhook secret generated for ' + wfId + ' (copied to clipboard).' });
             }
-            window.showToast('New webhook secret generated for ' + wfId + ' (copied to clipboard).', { type: 'success' });
           }
           await refreshView();
         } catch (err) {

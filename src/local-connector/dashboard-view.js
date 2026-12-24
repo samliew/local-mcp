@@ -979,15 +979,8 @@ export function renderConnectorDashboardView(state) {
     ],
     helperJs: `
       function blurActiveInSection(sectionId) {
-        const sec = document.getElementById(sectionId);
-        const active = document.activeElement;
-        if (
-          sec &&
-          active instanceof HTMLElement &&
-          sec.contains(active) &&
-          (active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement)
-        ) {
-          active.blur();
+        if (typeof window.lmcpBlurActiveInSection === 'function') {
+          window.lmcpBlurActiveInSection(sectionId);
         }
       }
     `,

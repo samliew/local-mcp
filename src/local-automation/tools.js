@@ -222,6 +222,15 @@ export function createAutomationTools(deps) {
             `Enable unattended write cron schedule for "${wf.name}" (${wf.schedule.cron} ${wf.schedule.timezone})`,
             { grantable: false, signal: ctx?.signal }
           );
+          if (deps.isEffectiveReadOnly()) {
+            throw new Error(
+              'Blocked automation_schedule_toggle: Read-Only Mode became active while awaiting approval.'
+            );
+          }
+          const latestWf = deps.getStore().get(args.id);
+          if (!latestWf || !latestWf.schedule) {
+            throw new Error(`Scheduled workflow "${args.id}" is no longer available.`);
+          }
         }
         const updated = deps.getStore().updateSchedule(args.id, { enabled: args.enabled });
         deps.onSchedulesChanged?.();

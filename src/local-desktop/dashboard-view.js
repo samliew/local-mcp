@@ -170,7 +170,7 @@ function renderDesktopWidgetsScript(opts) {
         const selectedVal = isHydrated ? sel.value : (mcMeta.defaultNodeId || sel.value || '');
         const localDevs = (Array.isArray(devices) ? devices : []).filter((d) => d && d.isLocalHost);
         const sig = JSON.stringify([selectedVal, localDevs.map((d) => [d.nodeId, d.name, d.online])]);
-        if (sig === lastDevicesSig && isHydrated) return;
+        if (sig === lastDevicesSig && isHydrated && sel.children.length > 0) return;
         lastDevicesSig = sig;
 
         sel.innerHTML = '';

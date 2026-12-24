@@ -262,10 +262,12 @@ export class WorkflowRunner {
    * @returns {Record<string, unknown>}
    */
   resolveInputs(workflow, rawInputs = {}) {
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
     /** @type {Record<string, unknown>} */
-    const resolved = {};
+    const resolved = Object.create(null);
     const defs = workflow.inputs ?? {};
     for (const [key, spec] of Object.entries(defs)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
       if (Object.prototype.hasOwnProperty.call(rawInputs, key) && rawInputs[key] !== undefined) {
         resolved[key] = rawInputs[key];
       } else if (spec.default !== undefined) {
@@ -275,11 +277,12 @@ export class WorkflowRunner {
       }
     }
     for (const [key, val] of Object.entries(rawInputs)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
       if (!Object.prototype.hasOwnProperty.call(resolved, key)) {
         resolved[key] = val;
       }
     }
-    return resolved;
+    return { ...resolved };
   }
 
   /**
@@ -405,7 +408,12 @@ export class WorkflowRunner {
     // 3. Aggregated ApprovalQueue prompt for interactive runs with write steps
     /** @type {object | null} */
     let grantToken = null;
-    if (analysis.writeSteps.length > 0 && !opts.skipApproval && this._approvalQueue) {
+    if (analysis.writeSteps.length > 0 && !opts.skipApproval) {
+      if (!this._approvalQueue) {
+        throw new Error(
+          `Blocked workflow "${workflow.id}": approval queue is unavailable for interactive workflow with write steps.`
+        );
+      }
       const dynamicCount = analysis.writeSteps.filter((w) => w.hasDynamicArgs).length;
       const summary = `Workflow "${workflow.name}" (${workflow.id}): ${analysis.writeSteps.length} write step(s)${dynamicCount > 0 ? ` [${dynamicCount} with dynamic {{ steps.* }} args]` : ''}`;
       const decision = await this._approvalQueue.requestApproval({

@@ -191,7 +191,9 @@ export function parseTailscaleFunnelJson(jsonText, fallbackDnsName, httpsPort, f
   let conflict = null;
 
   for (const mount of existingMounts) {
-    const sameHostPort = expectedHostPort ? mount.hostPort === expectedHostPort : false;
+    const sameHostPort = expectedHostPort
+      ? mount.hostPort === expectedHostPort
+      : mount.hostPort.endsWith(`:${httpsPort}`);
     if (!sameHostPort || mount.mountPath !== expectedMountKey) {
       continue;
     }

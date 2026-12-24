@@ -1,7 +1,7 @@
 // @ts-check
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { readFile, stat, unlink } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -371,21 +371,6 @@ export async function createElevatedWorkerRuntime(options) {
   const childJob = await createWin32KillOnCloseJob(options.loadKoffiFn, platform);
   let stopped = false;
 
-  // Verify the Named Pipe server PID & executable BEFORE opening the RPC socket in Scheduled Task mode.
-  if (scheduledTaskMode && expectedNodePath) {
-    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
-    const peerRes = await verifyFn({
-      pipeHandle: null,
-      pipeName: bootstrap.pipeName,
-      expectedPid: bootstrap.parentPid,
-      expectedNodePath,
-    });
-    if (!peerRes.ok) {
-      childJob.close();
-      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
-    }
-  }
-
   /** @type {net.Socket} */
   const socket = await new Promise((resolve, reject) => {
     const conn = net.createConnection(bootstrap.pipeName);
@@ -400,6 +385,23 @@ export async function createElevatedWorkerRuntime(options) {
     conn.once('error', onErr);
     conn.once('connect', onConnect);
   });
+
+  // Verify the Named Pipe server PID & executable on the live connected socket BEFORE sending any auth frame.
+  if (scheduledTaskMode && expectedNodePath) {
+    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
+    const rawHandle = /** @type {{ _handle?: { fd?: number } }} */ (/** @type {unknown} */ (socket))._handle;
+    const peerRes = await verifyFn({
+      pipeHandle: rawHandle && typeof rawHandle.fd === 'number' && rawHandle.fd > 0 ? rawHandle.fd : null,
+      pipeName: bootstrap.pipeName,
+      expectedPid: bootstrap.parentPid,
+      expectedNodePath,
+    });
+    if (!peerRes.ok) {
+      socket.destroy();
+      childJob.close();
+      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+    }
+  }
 
   /** @param {Record<string, unknown>} msg */
   const sendFrame = (msg) => {
@@ -584,15 +586,23 @@ export async function createElevatedWorkerRuntime(options) {
           else child.kill();
         }, timeoutMs);
 
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
         child.stdout?.on('data', (d) => {
-          if (Buffer.byteLength(stdout, 'utf8') < EXEC_OUTPUT_MAX_BYTES) {
-            stdout += String(d);
-          }
+          if (stdoutBytes >= EXEC_OUTPUT_MAX_BYTES) return;
+          const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
+          const remain = EXEC_OUTPUT_MAX_BYTES - stdoutBytes;
+          const slice = buf.length > remain ? buf.subarray(0, remain) : buf;
+          stdout += slice.toString('utf8');
+          stdoutBytes += slice.length;
         });
         child.stderr?.on('data', (d) => {
-          if (Buffer.byteLength(stderr, 'utf8') < EXEC_OUTPUT_MAX_BYTES) {
-            stderr += String(d);
-          }
+          if (stderrBytes >= EXEC_OUTPUT_MAX_BYTES) return;
+          const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
+          const remain = EXEC_OUTPUT_MAX_BYTES - stderrBytes;
+          const slice = buf.length > remain ? buf.subarray(0, remain) : buf;
+          stderr += slice.toString('utf8');
+          stderrBytes += slice.length;
         });
         child.once('error', (err) => {
           if (settled) return;
@@ -846,9 +856,27 @@ export async function createElevatedWorkerRuntime(options) {
         if (!filePath || !/^meshagent.*\.exe$/i.test(baseName)) {
           throw new Error('desktop.meshagent.exec only permits verified MeshAgent .exe installers.');
         }
-        const st = await stat(filePath);
-        if (!st.isFile()) {
-          throw new Error(`MeshAgent binary "${filePath}" is not a file.`);
+        const lst = await lstat(filePath);
+        if (lst.isSymbolicLink() || !lst.isFile()) {
+          throw new Error(`MeshAgent binary "${filePath}" must be a regular non-symlink file.`);
+        }
+        const canonicalBin = await realpath(filePath);
+        const allowedDirsRaw = [
+          process.env.LOCAL_MCP_DATA_DIR ? path.join(process.env.LOCAL_MCP_DATA_DIR, 'meshcentral') : '',
+          path.join(os.homedir(), '.local-mcp', 'meshcentral'),
+          process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'Mesh Agent') : '',
+          process.env['ProgramFiles(x86)'] ? path.join(process.env['ProgramFiles(x86)'], 'Mesh Agent') : '',
+          ...(Array.isArray(/** @type {{ allowedMeshAgentDirs?: string[] }} */ (options).allowedMeshAgentDirs)
+            ? (/** @type {{ allowedMeshAgentDirs?: string[] }} */ (options).allowedMeshAgentDirs ?? [])
+            : []),
+        ].filter(Boolean);
+        const normBin = canonicalBin.replace(/\\/g, '/').toLowerCase();
+        const inAllowedDir = allowedDirsRaw.some((dir) => {
+          const normDir = path.resolve(dir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+          return normBin.startsWith(`${normDir}/`);
+        });
+        if (!inAllowedDir) {
+          throw new Error('desktop.meshagent.exec rejected: installer is outside allowed MeshAgent directories.');
         }
         const flag = action === 'install' ? '-fullinstall' : '-fulluninstall';
         const timeoutMs = Math.min(180_000, Math.max(5_000, Number(params.timeoutMs) || 120_000));
@@ -878,7 +906,13 @@ export async function createElevatedWorkerRuntime(options) {
 
   let lineBuf = '';
   socket.on('data', (chunk) => {
-    lineBuf += chunk.toString('utf8');
+    const chunkStr = chunk.toString('utf8');
+    if (Buffer.byteLength(lineBuf, 'utf8') + Buffer.byteLength(chunkStr, 'utf8') > CONTROL_FRAME_MAX_BYTES * 2) {
+      lineBuf = '';
+      sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Control frame buffer exceeded limit.' } });
+      return;
+    }
+    lineBuf += chunkStr;
     let idx = lineBuf.indexOf('\n');
     while (idx !== -1) {
       const rawLine = lineBuf.slice(0, idx).trim();

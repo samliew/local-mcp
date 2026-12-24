@@ -113,14 +113,18 @@ export class SseEventStore {
     this.prune(now);
     const existing = this._sessions.get(sessionId);
     if (existing) {
+      if (owner !== null && existing.owner !== null && existing.owner !== owner) {
+        return { ok: false, conflict: true };
+      }
       if (owner !== null && existing.owner === null) existing.owner = owner;
       existing.updatedAt = now;
       this._sessions.delete(sessionId);
       this._sessions.set(sessionId, existing);
-      return;
+      return { ok: true };
     }
     this._sessions.set(sessionId, { owner, seq: 0, updatedAt: now, events: [] });
     this.prune(now);
+    return { ok: true };
   }
 
   /**
@@ -193,7 +197,7 @@ export class SseEventStore {
     }
     entry.seq += 1;
     const eventId = `${sessionId}:${entry.seq}`;
-    const bodyWithoutId = rawFrame.replace(/^(?:id:[^\r\n]*\r?\n)+/i, '');
+    const bodyWithoutId = rawFrame.replace(/^id:[^\r\n]*\r?\n/gim, '');
     const frame = `id: ${eventId}\n${bodyWithoutId}`;
     entry.events.push({ id: eventId, frame, at: now });
     if (entry.events.length > this.maxEventsPerSession) {
@@ -335,7 +339,7 @@ export class McpSseSessionManager {
     };
 
     const timer = setInterval(() => {
-      if (res.writableEnded || res.destroyed) {
+      if (res.writableEnded || res.destroyed || (res.writableLength ?? 0) > 1024 * 1024) {
         cleanup();
         return;
       }
@@ -476,7 +480,7 @@ export class McpSseSessionManager {
     if (!frames || frames.length === 0) return 0;
     let replayed = 0;
     for (const frame of frames) {
-      if (res.writableEnded || res.destroyed) break;
+      if (res.writableEnded || res.destroyed || (res.writableLength ?? 0) > 1024 * 1024) break;
       try {
         res.write(frame);
         replayed += 1;

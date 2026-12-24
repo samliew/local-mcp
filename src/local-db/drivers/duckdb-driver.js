@@ -181,7 +181,7 @@ function isInsideMountedRoots(candidatePath, mountedRoots) {
  * @returns {{ usesMountedFiles: boolean }}
  */
 export function validateDuckDbSqlPolicy(sql, opts = {}) {
-  const { tokens } = lexSql(sql, { dialect: 'duckdb' });
+  const { tokens, strippedSql } = lexSql(sql, { dialect: 'duckdb' });
   for (const tok of tokens) {
     if (HARD_BLOCKED_DUCKDB_KEYWORDS.has(tok)) {
       throw new Error(`DuckDB statement keyword "${tok}" is permanently blocked for security.`);
@@ -207,10 +207,8 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
     throw new Error('Mounted file functions require at least one Local Folder mount.');
   }
 
-  // Strip SQL comments so commented-out text cannot confuse argument extraction
-  const uncommented = String(sql)
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  // Use lexer-stripped SQL so string literals containing "--" or "/*" are preserved intact
+  const uncommented = strippedSql;
 
   const fnAlternation = Array.from(MOUNTED_FILE_FUNCTIONS)
     .map((f) => f.toLowerCase())
@@ -237,10 +235,32 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
       throw new Error(`DuckDB ${fnName}() remote URLs are not permitted; only local mounted files are allowed.`);
     }
     const resolved = path.resolve(rawLit);
+    if (!isInsideMountedRoots(resolved, roots)) {
+      throw new Error(`Access denied: "${path.basename(resolved)}" is outside configured Local Folder mounts.`);
+    }
     if (checkSecretGuard(resolved).blocked) {
       throw new Error(`Access denied: "${path.basename(resolved)}" is blocked by SecretGuard.`);
     }
-    if (!isInsideMountedRoots(resolved, roots)) {
+    /** @type {string} */
+    let canonical;
+    try {
+      canonical = fs.realpathSync(resolved);
+    } catch {
+      throw new Error(`Access denied: "${path.basename(resolved)}" does not exist or is a dangling symlink.`);
+    }
+    let st;
+    try {
+      st = fs.statSync(canonical);
+    } catch {
+      throw new Error(`Access denied: "${path.basename(resolved)}" cannot be inspected.`);
+    }
+    if (!st.isFile()) {
+      throw new Error(`Access denied: "${path.basename(resolved)}" is not a regular file.`);
+    }
+    if (checkSecretGuard(canonical).blocked) {
+      throw new Error(`Access denied: "${path.basename(canonical)}" is blocked by SecretGuard.`);
+    }
+    if (!isInsideMountedRoots(canonical, roots)) {
       throw new Error(`Access denied: "${path.basename(resolved)}" is outside configured Local Folder mounts.`);
     }
     usesMountedFiles = true;
@@ -255,6 +275,9 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
   return { usesMountedFiles };
 }
 
+/** @type {Map<string, Promise<any>>} */
+const inflightPoolCreates = new Map();
+
 /**
  * Acquires (or reuses) the single-writer pooled DuckDB connection for a resolved file path.
  *
@@ -265,32 +288,42 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
 async function acquireDuckDbPool(conn, opts = {}) {
   const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   const wantExternal = Boolean(opts.requireExternalAccess && conn.allowMountedFiles);
+  const poolKey = `${resolvedPath}\0${wantExternal ? 'ext' : 'noext'}`;
 
-  let entry = poolByPath.get(resolvedPath);
-  if (entry && entry.externalAccess !== wantExternal) {
-    // Reopen cleanly when switching enable_external_access setting
-    closeEntry(resolvedPath, entry);
-    entry = undefined;
-  }
-
+  let entry = poolByPath.get(poolKey);
   if (!entry) {
-    const mod = await loadDuckDbModule();
-    const instance = await mod.DuckDBInstance.create(resolvedPath, {
-      enable_external_access: wantExternal ? 'true' : 'false',
-    });
-    const connection = await instance.connect();
-    entry = {
-      instance,
-      connection,
-      filePath: resolvedPath,
-      connIds: new Set(),
-      externalAccess: wantExternal,
-    };
-    poolByPath.set(resolvedPath, entry);
+    let pending = inflightPoolCreates.get(poolKey);
+    if (!pending) {
+      pending = (async () => {
+        const mod = await loadDuckDbModule();
+        const instance = await mod.DuckDBInstance.create(resolvedPath, {
+          enable_external_access: wantExternal ? 'true' : 'false',
+        });
+        const connection = await instance.connect();
+        const created = {
+          instance,
+          connection,
+          filePath: resolvedPath,
+          connIds: new Set(),
+          externalAccess: wantExternal,
+        };
+        poolByPath.set(poolKey, created);
+        return created;
+      })();
+      inflightPoolCreates.set(poolKey, pending);
+      try {
+        entry = await pending;
+      } finally {
+        inflightPoolCreates.delete(poolKey);
+      }
+    } else {
+      entry = await pending;
+    }
   }
 
+  if (!entry) throw new Error(`Failed to acquire DuckDB pool for ${resolvedPath}`);
   entry.connIds.add(conn.id);
-  pathByConnId.set(conn.id, resolvedPath);
+  pathByConnId.set(conn.id, poolKey);
   return entry;
 }
 

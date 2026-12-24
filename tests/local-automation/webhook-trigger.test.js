@@ -340,16 +340,21 @@ describe('local-automation inbound HMAC-SHA256 webhooks', () => {
 
     // 4. Async 202 records audit log and triggers notifyOn: 'always'
     const rAsync = createRes();
-    await handleInboundWebhook(createReq(body, { 'x-hub-signature-256': sign(secret, body) }), rAsync.res, 'wf-adv', {
-      isPaused: () => false,
-      rateLimiter,
-      secretStore: store,
-      getWorkflow: (id) => (id === 'wf-adv' ? wf : null),
-      workflowRunner: mockRunner,
-      webhookNotifier: mockNotifier,
-      auditLog: mockAudit,
-      inFlightCounter: { count: 0 },
-    });
+    await handleInboundWebhook(
+      createReq(body, { 'x-hub-signature-256': sign(secret, body), 'x-hub-delivery': 'deliv-async-1' }),
+      rAsync.res,
+      'wf-adv',
+      {
+        isPaused: () => false,
+        rateLimiter,
+        secretStore: store,
+        getWorkflow: (id) => (id === 'wf-adv' ? wf : null),
+        workflowRunner: mockRunner,
+        webhookNotifier: mockNotifier,
+        auditLog: mockAudit,
+        inFlightCounter: { count: 0 },
+      }
+    );
     assert.equal(rAsync.state.statusCode, 202);
     assert.equal(
       auditEntries.some((e) => e.statusCode === 202 && e.outcome === 'allowed'),

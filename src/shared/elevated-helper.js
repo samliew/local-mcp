@@ -805,6 +805,12 @@ export class ElevatedHelper extends EventEmitter {
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
 
+      if (!this._socket || this._socket.destroyed) {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        reject(new Error(`Elevated worker socket is closed before sending "${method}".`));
+        return;
+      }
       this._pendingRpcs.set(id, {
         resolve,
         reject,
@@ -813,7 +819,17 @@ export class ElevatedHelper extends EventEmitter {
           opts.signal?.removeEventListener('abort', onAbort);
         },
       });
-      this._socket?.write(payload);
+      try {
+        this._socket.write(payload);
+      } catch (writeErr) {
+        const entry = this._pendingRpcs.get(id);
+        if (entry) {
+          this._pendingRpcs.delete(id);
+          clearTimeout(entry.timer);
+          entry.cleanupAbort();
+        }
+        reject(writeErr instanceof Error ? writeErr : new Error(String(writeErr)));
+      }
     });
   }
 
@@ -845,8 +861,14 @@ export class ElevatedHelper extends EventEmitter {
       if (this._method === 'direct') {
         this._activeCapabilities = new Set(nextCaps);
       } else if (this._socket && !this._socket.destroyed) {
-        await this.request('setCapabilities', { capabilities: nextCaps }).catch(() => {});
-        this._activeCapabilities = new Set(nextCaps);
+        try {
+          await this.request('setCapabilities', { capabilities: nextCaps });
+          this._activeCapabilities = new Set(nextCaps);
+        } catch {
+          // Fail closed: terminate the elevated worker if capability revocation fails or times out.
+          await this.shutdown();
+          return this.getStatus();
+        }
       }
       this.emit('changed', this.getStatus());
       return this.getStatus();

@@ -1304,7 +1304,7 @@ export class AuthProxyServer {
                 const parsedArgs = JSON.parse(String(rpcInfo.argsPayload));
                 const directUrl = typeof parsedArgs?.url === 'string' ? parsedArgs.url.trim() : '';
                 if (/^https?:\/\//i.test(directUrl)) {
-                  scopeKey = `domain:${new URL(directUrl).hostname.toLowerCase()}`;
+                  scopeKey = `browser:${toolName}@${new URL(directUrl).hostname.toLowerCase()}`;
                 }
               } catch {
                 // Keep tool-scoped fallback.
@@ -1569,8 +1569,8 @@ export class AuthProxyServer {
         const parsedReq = JSON.parse(bodyText);
         const reqId = parsedReq?.params?.requestId;
         if (reqId !== undefined && reqId !== null) {
-          const sessionKey = clientSessionId ?? mappedSessionId ?? legacySseSessionId ?? clientIp;
-          const exact = this._activeAgentByRequestId.get(`${sessionKey}:${String(reqId)}`);
+          const sessionKey = clientSessionId ?? mappedSessionId ?? legacySseSessionId;
+          const exact = sessionKey ? this._activeAgentByRequestId.get(`${sessionKey}:${String(reqId)}`) : undefined;
           if (exact) {
             exact.abort(new Error('Request cancelled by client.'));
           }
@@ -1879,12 +1879,19 @@ export class AuthProxyServer {
                   : sseDecoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
               sseRemainder += str;
               if (sseRemainder.length > MAX_TRANSFORM_RESPONSE_BYTES) {
-                const overflow = sseRemainder;
                 sseRemainder = '';
+                if (!upstreamRes.destroyed) upstreamRes.destroy();
                 sseQueue = sseQueue
                   .then(() => {
                     if (!msgTransformer.destroyed) {
-                      msgTransformer.push(overflow, 'utf8');
+                      msgTransformer.push(
+                        `event: message\ndata: ${JSON.stringify({
+                          jsonrpc: '2.0',
+                          error: { code: -32004, message: 'Upstream SSE frame exceeded maximum transform size.' },
+                        })}\n\n`,
+                        'utf8'
+                      );
+                      msgTransformer.push(null);
                     }
                   })
                   .catch(() => {});
@@ -1949,9 +1956,15 @@ export class AuthProxyServer {
             const isMessageEvent =
               lines.some((l) => l.trim() === 'event: message') || !lines.some((l) => l.trim().startsWith('event:'));
             if (!isMessageEvent) return frame;
-            const dataIdx = lines.findIndex((l) => l.startsWith('data:'));
-            if (dataIdx === -1) return frame;
-            const jsonStr = lines[dataIdx].slice(5).trim();
+            const dataIndices = [];
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].startsWith('data:')) dataIndices.push(i);
+            }
+            if (dataIndices.length === 0) return frame;
+            const jsonStr = dataIndices
+              .map((idx) => lines[idx].slice(5).replace(/^ /, ''))
+              .join('\n')
+              .trim();
             if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return frame;
             try {
               const parsedObj = JSON.parse(jsonStr);
@@ -1972,7 +1985,10 @@ export class AuthProxyServer {
               );
               const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', txOpts);
               if (transformed.modified) {
-                lines[dataIdx] = `data: ${transformed.text}`;
+                lines[dataIndices[0]] = `data: ${transformed.text}`;
+                for (let k = dataIndices.length - 1; k >= 1; k--) {
+                  lines.splice(dataIndices[k], 1);
+                }
                 return lines.join('\n');
               }
             } catch {
@@ -2196,15 +2212,24 @@ export class AuthProxyServer {
                 const processFrame = async (/** @type {string} */ frame) => {
                   if (!frame.trim() || res.writableEnded || res.destroyed) return;
                   const lines = frame.split(/\r?\n/);
-                  const dataIdx = lines.findIndex((l) => l.startsWith('data:'));
-                  if (dataIdx !== -1) {
-                    const jsonStr = lines[dataIdx].slice(5).trim();
+                  const dataIndices = [];
+                  for (let i = 0; i < lines.length; i++) {
+                    if (lines[i].startsWith('data:')) dataIndices.push(i);
+                  }
+                  if (dataIndices.length > 0) {
+                    const jsonStr = dataIndices
+                      .map((idx) => lines[idx].slice(5).replace(/^ /, ''))
+                      .join('\n')
+                      .trim();
                     if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
                       try {
                         const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', sseTxOpts);
                         bytesSavedTotal += transformed.bytesSaved;
                         if (transformed.modified) {
-                          lines[dataIdx] = `data: ${transformed.text}`;
+                          lines[dataIndices[0]] = `data: ${transformed.text}`;
+                          for (let k = dataIndices.length - 1; k >= 1; k--) {
+                            lines.splice(dataIndices[k], 1);
+                          }
                         }
                       } catch {
                         // Fall back to forwarding the untransformed frame on parse/transform failure.
@@ -2378,6 +2403,18 @@ export class AuthProxyServer {
           res.off('close', onDisconnect);
         }
         if (newUpstreamSessionId && !recoverAbort.signal.aborted) {
+          if (this._paused) {
+            if (!res.headersSent && !res.destroyed) {
+              sendJson(res, 503, { error: 'Local Browser MCP proxy is paused by operator.' });
+            }
+            return;
+          }
+          if (activeToken && this._getActiveToken() !== activeToken) {
+            if (!res.headersSent && !res.destroyed) {
+              sendJson(res, 401, { error: 'Session token was rotated during recovery.' });
+            }
+            return;
+          }
           recoveredSession = true;
           upstream = await executeAttempt(newUpstreamSessionId);
         }
@@ -3170,9 +3207,10 @@ export class AuthProxyServer {
 
     const abortController = new AbortController();
     this._activeAgentControllers.add(abortController);
+    const cancelSessionKey = clientSessionId ?? mappedSessionId ?? legacySseSessionId;
     const cancelKey =
-      rpcReq.id !== undefined && rpcReq.id !== null
-        ? `${clientSessionId ?? mappedSessionId ?? legacySseSessionId ?? clientIp}:${String(rpcReq.id)}`
+      cancelSessionKey && rpcReq.id !== undefined && rpcReq.id !== null
+        ? `${cancelSessionKey}:${String(rpcReq.id)}`
         : null;
     if (cancelKey) {
       this._activeAgentByRequestId.set(cancelKey, abortController);

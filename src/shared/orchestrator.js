@@ -1198,7 +1198,34 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
-          const resolvedCwd = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : process.cwd();
+          let resolvedCwd = process.cwd();
+          if (typeof cwd === 'string' && cwd.trim()) {
+            const rawCwd = cwd.trim();
+            if (rawCwd.includes('\0')) {
+              const err = new Error('Invalid working directory.');
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            const candidate = path.resolve(rawCwd);
+            const safety = validateMountPathSafety(candidate);
+            if (!safety.safe) {
+              const err = new Error(`Unsafe working directory: ${safety.reason || candidate}`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            let isDir;
+            try {
+              isDir = statSync(safety.resolvedPath).isDirectory();
+            } catch {
+              isDir = false;
+            }
+            if (!isDir) {
+              const err = new Error(`Working directory does not exist: ${candidate}`);
+              /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+              throw err;
+            }
+            resolvedCwd = safety.resolvedPath;
+          }
           const { stdout, stderr } = await runPresetProcess(preset, {
             cwd: resolvedCwd,
             timeoutMs: 60_000,
@@ -3194,6 +3221,21 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<Record<string, unknown>>}
    */
   async applySettings(patch) {
+    /** @type {Promise<unknown>} */
+    const prev = this._applySettingsChain ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this._applySettingsSerialized(patch));
+    /** @type {Promise<unknown>} */
+    this._applySettingsChain = run;
+    return run;
+  }
+
+  /**
+   * Serialised implementation of `applySettings`.
+   *
+   * @param {Record<string, unknown>} patch
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async _applySettingsSerialized(patch) {
     const updated = await this.settingsStore.update(patch);
 
     this.playwright.setAutoRestart(updated.autoRestartPlaywright);
@@ -3203,8 +3245,9 @@ export class LocalBrowserMcpOrchestrator {
       (this.playwright.options.cdpEndpoint ?? null) !== updated.cdpEndpoint ||
       Boolean(this.playwright.options.allowRemoteCdp) !== updated.allowRemoteCdp ||
       (this.playwright.options.stealthPreset ?? 'standard') !== updated.stealthPreset ||
-      resolveNamedProfileDir(this.config.dataDir, updated.browserEngine, updated.browserProfileName) !==
-        this.playwright.options.profileDir ||
+      ((updated.browserProfileName ?? 'default') !== 'default'
+        ? resolveNamedProfileDir(this.config.dataDir, updated.browserEngine, updated.browserProfileName)
+        : this.config.profileDir) !== this.playwright.options.profileDir ||
       (updated.storageStateName
         ? resolveStorageStatePath(this.config.dataDir, updated.browserEngine, updated.storageStateName)
         : null) !== (this.playwright.options.storageStatePath ?? null) ||
@@ -3229,11 +3272,10 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.cdpEndpoint = updated.cdpEndpoint;
       this.playwright.options.allowRemoteCdp = updated.allowRemoteCdp;
       this.playwright.options.stealthPreset = updated.stealthPreset;
-      this.playwright.options.profileDir = resolveNamedProfileDir(
-        this.config.dataDir,
-        updated.browserEngine,
-        updated.browserProfileName
-      );
+      this.playwright.options.profileDir =
+        (updated.browserProfileName ?? 'default') !== 'default'
+          ? resolveNamedProfileDir(this.config.dataDir, updated.browserEngine, updated.browserProfileName)
+          : this.config.profileDir;
       this.playwright.options.storageStatePath = updated.storageStateName
         ? resolveStorageStatePath(this.config.dataDir, updated.browserEngine, updated.storageStateName)
         : null;
@@ -3263,6 +3305,7 @@ export class LocalBrowserMcpOrchestrator {
 
     if (updated.readOnlyMode) {
       this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
+      await this.elevatedHelper.onGlobalReadOnly();
     }
 
     if ('services' in patchObj && patchObj.services && typeof patchObj.services === 'object') {
@@ -3346,7 +3389,11 @@ export class LocalBrowserMcpOrchestrator {
       if (!updated.services.terminal.allowElevated && this.terminalService.allowElevated) {
         this.terminalService.allowElevated = false;
         await this.terminalService.pty.killElevatedSessions().catch(() => {});
-        await this.elevatedHelper.disableForService('terminal').catch(() => {});
+        await this.elevatedHelper.disableForService('terminal').catch((err) => {
+          this._log(
+            `[elevated] Failed to disable terminal elevation: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
       }
       this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
       const terminalPatch =
@@ -3377,7 +3424,11 @@ export class LocalBrowserMcpOrchestrator {
       if (!updated.services.desktop.allowElevated && this.desktopService.allowElevated) {
         this.desktopService.allowElevated = false;
         await this.desktopService.inputAdapter.abortAll().catch(() => {});
-        await this.elevatedHelper.disableForService('desktop').catch(() => {});
+        await this.elevatedHelper.disableForService('desktop').catch((err) => {
+          this._log(
+            `[elevated] Failed to disable desktop elevation: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
       }
       this.desktopService.maxImageWidth = updated.services.desktop.maxImageWidth;
       this.desktopService.imageQuality = updated.services.desktop.imageQuality;
@@ -3535,14 +3586,17 @@ export class LocalBrowserMcpOrchestrator {
     if (this.dashboard.host !== targetHost) {
       setTimeout(() => {
         if (this._stopping) return;
-        this.dashboard
-          .rebind(targetHost)
-          .then((port) => {
+        const latestHost = this.settingsStore.get().dashboardLanEnabled ? '0.0.0.0' : '127.0.0.1';
+        this._lanRebindChain = (this._lanRebindChain ?? Promise.resolve())
+          .catch(() => {})
+          .then(async () => {
+            if (this._stopping || this.dashboard.host === latestHost) return;
+            const port = await this.dashboard.rebind(latestHost);
             this._log(
-              `[dashboard] Rebound dashboard server to http://${targetHost}:${port} (LAN=${updated.dashboardLanEnabled})`
+              `[dashboard] Rebound dashboard server to http://${latestHost}:${port} (LAN=${latestHost === '0.0.0.0'})`
             );
           })
-          .catch((err) => {
+          .catch((/** @type {unknown} */ err) => {
             this._log(
               `[dashboard] Failed to rebind dashboard server: ${err instanceof Error ? err.message : String(err)}`
             );
@@ -3625,11 +3679,15 @@ export class LocalBrowserMcpOrchestrator {
         },
         onDisableService: async () => {
           /** @type {{ enabled?: boolean }} */ (svc).enabled = false;
-          await svc.stop();
-          await this.settingsStore.update({
-            services: /** @type {any} */ ({ [svc.id]: { enabled: false } }),
+          this.approvalQueue.revokeAllGrants(`Service "${svc.id}" disabled.`);
+          await this._updateServicesSettings((cur) => {
+            const target = /** @type {Record<string, { enabled?: boolean }>} */ (/** @type {unknown} */ (cur))[svc.id];
+            if (target) target.enabled = false;
           });
+          await svc.stop();
           await this.trayManager.setServiceTrayEnabled(svc.id, false).catch(() => {});
+          this.gateway.getUnifiedMcp().notifyToolsListChanged();
+          this._syncTray();
           this._scheduleStateBroadcast();
         },
         onTogglePause: () => {
@@ -3641,6 +3699,10 @@ export class LocalBrowserMcpOrchestrator {
         onToggleReadOnly: async () => {
           const next = !this.settingsStore.get().readOnlyMode;
           await this.settingsStore.update({ readOnlyMode: next });
+          if (next) {
+            this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
+            await this.elevatedHelper.onGlobalReadOnly();
+          }
           this.folderService.notifyToolsListChanged();
           this.terminalService.notifyToolsListChanged();
           this.desktopService.notifyToolsListChanged();
@@ -5197,7 +5259,6 @@ export class LocalBrowserMcpOrchestrator {
         error: `Another update is already running (PID ${lock.existingPid ?? 'unknown'}).`,
       };
     }
-    await releaseUpdateLock(this.config.dataDir);
     this._updating = true;
     this._scheduleStateBroadcast();
     this._log(`[update] Launching detached updater for v${release.version} (auto=${Boolean(opts.auto)})...`);
@@ -5205,11 +5266,13 @@ export class LocalBrowserMcpOrchestrator {
       void (async () => {
         try {
           await this.stop();
+          await releaseUpdateLock(this.config.dataDir);
           await this._spawnUpdateDaemon({
             targetVersion: release.version,
             forceCleanGit: Boolean(preflight.forceCleanGit),
           });
         } catch (err) {
+          await releaseUpdateLock(this.config.dataDir).catch(() => {});
           this._log(`[update] Failed to launch detached updater: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
           this._onShutdown();

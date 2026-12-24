@@ -38,9 +38,15 @@ export function getWorkerPool(options = {}) {
     maxThreads,
     idleTimeout: options.idleTimeout ?? 30_000,
     maxQueue: 64,
+    resourceLimits: {
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 64,
+    },
   });
   return sharedPool;
 }
+
+const DEFAULT_CPU_TASK_TIMEOUT_MS = 60_000;
 
 /**
  * Executes a named CPU task on the shared `Piscina` worker pool with `AbortSignal`
@@ -57,13 +63,28 @@ export async function runCpuTask(task, payload, options = {}) {
     throw new Error('Task aborted');
   }
   const pool = getWorkerPool();
+  const timeoutMs =
+    typeof (/** @type {{ timeoutMs?: unknown }} */ (options).timeoutMs) === 'number'
+      ? Math.max(1_000, /** @type {{ timeoutMs: number }} */ (options).timeoutMs)
+      : DEFAULT_CPU_TASK_TIMEOUT_MS;
+  const ac = new AbortController();
+  const timer = setTimeout(() => {
+    ac.abort(new Error(`CPU worker task "${task}" timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  const onCallerAbort = () => ac.abort(options.signal?.reason ?? new Error('Task aborted'));
+  options.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
   /** @type {{ signal?: AbortSignal, transferList?: any[] }} */
-  const runOpts = {};
-  if (options.signal) runOpts.signal = options.signal;
+  const runOpts = { signal: ac.signal };
   if (Array.isArray(options.transferList) && options.transferList.length > 0) {
     runOpts.transferList = options.transferList;
   }
-  return /** @type {Promise<T>} */ (pool.run({ task, payload }, runOpts));
+  try {
+    return /** @type {T} */ (await pool.run({ task, payload }, runOpts));
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 /**

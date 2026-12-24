@@ -466,22 +466,26 @@ export async function dataQuery(payload) {
     db.exec('PRAGMA query_only = ON');
 
     const stmt = db.prepare(check.sql);
-    const allRows = /** @type {Array<Record<string, unknown>>} */ (stmt.all());
 
     /** @type {Array<Record<string, unknown>>} */
     const outRows = [];
+    /** @type {string[]} */
+    let columns = [];
     let truncated = false;
     let usedBytes = 2; // []
 
-    for (let i = 0; i < allRows.length; i += 1) {
+    for (const rawRow of stmt.iterate()) {
+      const rowObj = /** @type {Record<string, unknown>} */ (rawRow);
+      if (columns.length === 0) {
+        columns = Object.keys(rowObj);
+      }
       if (outRows.length >= maxRows) {
         truncated = true;
         break;
       }
-      const rawRow = allRows[i];
       /** @type {Record<string, unknown>} */
       const plain = {};
-      for (const [k, v] of Object.entries(rawRow)) {
+      for (const [k, v] of Object.entries(rowObj)) {
         plain[k] = typeof v === 'bigint' ? (Number.isSafeInteger(Number(v)) ? Number(v) : v.toString()) : v;
       }
       const encodedLen = Buffer.byteLength(JSON.stringify(plain), 'utf8') + 1;
@@ -492,8 +496,6 @@ export async function dataQuery(payload) {
       usedBytes += encodedLen;
       outRows.push(plain);
     }
-
-    const columns = outRows.length > 0 ? Object.keys(outRows[0]) : allRows[0] ? Object.keys(allRows[0]) : [];
     return {
       engine: 'sqlite-memory',
       tables: boundTables,

@@ -448,13 +448,17 @@ export function createRemoteDesktopTools(deps) {
         if (!ctx.requestApproval) {
           throw new Error('Operator approval queue is required for remote_desktop_share_create.');
         }
-        const decision = await ctx.requestApproval('remote_desktop_share_create', {
-          guestName,
-          durationMinutes,
-          type: shareType,
-          interactive,
-          consent,
-        });
+        const decision = await ctx.requestApproval(
+          'remote_desktop_share_create',
+          {
+            guestName,
+            durationMinutes,
+            type: shareType,
+            interactive,
+            consent,
+          },
+          { grantable: false }
+        );
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
@@ -848,13 +852,17 @@ export function createRemoteDesktopTools(deps) {
         if (!ctx.requestApproval) {
           throw new Error('Operator approval queue is required for "remote_desktop_handoff" but is unavailable.');
         }
-        const decision = await ctx.requestApproval('remote_desktop_handoff', {
-          durationMinutes,
-          interactive,
-          fileSharing,
-          consent,
-          reason: reason.slice(0, 120),
-        });
+        const decision = await ctx.requestApproval(
+          'remote_desktop_handoff',
+          {
+            durationMinutes,
+            interactive,
+            fileSharing,
+            consent,
+            reason: reason.slice(0, 120),
+          },
+          { grantable: false }
+        );
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
@@ -1015,10 +1023,14 @@ export function createRemoteDesktopTools(deps) {
         }
         const querySuffix = parsed.search ? '?[REDACTED]' : '';
         const safeApprovalUrl = `${parsed.origin}${parsed.pathname}${querySuffix}`.slice(0, 110);
-        const decision = await ctx.requestApproval('remote_desktop_open_url', {
-          url: safeApprovalUrl,
-          ...(typeof args.reason === 'string' ? { reason: args.reason.slice(0, 70) } : {}),
-        });
+        const decision = await ctx.requestApproval(
+          'remote_desktop_open_url',
+          {
+            url: safeApprovalUrl,
+            ...(typeof args.reason === 'string' ? { reason: args.reason.slice(0, 70) } : {}),
+          },
+          { grantable: false, scopeKey: `desktop:open_url:${parsed.origin}` }
+        );
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
@@ -1084,10 +1096,14 @@ export function createRemoteDesktopTools(deps) {
         if (!ctx.requestApproval) {
           throw new Error('Operator approval queue is required for "remote_desktop_power" but is unavailable.');
         }
-        const decision = await ctx.requestApproval('remote_desktop_power', {
-          action,
-          reason: String(args.reason ?? '').slice(0, 120),
-        });
+        const decision = await ctx.requestApproval(
+          'remote_desktop_power',
+          {
+            action,
+            reason: String(args.reason ?? '').slice(0, 120),
+          },
+          { grantable: false }
+        );
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }

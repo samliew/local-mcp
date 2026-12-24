@@ -17,7 +17,10 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+
+const gunzipAsync = promisify(zlib.gunzip);
 
 export const GITHUB_REPO_SLUG = 'samliew/local-mcp';
 export const GITHUB_LATEST_RELEASE_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases/latest`;
@@ -269,7 +272,10 @@ export function resolveNpmInvocation(args, opts = {}) {
       return { bin: execPath, args: [candidate, ...args] };
     }
   }
-  return { bin: platform === 'win32' ? 'npm.cmd' : 'npm', args: [...args] };
+  if (platform === 'win32') {
+    return { bin: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', 'npm.cmd', ...args] };
+  }
+  return { bin: 'npm', args: [...args] };
 }
 
 /**
@@ -780,7 +786,7 @@ export async function extractTarGzSafely(gzBuffer, destDir, opts = {}) {
   const maxBytes = opts.maxBytes ?? MAX_EXTRACTED_BYTES;
   const maxFiles = opts.maxFiles ?? MAX_EXTRACTED_FILES;
 
-  const tarBuf = zlib.gunzipSync(gzBuffer, { maxOutputLength: maxBytes });
+  const tarBuf = await gunzipAsync(gzBuffer, { maxOutputLength: maxBytes });
   const resolvedDest = path.resolve(destDir);
   await mkdir(resolvedDest, { recursive: true });
 
