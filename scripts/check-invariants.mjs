@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_AGENTS_BYTES = 8 * 1024;
 const MAX_CONTEXT_BYTES = 12 * 1024;
+const MAX_ARCHITECTURE_BYTES = 12 * 1024;
+const MAX_TASK_BYTES = 8 * 1024;
+const MAX_SKILL_BYTES = 6 * 1024;
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
 const REQUIRED_ANNOTATIONS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 
@@ -93,6 +96,26 @@ export async function checkInvariants() {
     MAX_CONTEXT_BYTES,
     'Archive older session entries into spec/archive/ and keep only recent commits in spec/context.md.'
   );
+  await checkDocSize(
+    'spec/architecture.md',
+    MAX_ARCHITECTURE_BYTES,
+    'Keep spec/architecture.md focused on boundaries and tables; use scripts/find-symbol.mjs instead of manual file trees.'
+  );
+  await checkDocSize(
+    'spec/task.md',
+    MAX_TASK_BYTES,
+    'Archive completed milestones into spec/archive/ and keep only active/queued items in spec/task.md.'
+  );
+
+  // Cap every on-demand skill SKILL.md under 6 KB to keep skill loading lean
+  const skillDocs = await collectFiles(path.join(ROOT, '.agents/skills'), (rel) => rel.endsWith('/SKILL.md'));
+  for (const skillRel of skillDocs) {
+    await checkDocSize(
+      skillRel,
+      MAX_SKILL_BYTES,
+      'Move mechanical checks into scripts/check-invariants.mjs or scripts and keep SKILL.md concise.'
+    );
+  }
 
   // Security, UI, and MCP tool checks across src/
   const srcJsFiles = await collectFiles(
@@ -125,6 +148,31 @@ export async function checkInvariants() {
           message: 'Forbidden `shell: true` subprocess option detected.',
           fix: 'Pass `shell: false` (or omit) with an explicit argument array to `execFile`/`spawn`.',
         });
+      }
+      if (/\benv\s*:\s*process\.env\b/.test(trimmed)) {
+        issues.push({
+          file: rel,
+          line: i + 1,
+          rule: 'no-raw-process-env',
+          message: 'Forbidden raw `env: process.env` subprocess option detected.',
+          fix: 'Use `buildScrubbedEnv()` or an explicit minimal allowlisted env object.',
+        });
+      }
+      const svcMatch = rel.match(/^src\/(local-[a-z]+)\//);
+      if (svcMatch) {
+        const importMatch = trimmed.match(/from\s+['"]([^'"]*local-[^/'"]+[^'"]*)['"]/);
+        if (importMatch) {
+          const targetSvc = importMatch[1].match(/(local-[a-z]+)/)?.[1];
+          if (targetSvc && targetSvc !== svcMatch[1] && !importMatch[1].endsWith('local-folder/secret-guard.js')) {
+            issues.push({
+              file: rel,
+              line: i + 1,
+              rule: 'no-cross-service-import',
+              message: `Cross-service import from ${svcMatch[1]} to ${targetSvc} detected.`,
+              fix: 'Move shared utilities into `src/shared/` instead of importing across service directories.',
+            });
+          }
+        }
       }
       if (/--allowed-hosts['"\s,]+\*/.test(trimmed) && !trimmed.startsWith('throw ')) {
         issues.push({

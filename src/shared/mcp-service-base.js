@@ -42,6 +42,12 @@ export const LOG_LEVELS = Object.freeze([
   'emergency',
 ]);
 
+/** Supported MCP toolset exposure profiles (`compact` hides high-verbosity optional tools to reduce token spend). */
+export const VALID_TOOLSET_PROFILES = Object.freeze(['full', 'compact']);
+
+/** Default tool-name prefixes hidden when `toolsetProfile === 'compact'`. */
+export const DEFAULT_COMPACT_HIDDEN_PREFIXES = Object.freeze(['remote_desktop_', 'pdf_', 'git_']);
+
 /**
  * Rejects as soon as `signal` aborts, otherwise settles with `promise`.
  *
@@ -95,6 +101,7 @@ export function raceAbort(promise, signal) {
  * @property {{ readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean }} [annotations]
  * @property {boolean} [isTaskAgentTool]
  * @property {boolean} [readOnlyAllowed]
+ * @property {boolean} [compactIncluded]
  * @property {(args: Record<string, unknown>, ctx: any) => Promise<unknown>} handler
  */
 
@@ -133,6 +140,9 @@ export class McpServiceBase {
    *   llmRouter?: import('./llm-providers.js').LlmProviderRouter | null,
    *   maxConcurrentTools?: number,
    *   toolsPageSize?: number,
+   *   toolsetProfile?: 'full' | 'compact',
+   *   compactHiddenPrefixes?: string[],
+   *   compactHiddenCategories?: string[],
    * }} options
    */
   constructor(options) {
@@ -171,6 +181,16 @@ export class McpServiceBase {
     this._uiResources = new Map();
     /** @type {Set<string>} */
     this.disabledTools = new Set();
+    /** @type {'full' | 'compact'} */
+    this.toolsetProfile = options.toolsetProfile === 'compact' ? 'compact' : 'full';
+    /** @type {string[]} */
+    this._compactHiddenPrefixes = Array.isArray(options.compactHiddenPrefixes)
+      ? [...options.compactHiddenPrefixes]
+      : [...DEFAULT_COMPACT_HIDDEN_PREFIXES];
+    /** @type {Set<string>} */
+    this._compactHiddenCategories = new Set(
+      Array.isArray(options.compactHiddenCategories) ? options.compactHiddenCategories : []
+    );
 
     this.toolsPageSize = options.toolsPageSize ?? DEFAULT_PAGE_SIZE;
     this._toolLimiter = new Semaphore(options.maxConcurrentTools ?? 8);
@@ -380,6 +400,7 @@ export class McpServiceBase {
       activeSessions: this._countActiveSessions(),
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
+        toolsetProfile: this.toolsetProfile,
       },
     };
   }
@@ -446,6 +467,21 @@ export class McpServiceBase {
   }
 
   /**
+   * Switches the active MCP toolset profile (`'full'` or `'compact'`) and notifies connected clients
+   * via `notifications/tools/list_changed` when the profile changes.
+   *
+   * @param {'full' | 'compact'} profile
+   */
+  setToolsetProfile(profile) {
+    if (profile !== 'full' && profile !== 'compact') {
+      throw new Error(`Invalid toolsetProfile "${String(profile)}". Expected "full" or "compact".`);
+    }
+    if (this.toolsetProfile === profile) return;
+    this.toolsetProfile = profile;
+    this.notifyToolsListChanged();
+  }
+
+  /**
    * Override in subclasses to filter tools in `tools/list`.
    *
    * @param {McpToolEntry} tool
@@ -455,6 +491,11 @@ export class McpServiceBase {
   _isToolVisible(tool, grantedScopes) {
     if (this.disabledTools.has(tool.name)) return false;
     if (tool.isTaskAgentTool && !this._taskAgentAvailable) return false;
+    if (this.toolsetProfile === 'compact' && !tool.compactIncluded) {
+      if (this._compactHiddenCategories.has(tool.category)) return false;
+      if (this._compactHiddenPrefixes.some((prefix) => tool.name.startsWith(prefix))) return false;
+      if (tool.name.endsWith('_open_panel') || tool.name.includes('_app_')) return false;
+    }
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web' && !tool.readOnlyAllowed) {
       return false;

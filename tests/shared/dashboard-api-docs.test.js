@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -11,6 +11,7 @@ import { DashboardServer } from '../../src/shared/dashboard-server.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DASHBOARD_SERVER_PATH = path.join(ROOT_DIR, 'src', 'shared', 'dashboard-server.js');
+const DASHBOARD_ROUTES_DIR = path.join(ROOT_DIR, 'src', 'shared', 'dashboard-routes');
 
 /**
  * Extracts all Dashboard `/api/*` routes from `src/shared/dashboard-server.js`,
@@ -83,7 +84,12 @@ function request(port, method, reqPath) {
 
 describe('Dashboard API Docs — Route Parity & Catalog Integrity', () => {
   it('enforces 100% 1:1 route parity between dashboard-server.js and api-docs-catalog.js', async () => {
-    const serverSource = await readFile(DASHBOARD_SERVER_PATH, 'utf8');
+    const routeFiles = (await readdir(DASHBOARD_ROUTES_DIR))
+      .filter((f) => f.endsWith('.js'))
+      .sort()
+      .map((f) => path.join(DASHBOARD_ROUTES_DIR, f));
+    const sources = await Promise.all([DASHBOARD_SERVER_PATH, ...routeFiles].map((f) => readFile(f, 'utf8')));
+    const serverSource = sources.join('\n');
     const serverRoutes = extractDashboardApiRoutes(serverSource);
     const catalogRoutes = new Set(API_ENDPOINTS.map((ep) => `${ep.method} ${ep.path}`));
 

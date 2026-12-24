@@ -1,0 +1,10 @@
+# Exclude archived plans, historical logs, and generated bundles from agent ripgrep/search
+spec/done/
+spec/archive/
+src/shared/dist/
+src/shared/css/dist/
+src/**/mcp-app/inspector.html
+src/**/mcp-app/control-center.html
+src/**/mcp-app/panel.html
+coverage/
+dist/

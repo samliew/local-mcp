@@ -4,10 +4,10 @@
 
 ## Commands
 
-- Build assets (required after editing `common.scss` or `mcp-app/`): `npm run build`
-- Full CI gate (runs `build:check`, `check:invariants`, `lint`, `format:check`, `typecheck`, `test:coverage:ci`): `npm run ci`
-- Format: `npm run format`
-- Integration tests (when changing Playwright launch, proxy transport, or orchestrator startup/teardown): `npm run test:integration`
+- Compact pre-ship check (format, build, invariants, lint, typecheck; add `--full-ci` or `--test <path>`): `node .agents/skills/local-mcp-dev/scripts/ship-check.mjs`
+- Symbol/route/tool line locator (use before reading files >500 lines): `node scripts/find-symbol.mjs <file> [query]`
+- Compact coverage summary: `node .agents/skills/local-mcp-dev/scripts/coverage-summary.mjs`
+- Standard npm scripts: `npm run build`, `npm run format`, `npm run ci`, `npm run test:integration`
 - Daemon restart (Windows): Run `node bin/local-mcp.js stop`, start `node bin/local-mcp.js start` as a daemon (never `--daemon` in a non-daemon shell — Windows kills the child tree), then verify `node bin/local-mcp.js status`.
 
 ## On-Demand Context Index
@@ -16,11 +16,11 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 
 | When touching... | Read / Use |
 | --- | --- |
-| Files over ~500 lines (`orchestrator.js`, `browser-agent.js`, `browser-proxy.js`, `dashboard-server.js`, `settings-store.js`) | Call `file_outline` / `read_symbol` before reading whole files |
+| Files over ~500 lines (`orchestrator.js`, `browser-agent.js`, `browser-proxy.js`, `dashboard-server.js`, `settings-store.js`) | Run `node scripts/find-symbol.mjs <file> [query]` (or `file_outline` / `read_symbol`) before reading whole files |
 | New services, modules, or gateway wiring | `spec/architecture.md` (update only for structural changes) |
-| Security boundaries, auth, SSRF, subprocesses, tunnels | `spec/rules.md` §2 |
+| Security boundaries, auth, SSRF, subprocesses, tunnels | `spec/rules.md` §2 + `.agents/skills/service-hardening/SKILL.md` |
 | Product scope or requirements | `spec/requirements.md` |
-| Planning multi-step work or checking active roadmap | `spec/task.md` |
+| Active roadmap or multi-step planning | `spec/task.md` (completed history in `spec/archive/`) |
 | Recent session history | `spec/context.md` (rolling `<12 KB`; older history in `spec/archive/`) |
 | Adding MCP tools, batch tools, or shipping changes | `.agents/skills/local-mcp-dev/SKILL.md` |
 | Dashboard CSS/HTML or MCP App panels | `.agents/skills/dashboard-and-mcp-app-ui/SKILL.md` |
@@ -32,7 +32,7 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 - `bin/local-mcp.js` — CLI entrypoint
 - `src/shared/` — Orchestrator, gateway, OAuth, dashboard server/shell, LLM providers, security guards
 - `src/local-{browser,folder,terminal,desktop,download,connector,db,automation}/` — Per-service MCP tools, managers, dashboard views, `mcp-app/` panels
-- `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `typecheck.mjs`, setup scripts
+- `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `typecheck.mjs`, `find-symbol.mjs`, setup scripts
 - `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 75% lines / 75% branches / 75% functions)
 - `.github/workflows/` — `ci.yml` (`ubuntu-latest` + `windows-latest`, Node 22 & 24), `pages.yml`, `release.yml`
 - `.githooks/` — Opt-in hooks (`pre-commit`, `commit-msg`)
@@ -43,6 +43,6 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 - **No silent bypasses**: Never disable checks, security guards, or validation rules. If a check fails 5 times consecutively, stop, log diagnostics in `spec/context.md`, and yield.
 - **Lifecycle parity**: When adding/changing a managed child server port, update `state.json` (`_writeStateFile()`), `stop.bat`, and `forceKillPort()` together. Track running bind state separately from mutable `_settings`.
 - **Node 22 timer `.unref()`**: Never call `.unref()` on short-lived, `finally`-cleared timers backing an awaited `Promise`.
-- **Windows temp paths**: Wrap `mkdtemp(...)` in `await realpath(...)` in tests checking `realpathSync()` or symlink guards.
-- **Test & coverage hygiene**: Read constructor/JSDoc contracts before authoring mocks, run `npm run typecheck` (`tsc --noEmit`) on `// @ts-check` tests before pushing, batch coverage additions targeting the lowest-branch modules, and leave headroom above the 75% gate because Node 24 V8 branch coverage fluctuates ±0.1–0.2% across runs. Diff per-file coverage reports when totals unexpectedly stall.
+- **Windows temp paths**: Use `createTempDir()` from `tests/helpers/test-utils.js` (wraps `mkdtemp` in `realpath`).
+- **Test & coverage hygiene**: Read constructor/JSDoc contracts before authoring mocks, run `ship-check.mjs` before pushing, and leave headroom above coverage gates because Node 24 V8 branch coverage fluctuates ±0.1–0.2% across runs.
 - **Commits & push**: Use the next 5-digit prefix (`node .agents/skills/local-mcp-dev/scripts/next-commit-prefix.mjs`). Sub-agents must never commit. Push verified changes (`npm run ci` exit `0`) to `origin main` unless told otherwise, then poll CI until all 4 matrix jobs pass.
