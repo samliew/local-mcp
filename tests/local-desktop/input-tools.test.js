@@ -157,4 +157,166 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
       /Desktop input was disabled while awaiting approval/i
     );
   });
+
+  it('covers gate denials, TOCTOU flips, direct mouse/keyboard calls, and mid-batch policy/abort guards', async () => {
+    const mock = createMockBackend();
+    const aq = new ApprovalQueue();
+    const svc = new LocalDesktopService({
+      allowDesktopInput: true,
+      approvalQueue: aq,
+      inputAdapter: new DesktopInputAdapter({ backend: mock.backend }),
+    });
+
+    // Direct desktop_mouse and desktop_keyboard with approval
+    aq.on('requested', (item) => aq.decide(item.id, true));
+    const mRes = /** @type {Record<string, unknown>} */ (
+      await svc.callTool(
+        'desktop_mouse',
+        { action: 'click', x: 10, y: 20, button: 'right', coordinateSpace: 'screen' },
+        { scopes: ['desktop:write'] }
+      )
+    );
+    assert.equal(mRes.ok, true);
+    const kRes = /** @type {Record<string, unknown>} */ (
+      await svc.callTool(
+        'desktop_keyboard',
+        { action: 'hotkey', key: 'c', modifiers: ['ctrl'] },
+        { scopes: ['desktop:write'] }
+      )
+    );
+    assert.equal(kRes.ok, true);
+
+    // Gate: Read-Only before approval
+    svc.readOnly = true;
+    await assert.rejects(
+      () => svc.callTool('desktop_mouse', { action: 'click', x: 1, y: 2 }, { scopes: ['desktop:write'] }),
+      /Read-Only/i
+    );
+    svc.readOnly = false;
+
+    // Gate: approval denied
+    const aqDeny = new ApprovalQueue();
+    aqDeny.on('requested', (item) => aqDeny.decide(item.id, false, 'operator denied'));
+    const svcDeny = new LocalDesktopService({
+      allowDesktopInput: true,
+      approvalQueue: aqDeny,
+      inputAdapter: new DesktopInputAdapter({ backend: mock.backend }),
+    });
+    await assert.rejects(
+      () => svcDeny.callTool('desktop_keyboard', { action: 'press', key: 'enter' }, { scopes: ['desktop:write'] }),
+      /Approval denied/i
+    );
+
+    // Gate: TOCTOU Read-Only flipped mid-wait
+    const aqRo = new ApprovalQueue();
+    const svcRo = new LocalDesktopService({
+      allowDesktopInput: true,
+      approvalQueue: aqRo,
+      inputAdapter: new DesktopInputAdapter({ backend: mock.backend }),
+    });
+    aqRo.on('requested', (item) => {
+      svcRo.readOnly = true;
+      aqRo.decide(item.id, true);
+    });
+    await assert.rejects(
+      () => svcRo.callTool('desktop_mouse', { action: 'move', x: 5, y: 5 }, { scopes: ['desktop:write'] }),
+      /Read-Only mode was enabled while awaiting approval/i
+    );
+
+    // Gate: TOCTOU allowElevated flipped mid-wait
+    const fakeHelper = /** @type {any} */ ({
+      getStatus: () => ({ active: true, method: 'direct' }),
+      hasCapability: (/** @type {string} */ cap) => cap === 'desktop.input',
+    });
+    const aqElev = new ApprovalQueue();
+    const svcElev = new LocalDesktopService({
+      allowDesktopInput: true,
+      allowElevated: true,
+      elevatedHelper: fakeHelper,
+      approvalQueue: aqElev,
+      inputAdapter: new DesktopInputAdapter({ backend: mock.backend, elevatedHelper: fakeHelper }),
+    });
+    aqElev.on('requested', (item) => {
+      svcElev.allowElevated = false;
+      aqElev.decide(item.id, true);
+    });
+    await assert.rejects(
+      () => svcElev.callTool('desktop_mouse', { action: 'move', x: 5, y: 5 }, { scopes: ['desktop:write'] }),
+      /Elevated Access was disabled while awaiting approval/i
+    );
+
+    // Mid-batch policy revoke halts remaining steps
+    const aqBatch = new ApprovalQueue();
+    const mockBatch = createMockBackend();
+    const svcBatch = new LocalDesktopService({
+      allowDesktopInput: true,
+      approvalQueue: aqBatch,
+      inputAdapter: new DesktopInputAdapter({ backend: mockBatch.backend }),
+    });
+    aqBatch.on('requested', (item) => aqBatch.decide(item.id, true));
+    const origMove = mockBatch.backend.mouseMove;
+    mockBatch.backend.mouseMove = async (nx, ny) => {
+      await origMove(nx, ny);
+      svcBatch.allowDesktopInput = false;
+    };
+    const revokedRes = /** @type {any} */ (
+      await svcBatch.callTool(
+        'desktop_input_batch',
+        {
+          steps: [
+            { kind: 'mouse', action: 'move', x: 30, y: 40 },
+            { kind: 'keyboard', action: 'press', key: 'enter' },
+          ],
+        },
+        { scopes: ['desktop:write'] }
+      )
+    );
+    assert.equal(revokedRes.ok, false);
+    assert.match(String(revokedRes.results[1].error), /revoked input permission mid-batch/i);
+
+    // Mid-batch abort signal halts remaining steps
+    svcBatch.allowDesktopInput = true;
+    const ac = new AbortController();
+    mockBatch.backend.mouseMove = async (nx, ny) => {
+      await origMove(nx, ny);
+      ac.abort();
+    };
+    await assert.rejects(
+      () =>
+        svcBatch.callTool(
+          'desktop_input_batch',
+          {
+            steps: [
+              { kind: 'mouse', action: 'move', x: 10, y: 10 },
+              { kind: 'wait', ms: 50 },
+            ],
+          },
+          { scopes: ['desktop:write'] },
+          { signal: ac.signal }
+        ),
+      /cancelled|abort/i
+    );
+    mockBatch.backend.mouseMove = origMove;
+
+    // stopOnError: false continues past non-kill-switch error
+    mockBatch.backend.keyboardKey = async () => {
+      throw new Error('transient key failure');
+    };
+    const contRes = /** @type {any} */ (
+      await svcBatch.callTool(
+        'desktop_input_batch',
+        {
+          stopOnError: false,
+          steps: [
+            { kind: 'keyboard', action: 'press', key: 'a' },
+            { kind: 'wait', ms: 5 },
+          ],
+        },
+        { scopes: ['desktop:write'] }
+      )
+    );
+    assert.equal(contRes.ok, false);
+    assert.equal(contRes.completed, 1);
+    assert.equal(contRes.failed, 1);
+  });
 });

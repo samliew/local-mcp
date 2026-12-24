@@ -739,10 +739,12 @@ export function redactLanStatusPayload(value) {
         continue;
       }
       if (typeof val === 'string') {
-        if (key.toLowerCase().includes('url') || val.includes('token=') || val.includes('/t/')) {
+        if (key.toLowerCase().includes('url') || val.includes('token=') || /\/(?:t|mcp|sse|messages)\//i.test(val)) {
           obj[key] = redactInlineCredentials(
             redactToken(
-              val.replace(/([?&]token=)[^&#\s]+/gi, '$1[REDACTED]').replace(/(\/t\/)[^/?#\s]+/gi, '$1[REDACTED]')
+              val
+                .replace(/([?&]token=)[^&#\s]+/gi, '$1[REDACTED]')
+                .replace(/(\/(?:t|mcp|sse|messages)\/)[^/?#\s]+/gi, '$1[REDACTED]')
             )
           );
         }

@@ -13,29 +13,7 @@ import {
   sendCompressedHtml,
   sendCompressedJson,
 } from '../../src/shared/http-utils.js';
-
-function createMockRes() {
-  /** @type {{ statusCode: number, headers: Record<string, string>, chunks: Buffer[], ended: boolean }} */
-  const state = { statusCode: 0, headers: {}, chunks: [], ended: false };
-  const res = /** @type {any} */ ({
-    headersSent: false,
-    writableEnded: false,
-    destroyed: false,
-    writeHead(/** @type {number} */ code, /** @type {Record<string, string>} */ hdrs = {}) {
-      state.statusCode = code;
-      state.headers = Object.fromEntries(Object.entries(hdrs).map(([k, v]) => [k.toLowerCase(), String(v)]));
-      this.headersSent = true;
-    },
-    end(/** @type {Buffer | string | undefined} */ chunk) {
-      if (chunk !== undefined) {
-        state.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
-      state.ended = true;
-      this.writableEnded = true;
-    },
-  });
-  return { res, state };
-}
+import { createMockRes } from '../helpers/test-utils.js';
 
 describe('http-utils compression, weak ETag, and raw body reader', () => {
   it('computes weak ETags and matches comma-separated and wildcard If-None-Match headers', () => {

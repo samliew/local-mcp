@@ -175,7 +175,7 @@ server.listen(port, '127.0.0.1', () => {
     } finally {
       await orchestrator.stop();
       assert.equal(existsSync(config.stateFile), false);
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -341,7 +341,7 @@ server.listen(port, '127.0.0.1', () => {
     } finally {
       await orchestrator.stop();
       assert.equal(existsSync(config.stateFile), false);
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -450,7 +450,7 @@ server.listen(port, '127.0.0.1', () => {
       assert.deepEqual(dismissJson.diagnostics, []);
     } finally {
       await orchestrator.stop();
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -518,7 +518,7 @@ server.listen(port, '127.0.0.1', () => {
       assert.equal(unrefCalled, true);
     } finally {
       await orchestrator.stop();
-      await rm(tmpDir, { recursive: true, force: true });
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
