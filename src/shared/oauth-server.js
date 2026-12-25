@@ -1302,8 +1302,8 @@ export class OAuthServer {
     </details>
   </div>
   <script>
-    const reqId = ${JSON.stringify(pending.requestId)};
-    const statusSecret = ${JSON.stringify(pending.statusSecret || '')};
+    const reqId = ${JSON.stringify(pending.requestId).replace(/</g, '\\u003c')};
+    const statusSecret = ${JSON.stringify(pending.statusSecret || '').replace(/</g, '\\u003c')};
     let pollCount = 0;
     let errorCount = 0;
     const MAX_POLLS = 120;
@@ -1315,7 +1315,7 @@ export class OAuthServer {
         return;
       }
       try {
-        const res = await fetch(${JSON.stringify(`${oauthBasePath}/authorize/status`)} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
+        const res = await fetch(${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
         if (!res.ok) throw new Error('HTTP ' + res.status);
         errorCount = 0;
         const data = await res.json();

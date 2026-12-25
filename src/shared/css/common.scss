@@ -3076,7 +3076,12 @@ dialog.lmcp-diff-dialog {
   color: var(--text, #e6edf3);
   font-size: 14px;
   font-weight: 400;
-  outline: none;
+  border-radius: 6px;
+}
+
+.cmd-palette-input:focus-visible {
+  outline: 2px solid var(--accent, #58a6ff);
+  outline-offset: 2px;
 }
 
 .cmd-palette-list {
@@ -3682,4 +3687,25 @@ dialog.lmcp-diff-dialog {
 .telemetry-uplot-host .u-legend {
   font-size: 0.78rem;
   color: var(--muted, #94a3b8);
+}
+
+.skip-link {
+  position: fixed;
+  left: -9999px;
+  top: 8px;
+  z-index: 9999;
+  padding: 8px 14px;
+  background: var(--accent, #58a6ff);
+  color: #0b0e14;
+  border-radius: 6px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 12px;
+}
+
+dialog {
+  overscroll-behavior: contain;
 }

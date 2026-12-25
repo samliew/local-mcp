@@ -171,6 +171,7 @@ export function renderDashboardShell(options) {
 </head>
 <body data-service="${escapeHtml(options.activeId || 'shared')}">
   <div class="container">
+    <a href="#main-content" class="skip-link">Skip to main content</a>
     <header class="topbar">
       <div class="brand-switcher">
         <h1 class="brand-h1">
@@ -195,7 +196,7 @@ export function renderDashboardShell(options) {
         <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>${topbarActions}
       </div>
     </header>
-    <main>
+    <main id="main-content" tabindex="-1">
       <div id="global-paused-banner" role="alert" class="banner${options.paused ? ' show' : ''}">
         <span>Local MCP is paused — incoming requests from AI services are blocked while background services stay running.</span>
         <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Resume accepting requests from AI services.">Resume</button>

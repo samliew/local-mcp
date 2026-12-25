@@ -808,7 +808,7 @@ export function renderAutomationDashboardView(data) {
               sourceEl.value = cur.replace(/(^webhook:[\\s\\S]*?\\n\\s*enabled:\\s*)false/m, '$1true');
               window.showToast('Webhook block enabled in YAML editor.', { type: 'success' });
             } else {
-              const snippet = '\\nwebhook:\\n  enabled: true\\n  allowUnattendedWrite: false\\n  maxPayloadBytes: 65536\\n  maxSkewSeconds: 300\\n  requireTimestamp: false\\n  notifyOn: failure\\n';
+              const snippet = '\\nwebhook:\\n  enabled: true\\n  allowUnattendedWrite: false\\n  maxPayloadBytes: 65536\\n  maxSkewSeconds: 300\\n  requireTimestamp: true\\n  notifyOn: failure\\n';
               sourceEl.value = cur.replace(/\\s*$/, '') + snippet;
               window.showToast('Inserted webhook block in YAML editor.', { type: 'success' });
             }

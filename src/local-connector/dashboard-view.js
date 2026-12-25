@@ -1248,6 +1248,15 @@ export function renderConnectorDashboardView(state) {
           return;
         }
         const op = action === 'conn-action-delete' ? 'delete' : 'upsert';
+        if (op === 'delete') {
+          const ok = await window.lmcpConfirm({
+            title: 'Delete Saved Action',
+            message: 'Delete saved action "' + actionId + '" from connection "' + connectionId + '"?',
+            confirmLabel: 'Delete Action',
+            danger: true,
+          });
+          if (!ok) return;
+        }
         const body = op === 'delete'
           ? { connectionId, op, actionId }
           : {
