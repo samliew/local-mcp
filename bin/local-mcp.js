@@ -220,6 +220,105 @@ async function main() {
   const rawArgv = process.argv.slice(2);
   const config = parseConfig(rawArgv, process.env);
 
+  if (config.command === 'backup') {
+    const fsPromises = await import('node:fs/promises');
+    const {
+      buildBackupInspectManifest,
+      decryptBackupBundle,
+      encryptBackupBundle,
+      extractBackupSecrets,
+      mergeBackupKnownHosts,
+    } = await import('../src/shared/backup-manager.js');
+    const sub = rawArgv[1];
+    /** @param {string} flag */
+    const readFlag = (flag) => {
+      const i = rawArgv.indexOf(flag);
+      return i !== -1 && rawArgv[i + 1] ? rawArgv[i + 1] : null;
+    };
+    /** @param {string} msg */
+    const promptPassphrase = async (msg) => {
+      const envPass = process.env.LOCAL_MCP_BACKUP_PASSPHRASE;
+      if (envPass) return envPass;
+      const clack = await import('@clack/prompts');
+      const val = await clack.password({ message: msg });
+      if (clack.isCancel(val) || typeof val !== 'string') {
+        throw new Error('Backup operation cancelled.');
+      }
+      return val;
+    };
+    if (sub === 'export') {
+      const store = new SettingsStore(config.configFile);
+      await store.load();
+      const passphrase = await promptPassphrase('Enter passphrase (min 10 chars) to encrypt backup:');
+      const envelope = await encryptBackupBundle(
+        {
+          exportedAt: new Date().toISOString(),
+          appVersion: '2.1.0',
+          settings: store.exportSettings(true),
+        },
+        passphrase
+      );
+      const outPath =
+        readFlag('--out') ||
+        path.resolve(
+          process.cwd(),
+          `local-mcp-backup-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.enc.json`
+        );
+      await fsPromises.writeFile(
+        outPath,
+        `${JSON.stringify(envelope, null, 2)}
+`,
+        { mode: 0o600 }
+      );
+      console.log(`Encrypted backup written to ${outPath}`);
+      return;
+    }
+    if (sub === 'inspect') {
+      const filePath = rawArgv[2];
+      if (!filePath) throw new Error('Usage: local-mcp backup inspect <file> [--secret <path>]');
+      const raw = JSON.parse(await fsPromises.readFile(filePath, 'utf8'));
+      const passphrase = await promptPassphrase('Enter backup passphrase:');
+      const decrypted = await decryptBackupBundle(raw, passphrase);
+      const secretPath = readFlag('--secret');
+      if (secretPath) {
+        const match = extractBackupSecrets(decrypted).find((s) => s.path === secretPath);
+        if (!match) {
+          throw new Error(`No secret found at path "${secretPath}".`);
+        }
+        console.log(match.value);
+        return;
+      }
+      const manifest = buildBackupInspectManifest(decrypted, { includeValues: false });
+      console.log(JSON.stringify(manifest, null, 2));
+      return;
+    }
+    if (sub === 'restore') {
+      const filePath = rawArgv[2];
+      if (!filePath) throw new Error('Usage: local-mcp backup restore <file> [--merge|--replace]');
+      const raw = JSON.parse(await fsPromises.readFile(filePath, 'utf8'));
+      const passphrase = await promptPassphrase('Enter backup passphrase:');
+      const decrypted = await decryptBackupBundle(raw, passphrase);
+      const store = new SettingsStore(config.configFile);
+      await store.load();
+      const existing = /** @type {Record<string, any>} */ (store.exportSettings(true));
+      const incoming = /** @type {Record<string, any>} */ ({ ...decrypted.settings });
+      if (existing?.services?.ssh?.knownHostKeys || incoming?.services?.ssh?.knownHostKeys) {
+        incoming.services = { ...(incoming.services ?? {}) };
+        incoming.services.ssh = {
+          ...(incoming.services.ssh ?? {}),
+          knownHostKeys: mergeBackupKnownHosts(
+            existing?.services?.ssh?.knownHostKeys,
+            incoming?.services?.ssh?.knownHostKeys
+          ),
+        };
+      }
+      await store.update(incoming);
+      console.log(`Restored encrypted backup from ${filePath}`);
+      return;
+    }
+    throw new Error('Usage: local-mcp backup <export|inspect|restore> ...');
+  }
+
   if (config.command === 'help') {
     console.log(formatHelpText());
     return;

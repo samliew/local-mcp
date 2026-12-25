@@ -782,6 +782,24 @@ export function renderSharedDashboardView(state) {
               <input type="file" id="import-settings-file" accept=".json,application/json" hidden />
             </label>
           </div>
+          <div class="mt-16">
+            <h3>Encrypted Full Backup (AES-256-GCM)</h3>
+            <p class="muted mt-4">
+              Portable passphrase-encrypted archive containing settings and reversible secrets (LLM keys, DB &amp; Connector passwords, tunnel tokens). Inspect a backup to recover a forgotten secret without overwriting live settings.
+            </p>
+            <div class="row mt-10">
+              <button type="button" class="btn" id="btn-export-encrypted-backup" data-action="export-encrypted-backup">Export Encrypted Backup</button>
+              <label class="btn cursor-pointer">
+                Inspect Encrypted Backup…
+                <input type="file" id="inspect-backup-file" accept=".json,application/json" hidden />
+              </label>
+              <label class="btn cursor-pointer">
+                Restore Encrypted Backup…
+                <input type="file" id="restore-backup-file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+            <div id="encrypted-backup-inspect-out" class="mt-10"></div>
+          </div>
         </div>
       </details>
     </div>
@@ -1285,6 +1303,30 @@ export function renderSharedDashboardView(state) {
             if (secSetup) secSetup.classList.toggle('hidden', dismissed);
             if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
             window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
+          } else if (action === 'export-encrypted-backup') {
+            const passphrase = await window.lmcpPrompt({ title: 'Encrypt Full Backup', message: 'Enter a passphrase (minimum 10 characters) to encrypt the backup:', placeholder: 'Minimum 10 characters' });
+            if (!passphrase) return;
+            const res = await fetch('/api/backup/export', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ passphrase, includeSecrets: true }),
+            });
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              throw new Error(errData.error || 'HTTP ' + res.status);
+            }
+            const json = await res.text();
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'local-mcp-backup-' + date + '.enc.json';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            window.showToast('Encrypted backup downloaded');
           } else if (action === 'export-settings') {
             const includeSecrets = Boolean(document.getElementById('export-include-secrets')?.checked ?? true);
             const statusEl = document.getElementById('settings-io-status');
@@ -1773,6 +1815,60 @@ export function renderSharedDashboardView(state) {
                 el.value = prevVal;
               }
               throw settingErr;
+            }
+          } else if (el.id === 'inspect-backup-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
+            const file = el.files[0];
+            try {
+              const backup = JSON.parse(await file.text());
+              const passphrase = await window.lmcpPrompt({ title: 'Inspect Encrypted Backup', message: 'Enter backup passphrase to inspect (read-only):', placeholder: 'Backup passphrase' });
+              if (!passphrase) return;
+              const res = await fetch('/api/backup/inspect', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ backup, passphrase, includeValues: true }),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+              const out = document.getElementById('encrypted-backup-inspect-out');
+              if (out && data.manifest) {
+                const m = data.manifest;
+                const rows = (m.secrets || []).map((s, i) =>
+                  '<div class="row mt-4"><span class="mono">' + escapeHtml(s.label) + ':</span> <code id="bk-sec-' + i + '">' + escapeHtml(s.masked) + '</code> <button type="button" class="btn btn-sm" data-reveal-idx="' + i + '">Reveal</button></div>'
+                ).join('');
+                out.innerHTML = '<div class="card"><div class="muted">Exported ' + escapeHtml(m.exportedAt || '') + ' (v' + escapeHtml(m.appVersion || '') + ') · ' + (m.secrets ? m.secrets.length : 0) + ' reversible secret(s)</div>' + rows + '</div>';
+                out.querySelectorAll('button[data-reveal-idx]').forEach((b) => {
+                  b.addEventListener('click', () => {
+                    const sIdx = Number(b.getAttribute('data-reveal-idx'));
+                    const secEl = document.getElementById('bk-sec-' + sIdx);
+                    const sec = m.secrets && m.secrets[sIdx];
+                    if (secEl && sec) secEl.textContent = secEl.textContent === sec.value ? sec.masked : sec.value;
+                  });
+                });
+              }
+              window.showToast('Backup decrypted for inspection');
+            } catch (err) {
+              window.showToast('Inspect failed: ' + (err && err.message ? err.message : String(err)), 'error');
+            } finally {
+              el.value = '';
+            }
+          } else if (el.id === 'restore-backup-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
+            const file = el.files[0];
+            try {
+              const backup = JSON.parse(await file.text());
+              const passphrase = await window.lmcpPrompt({ title: 'Restore Encrypted Backup', message: 'Enter backup passphrase to restore settings & secrets:', placeholder: 'Backup passphrase' });
+              if (!passphrase) return;
+              const res = await fetch('/api/backup/restore', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ backup, passphrase, mode: 'merge' }),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+              window.showToast('Encrypted backup restored');
+            } catch (err) {
+              window.showToast('Restore failed: ' + (err && err.message ? err.message : String(err)), 'error');
+            } finally {
+              el.value = '';
             }
           } else if (el.id === 'import-settings-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
             const file = el.files[0];

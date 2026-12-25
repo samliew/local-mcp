@@ -16,6 +16,12 @@ import { renderDownloadDashboardView } from '../local-download/dashboard-view.js
 import { renderFolderDashboardView } from '../local-folder/dashboard-view.js';
 import { renderTerminalDashboardView } from '../local-terminal/dashboard-view.js';
 import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
+import {
+  buildBackupInspectManifest,
+  decryptBackupBundle,
+  encryptBackupBundle,
+  mergeBackupKnownHosts,
+} from './backup-manager.js';
 import { redactInlineCredentials } from './audit-log.js';
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
 import { handleAutomationRoutes } from './dashboard-routes/automation-routes.js';
@@ -1908,6 +1914,97 @@ export class DashboardServer {
         const status = await handler(body);
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backup/export') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: encrypted backup export is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+        const includeSecrets = body.includeSecrets !== false;
+        const snapshot = await this._controller.getStatusSnapshot();
+        const settings = this._controller.exportSettings
+          ? await this._controller.exportSettings(includeSecrets)
+          : /** @type {Record<string, unknown>} */ (snapshot.settings ?? {});
+        const appVersion = String(snapshot.version || '0.0.0');
+        const envelope = await encryptBackupBundle(
+          {
+            exportedAt: new Date().toISOString(),
+            appVersion,
+            settings,
+          },
+          passphrase
+        );
+        const payload = `${JSON.stringify(envelope, null, 2)}
+`;
+        const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const filename = `local-mcp-backup-${date}.enc.json`;
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-disposition': `attachment; filename="${filename}"`,
+          'content-length': String(Buffer.byteLength(payload)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backup/inspect') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: encrypted backup inspection is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+        const decrypted = await decryptBackupBundle(body.backup, passphrase);
+        const manifest = buildBackupInspectManifest(decrypted, { includeValues: body.includeValues === true });
+        sendJson(res, 200, { ok: true, manifest });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backup/restore') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: encrypted backup restore is restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        const handler = this._controller.applySettings ?? this._controller.updateSettings;
+        if (!handler) {
+          sendJson(res, 501, { error: 'Settings restore is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+        const mode = body.mode === 'replace' ? 'replace' : 'merge';
+        const decrypted = await decryptBackupBundle(body.backup, passphrase);
+        const currentSettings = /** @type {Record<string, any>} */ (
+          this._controller.exportSettings
+            ? await this._controller.exportSettings(true)
+            : ((await this._controller.getStatusSnapshot()).settings ?? {})
+        );
+        const nextSettings = /** @type {Record<string, any>} */ ({ ...decrypted.settings });
+        if (currentSettings?.services?.ssh?.knownHostKeys || nextSettings?.services?.ssh?.knownHostKeys) {
+          nextSettings.services = { ...(nextSettings.services ?? {}) };
+          nextSettings.services.ssh = {
+            ...(nextSettings.services.ssh ?? {}),
+            knownHostKeys: mergeBackupKnownHosts(
+              currentSettings?.services?.ssh?.knownHostKeys,
+              nextSettings?.services?.ssh?.knownHostKeys
+            ),
+          };
+        }
+        const status = await handler(nextSettings);
+        this.broadcastState(status);
+        sendJson(res, 200, { ok: true, mode, status });
         return;
       }
 

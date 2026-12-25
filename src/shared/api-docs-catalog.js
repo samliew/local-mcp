@@ -1609,6 +1609,64 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'backup-export',
+    method: 'POST',
+    path: '/api/backup/export',
+    category: 'settings-security',
+    summary: 'Export passphrase-encrypted backup bundle',
+    description:
+      'Loopback-only. Exports settings and reversible secrets encrypted with AES-256-GCM and scrypt (minimum 10-character passphrase).',
+    requestExample: { passphrase: 'correct-horse-battery-staple', includeSecrets: true },
+    responseExample: { format: 'local-mcp-encrypted-backup', version: 1 },
+    statusCodes: [
+      { code: 200, description: 'Encrypted backup JSON bundle downloaded' },
+      { code: 400, description: 'Passphrase too short or invalid request' },
+      { code: 403, description: 'Forbidden outside same-machine loopback' },
+    ],
+  },
+  {
+    id: 'backup-inspect',
+    method: 'POST',
+    path: '/api/backup/inspect',
+    category: 'settings-security',
+    summary: 'Inspect an encrypted backup without modifying disk state',
+    description:
+      'Loopback-only. Decrypts an encrypted backup archive in memory and returns its manifest and reversible secret entries without mutating live settings.',
+    requestExample: {
+      backup: { format: 'local-mcp-encrypted-backup', version: 1 },
+      passphrase: 'correct-horse-battery-staple',
+    },
+    responseExample: {
+      ok: true,
+      manifest: { exportedAt: '2026-12-25T00:00:00.000Z', counts: { reversibleSecrets: 3 } },
+    },
+    statusCodes: [
+      { code: 200, description: 'Decrypted backup manifest' },
+      { code: 400, description: 'Wrong passphrase or invalid archive' },
+      { code: 403, description: 'Forbidden outside same-machine loopback' },
+    ],
+  },
+  {
+    id: 'backup-restore',
+    method: 'POST',
+    path: '/api/backup/restore',
+    category: 'settings-security',
+    summary: 'Restore settings and secrets from an encrypted backup',
+    description:
+      'Loopback-only. Verifies the AES-256-GCM auth tag, preserves existing known SSH host keys additively, and applies the decrypted settings.',
+    requestExample: {
+      backup: { format: 'local-mcp-encrypted-backup', version: 1 },
+      passphrase: 'correct-horse-battery-staple',
+      mode: 'merge',
+    },
+    responseExample: { ok: true, mode: 'merge' },
+    statusCodes: [
+      { code: 200, description: 'Backup restored successfully' },
+      { code: 400, description: 'Wrong passphrase or invalid archive' },
+      { code: 403, description: 'Forbidden outside same-machine loopback' },
+    ],
+  },
+  {
     id: 'security-auth-cooldown-clear',
     method: 'POST',
     path: '/api/security/auth-cooldown/clear',

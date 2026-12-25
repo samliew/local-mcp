@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'backup' | 'help'} CliCommand
  */
 
 /**
@@ -159,6 +159,7 @@ const VALID_COMMANDS = new Set([
   'init',
   'client-config',
   'connect',
+  'backup',
   'help',
 ]);
 /**
@@ -550,6 +551,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     } else if (command === 'client-config' && mainArgs[1] && !mainArgs[1].startsWith('-')) {
       clientConfigTarget = mainArgs[1];
       idx = 2;
+    } else if (command === 'backup') {
+      idx = mainArgs.length;
     }
   }
 
@@ -1044,6 +1047,7 @@ export function formatHelpText() {
     '  tui                Attach the Terminal UI to a running local-mcp daemon',
     '  init               Interactive onboarding wizard to configure services, mounts, and tunnels',
     '  client-config [id] Print or merge MCP config for claude-desktop, cursor, windsurf, vscode, antigravity',
+    '  backup <subcmd>    Export, inspect, or restore AES-256-GCM encrypted backups (export|inspect|restore)',
     '  help               Show this help message',
     '',
     'Options:',
