@@ -4,6 +4,7 @@
  * Every tool defines all 4 explicit literal boolean MCP annotations.
  */
 import { z } from 'zod';
+import { describeCronExpression } from './cron-describe.js';
 
 const AUTOMATION_PANEL_URI = 'ui://local-automation/panel.html';
 
@@ -215,7 +216,7 @@ export function createAutomationTools(deps) {
         ) {
           await deps.requireApproval(
             'automation_schedule_toggle',
-            `Enable unattended write cron schedule for "${wf.name}" (${wf.schedule.cron} ${wf.schedule.timezone})`,
+            `Enable unattended write cron schedule for "${wf.name}" (${wf.schedule.cron}${describeCronExpression(wf.schedule.cron) ? ` — "${describeCronExpression(wf.schedule.cron)}"` : ''} ${wf.schedule.timezone})`,
             { grantable: false, signal: ctx?.signal }
           );
           if (deps.isEffectiveReadOnly()) {

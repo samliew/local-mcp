@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Cron } from 'croner';
+import { describeCronExpression } from './cron-describe.js';
 
 /**
  * Formats a Date to a minute-granularity UTC slot key (`YYYY-MM-DDTHH:mmZ`)
@@ -307,6 +308,7 @@ export class CronScheduler {
           workflowEnabled: wf.enabled,
           enabled: sched.enabled,
           cron: sched.cron,
+          scheduleHuman: describeCronExpression(sched.cron),
           timezone: sched.timezone,
           missedRunPolicy: sched.missedRunPolicy,
           allowUnattendedWrite: sched.allowUnattendedWrite,

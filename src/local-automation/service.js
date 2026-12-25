@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
+import { describeCronExpression } from './cron-describe.js';
 import { CronScheduler } from './scheduler.js';
 import { buildMacroTools, createAutomationTools } from './tools.js';
 import { handleInboundWebhook, WebhookSecretStore } from './webhook-trigger.js';
@@ -176,6 +177,7 @@ export class LocalAutomationService extends McpServiceBase {
           writeStepCount: analysis.writeSteps.length,
           requiredScopes: analysis.requiredScopes,
           schedule: wf.schedule ?? null,
+          scheduleHuman: wf.schedule?.cron ? describeCronExpression(wf.schedule.cron) : null,
           webhook: wf.webhook ?? null,
           webhookSecretConfigured: this._webhookSecrets.hasSecret(wf.id),
         };

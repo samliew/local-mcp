@@ -2526,6 +2526,24 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'automation-cron-preview',
+    method: 'GET',
+    path: '/api/automation/cron-preview',
+    category: 'local-automation',
+    summary: 'Preview a human-readable cron schedule description and standard presets',
+    description:
+      'Parses a 5- or 6-field cron expression using cronstrue and returns a plain-English 24-hour description along with standard preset schedules.',
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      expression: '0 9 * * 1-5',
+      human: 'At 09:00, Monday through Friday',
+      valid: true,
+      presets: [{ label: 'Weekdays at 09:00', cron: '0 9 * * 1-5' }],
+    },
+    statusCodes: [{ code: 200, description: 'Cron description and presets returned.' }],
+  },
+  {
     id: 'automation-state-get',
     method: 'GET',
     path: '/api/automation/state',

@@ -91,6 +91,7 @@
     "@xterm/xterm": "^6.0.0",
     "clipboardy": "^5.3.2",
     "croner": "^11.2.0",
+    "cronstrue": "^3.71.0",
     "diff": "^9.0.0",
     "hyparquet": "^1.35.3",
     "idiomorph": "^0.8.0",

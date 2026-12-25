@@ -79,6 +79,12 @@ describe('Dashboard route handlers (automation, db, connector, download)', () =>
     assert.equal(await handleAutomationRoutes(enabled.ctx), true);
     assert.equal(enabled.sent[0].status, 200);
     assert.equal(/** @type {any} */ (enabled.sent[0].payload).ok, true);
+
+    const preview = makeCtx({ method: 'GET', pathname: '/api/automation/cron-preview', query: 'expr=0+9+*+*+1-5' });
+    assert.equal(await handleAutomationRoutes(preview.ctx), true);
+    assert.equal(preview.sent[0].status, 200);
+    assert.equal(/** @type {any} */ (preview.sent[0].payload).valid, true);
+    assert.match(String(/** @type {any} */ (preview.sent[0].payload).human), /09:00/);
   });
 
   it('handleDbRoutes returns false for unrelated paths, 501 when disabled, and broadcasts on settings update', async () => {

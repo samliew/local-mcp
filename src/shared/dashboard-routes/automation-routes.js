@@ -1,4 +1,5 @@
 // @ts-check
+import { CRON_PRESETS, describeCronExpression } from '../../local-automation/cron-describe.js';
 /**
  * Loopback dashboard API routes for Local Automation (`/api/automation/*`).
  */
@@ -23,6 +24,13 @@ export async function handleAutomationRoutes(ctx) {
     formatSafeErrorMessage,
   } = ctx;
   if (!pathname.startsWith('/api/automation/')) return false;
+
+  if (method === 'GET' && pathname === '/api/automation/cron-preview') {
+    const expr = ctx.parsedUrl.searchParams.get('expr') || '';
+    const human = describeCronExpression(expr);
+    sendJson(res, 200, { ok: true, expression: expr, human, valid: Boolean(human), presets: CRON_PRESETS });
+    return true;
+  }
 
   if (method === 'GET' && pathname === '/api/automation/state') {
     if (!controller.getAutomationDashboardState) {
