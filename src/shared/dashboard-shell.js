@@ -2250,6 +2250,32 @@ ${getAuditClientScript()}
   </script>
   <script src="/assets/idiomorph.bundle.js"></script>
   <script src="/assets/ufuzzy.bundle.js"></script>
+  <script>
+    (function () {
+      let editorPromise = null;
+      window.lmcpLoadEditor = function () {
+        if (window.LmcpEditor) return Promise.resolve(window.LmcpEditor);
+        if (editorPromise) return editorPromise;
+        editorPromise = new Promise((resolve) => {
+          const s = document.createElement('script');
+          s.src = '/assets/editor.bundle.js';
+          s.async = true;
+          s.onload = () => resolve(window.LmcpEditor || null);
+          s.onerror = () => {
+            editorPromise = null;
+            resolve(null);
+          };
+          document.head.appendChild(s);
+        });
+        return editorPromise;
+      };
+      if (document.querySelector('textarea[data-lmcp-editor]')) {
+        window.lmcpLoadEditor().then((ed) => {
+          if (ed && typeof ed.enhanceAll === 'function') ed.enhanceAll(document);
+        });
+      }
+    })();
+  </script>
   ${getCommandPaletteClientScript()}${extraScript}
 </body>
 </html>`;

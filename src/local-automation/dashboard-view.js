@@ -461,7 +461,7 @@ export function renderAutomationDashboardView(data) {
             </div>
             <div class="field mt-8">
               <label for="wf-editor-source">Workflow Definition</label>
-              <textarea id="wf-editor-source" class="mono" rows="12" data-no-autosave="true">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
+              <textarea id="wf-editor-source" class="mono" rows="12" data-no-autosave="true" data-lmcp-editor="yaml">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
             </div>
             <div class="controls">
               <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>

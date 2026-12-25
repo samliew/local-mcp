@@ -3717,3 +3717,11 @@ dialog {
   border-radius: 2px;
   padding: 0 1px;
 }
+
+/* Lazy-loaded CodeMirror 6 editor host */
+.lmcp-cm-host {
+  width: 100%;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 400;
+}

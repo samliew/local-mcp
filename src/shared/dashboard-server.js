@@ -50,6 +50,7 @@ const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
 const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
 const IDIOMORPH_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'idiomorph.bundle.js');
 const UFUZZY_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'ufuzzy.bundle.js');
+const EDITOR_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'editor.bundle.js');
 const UPLOT_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'uplot.css');
 const UPLOT_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'uplot.bundle.js');
 const DASHBOARD_HTML_CSP =
@@ -1259,6 +1260,17 @@ export class DashboardServer {
           UFUZZY_BUNDLE_PATH,
           'application/javascript; charset=utf-8',
           'ufuzzy.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/editor.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          EDITOR_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'editor.bundle.js not found. Run npm run build.'
         );
         return;
       }
