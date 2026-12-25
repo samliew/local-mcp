@@ -31,7 +31,13 @@ function makeFakeSshClient(behavior = {}) {
     behavior.onEnd?.();
   };
   /** @type {any} */ (client).isEnded = () => ended;
-  /** @type {any} */ (client).forwardOut = (/** @type {any} */ _srcIp, /** @type {any} */ _srcPort, /** @type {any} */ _dstHost, /** @type {any} */ _dstPort, /** @type {any} */ cb) => {
+  /** @type {any} */ (client).forwardOut = (
+    /** @type {any} */ _srcIp,
+    /** @type {any} */ _srcPort,
+    /** @type {any} */ _dstHost,
+    /** @type {any} */ _dstPort,
+    /** @type {any} */ cb
+  ) => {
     cb(null, new EventEmitter());
   };
   /** @type {any} */ (client).exec = (/** @type {string} */ cmd, /** @type {any} */ cb) => {
@@ -199,7 +205,9 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       });
       const { mkdir } = await import('node:fs/promises');
       await mkdir(mountDir, { recursive: true });
-      const mounts = new MountManager([{ name: 'work', rootPath: mountDir, readOnly: false, addedAt: new Date().toISOString() }]);
+      const mounts = new MountManager([
+        { name: 'work', rootPath: mountDir, readOnly: false, addedAt: new Date().toISOString() },
+      ]);
 
       const rawBinary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x80, 0x01]);
       const fakeQueue = { requestApproval: async () => ({ approved: true, reason: 'ok' }) };

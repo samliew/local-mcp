@@ -1446,9 +1446,10 @@ export async function executeUpdate(opts) {
       }
       const sumsText = await sumsRes.text();
       const sigBuf = Buffer.from(await sigRes.arrayBuffer());
-      const assetName = typeof relAny.tarballAssetName === 'string' && relAny.tarballAssetName
-        ? relAny.tarballAssetName
-        : path.basename(new URL(tarballUrl).pathname);
+      const assetName =
+        typeof relAny.tarballAssetName === 'string' && relAny.tarballAssetName
+          ? relAny.tarballAssetName
+          : path.basename(new URL(tarballUrl).pathname);
       verifyReleaseSignature({
         tarballBuffer: gzBuffer,
         filename: assetName,

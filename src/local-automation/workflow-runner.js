@@ -7,6 +7,7 @@
  * @property {string} stepId
  * @property {object | null} [grantToken]
  * @property {string} [trigger]
+ * @property {boolean} [isRemoteClient]
  */
 
 /** @typedef {(service: string, tool: string, args: Record<string, unknown>, ctx: DispatchToolContext) => Promise<unknown>} DispatchToolFn */

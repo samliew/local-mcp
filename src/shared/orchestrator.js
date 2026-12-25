@@ -833,7 +833,7 @@ export class LocalBrowserMcpOrchestrator {
         const rpcAuth = {
           method: /** @type {'token'} */ ('token'),
           scopes: ctx.scopes,
-          ...(/** @type {any} */ (ctx).isRemoteClient ? { isRemoteClient: true } : {}),
+          .../** @type {any} */ (ctx.isRemoteClient ? { isRemoteClient: true } : {}),
         };
         const invoke = () => {
           const unified = this.gateway?.getUnifiedMcp?.();
@@ -5367,7 +5367,9 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('sshService', () => this.sshService.stop());
     await safeStop('connectorService', () => this.connectorService.stop());
     await safeStop('folderService', () => this.folderService.stop());
-    await safeStop('terminalService', () => this.terminalService.stop({ keepPersistent: this.terminalService.persistSessionsAcrossRestarts }));
+    await safeStop('terminalService', () =>
+      this.terminalService.stop({ keepPersistent: this.terminalService.persistSessionsAcrossRestarts })
+    );
     await safeStop('desktopService', () => this.desktopService.stop());
     await safeStop('downloadService', () => this.downloadService.stop());
     await safeStop('browserService', () => this.browserService.stop());

@@ -372,9 +372,12 @@ export function createSshTools(options) {
         const fetched =
           typeof client.sftpReadBytes === 'function'
             ? await client.sftpReadBytes(host, String(args.remotePath || ''), { maxBytes: MAX_TRANSFER_BYTES })
-            : await client
-                .sftpReadFile(host, String(args.remotePath || ''), { maxBytes: 262_144 })
-                .then((r) => ({ path: r.path, data: Buffer.from(r.content, 'utf8'), bytesRead: r.bytesRead, truncated: r.truncated }));
+            : await client.sftpReadFile(host, String(args.remotePath || ''), { maxBytes: 262_144 }).then((r) => ({
+                path: r.path,
+                data: Buffer.from(r.content, 'utf8'),
+                bytesRead: r.bytesRead,
+                truncated: r.truncated,
+              }));
         if (fetched.truncated) {
           throw new Error(`Remote file exceeds maximum SFTP download size (${MAX_TRANSFER_BYTES} bytes).`);
         }

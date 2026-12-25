@@ -445,7 +445,8 @@ export function prepareBackupRestoreSettings(
         result.services = { ...(result.services ?? {}) };
         for (const [svcKey, svcVal] of Object.entries(/** @type {Record<string, any>} */ (v))) {
           if (svcVal && typeof svcVal === 'object' && !Array.isArray(svcVal)) {
-            const curSvc = result.services[svcKey] && typeof result.services[svcKey] === 'object' ? result.services[svcKey] : {};
+            const curSvc =
+              result.services[svcKey] && typeof result.services[svcKey] === 'object' ? result.services[svcKey] : {};
             const mergedSvc = { ...curSvc, ...structuredClone(svcVal) };
             // Additive merge by ID/name for array collections (mounts, connections, hosts)
             for (const arrField of ['mounts', 'connections', 'hosts']) {

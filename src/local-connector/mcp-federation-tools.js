@@ -136,9 +136,7 @@ async function executeFederatedCall(opts) {
         enforceRemoteTargetOptIn: Boolean(isEnforceRemoteTargetOptIn?.()),
       })
     ) {
-      throw new Error(
-        `Federated MCP connection "${connectionId}" is no longer enabled for Remote MCP access.`
-      );
+      throw new Error(`Federated MCP connection "${connectionId}" is no longer enabled for Remote MCP access.`);
     }
     const freshPolicy = evaluateFederatedToolPolicy(freshConn, upstreamToolName, matched?.upstreamAnnotations);
     if (!freshPolicy.allowed) {
