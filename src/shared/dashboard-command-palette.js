@@ -72,7 +72,7 @@ export function scoreCommandMatch(query, item) {
  * @returns {string}
  */
 export function renderCommandPaletteTriggerHtml() {
-  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-sm cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" aria-label="Search and Actions" title="Open Command Palette (Ctrl+K / Cmd+K)">
+  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-small cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" aria-label="Search and Actions" title="Open Command Palette (Ctrl+K / Cmd+K)">
           <svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
           <span class="btn-label-hide-sm">Search / Actions</span>
           <kbd class="cmd-kbd btn-label-hide-sm">Ctrl+K</kbd>
@@ -100,7 +100,7 @@ export function renderCommandPaletteHtml() {
         aria-controls="lmcp-cmd-list"
         aria-label="Filter commands"
       />
-      <button type="button" id="lmcp-cmd-close" class="btn btn-sm" aria-label="Close command palette">Esc</button>
+      <button type="button" id="lmcp-cmd-close" class="btn btn-small" aria-label="Close command palette">Esc</button>
     </div>
     <div id="lmcp-cmd-list" class="cmd-palette-list" role="listbox" aria-label="Available commands"></div>
     <div class="cmd-palette-footer">
@@ -432,16 +432,54 @@ export function getCommandPaletteClientScript() {
         return items;
       }
 
+      function renderHighlightedLabel(parent, text, ranges) {
+        if (!Array.isArray(ranges) || ranges.length < 2) {
+          parent.textContent = text;
+          return;
+        }
+        let cursor = 0;
+        for (let i = 0; i + 1 < ranges.length; i += 2) {
+          const start = Math.max(cursor, Math.min(text.length, ranges[i]));
+          const end = Math.max(start, Math.min(text.length, ranges[i + 1]));
+          if (start > cursor) parent.appendChild(document.createTextNode(text.slice(cursor, start)));
+          if (end > start) {
+            const mark = document.createElement('mark');
+            mark.className = 'fuzzy-hl';
+            mark.textContent = text.slice(start, end);
+            parent.appendChild(mark);
+          }
+          cursor = end;
+        }
+        if (cursor < text.length) parent.appendChild(document.createTextNode(text.slice(cursor)));
+      }
+
       function renderList() {
         const query = input.value;
         const all = buildItems();
-        const scored = [];
-        for (const item of all) {
-          const s = scoreMatch(query, item);
-          if (s >= 0) scored.push({ item, score: s });
-        }
-        if (query.trim()) {
-          scored.sort((a, b) => b.score - a.score);
+        let scored = [];
+        if (query.trim() && window.LmcpFuzzy && typeof window.LmcpFuzzy.fuzzySearchItems === 'function') {
+          const fuzzyRes = window.LmcpFuzzy.fuzzySearchItems(
+            query,
+            all,
+            (it) => String(it.label || '') + ' ' + String(it.keywords || '') + ' ' + String(it.group || ''),
+            { getPrimary: (it) => String(it.label || '') }
+          );
+          scored = fuzzyRes.map((r) => {
+            const labelLen = String(r.item.label || '').length;
+            const clipped = Array.isArray(r.ranges)
+              ? r.ranges.filter((_, idx) => idx % 2 === 0 ? r.ranges[idx] < labelLen : r.ranges[idx - 1] < labelLen)
+                  .map((v) => Math.min(v, labelLen))
+              : null;
+            return { item: r.item, score: r.score, ranges: clipped && clipped.length >= 2 ? clipped : null };
+          });
+        } else {
+          for (const item of all) {
+            const s = scoreMatch(query, item);
+            if (s >= 0) scored.push({ item, score: s, ranges: null });
+          }
+          if (query.trim()) {
+            scored.sort((a, b) => b.score - a.score);
+          }
         }
         visibleItems = scored.map((x) => x.item);
         if (activeIndex >= visibleItems.length) activeIndex = 0;
@@ -473,7 +511,7 @@ export function getCommandPaletteClientScript() {
 
           const labelSpan = document.createElement('span');
           labelSpan.className = 'cmd-palette-label';
-          labelSpan.textContent = item.label;
+          renderHighlightedLabel(labelSpan, item.label, scored[idx] ? scored[idx].ranges : null);
           opt.appendChild(labelSpan);
 
           if (item.hint) {

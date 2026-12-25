@@ -252,8 +252,7 @@ a {
   gap: 6px;
   padding: 3px 10px;
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text);
@@ -336,6 +335,7 @@ button {
     cursor: not-allowed;
   }
 
+  &.btn-small,
   &.btn-sm {
     font-size: 12px;
     padding: 5px 8px;
@@ -437,7 +437,7 @@ textarea {
 
 .row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   flex-wrap: wrap;
 }
@@ -727,7 +727,6 @@ dialog.lmcp-payload-dialog {
 
 .controls {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
@@ -3016,22 +3015,6 @@ dialog.lmcp-diff-dialog {
   border-radius: 4px;
 }
 
-.telemetry-tools-table {
-  min-width: 680px;
-
-  th.num,
-  td.num {
-    white-space: nowrap;
-  }
-}
-
-.telemetry-calls-cell {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
 .audit-live-badge {
   display: inline-flex;
   align-items: center;
@@ -3252,15 +3235,6 @@ dialog.lmcp-diff-dialog {
 
   .metric {
     color: #fca5a5;
-  }
-}
-
-.overview-card.status-info {
-  border-left: 3px solid #38bdf8;
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.07), var(--surface) 60%);
-
-  .metric {
-    color: #7dd3fc;
   }
 }
 
@@ -3515,6 +3489,7 @@ dialog.lmcp-diff-dialog {
     gap: 5px;
     border-radius: 7px;
 
+    &.btn-small,
     &.btn-sm {
       padding: 4px 7px;
       font-size: 12px;
@@ -3733,4 +3708,12 @@ dialog.lmcp-diff-dialog {
 
 dialog {
   overscroll-behavior: contain;
+}
+
+.fuzzy-hl {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  font-weight: 500;
+  border-radius: 2px;
+  padding: 0 1px;
 }

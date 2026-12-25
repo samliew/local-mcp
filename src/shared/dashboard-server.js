@@ -49,6 +49,7 @@ const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
 const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
 const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
 const IDIOMORPH_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'idiomorph.bundle.js');
+const UFUZZY_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'ufuzzy.bundle.js');
 const UPLOT_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'uplot.css');
 const UPLOT_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'uplot.bundle.js');
 const DASHBOARD_HTML_CSP =
@@ -1247,6 +1248,17 @@ export class DashboardServer {
           IDIOMORPH_BUNDLE_PATH,
           'application/javascript; charset=utf-8',
           'idiomorph.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/ufuzzy.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          UFUZZY_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'ufuzzy.bundle.js not found. Run npm run build.'
         );
         return;
       }
@@ -2744,7 +2756,7 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
-        /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[], semanticSearch?: Partial<import('./settings-store.js').FolderSemanticSearchSettings> }} */
+        /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }} */
         const patch = {};
         if (typeof body.readOnly === 'boolean') patch.readOnly = body.readOnly;
         if (typeof body.secretGuardEnabled === 'boolean') patch.secretGuardEnabled = body.secretGuardEnabled;
@@ -2752,11 +2764,6 @@ export class DashboardServer {
         if (typeof body.shellEnabled === 'boolean') patch.shellEnabled = body.shellEnabled;
         if (typeof body.enableOpenApi === 'boolean') patch.enableOpenApi = body.enableOpenApi;
         if (Array.isArray(body.disabledTools)) patch.disabledTools = body.disabledTools.map(String);
-        if (body.semanticSearch && typeof body.semanticSearch === 'object' && !Array.isArray(body.semanticSearch)) {
-          patch.semanticSearch = /** @type {Partial<import('./settings-store.js').FolderSemanticSearchSettings>} */ (
-            body.semanticSearch
-          );
-        }
         const result = await this._controller.updateFolderSecurity(patch);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });

@@ -21,6 +21,8 @@ const XTERM_CSS_SRC = path.join(ROOT_DIR, 'node_modules', '@xterm', 'xterm', 'cs
 const XTERM_CSS_OUT = path.join(CSS_DIST_DIR, 'xterm.css');
 const IDIOMORPH_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'idiomorph-client.js');
 const IDIOMORPH_BUNDLE_OUT = path.join(JS_DIST_DIR, 'idiomorph.bundle.js');
+const UFUZZY_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'ufuzzy-client.js');
+const UFUZZY_BUNDLE_OUT = path.join(JS_DIST_DIR, 'ufuzzy.bundle.js');
 const UPLOT_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'uplot-client.js');
 const UPLOT_BUNDLE_OUT = path.join(JS_DIST_DIR, 'uplot.bundle.js');
 const UPLOT_CSS_SRC = path.join(ROOT_DIR, 'node_modules', 'uplot', 'dist', 'uPlot.min.css');
@@ -245,6 +247,29 @@ export async function buildXtermAssets() {
  *
  * @returns {Promise<string>}
  */
+/**
+ * Bundles `@leeoniya/ufuzzy` + `fuzzySearchItems` for the Dashboard Command Palette.
+ *
+ * @returns {Promise<string>}
+ */
+export async function buildUfuzzyAsset() {
+  const bundleResult = await esbuild.build({
+    entryPoints: [UFUZZY_ENTRY_PATH],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: true,
+    legalComments: 'none',
+  });
+  const js = bundleResult.outputFiles?.[0]?.text ?? '';
+  if (!js) {
+    throw new Error('esbuild produced empty bundle for src/shared/ufuzzy-client.js');
+  }
+  return js;
+}
+
 export async function buildIdiomorphAsset() {
   const bundleResult = await esbuild.build({
     entryPoints: [IDIOMORPH_ENTRY_PATH],
@@ -294,11 +319,12 @@ export async function buildUplotAssets() {
 
 async function main() {
   const isCheck = process.argv.includes('--check');
-  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs, uplotAssets] = await Promise.all([
+  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs, ufuzzyJs, uplotAssets] = await Promise.all([
     buildAllMcpAppHtmls(),
     buildScssAssets(),
     buildXtermAssets(),
     buildIdiomorphAsset(),
+    buildUfuzzyAsset(),
     buildUplotAssets(),
   ]);
 
@@ -366,6 +392,17 @@ async function main() {
     }
 
     try {
+      const curUfuzzyJs = await fs.readFile(UFUZZY_BUNDLE_OUT, 'utf8');
+      if (curUfuzzyJs !== ufuzzyJs) {
+        console.error(`Built ufuzzy bundle at ${UFUZZY_BUNDLE_OUT} is out of date. Run "npm run build".`);
+        stale = true;
+      }
+    } catch {
+      console.error(`Missing built ufuzzy bundle at ${UFUZZY_BUNDLE_OUT}. Run "npm run build".`);
+      stale = true;
+    }
+
+    try {
       const curUplotJs = await fs.readFile(UPLOT_BUNDLE_OUT, 'utf8');
       if (curUplotJs !== uplotAssets.js) {
         console.error(`Built uplot bundle at ${UPLOT_BUNDLE_OUT} is out of date. Run "npm run build".`);
@@ -406,6 +443,7 @@ async function main() {
     fs.writeFile(XTERM_BUNDLE_OUT, xtermAssets.js, 'utf8'),
     ...(xtermAssets.css !== null ? [fs.writeFile(XTERM_CSS_OUT, xtermAssets.css, 'utf8')] : []),
     fs.writeFile(IDIOMORPH_BUNDLE_OUT, idiomorphJs, 'utf8'),
+    fs.writeFile(UFUZZY_BUNDLE_OUT, ufuzzyJs, 'utf8'),
     fs.writeFile(UPLOT_BUNDLE_OUT, uplotAssets.js, 'utf8'),
     ...(uplotAssets.css !== null ? [fs.writeFile(UPLOT_CSS_OUT, uplotAssets.css, 'utf8')] : []),
     ...cssOutputs.map((item) => fs.writeFile(item.out, item.css, 'utf8')),

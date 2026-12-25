@@ -1,4 +1,5 @@
 // @ts-check
+import { fuzzySearchItems } from './fuzzy-search.js';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1508,22 +1509,15 @@ export class UnifiedMcpGateway extends McpServiceBase {
       if (authContext.dynamicTools && (toolName === 'tools_search' || toolName === 'tools_enable')) {
         const { tools } = await this._collectTools(authContext, clientIp, rpcCtx);
         if (toolName === 'tools_search') {
-          const q = String(toolArgs.query || '')
-            .trim()
-            .toLowerCase();
-          const matches = tools
-            .filter(
-              (t) =>
-                !q ||
-                String(t.name || '')
-                  .toLowerCase()
-                  .includes(q) ||
-                String(t.description || '')
-                  .toLowerCase()
-                  .includes(q)
-            )
-            .slice(0, 25)
-            .map((t) => ({ name: t.name, description: String(t.description || '').slice(0, 200) }));
+          const q = String(toolArgs.query || '').trim();
+          const ranked = fuzzySearchItems(q, tools, (t) => `${String(t.name || '')} ${String(t.description || '')}`, {
+            limit: 25,
+            getPrimary: (t) => String(t.name || ''),
+          });
+          const matches = ranked.map(({ item: t }) => ({
+            name: t.name,
+            description: String(t.description || '').slice(0, 200),
+          }));
           return {
             jsonrpc: '2.0',
             id,
