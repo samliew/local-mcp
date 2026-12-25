@@ -81,7 +81,7 @@ describe('DashboardServer folder, terminal, desktop, download, keyring, and tunn
   it('dispatches all privileged local route families on loopback with expected 2xx responses', async () => {
     /** @type {Array<[string, string, unknown]>} */
     const routes = [
-      ['POST', '/api/elevated-worker/task', { action: 'status' }],
+      ['POST', '/api/elevated-worker/task', { action: 'install' }],
       ['POST', '/api/tunnel/provider', { provider: 'tailscale' }],
       ['POST', '/api/tunnel/regenerate', {}],
       ['POST', '/api/keyring/rotate', {}],
