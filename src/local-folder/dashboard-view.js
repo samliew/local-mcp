@@ -170,7 +170,7 @@ export function renderFolderDashboardView(state) {
     state.mounts.length === 0
       ? '<p class="muted">No folders mounted yet. Click <strong>Pick Folder…</strong> or enter a path below.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="col-md">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="col-md">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="nowrap">Remote AI</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.mounts
               .map(
@@ -178,6 +178,11 @@ export function renderFolderDashboardView(state) {
                   <td class="mono">${escapeHtml(m.name)}</td>
                   <td class="mono">${escapeHtml(m.rootPath)}</td>
                   <td>${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
+                  <td>
+                    <button type="button" class="btn" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp === false ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
+                      ${m.allowRemoteMcp === false ? '<span class="pill warn">Local-only</span>' : '<span class="pill ok">Allowed</span>'}
+                    </button>
+                  </td>
                   <td class="text-right"><button type="button" class="btn danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></td>
                 </tr>`
               )
@@ -716,6 +721,12 @@ export function renderFolderDashboardView(state) {
           if (!confirmed) return;
           await window.lmcpPostJson('/api/folder/mounts/remove', { name });
           window.showToast('Unmounted ' + name);
+          await refreshView();
+        } else if (action === 'toggle-mount-remote') {
+          const name = btn.getAttribute('data-name') || '';
+          const allowRemoteMcp = btn.getAttribute('data-allow') === 'true';
+          await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
+          window.showToast(allowRemoteMcp ? 'Enabled Remote AI for ' + name : 'Set ' + name + ' to Local-only');
           await refreshView();
         } else if (action === 'toggle-security') {
           const key = btn.getAttribute('data-key') || '';

@@ -178,6 +178,7 @@ function renderWorkflowRowsHtml(workflows) {
         <td class="nowrap">
           <span class="pill ${writeSteps > 0 ? 'warn' : 'info'}">${writeSteps > 0 ? `${writeSteps} write` : 'Read-Only'}</span>
           ${exposeAsTool ? `<span class="pill info">macro_${escapeHtml(id)}</span>` : ''}
+          <span class="pill ${wf.allowRemoteMcp ? 'ok' : ''}">${wf.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
         </td>
         <td class="nowrap">${schedPill}${webhookPill}</td>
         <td class="nowrap"><span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span></td>

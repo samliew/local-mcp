@@ -370,7 +370,7 @@ export class GatewayServer {
    * @param {string} cleanSubPath
    * @param {string | null} rawPathToken
    * @param {{ serviceId: string | null, plugins: import('./service-plugin.js').McpServicePlugin[] }} target
-   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, unrestrictedMasterKey?: boolean, pathToken?: string, isLocalhost?: boolean } | null}
+   * @returns {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, unrestrictedMasterKey?: boolean, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean } | null}
    */
   _authenticateGatewayRequest(req, res, pathname, cleanSubPath, rawPathToken, target) {
     const { serviceId, plugins } = target;
@@ -436,7 +436,7 @@ export class GatewayServer {
       return null;
     }
 
-    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, unrestrictedMasterKey?: boolean, pathToken?: string, isLocalhost?: boolean } | null} */
+    /** @type {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, unrestrictedMasterKey?: boolean, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean } | null} */
     let authContext = null;
 
     if (bearerToken && bearerToken.startsWith('lmcp_at_')) {
@@ -666,6 +666,7 @@ export class GatewayServer {
 
     this.rateLimiter.recordSuccess(clientIp);
     authContext.isLocalhost = isSameMachineRequest(req);
+    authContext.isRemoteClient = !authContext.isLocalhost;
     return authContext;
   }
 

@@ -135,6 +135,7 @@ export class McpServiceBase {
    *   trayEnabled?: boolean,
    *   readOnly?: boolean,
    *   isGlobalReadOnly?: () => boolean,
+   *   isEnforceRemoteTargetOptIn?: () => boolean,
    *   auditLog?: import('./audit-log.js').AuditLog | null,
    *   approvalQueue?: import('./approval-queue.js').ApprovalQueue | null,
    *   llmRouter?: import('./llm-providers.js').LlmProviderRouter | null,
@@ -158,6 +159,7 @@ export class McpServiceBase {
     this.trayEnabled = options.trayEnabled ?? true;
     this.readOnly = options.readOnly ?? false;
     this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
+    this._isEnforceRemoteTargetOptIn = options.isEnforceRemoteTargetOptIn ?? (() => true);
     this._auditLog = options.auditLog ?? null;
     this._approvalQueue = options.approvalQueue ?? null;
     this._llmRouter = options.llmRouter ?? null;
@@ -532,14 +534,30 @@ export class McpServiceBase {
   /**
    * Lists currently enabled MCP tools.
    *
+   * Override in subclasses to hide per-target dynamic tools (e.g. federated MCP or macros)
+   * from remote AI callers when the underlying target has not opted in.
+   *
+   * @param {McpToolEntry} _tool
+   * @param {Record<string, unknown> | undefined} _authContext
+   * @returns {boolean}
+   */
+  _isToolVisibleForCaller(_tool, _authContext) {
+    return true;
+  }
+
+  /**
+   * Lists currently enabled MCP tools.
+   *
    * @param {string[]} [grantedScopes]
+   * @param {Record<string, unknown>} [authContext]
    * @returns {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown>, annotations?: { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean } }>}
    */
-  listActiveTools(grantedScopes) {
+  listActiveTools(grantedScopes, authContext = undefined) {
     /** @type {Array<{ name: string, description: string, inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown>, annotations?: { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean, openWorldHint: boolean } }>} */
     const out = [];
     for (const t of this._tools.values()) {
       if (!this._isToolVisible(t, grantedScopes)) continue;
+      if (!this._isToolVisibleForCaller(t, authContext)) continue;
       const outputSchema = this._getToolOutputSchema(t);
       out.push({
         name: t.name,
@@ -558,7 +576,7 @@ export class McpServiceBase {
   /**
    * Override in subclasses to build the `ctx` argument passed to tool handlers.
    *
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -567,6 +585,7 @@ export class McpServiceBase {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
       }),
       isLocalhost: Boolean(runtime.isLocalhost),
+      isRemoteClient: Boolean(runtime.isRemoteClient),
       ...(runtime.toolProfile ? { toolProfile: runtime.toolProfile } : {}),
       ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
         ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
@@ -675,7 +694,7 @@ export class McpServiceBase {
    *
    * @param {string} name
    * @param {Record<string, unknown>} args
-   * @param {{ scopes: string[] }} authContext
+   * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
    * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
    * @returns {Promise<unknown>}
    */
@@ -712,7 +731,10 @@ export class McpServiceBase {
       }
       validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
     }
-    const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
+    const authMeta =
+      /** @type {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} */ (
+        authContext
+      );
     const running = this._toolLimiter.run(
       () =>
         tool.handler(
@@ -721,6 +743,7 @@ export class McpServiceBase {
             ...runtime,
             scopes: authMeta.scopes,
             isLocalhost: Boolean(authMeta.isLocalhost),
+            isRemoteClient: Boolean(authMeta.isRemoteClient ?? authMeta.isLocalhost === false),
             toolProfile: authMeta.toolProfile,
           })
         ),
@@ -804,7 +827,7 @@ export class McpServiceBase {
       try {
         await this._beforeListTools();
         const toolsPage = paginate(
-          this.listActiveTools(authContext.scopes),
+          this.listActiveTools(authContext.scopes, authContext),
           typeof params.cursor === 'string' ? params.cursor : undefined,
           this.toolsPageSize
         );
@@ -859,6 +882,10 @@ export class McpServiceBase {
         this._auditLog?.record(
           {
             clientIp,
+            remote: Boolean(
+              /** @type {{ isRemoteClient?: boolean, isLocalhost?: boolean }} */ (authContext).isRemoteClient ??
+              /** @type {{ isLocalhost?: boolean }} */ (authContext).isLocalhost === false
+            ),
             httpMethod,
             transport: /** @type {any} */ (this.id),
             path: rawPath,
@@ -894,6 +921,10 @@ export class McpServiceBase {
         this._auditLog?.record(
           {
             clientIp,
+            remote: Boolean(
+              /** @type {{ isRemoteClient?: boolean, isLocalhost?: boolean }} */ (authContext).isRemoteClient ??
+              /** @type {{ isLocalhost?: boolean }} */ (authContext).isLocalhost === false
+            ),
             httpMethod,
             transport: /** @type {any} */ (this.id),
             path: rawPath,

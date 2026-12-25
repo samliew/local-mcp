@@ -438,6 +438,7 @@ function sanitizeOperatorSettingsPatch(raw) {
  *   unrestrictedMasterKey?: boolean,
  *   pathToken?: string,
  *   isLocalhost?: boolean,
+ *   isRemoteClient?: boolean,
  * }} UnifiedAuthContext
  */
 
@@ -726,10 +727,10 @@ export class UnifiedMcpGateway extends McpServiceBase {
    * paired with each service's narrowed `authContext`.
    *
    * @param {UnifiedAuthContext} authContext
-   * @returns {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean } }>}
+   * @returns {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean } }>}
    */
   _getAuthorizedPlugins(authContext) {
-    /** @type {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean } }>} */
+    /** @type {Array<{ plugin: McpServicePlugin, svcAuthContext: { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean } }>} */
     const out = [];
     for (const plugin of this._registry.list()) {
       const status = plugin.getStatus();
@@ -752,6 +753,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           clientId: authContext.clientId,
           pathToken: authContext.pathToken,
           isLocalhost: Boolean(authContext.isLocalhost),
+          isRemoteClient: Boolean(authContext.isRemoteClient ?? authContext.isLocalhost === false),
           ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
         },
       });
@@ -765,7 +767,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    *
    * @param {McpServicePlugin} plugin
    * @param {Record<string, unknown>} rpc
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean, toolProfile?: string }} svcAuthContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} svcAuthContext
    * @param {string} clientIp
    * @param {string} httpMethod
    * @param {string} rawPath
@@ -1611,6 +1613,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
         {
           ...target.svcAuthContext,
           isLocalhost: Boolean(authContext.isLocalhost),
+          isRemoteClient: Boolean(authContext.isRemoteClient ?? authContext.isLocalhost === false),
           ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
         },
         clientIp,

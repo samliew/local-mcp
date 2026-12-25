@@ -25,6 +25,7 @@ import { redactToken } from './keyring-store.js';
  * @property {number} id
  * @property {string} timestamp
  * @property {string} clientIp
+ * @property {boolean} [remote]
  * @property {string} httpMethod
  * @property {string} transport
  * @property {string} path
@@ -382,6 +383,7 @@ export class AuditLog extends EventEmitter {
       id: this._nextId++,
       timestamp: new Date().toISOString(),
       clientIp: data.clientIp,
+      ...(typeof data.remote === 'boolean' ? { remote: data.remote } : {}),
       httpMethod: data.httpMethod,
       transport: data.transport,
       path: redactToken(data.path, activeToken ?? undefined),

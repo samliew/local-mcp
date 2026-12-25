@@ -543,6 +543,7 @@ export class LocalBrowserMcpOrchestrator {
       semanticIndexCacheDir: path.join(this.config.dataDir, 'cache', 'folder-index'),
       snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
       addPreset: async (preset) => {
         this.folderService.presets.push(preset);
         await this._persistFolderSettings();
@@ -719,6 +720,7 @@ export class LocalBrowserMcpOrchestrator {
       getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.get().readOnlyMode,
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
       onStatusChanged: () => {
         if (!this._stopping) {
           this.dashboard?.broadcastEvent('db_status', this.dbService.getStatus());
@@ -744,6 +746,7 @@ export class LocalBrowserMcpOrchestrator {
       getAutomationSettings: () => this.settingsStore.get().services.automation,
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
       isServiceReadOnly: (svcId) => {
         if (!svcId) return false;
         const target = this.registry.get(svcId);
@@ -2905,6 +2908,17 @@ export class LocalBrowserMcpOrchestrator {
           }
           await this._persistFolderSettings();
           return { removed };
+        },
+        setFolderMountAllowRemote: async (name, allowRemoteMcp) => {
+          try {
+            const mount = this.folderService.mounts.setMountAllowRemote(name, allowRemoteMcp);
+            await this._persistFolderSettings();
+            return { mount };
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            /** @type {Error & { statusCode?: number }} */ (e).statusCode = 404;
+            throw e;
+          }
         },
         replaceFolderMounts: async (mounts) => {
           try {

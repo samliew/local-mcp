@@ -275,6 +275,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [pickFolderMount]
  * @property {(dirPath: string, readOnly?: boolean) => Promise<Record<string, unknown>>} [addFolderMount]
  * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
+ * @property {(name: string, allowRemoteMcp: boolean) => Promise<Record<string, unknown>>} [setFolderMountAllowRemote]
  * @property {(mounts: Array<{ path: string, readOnly?: boolean }>) => Promise<Record<string, unknown>>} [replaceFolderMounts]
  * @property {() => Promise<Array<Record<string, unknown>>>} [listFolderSnapshots]
  * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[], semanticSearch?: Partial<import('./settings-store.js').FolderSemanticSearchSettings> }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
@@ -2798,7 +2799,11 @@ export class DashboardServer {
         }
         const mounts = body.mounts
           .filter((m) => m && typeof m === 'object' && typeof m.path === 'string')
-          .map((m) => ({ path: String(m.path).trim(), readOnly: Boolean(m.readOnly) }));
+          .map((m) => ({
+            path: String(m.path).trim(),
+            readOnly: Boolean(m.readOnly),
+            ...(typeof m.allowRemoteMcp === 'boolean' ? { allowRemoteMcp: m.allowRemoteMcp } : {}),
+          }));
         const result = await this._controller.replaceFolderMounts(mounts);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
@@ -2843,6 +2848,22 @@ export class DashboardServer {
           return;
         }
         const result = await this._controller.removeFolderMount(body.name.trim());
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/folder/mounts/remote') {
+        if (!this._controller.setFolderMountAllowRemote) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (typeof body.name !== 'string' || !body.name.trim() || typeof body.allowRemoteMcp !== 'boolean') {
+          sendJson(res, 400, { error: 'Missing "name" (string) or "allowRemoteMcp" (boolean) field.' });
+          return;
+        }
+        const result = await this._controller.setFolderMountAllowRemote(body.name.trim(), body.allowRemoteMcp);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

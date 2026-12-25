@@ -88,6 +88,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} name
  * @property {string} path
  * @property {boolean} [readOnly]
+ * @property {boolean} [allowRemoteMcp]
  */
 
 /**
@@ -309,6 +310,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} baseUrl
  * @property {boolean} enabled
  * @property {boolean} readOnly
+ * @property {boolean} [allowRemoteMcp]
  * @property {'off' | 'writes' | 'always'} requireApproval
  * @property {string[]} pathAllowlist
  * @property {ConnectorAction[]} actions
@@ -393,6 +395,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} username
  * @property {boolean} ssl
  * @property {boolean} allowWrites
+ * @property {boolean} [allowRemoteMcp]
  * @property {number} maxRows
  * @property {number} timeoutMs
  * @property {boolean} [allowMountedFiles]
@@ -447,6 +450,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
  * @property {boolean} readOnlyMode
+ * @property {boolean} [enforceRemoteTargetOptIn]
  * @property {boolean} blockInternalUrls
  * @property {string[]} blockedDomains
  * @property {string[]} allowedDomains
@@ -829,6 +833,7 @@ export const DEFAULT_USER_SETTINGS = {
   headless: false,
   sharedBrowserContext: true,
   readOnlyMode: false,
+  enforceRemoteTargetOptIn: true,
   blockInternalUrls: true,
   blockedDomains: [],
   allowedDomains: [],
@@ -1724,6 +1729,7 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
         baseUrl: typeof rc.baseUrl === 'string' ? rc.baseUrl.trim().slice(0, 2048) : (existing?.baseUrl ?? ''),
         enabled: typeof rc.enabled === 'boolean' ? rc.enabled : (existing?.enabled ?? true),
         readOnly: typeof rc.readOnly === 'boolean' ? rc.readOnly : (existing?.readOnly ?? false),
+        allowRemoteMcp: typeof rc.allowRemoteMcp === 'boolean' ? rc.allowRemoteMcp : Boolean(existing?.allowRemoteMcp),
         requireApproval,
         pathAllowlist:
           rc.pathAllowlist !== undefined
@@ -1825,6 +1831,7 @@ export function toPublicDbConnection(conn) {
   return {
     ...pub,
     allowMountedFiles: Boolean(pub.allowMountedFiles),
+    allowRemoteMcp: Boolean(pub.allowRemoteMcp),
     blockedTables: Array.isArray(pub.blockedTables) ? [...pub.blockedTables] : [],
     blockedKeyPrefixes: Array.isArray(pub.blockedKeyPrefixes) ? [...pub.blockedKeyPrefixes] : [],
     redactedColumns: Array.isArray(pub.redactedColumns) ? [...pub.redactedColumns] : [],
@@ -1982,6 +1989,7 @@ export function mergeDbSettings(patch, base) {
         username: typeof rc.username === 'string' ? rc.username.trim().slice(0, 255) : (existing?.username ?? ''),
         ssl: typeof rc.ssl === 'boolean' ? rc.ssl : (existing?.ssl ?? false),
         allowWrites: typeof rc.allowWrites === 'boolean' ? rc.allowWrites : (existing?.allowWrites ?? false),
+        allowRemoteMcp: typeof rc.allowRemoteMcp === 'boolean' ? rc.allowRemoteMcp : Boolean(existing?.allowRemoteMcp),
         maxRows:
           typeof rc.maxRows === 'number' && Number.isFinite(rc.maxRows)
             ? Math.min(1000, Math.max(1, Math.round(rc.maxRows)))
@@ -2210,6 +2218,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
               name: name.slice(0, 64),
               path: mPath,
               readOnly: Boolean(m.readOnly),
+              ...(typeof m.allowRemoteMcp === 'boolean' ? { allowRemoteMcp: m.allowRemoteMcp } : {}),
             });
           }
         }
@@ -2375,6 +2384,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   if (typeof patch.headless === 'boolean') next.headless = patch.headless;
   if (typeof patch.sharedBrowserContext === 'boolean') next.sharedBrowserContext = patch.sharedBrowserContext;
   if (typeof patch.readOnlyMode === 'boolean') next.readOnlyMode = patch.readOnlyMode;
+  if (typeof patch.enforceRemoteTargetOptIn === 'boolean') {
+    next.enforceRemoteTargetOptIn = patch.enforceRemoteTargetOptIn;
+  }
   if (typeof patch.blockInternalUrls === 'boolean') next.blockInternalUrls = patch.blockInternalUrls;
   if (patch.blockedDomains !== undefined) {
     next.blockedDomains = normalizeStringList(patch.blockedDomains, next.blockedDomains);

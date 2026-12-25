@@ -166,6 +166,10 @@ export class RestRouter {
       allowedServices: auth.allowedServices ?? null,
       pathToken: auth.pathToken,
       isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
+      isRemoteClient: Boolean(
+        /** @type {{ isRemoteClient?: boolean, isLocalhost?: boolean }} */ (auth).isRemoteClient ??
+        /** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost === false
+      ),
     };
 
     const tools = await this._listServiceTools(plugin, svcAuthContext);
@@ -276,6 +280,10 @@ export class RestRouter {
       allowedServices: auth.allowedServices ?? null,
       pathToken: auth.pathToken,
       isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
+      isRemoteClient: Boolean(
+        /** @type {{ isRemoteClient?: boolean, isLocalhost?: boolean }} */ (auth).isRemoteClient ??
+        /** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost === false
+      ),
     };
 
     let matchedTool;

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { MountManager } from './mount-manager.js';
 import { MountWatcherManager } from './mount-watcher.js';
 import { MountSemanticIndex } from './semantic-index.js';
@@ -75,6 +76,7 @@ export class LocalFolderService extends McpServiceBase {
    *   semanticEmbedder?: ((texts: string[], opts?: { model?: string, signal?: AbortSignal }) => Promise<{ vectors: number[][], dims: number, model?: string }>) | null,
    *   snapshotDbPath?: string | null,
    *   isGlobalReadOnly?: () => boolean,
+   *   isEnforceRemoteTargetOptIn?: () => boolean,
    *   enableWatcher?: boolean,
    *   watcherModule?: import('./mount-watcher.js').WatcherModuleLike | null,
    * }} [options]
@@ -462,12 +464,20 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
+    const enforceRemote = this._isEnforceRemoteTargetOptIn();
+    const scopedMounts =
+      runtime.isRemoteClient && enforceRemote
+        ? this.mounts.createScopedView(
+            (m) => isTargetAllowedForCaller(m, runtime, { enforceRemoteTargetOptIn: true, defaultAllow: true }),
+            { deniedMessage: 'Mount is not available to remote AI clients.' }
+          )
+        : this.mounts;
     return {
-      mounts: this.mounts,
+      mounts: scopedMounts,
       snapshots: this.snapshots,
       getSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
@@ -503,6 +513,7 @@ export class LocalFolderService extends McpServiceBase {
        */
       getIndexedFiles: (mountName, opts) => this.mountWatcher.getIndexedFiles(mountName, opts),
       isLocalhost: Boolean(runtime.isLocalhost),
+      isRemoteClient: Boolean(runtime.isRemoteClient),
       ...(runtime.toolProfile ? { toolProfile: runtime.toolProfile } : {}),
       ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
         ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
@@ -515,7 +526,7 @@ export class LocalFolderService extends McpServiceBase {
   /**
    * @param {string} name
    * @param {Record<string, unknown>} args
-   * @param {{ scopes: string[] }} authContext
+   * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
    * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
    * @returns {Promise<unknown>}
    */
@@ -559,7 +570,10 @@ export class LocalFolderService extends McpServiceBase {
       validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
     }
     this._telemetry.totalRequests += 1;
-    const authMeta = /** @type {{ scopes: string[], isLocalhost?: boolean, toolProfile?: string }} */ (authContext);
+    const authMeta =
+      /** @type {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} */ (
+        authContext
+      );
     const running = this._toolLimiter.run(
       () =>
         tool.handler(
@@ -568,6 +582,7 @@ export class LocalFolderService extends McpServiceBase {
             ...runtime,
             scopes: authMeta.scopes,
             isLocalhost: Boolean(authMeta.isLocalhost),
+            isRemoteClient: Boolean(authMeta.isRemoteClient ?? authMeta.isLocalhost === false),
             toolProfile: authMeta.toolProfile,
           })
         ),

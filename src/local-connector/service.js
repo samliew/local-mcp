@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_CONNECTOR_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { ConnectorHttpClient } from './http-client.js';
@@ -88,6 +89,7 @@ export class LocalConnectorService extends McpServiceBase {
    *   getBlockedLocalPorts?: () => number[],
    *   getDashboardUrl?: () => string,
    *   isGlobalReadOnly?: () => boolean,
+   *   isEnforceRemoteTargetOptIn?: () => boolean,
    *   lookupFn?: import('node:dns/promises').lookup,
    *   fetchFn?: typeof import('../shared/ssrf-guard.js').pinnedFetch,
    *   mcpClientFactory?: ConstructorParameters<typeof McpFederationManager>[0]['clientFactory'],
@@ -199,6 +201,7 @@ export class LocalConnectorService extends McpServiceBase {
         getRateLimiter: () => this._rateLimiter,
         getSettings: () => this._getConnectorSettings(),
         getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
         getBlockedLocalPorts: () => this._getBlockedLocalPorts(),
         getDashboardUrl: () => this._getDashboardUrl(),
         getLookupFn: () => this._lookupFn,
@@ -222,6 +225,7 @@ export class LocalConnectorService extends McpServiceBase {
         getFederation: () => this._mcpFederation,
         getRateLimiter: () => this._rateLimiter,
         isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+        isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
         requireApproval: async (toolName, summary, opts = {}) => {
           if (!this._approvalQueue) {
             throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
@@ -503,6 +507,23 @@ export class LocalConnectorService extends McpServiceBase {
    * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string, clientIp?: string }} runtime
    * @returns {Record<string, unknown>}
    */
+  /**
+   * @override
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {Record<string, unknown> | undefined} authContext
+   */
+  _isToolVisibleForCaller(tool, authContext) {
+    if (!tool.name.startsWith('mcp_')) return true;
+    const conns = this._connectionStore.list().filter((c) => c.kind === 'mcp-stdio' || c.kind === 'mcp-http');
+    const matched = conns.find((c) => tool.name.startsWith(`mcp_${c.id.replace(/-/g, '_')}_`));
+    if (!matched) return true;
+    return isTargetAllowedForCaller(matched, authContext, {
+      enforceRemoteTargetOptIn: this._isEnforceRemoteTargetOptIn(),
+      defaultAllow: false,
+    });
+  }
+
+  /** @override @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime */
   _buildToolContext(runtime) {
     const base = super._buildToolContext(runtime);
     const approvalQueue = this._approvalQueue;

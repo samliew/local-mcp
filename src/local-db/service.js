@@ -55,6 +55,7 @@ export class LocalDbService extends McpServiceBase {
    *   getFolderReadOnly?: () => boolean,
    *   getDashboardUrl?: () => string,
    *   isGlobalReadOnly?: () => boolean,
+   *   isEnforceRemoteTargetOptIn?: () => boolean,
    *   onStatusChanged?: () => void,
    * }} [options]
    */
@@ -120,6 +121,7 @@ export class LocalDbService extends McpServiceBase {
     for (const t of createDbTools({
       getStore: () => this._connectionStore,
       getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+      isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
       getFolderMounts: this._getFolderMounts,
       getFolderReadOnly: this._getFolderReadOnly,
       onMetric: (kind) => {

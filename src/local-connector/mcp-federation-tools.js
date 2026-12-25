@@ -8,6 +8,7 @@
  * - Dynamic projected `mcp_<slug>_<toolName>` tools
  */
 import { z } from 'zod';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { evaluateFederatedToolPolicy } from './mcp-federation.js';
 
 /**
@@ -23,6 +24,7 @@ import { evaluateFederatedToolPolicy } from './mcp-federation.js';
  *   getFederation: () => import('./mcp-federation.js').McpFederationManager,
  *   getRateLimiter: () => import('./policy.js').TokenBucketLimiter,
  *   isEffectiveReadOnly: () => boolean,
+ *   isEnforceRemoteTargetOptIn?: () => boolean,
  *   requireApproval?: (toolName: string, summary: string, opts?: { grantScopeKey?: string, preview?: Record<string, unknown>, signal?: AbortSignal }) => Promise<void>,
  *   onApiCall?: () => void,
  *   onWriteBlocked?: () => void,
@@ -39,6 +41,7 @@ async function executeFederatedCall(opts) {
     getFederation,
     getRateLimiter,
     isEffectiveReadOnly,
+    isEnforceRemoteTargetOptIn = () => true,
     requireApproval,
     onApiCall,
     onWriteBlocked,
@@ -47,8 +50,15 @@ async function executeFederatedCall(opts) {
   const store = getStore();
   const federation = getFederation();
   const conn = store.get(connectionId);
-  if (!conn || (conn.kind !== 'mcp-stdio' && conn.kind !== 'mcp-http')) {
-    throw new Error(`Federated MCP connection "${connectionId}" not found.`);
+  if (
+    !conn ||
+    (conn.kind !== 'mcp-stdio' && conn.kind !== 'mcp-http') ||
+    !isTargetAllowedForCaller(conn, ctx, {
+      enforceRemoteTargetOptIn: isEnforceRemoteTargetOptIn(),
+      defaultAllow: false,
+    })
+  ) {
+    throw new Error(`Federated MCP connection "${connectionId}" not found or not available to remote clients.`);
   }
   if (!conn.enabled) {
     throw new Error(`Federated MCP connection "${connectionId}" is disabled.`);
@@ -151,6 +161,7 @@ async function executeFederatedCall(opts) {
  *   getFederation: () => import('./mcp-federation.js').McpFederationManager,
  *   getRateLimiter: () => import('./policy.js').TokenBucketLimiter,
  *   isEffectiveReadOnly: () => boolean,
+ *   isEnforceRemoteTargetOptIn?: () => boolean,
  *   requireApproval?: (toolName: string, summary: string, opts?: { grantScopeKey?: string, preview?: Record<string, unknown>, signal?: AbortSignal }) => Promise<void>,
  *   onApiCall?: () => void,
  *   onWriteBlocked?: () => void,
@@ -365,6 +376,7 @@ export function createMcpFederationTools(deps) {
  *   getFederation: () => import('./mcp-federation.js').McpFederationManager,
  *   getRateLimiter: () => import('./policy.js').TokenBucketLimiter,
  *   isEffectiveReadOnly: () => boolean,
+ *   isEnforceRemoteTargetOptIn?: () => boolean,
  *   requireApproval?: (toolName: string, summary: string, opts?: { grantScopeKey?: string, preview?: Record<string, unknown>, signal?: AbortSignal }) => Promise<void>,
  *   onApiCall?: () => void,
  *   onWriteBlocked?: () => void,

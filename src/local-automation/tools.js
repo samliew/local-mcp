@@ -4,6 +4,7 @@
  * Every tool defines all 4 explicit literal boolean MCP annotations.
  */
 import { z } from 'zod';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { describeCronExpression } from './cron-describe.js';
 
 const AUTOMATION_PANEL_URI = 'ui://local-automation/panel.html';
@@ -30,6 +31,7 @@ function jsonResult(payload) {
  *   getRunner: () => import('./workflow-runner.js').WorkflowRunner,
  *   getScheduler: () => import('./scheduler.js').CronScheduler,
  *   isEffectiveReadOnly: () => boolean,
+ *   isEnforceRemoteTargetOptIn?: () => boolean,
  *   requireApproval?: (toolName: string, summary: string, opts?: { grantable?: boolean, preview?: Record<string, unknown>, signal?: AbortSignal }) => Promise<void>,
  *   onSchedulesChanged?: () => void,
  *   getPanelState: () => Record<string, unknown>,
@@ -54,9 +56,15 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {{ onlyEnabled?: boolean }} */ args) => {
+      handler: async (/** @type {{ onlyEnabled?: boolean }} */ args, /** @type {any} */ ctx) => {
         const runner = deps.getRunner();
-        let list = deps.getStore().list();
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        let list = deps
+          .getStore()
+          .list()
+          .filter((wf) =>
+            isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+          );
         if (args.onlyEnabled) list = list.filter((w) => w.enabled);
         const workflows = list.map((wf) => {
           const analysis = runner.analyzeWorkflow(wf);
@@ -66,6 +74,7 @@ export function createAutomationTools(deps) {
             description: wf.description,
             enabled: wf.enabled,
             exposeAsTool: wf.exposeAsTool,
+            allowRemoteMcp: Boolean(wf.allowRemoteMcp),
             stepCount: wf.steps.length,
             requiredScopes: analysis.requiredScopes,
             writeStepCount: analysis.writeSteps.length,
@@ -94,9 +103,15 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {{ id: string, inputs?: Record<string, unknown> }} */ args) => {
+      handler: async (/** @type {{ id: string, inputs?: Record<string, unknown> }} */ args, /** @type {any} */ ctx) => {
         const wf = deps.getStore().get(args.id);
-        if (!wf) throw new Error(`Workflow "${args.id}" not found.`);
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        if (
+          !wf ||
+          !isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${args.id}" not found or not available to remote clients.`);
+        }
         return jsonResult(deps.getRunner().dryRun(wf, args.inputs ?? {}));
       },
     },
@@ -120,7 +135,13 @@ export function createAutomationTools(deps) {
       },
       handler: async (/** @type {{ id: string, inputs?: Record<string, unknown> }} */ args, /** @type {any} */ ctx) => {
         const wf = deps.getStore().get(args.id);
-        if (!wf) throw new Error(`Workflow "${args.id}" not found.`);
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        if (
+          !wf ||
+          !isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${args.id}" not found or not available to remote clients.`);
+        }
         if (!wf.enabled) throw new Error(`Workflow "${args.id}" is disabled.`);
         const callerScopes = Array.isArray(ctx?.scopes)
           ? ctx.scopes
@@ -294,6 +315,7 @@ export function createAutomationTools(deps) {
  * @param {{
  *   getStore: () => import('./workflow-store.js').WorkflowStore,
  *   getRunner: () => import('./workflow-runner.js').WorkflowRunner,
+ *   isEnforceRemoteTargetOptIn?: () => boolean,
  * }} deps
  */
 export function buildMacroTools(deps) {
@@ -336,8 +358,14 @@ export function buildMacroTools(deps) {
         : { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
         const fresh = deps.getStore().get(wf.id);
-        if (!fresh || !fresh.enabled || !fresh.exposeAsTool) {
-          throw new Error(`Macro workflow "${wf.id}" is no longer available.`);
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        if (
+          !fresh ||
+          !fresh.enabled ||
+          !fresh.exposeAsTool ||
+          !isTargetAllowedForCaller(fresh, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Macro workflow "${wf.id}" is not available.`);
         }
         const callerScopes = Array.isArray(ctx?.scopes)
           ? ctx.scopes

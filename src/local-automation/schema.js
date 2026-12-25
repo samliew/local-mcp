@@ -78,6 +78,7 @@ export const WorkflowDefinitionSchema = z
     description: z.string().max(600).default(''),
     enabled: z.boolean().default(true),
     exposeAsTool: z.boolean().default(false),
+    allowRemoteMcp: z.boolean().optional(),
     inputs: z.record(z.string(), WorkflowInputSchema).default({}),
     steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS),
     schedule: WorkflowScheduleSchema.nullable().optional(),

@@ -70,6 +70,7 @@ function renderDbConnectionRowsHtml(connections) {
         <td class="nowrap">
           <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
           <span class="pill ${allowWrites ? 'warn' : 'info'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
+          <span class="pill ${c.allowRemoteMcp ? 'ok' : ''}">${c.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
           ${!isFileDriver ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
         </td>
         <td class="mono nowrap">max ${Number(c.maxRows || 200)} rows / ${Math.round(Number(c.timeoutMs || 10000) / 1000)}s</td>
@@ -159,6 +160,7 @@ function renderDbWidgetsScript(defaults) {
         setChecked('db-allow-mounted-files', false);
         setVal('db-redacted-columns', '');
         setChecked('db-allow-writes', false);
+        setChecked('db-allow-remote', false);
         toggleDriverFields();
       }
 
@@ -185,6 +187,7 @@ function renderDbWidgetsScript(defaults) {
         setChecked('db-allow-mounted-files', Boolean(c.allowMountedFiles));
         setVal('db-redacted-columns', Array.isArray(c.redactedColumns) ? c.redactedColumns.join(', ') : '');
         setChecked('db-allow-writes', Boolean(c.allowWrites));
+        setChecked('db-allow-remote', Boolean(c.allowRemoteMcp));
         setVal('db-secret-id', c.id || '');
         toggleDriverFields();
         const editor = document.getElementById('db-editor-panel');
@@ -539,6 +542,12 @@ export function renderDbDashboardView(data) {
                       <span class="switch"><input id="db-allow-writes" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
                     </label>
                   </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="db-allow-remote">
+                      <span class="toggle-title">Allow Remote AI clients (Tailscale / Cloudflare Tunnel)</span>
+                      <span class="switch"><input id="db-allow-remote" type="checkbox" data-no-autosave="true" aria-label="Allow remote AI clients for this database" /><span class="slider"></span></span>
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>
@@ -665,6 +674,7 @@ export function renderDbDashboardView(data) {
           name: val('db-name'),
           driver: drv,
           allowWrites: chk('db-allow-writes'),
+          allowRemoteMcp: chk('db-allow-remote'),
           maxRows: Number(val('db-max-rows') || ${dbCfg.defaultMaxRows}),
           timeoutMs: Number(val('db-timeout-ms') || ${dbCfg.defaultTimeoutMs}),
           blockedTables: val('db-blocked-tables'),

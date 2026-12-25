@@ -1609,6 +1609,22 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'folder-mounts-remote-post',
+    method: 'POST',
+    path: '/api/folder/mounts/remote',
+    category: 'local-folder',
+    summary: 'Toggle remote AI exposure for a mounted folder',
+    description: 'Controls whether remote/tunneled AI clients can list or access files inside the named folder mount.',
+    requestExample: { name: 'my-project', allowRemoteMcp: false },
+    responseExample: { ok: true, result: { mount: { name: 'my-project', allowRemoteMcp: false } } },
+    statusCodes: [
+      { code: 200, description: 'Updated mount remote exposure setting.' },
+      { code: 400, description: 'Missing name or allowRemoteMcp field.' },
+      { code: 404, description: 'Mount not found.' },
+      { code: 501, description: 'Local Folder service is not enabled.' },
+    ],
+  },
+  {
     id: 'folder-mounts-remove-post',
     method: 'POST',
     path: '/api/folder/mounts/remove',

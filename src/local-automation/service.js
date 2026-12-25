@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
 import { describeCronExpression } from './cron-describe.js';
 import { CronScheduler } from './scheduler.js';
@@ -60,6 +61,7 @@ export class LocalAutomationService extends McpServiceBase {
    *   getAutomationSettings?: () => import('../shared/settings-store.js').AutomationServiceSettings,
    *   getDashboardUrl?: () => string,
    *   isGlobalReadOnly?: () => boolean,
+   *   isEnforceRemoteTargetOptIn?: () => boolean,
    *   isServiceReadOnly?: (serviceId?: string) => boolean,
    *   dispatchTool?: import('./workflow-runner.js').DispatchToolFn,
    *   inspectTool?: import('./workflow-runner.js').InspectToolFn | null,
@@ -173,6 +175,7 @@ export class LocalAutomationService extends McpServiceBase {
           description: wf.description,
           enabled: wf.enabled,
           exposeAsTool: wf.exposeAsTool,
+          allowRemoteMcp: Boolean(wf.allowRemoteMcp),
           stepCount: wf.steps.length,
           writeStepCount: analysis.writeSteps.length,
           requiredScopes: analysis.requiredScopes,
@@ -199,6 +202,7 @@ export class LocalAutomationService extends McpServiceBase {
       getRunner: () => this._runner,
       getScheduler: () => this._scheduler,
       isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+      isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
       requireApproval: async (toolName, summary, opts = {}) => {
         if (!this._approvalQueue) {
           throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
@@ -273,6 +277,7 @@ export class LocalAutomationService extends McpServiceBase {
     const macros = buildMacroTools({
       getStore: () => this._workflowStore,
       getRunner: () => this._runner,
+      isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
     });
     for (const tool of macros) {
       if (this._tools.has(tool.name)) continue;
@@ -290,6 +295,22 @@ export class LocalAutomationService extends McpServiceBase {
     this.syncMacroTools();
     this._scheduler.syncSchedules();
     this.notifyToolsListChanged();
+  }
+
+  /**
+   * @override
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {Record<string, unknown> | undefined} authContext
+   */
+  _isToolVisibleForCaller(tool, authContext) {
+    if (!tool.name.startsWith('macro_')) return true;
+    const wfId = tool.name.slice('macro_'.length);
+    const wf = this._workflowStore.get(wfId);
+    if (!wf) return false;
+    return isTargetAllowedForCaller(wf, authContext, {
+      enforceRemoteTargetOptIn: this._isEnforceRemoteTargetOptIn(),
+      defaultAllow: false,
+    });
   }
 
   /** @override */

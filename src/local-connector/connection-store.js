@@ -576,6 +576,8 @@ export class ConnectionStore {
       baseUrl,
       enabled: typeof rawInput.enabled === 'boolean' ? rawInput.enabled : (existing?.enabled ?? true),
       readOnly: typeof rawInput.readOnly === 'boolean' ? rawInput.readOnly : (existing?.readOnly ?? false),
+      allowRemoteMcp:
+        typeof rawInput.allowRemoteMcp === 'boolean' ? rawInput.allowRemoteMcp : Boolean(existing?.allowRemoteMcp),
       requireApproval,
       pathAllowlist,
       actions,

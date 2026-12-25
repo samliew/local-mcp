@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { createTtlCache } from '../shared/cache.js';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
   classifyRedisCommand,
@@ -61,10 +62,10 @@ function rowsToCsv(columns, rows) {
  * @param {string} connectionId
  * @returns {import('../shared/settings-store.js').DbConnection}
  */
-function requireEnabledConnection(store, connectionId) {
+function requireEnabledConnection(store, connectionId, ctx = undefined, enforceRemoteTargetOptIn = true) {
   const conn = store.getFull(connectionId);
-  if (!conn) {
-    throw new Error(`Database connection "${connectionId}" not found. Use db_list_connections to see available IDs.`);
+  if (!conn || !isTargetAllowedForCaller(conn, ctx, { enforceRemoteTargetOptIn, defaultAllow: false })) {
+    throw new Error(`Database connection "${connectionId}" not found or not available to remote clients.`);
   }
   if (!conn.enabled) {
     throw new Error(`Database connection "${conn.id}" is currently disabled.`);
@@ -78,6 +79,7 @@ function requireEnabledConnection(store, connectionId) {
  * @param {{
  *   getStore: () => import('./connection-store.js').DbConnectionStore,
  *   getReadOnly: () => boolean,
+ *   isEnforceRemoteTargetOptIn?: () => boolean,
  *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
  *   getFolderReadOnly?: () => boolean,
  *   onMetric?: (kind: 'query' | 'write' | 'writeBlocked' | 'approvalRequested' | 'export') => void,
@@ -86,7 +88,14 @@ function requireEnabledConnection(store, connectionId) {
  */
 export function createDbTools(deps) {
   const schemaCache = createTtlCache({ max: 64, ttlMs: 15_000 });
-  const { getStore, getReadOnly, getFolderMounts, getFolderReadOnly, onMetric = () => {} } = deps;
+  const {
+    getStore,
+    getReadOnly,
+    isEnforceRemoteTargetOptIn = () => true,
+    getFolderMounts,
+    getFolderReadOnly,
+    onMetric = () => {},
+  } = deps;
   const getMountedRootPaths = () => {
     const mm = getFolderMounts ? getFolderMounts() : null;
     if (!mm || typeof mm.listMounts !== 'function') return [];
@@ -117,8 +126,13 @@ export function createDbTools(deps) {
         properties: {},
         additionalProperties: false,
       },
-      handler: async () => {
-        const connections = getStore().listPublic();
+      handler: async (_args, ctx) => {
+        const enforceRemote = isEnforceRemoteTargetOptIn();
+        const connections = getStore()
+          .listPublic()
+          .filter((c) =>
+            isTargetAllowedForCaller(c, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+          );
         return {
           count: connections.length,
           readOnly: getReadOnly(),
@@ -152,9 +166,9 @@ export function createDbTools(deps) {
         required: ['connectionId'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         try {
           const res = await testDbConnection(conn);
           store.recordTestResult(conn.id, true, null, res.version);
@@ -194,9 +208,9 @@ export function createDbTools(deps) {
         required: ['connectionId'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const cacheKey = `${conn.id}:schemas`;
         let objects = /** @type {Awaited<ReturnType<typeof listDbSchemas>> | undefined} */ (schemaCache.get(cacheKey));
         const cached = objects !== undefined;
@@ -247,9 +261,9 @@ export function createDbTools(deps) {
         required: ['connectionId', 'table'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const tableName = String(args.table);
         const schemaName = typeof args.schema === 'string' ? args.schema : undefined;
         const cacheKey = `${conn.id}:table:${schemaName || ''}:${tableName}`;
@@ -308,9 +322,9 @@ export function createDbTools(deps) {
         required: ['connectionId', 'sql'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const res = await queryDb(conn, String(args.sql), {
           params: Array.isArray(args.params) ? args.params : [],
           maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
@@ -363,9 +377,9 @@ export function createDbTools(deps) {
         required: ['connectionId', 'sql'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const plan = await explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : [], {
           mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
         });
@@ -421,7 +435,7 @@ export function createDbTools(deps) {
           throw new Error('Local DB is currently in Read-Only mode. Disable Read-Only mode to execute SQL writes.');
         }
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         if (!conn.allowWrites) {
           onMetric('writeBlocked');
           throw new Error(
@@ -474,7 +488,7 @@ export function createDbTools(deps) {
           onMetric('writeBlocked');
           throw new Error('Local DB switched to Read-Only mode while awaiting approval; write aborted.');
         }
-        const liveConn = requireEnabledConnection(store, conn.id);
+        const liveConn = requireEnabledConnection(store, conn.id, ctx, isEnforceRemoteTargetOptIn());
         if (!liveConn.allowWrites) {
           onMetric('writeBlocked');
           throw new Error(`Writes were disabled on "${liveConn.id}" while awaiting approval; write aborted.`);
@@ -544,7 +558,7 @@ export function createDbTools(deps) {
         required: ['connectionId', 'sql', 'mount', 'path'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         if (getReadOnly() || (getFolderReadOnly && getFolderReadOnly())) {
           onMetric('writeBlocked');
           throw new Error('Export blocked because Local DB or Local Folder is in Read-Only mode.');
@@ -554,7 +568,7 @@ export function createDbTools(deps) {
           throw new Error('Local Folder mounts are unavailable; enable Local Folder with at least one writable mount.');
         }
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const sql = String(args.sql);
         const check = validateReadOnlySql(sql, {
           allowExplain: false,
@@ -677,9 +691,9 @@ export function createDbTools(deps) {
         required: ['connectionId'],
         additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const res = await scanRedisDb(conn, {
           match: typeof args.match === 'string' ? args.match : undefined,
           count: typeof args.count === 'number' ? args.count : undefined,
@@ -739,7 +753,7 @@ export function createDbTools(deps) {
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId));
+        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const cmdArgs = Array.isArray(args.args) ? args.args : [];
         const classified = classifyRedisCommand(String(args.command));
 
@@ -798,7 +812,7 @@ export function createDbTools(deps) {
             onMetric('writeBlocked');
             throw new Error('Local DB switched to Read-Only mode while awaiting approval; Redis write aborted.');
           }
-          const liveConn = requireEnabledConnection(store, conn.id);
+          const liveConn = requireEnabledConnection(store, conn.id, ctx, isEnforceRemoteTargetOptIn());
           if (!liveConn.allowWrites) {
             onMetric('writeBlocked');
             throw new Error(`Writes were disabled on "${liveConn.id}" while awaiting approval; Redis write aborted.`);

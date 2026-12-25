@@ -11,6 +11,7 @@ export { validateMountPathSafety };
  * @property {string} name - Workspace alias (folder basename, unique case-insensitively on Windows).
  * @property {string} rootPath - Canonical real absolute path to the mounted directory.
  * @property {boolean} readOnly - Optional per-mount read-only override.
+ * @property {boolean} [allowRemoteMcp] - Whether remote/tunneled AI clients may access this mount.
  * @property {string} addedAt - ISO-8601 timestamp.
  */
 
@@ -71,7 +72,7 @@ export class MountManager {
    * with the same folder name already exists.
    *
    * @param {string} folderPath
-   * @param {{ readOnly?: boolean }} [options]
+   * @param {{ readOnly?: boolean, allowRemoteMcp?: boolean }} [options]
    * @returns {FolderMount}
    */
   addMount(folderPath, options = {}) {
@@ -108,6 +109,7 @@ export class MountManager {
       name,
       rootPath: canonical,
       readOnly: Boolean(options.readOnly),
+      allowRemoteMcp: options.allowRemoteMcp !== undefined ? Boolean(options.allowRemoteMcp) : true,
       addedAt: new Date().toISOString(),
     };
     this._mounts.push(mount);
@@ -133,7 +135,7 @@ export class MountManager {
   /**
    * Atomically replaces all mounts after validating each path against the safety blocklist.
    *
-   * @param {Array<{ path: string, readOnly?: boolean }>} nextMounts
+   * @param {Array<{ path: string, readOnly?: boolean, allowRemoteMcp?: boolean }>} nextMounts
    * @param {{ allowUnsafeHome?: boolean }} [opts]
    * @returns {FolderMount[]}
    */
@@ -161,12 +163,75 @@ export class MountManager {
         name,
         rootPath: canonical,
         readOnly: Boolean(item.readOnly),
+        allowRemoteMcp: item.allowRemoteMcp !== undefined ? Boolean(item.allowRemoteMcp) : true,
         addedAt: new Date().toISOString(),
       });
     }
     this._mounts = built;
     this.onChange?.();
     return this.listMounts();
+  }
+
+  /**
+   * Finds a mount by name.
+   *
+   * @param {string} name
+   * @returns {FolderMount | null}
+   */
+  /**
+   * Updates whether a mounted folder is accessible to remote/tunneled AI clients.
+   *
+   * @param {string} name
+   * @param {boolean} allowRemoteMcp
+   * @returns {FolderMount}
+   */
+  setMountAllowRemote(name, allowRemoteMcp) {
+    const key = this._normKey(name);
+    const mount = this._mounts.find((m) => this._normKey(m.name) === key);
+    if (!mount) {
+      throw new Error(`Unknown mount "${name}".`);
+    }
+    mount.allowRemoteMcp = Boolean(allowRemoteMcp);
+    this.onChange?.();
+    return { ...mount };
+  }
+
+  /**
+   * Creates a read-only scoped view over this MountManager that only exposes mounts
+   * satisfying `predicate` and rejects direct `resolvePath` access to filtered mounts
+   * with a uniform error without leaking mount existence.
+   *
+   * @param {(mount: FolderMount) => boolean} predicate
+   * @param {{ deniedMessage?: string }} [options]
+   */
+  createScopedView(predicate, options = {}) {
+    const deniedMessage = options.deniedMessage || 'Mount is not available to remote clients.';
+    const self = this;
+    return {
+      listMounts() {
+        return self.listMounts().filter((m) => predicate(m));
+      },
+      /** @param {string} name */
+      getMount(name) {
+        const m = self.getMount(name);
+        return m && predicate(m) ? { ...m } : null;
+      },
+      /** @param {{ mount?: string, path?: string, mustExist?: boolean }} input */
+      async resolvePath(input) {
+        const rawMount = typeof input.mount === 'string' ? input.mount.trim() : '';
+        const rawSub = typeof input.path === 'string' ? input.path.replace(/\\/g, '/').replace(/^\/+/, '') : '';
+        const targetName =
+          rawMount || (rawSub.includes('/') ? rawSub.slice(0, rawSub.indexOf('/')).trim() : rawSub.trim());
+        if (!targetName) {
+          throw new Error(deniedMessage);
+        }
+        const m = self.getMount(targetName);
+        if (!m || !predicate(m)) {
+          throw new Error(deniedMessage);
+        }
+        return self.resolvePath(input);
+      },
+    };
   }
 
   /**

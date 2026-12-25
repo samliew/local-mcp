@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import { zodToToolInputSchema } from '../shared/schemas.js';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { CONNECTOR_SLUG_RE, maskWebhookUrl } from './connection-store.js';
 import { resolveConnectionUrl } from './http-client.js';
@@ -112,6 +113,7 @@ export function renderActionPath(template, params) {
  * @property {() => import('./policy.js').TokenBucketLimiter} getRateLimiter
  * @property {() => import('../shared/settings-store.js').ConnectorServiceSettings} getSettings
  * @property {() => boolean} getReadOnly
+ * @property {() => boolean} [isEnforceRemoteTargetOptIn]
  * @property {() => number[]} getBlockedLocalPorts
  * @property {() => string} getDashboardUrl
  * @property {() => import('node:dns/promises').lookup | undefined} [getLookupFn]
@@ -127,6 +129,21 @@ export function renderActionPath(template, params) {
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createConnectorTools(deps) {
+  const isRemoteAllowed = (
+    /** @type {{ allowRemoteMcp?: boolean } | null | undefined} */ conn,
+    /** @type {any} */ ctx
+  ) =>
+    isTargetAllowedForCaller(conn, ctx, {
+      enforceRemoteTargetOptIn: deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true,
+      defaultAllow: false,
+    });
+  const getVisibleConn = (/** @type {string} */ id, /** @type {any} */ ctx) => {
+    const c = deps.getStore().get(id);
+    if (!c || !isRemoteAllowed(c, ctx)) {
+      throw new Error(`Connection "${id}" not found or not available to remote clients.`);
+    }
+    return c;
+  };
   /**
    * Enforces policy, rate limiting, and ApprovalQueue for an outbound connection call.
    *
@@ -273,8 +290,11 @@ export function createConnectorTools(deps) {
           enabledOnly: z.boolean().optional(),
         })
         .strict(),
-      handler: async (args) => {
-        let items = deps.getStore().listPublic();
+      handler: async (args, ctx) => {
+        let items = deps
+          .getStore()
+          .listPublic()
+          .filter((c) => isRemoteAllowed(c, ctx));
         if (args.kind) items = items.filter((c) => c.kind === args.kind);
         if (args.enabledOnly) items = items.filter((c) => c.enabled);
         return { count: items.length, connections: items };
@@ -292,9 +312,11 @@ export function createConnectorTools(deps) {
         'Get details for a single Local Connector connection (redacted credentials, OAuth status, allowlist, and Saved Actions).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({ id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         const pub = deps.getStore().getPublic(String(args.id));
-        if (!pub) throw new Error(`Connection "${args.id}" not found.`);
+        if (!pub || !isRemoteAllowed(pub, ctx)) {
+          throw new Error(`Connection "${args.id}" not found or not available to remote clients.`);
+        }
         return { connection: pub };
       },
     },
@@ -554,8 +576,7 @@ export function createConnectorTools(deps) {
       zodSchema: z.object({ id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
       handler: async (args, ctx) => {
         const store = deps.getStore();
-        const conn = store.get(String(args.id));
-        if (!conn) throw new Error(`Connection "${args.id}" not found.`);
+        const conn = getVisibleConn(String(args.id), ctx);
 
         if (conn.kind === 'webhook') {
           const rawUrl = conn.secrets?.webhookUrl || '';
@@ -644,8 +665,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is a webhook connection; use connection_webhook_send instead.`);
         }
@@ -714,8 +734,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is not an API connection.`);
         }
@@ -783,8 +802,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.kind === 'webhook') throw new Error(`Connection "${conn.id}" is not an API connection.`);
 
         const settings = deps.getSettings();
@@ -988,8 +1006,7 @@ export function createConnectorTools(deps) {
                 halted = true;
                 continue;
               }
-              const conn = deps.getStore().get(connId);
-              if (!conn) throw new Error(`Connection "${connId}" not found.`);
+              const conn = getVisibleConn(connId, ctx);
               if (conn.kind === 'webhook')
                 throw new Error(`Connection "${connId}" is a webhook connection, not an API connection.`);
               const headersObj = /** @type {Record<string, string> | undefined} */ (item.headers);
@@ -1075,8 +1092,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.kind !== 'webhook') {
           throw new Error(`Connection "${conn.id}" is not a webhook connection.`);
         }
@@ -1122,9 +1138,8 @@ export function createConnectorTools(deps) {
       description: 'List dashboard-defined Saved Actions for a connection.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({ connectionId: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
-      handler: async (args) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+      handler: async (args, ctx) => {
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         const actions = Array.isArray(conn.actions) ? conn.actions : [];
         return { connectionId: conn.id, count: actions.length, actions };
       },
@@ -1152,8 +1167,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.kind === 'webhook') throw new Error(`Connection "${conn.id}" is not an API connection.`);
         const action = (conn.actions ?? []).find((a) => a.id === args.actionId);
         if (!action) {
@@ -1215,9 +1229,8 @@ export function createConnectorTools(deps) {
       description: 'Inspect OAuth 2.0 connection status (connected, expiry, scopes) without exposing any tokens.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({ connectionId: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
-      handler: async (args) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+      handler: async (args, ctx) => {
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         const isOAuth = conn.auth.type === 'oauth2';
         const expiresAt = conn.secrets?.expiresAt ?? null;
         const expired = typeof expiresAt === 'number' ? expiresAt <= Date.now() : false;
@@ -1245,9 +1258,8 @@ export function createConnectorTools(deps) {
         'Return the live local dashboard URL to initiate an OAuth 2.0 Authorization Code + PKCE sign-in flow for a connection.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({ connectionId: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
-      handler: async (args) => {
-        const conn = deps.getStore().get(String(args.connectionId));
-        if (!conn) throw new Error(`Connection "${args.connectionId}" not found.`);
+      handler: async (args, ctx) => {
+        const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.auth.type !== 'oauth2') {
           throw new Error(`Connection "${conn.id}" does not use OAuth 2.0 authentication.`);
         }

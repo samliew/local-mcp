@@ -93,6 +93,8 @@ export function validateDbConnectionInput(raw, existing, defaults) {
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 120) : (existing?.name ?? id);
   const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : (existing?.enabled ?? true);
   const allowWrites = typeof raw.allowWrites === 'boolean' ? raw.allowWrites : (existing?.allowWrites ?? false);
+  const allowRemoteMcp =
+    typeof raw.allowRemoteMcp === 'boolean' ? raw.allowRemoteMcp : Boolean(existing?.allowRemoteMcp);
   const maxRows =
     typeof raw.maxRows === 'number' && Number.isFinite(raw.maxRows)
       ? Math.min(1000, Math.max(1, Math.round(raw.maxRows)))
@@ -168,6 +170,7 @@ export function validateDbConnectionInput(raw, existing, defaults) {
     username,
     ssl,
     allowWrites,
+    allowRemoteMcp,
     allowMountedFiles: driver === 'duckdb' ? allowMountedFiles : false,
     maxRows,
     timeoutMs,
