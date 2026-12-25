@@ -32,6 +32,7 @@ Efficiently inspect GitHub Actions runs, fetch failed job logs, isolate root cau
 
 - **Redirect `401` with Python `urllib`:** Default `urllib.request.urlopen` forwards the `Authorization` header to Azure Blob Storage and fails with `HTTP 401`. Use `curl -sS -L` or a custom `NoRedirect` handler that requests the `Location` URL without `Authorization`.
 - **Single-job tunnel vision:** When Ubuntu fails early on lint or typecheck, Windows may still have a separate path or symlink failure. Once lint/typecheck pass, inspect both Ubuntu and Windows jobs before concluding.
+- **Check `git status -s` before API uploads:** Only upload tracked/intended source files so gitignored build artefacts (e.g. `src/shared/css/dist/common.css`) are not committed.
 - **No secret leakage:** Never print or log tokens, and always clean up temporary `GIT_ASKPASS` files via `trap`.
 
 ## Bundled Scripts

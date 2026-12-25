@@ -8,6 +8,7 @@ Automated invariants (doc size caps, `// @ts-check`, JSDoc syntax, forbidden `ta
 - Keep `src/local-browser/mcp-app/inspector.html` ignored in `.prettierignore` and `eslint.config.mjs`, keep `@modelcontextprotocol/ext-apps` and `esbuild` in `devDependencies`, and use a function replacer (`() => safeJs`) when bundling JS into HTML.
 - New MCP tools require `zodSchema`, `inputSchema`, unit tests, and lockstep updates to hardcoded tool-count tests, `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs`.
 - Batch tools (`*_batch`, `*_snapshot`) require bounded concurrency, shared char/byte budgets, optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, and a single batched approval for mutations.
+- **Deterministic vs. Task-Agent Services**: `local-db`, `local-automation`, and `local-ssh` are purely deterministic and intentionally omit LLM Task Agent tools and dashboard settings cards (unlike `browser`, `folder`, `terminal`, `desktop`, `download`, and `connector`).
 
 ## 2. Security Guardrails (Non-Negotiable)
 - **Strict Loopback Binding**: Playwright MCP (`8931`) and Gateway (`8932`) MUST bind strictly to `127.0.0.1`. Dashboard (`8933`) defaults to `127.0.0.1` and only binds `0.0.0.0` when `dashboardLanEnabled` is explicitly enabled with private-subnet/allowlist + `Host`/`Origin` checks.
@@ -20,3 +21,4 @@ Automated invariants (doc size caps, `// @ts-check`, JSDoc syntax, forbidden `ta
 - **Scoped Verification Caching**: Never cache security-sensitive discovery (`resolvePath`, `listDevices`) globally; limit short-TTL caches to within-operation verification.
 - **Local LLM Probing & Secret-Free Recipes**: Probe local runners strictly on `127.0.0.1`, filter non-chat models via `NON_CHAT_MODEL_RE`, and never persist resolved `{{secretKey}}` values in `recipes.json`.
 - **MCP App Read-Only Boundary**: Keep `*_app_get_state` / `*_app_get_screenshot` read-only and redacted; restrict mutating operator controls (`browser_app_decide_approval`, `browser_app_set_read_only`, `lmcp_*`) to same-machine localhost (`isSameMachineRequest(req)`) or the loopback dashboard.
+- **Scoped CSP & Secret Isolation**: Operational service dashboards MUST keep `img-src 'self' data:`; only documentation views (`/hub`) may opt into `HUB_HTML_CSP` (`img-src 'self' data: https:`) via `sendDashboardHtml(..., { csp })`. Keep reversible secrets (`sshSecrets`, connector tokens) out of `SettingsStore.getPublic()` and preserve target SSH TOFU `knownHostKeys` additively during backup restore.

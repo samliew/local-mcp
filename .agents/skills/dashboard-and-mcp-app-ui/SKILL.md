@@ -9,9 +9,9 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 
 ## When to Use
 
-- Editing `src/shared/css/common.scss` or any dashboard view (`/`, `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/db`, `/automation`, `/hub`)
+- Editing `src/shared/css/common.scss` or any dashboard view (`/`, `/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/db`, `/automation`, `/ssh`, `/hub`)
 - Updating `src/shared/dashboard-shell.js`, `src/shared/service-dashboard-helpers.js`, or `src/shared/dashboard-server.js`
-- Building or modifying any of the 9 Antigravity MCP App panels under `src/*/mcp-app/`
+- Building or modifying any of the 10 Antigravity MCP App panels under `src/*/mcp-app/`
 - Adding or changing loopback `/api/*` endpoints used by dashboard views
 
 ## Steps
@@ -33,11 +33,12 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
    - Double-escape regex character classes (`\\s+`, `\\d`) and newline literals (`\\n`, `/\\r?\\n/`) inside JS template literals that emit inline `<script>` tags, and verify with `node --test tests/shared/dashboard-script-syntax.test.js`.
 
 4. **Enforce MCP App panel safety.** Never use `innerHTML` in any `src/*/mcp-app/app.js` panel (use DOM builders from `src/shared/mcp-app-shell.js`). Restrict mutating controls via `canMutate()` (same-machine `localhost`, Read-Only OFF, non-`readonly` key profile). Keep `mcp-app-base.css` dark-mode fallback and input styles intact.
-5. **Maintain API catalog and CSP parity.** Whenever adding or removing a `/api/*` route in `dashboard-server.js`, update `src/shared/api-docs-catalog.js` in lockstep (enforced by CI route-parity tests) and send all HTML responses (including error pages) through `sendHtml()` so CSP headers are never dropped.
+5. **Maintain API catalog, CSP parity, and visual checks.** Update `src/shared/api-docs-catalog.js` in lockstep with `/api/*` routes. Send all HTML via `sendHtml()` / `sendDashboardHtml()`, keeping `img-src 'self' data:` on service views and scoping `HUB_HTML_CSP` (`https:` images) to `/hub` only. After CSS or view edits, run a headless Playwright check (`1440px` + `390px`) to verify zero overflow, zero console errors, and clean layout.
 
 ## Gotchas
 
 - **Stale bundled HTML/CSS:** Editing `common.scss` or `mcp-app/app.js` without running `npm run build` fails `npm run build:check` in CI.
-- **Hidden `readonly` pill state:** Every sub-service (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`, `automation`) must compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable its Read-Only toggle when Global Read-Only is ON, and mark disabled tools with `.pill tool-toggle-item disabled` (preserving `.pill.disabled`).
+- **Hidden `readonly` pill state:** Every sub-service (`browser`, `folder`, `terminal`, `desktop`, `download`, `connector`, `db`, `automation`, `ssh`) must compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable its Read-Only toggle when Global Read-Only is ON, and mark disabled tools with `.pill tool-toggle-item disabled` (preserving `.pill.disabled`).
 - **Browser SSE transport filtering:** Use an allowlist check (`tr && tr !== 'browser'`) rather than a hardcoded service blocklist when filtering audit events on `/browser`.
 - **Inline `<script>` template escaping:** Unescaped `\n` inside single-quoted strings or `/\r?\n/` in JS template literals compiles in Node but throws a browser `SyntaxError`. Always keep `tests/shared/dashboard-script-syntax.test.js` green.
+- **Per-Tool Access, carets & toggles:** Always pass explicit `groups` to `renderToolTogglesHtml()` covering all tool categories (`exec`, `ui`, `automation`, `macro`, `panel`, etc.) or tools are silently hidden. Use `class="sec-details"` + `class="section-summary"` (prevents double carets), `.toggle-list`/`.switch` (no raw checkboxes), and `title: 'Local <Name>'`.

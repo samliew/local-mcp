@@ -1,6 +1,6 @@
 # Local MCP Agent Guide
 
-**`local-mcp`** — Node.js 22+ ESM multi-service MCP gateway (`Local Browser`, `Local Folder`, `Local Terminal`, `Local Desktop`, `Local Download`, `Local Connector`, `Local DB`, `Local Automation`) with OAuth 2.1 / Master Keyring auth, Tailscale/Cloudflare tunnels, LLM task agents, Antigravity MCP App panels, and a loopback-only dashboard (`127.0.0.1:8933`).
+**`local-mcp`** — Node.js 22+ ESM multi-service MCP gateway (`Local Browser`, `Local Folder`, `Local Terminal`, `Local Desktop`, `Local Download`, `Local Connector`, `Local DB`, `Local Automation`, `Local SSH`) with OAuth 2.1 / Master Keyring auth, Tailscale/Cloudflare tunnels, LLM task agents, Antigravity MCP App panels, and a loopback-only dashboard (`127.0.0.1:8933`).
 
 ## Commands
 
@@ -31,7 +31,7 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 
 - `bin/local-mcp.js` — CLI entrypoint
 - `src/shared/` — Orchestrator, gateway, OAuth, dashboard server/shell, LLM providers, security guards
-- `src/local-{browser,folder,terminal,desktop,download,connector,db,automation}/` — Per-service MCP tools, managers, dashboard views, `mcp-app/` panels
+- `src/local-{browser,folder,terminal,desktop,download,connector,db,automation,ssh}/` — Per-service MCP tools, managers, dashboard views, `mcp-app/` panels
 - `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `typecheck.mjs`, `find-symbol.mjs`, setup scripts
 - `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 75% lines / 75% branches / 75% functions)
 - `.github/workflows/` — `ci.yml` (`ubuntu-latest` + `windows-latest`, Node 22 & 24), `pages.yml`, `release.yml`
@@ -44,5 +44,6 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 - **Lifecycle parity**: When adding/changing a managed child server port, update `state.json` (`_writeStateFile()`), `stop.bat`, and `forceKillPort()` together. Track running bind state separately from mutable `_settings`.
 - **Node 22 timer `.unref()`**: Never call `.unref()` on short-lived, `finally`-cleared timers backing an awaited `Promise`.
 - **Windows temp paths**: Use `createTempDir()` from `tests/helpers/test-utils.js` (wraps `mkdtemp` in `realpath`).
+- **Dashboard parity & visual checks**: Every service view must pass `title: 'Local <Name>'` (never append `— local-mcp`), include `#sec-overview` with `globalReadOnly: s.readOnlyMode`, pass explicit `renderToolTogglesHtml()` `groups` covering 100% of registered tool categories, use `class="sec-details"` / `class="section-summary"` (no double carets), and use shared `.toggle-list`/`.switch` controls (no raw checkboxes). Run a headless Playwright screenshot & overflow check (`1440px` + `390px`) after CSS or view changes.
 - **Test & coverage hygiene**: Read constructor/JSDoc contracts before authoring mocks, run `ship-check.mjs` before pushing, and leave headroom above coverage gates because Node 24 V8 branch coverage fluctuates ±0.1–0.2% across runs.
 - **Commits & push**: Use the next 5-digit prefix (`node .agents/skills/local-mcp-dev/scripts/next-commit-prefix.mjs`). Sub-agents must never commit. Push verified changes (`npm run ci` exit `0`) to `origin main` unless told otherwise, then poll CI until all 4 matrix jobs pass.
