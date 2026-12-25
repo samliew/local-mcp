@@ -174,7 +174,7 @@ export function renderDeveloperHubView(state) {
                 <span class="${pillCls}" data-maintenance-pill="${escapeHtml(t.id)}">${escapeHtml(pillTxt)}</span>
                 <button
                   type="button"
-                  class="btn btn-small"
+                  class="btn btn-sm"
                   data-maintenance-install="${escapeHtml(t.id)}"
                   data-maintenance-force="${t.installed && t.id === 'cloudflared' ? 'true' : 'false'}"
                   data-tooltip="${escapeHtml(tooltip)}"${btnDisabled ? ' disabled' : ''}

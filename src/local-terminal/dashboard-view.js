@@ -1,4 +1,5 @@
 // @ts-check
+import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   formatPresetCommandLine,
@@ -16,6 +17,7 @@ import {
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
 import { resolvePageSetupDismissed } from '../shared/settings-store.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 
 /**
  * Renders the `Local Terminal` dashboard view (`/terminal`).
@@ -96,7 +98,7 @@ export function renderTerminalDashboardView(state) {
                 (p, idx) => `<tr>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
-                  <td class="text-right nowrap"><button type="button" class="btn primary" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td class="text-right nowrap"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -165,9 +167,9 @@ export function renderTerminalDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${effectiveRo ? 'status-warn' : state.approvalRequired ? 'status-ok' : 'status-info'}">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'GATED' : 'STANDARD'}</div>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'PROTECTED' : 'STANDARD'}</div>
               <div class="meta">Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${escapeHtml(state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct')}` : ''} • Active Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
@@ -179,13 +181,13 @@ ${
 }
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${termStatusText === 'RUNNING' ? 'status-ok' : termStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(termStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${termEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${termEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick" data-tooltip="Reload Local Terminal handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="terminal" data-mode="full" data-tooltip="Fully stop and restart the Local Terminal service.">Full Restart</button>
+                <button type="button" class="btn${termEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${termEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick" data-tooltip="Reload Local Terminal handler without restarting the daemon.">Reload</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="terminal" data-mode="full" data-tooltip="Fully stop and restart the Local Terminal service.">Restart</button>
                 <button type="button" class="btn${termHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="terminal" data-tooltip="Run diagnostics and auto-repair for Local Terminal.">Self-Repair</button>
               </div>
             </div>
@@ -234,7 +236,7 @@ ${
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-term-approval">
                     <span class="toggle-title">Skip Approval Prompts${state.approvalRequired ? '' : ' (ON — Auto-Run)'}</span>
                     <span class="switch"><input id="set-term-approval" type="checkbox" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
@@ -255,7 +257,10 @@ ${
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
-          ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo)}
+          ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo, [], undefined, {
+            globalReadOnly: Boolean(state.globalReadOnly),
+            descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+          })}
         </div>
       </details>
     </div>
@@ -270,7 +275,7 @@ ${
           <div class="row mt-10">
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" data-no-autosave="true" />
             <input type="text" id="preset-cmd" aria-label="Preset command" placeholder="Command (e.g. npm test)" data-no-autosave="true" />
-            <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add Preset</button>
+            <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
           </div>
           <script type="application/json" id="terminal-presets-data">${JSON.stringify(presets).replace(/</g, '\\u003c')}</script>
         </div>

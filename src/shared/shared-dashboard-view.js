@@ -164,7 +164,7 @@ export function renderSharedDashboardView(state) {
         </h2>
         <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Requests: ${s.totalRequests ?? 0} • Sessions: ${s.activeSessions ?? 0}</div>
         <div class="row mt-8">
-          <button type="button" class="btn btn-small" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
+          <button type="button" class="btn btn-sm" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
           </button>${
             isWindows && (s.id === 'desktop' || s.id === 'terminal')
@@ -186,18 +186,18 @@ export function renderSharedDashboardView(state) {
                       ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevTooltip)}">${ICONS.lock} RO</span>`
                       : '';
                   return `
-          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-small${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>${lockHint}</span>`;
+          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>${lockHint}</span>`;
                 })()
               : ''
           }
         </div>
         <div class="row mt-8">
-          <button type="button" class="btn btn-small${s.enabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
+          <button type="button" class="btn btn-sm${s.enabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
             ${ICONS.power}<span class="btn-label-hide-sm">${s.enabled ? 'Disable' : 'Enable'}</span>
           </button>
-          <button type="button" class="btn btn-small" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" aria-label="Quick Restart ${escapeHtml(s.name)}" data-tooltip="Reload this service's handler without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
-          <button type="button" class="btn btn-small btn-danger-hover" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" aria-label="Full Restart ${escapeHtml(s.name)}" data-tooltip="Fully stop and restart this service process.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
-          <button type="button" class="btn btn-small${svcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${escapeHtml(s.id)}" aria-label="Self-Repair ${escapeHtml(s.name)}" data-tooltip="Run diagnostics and auto-repair for this service.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
+          <button type="button" class="btn btn-sm" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" aria-label="Quick Restart ${escapeHtml(s.name)}" data-tooltip="Reload this service's handler without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+          <button type="button" class="btn btn-sm btn-danger-hover" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="full" aria-label="Full Restart ${escapeHtml(s.name)}" data-tooltip="Fully stop and restart this service process.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+          <button type="button" class="btn btn-sm${svcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${escapeHtml(s.id)}" aria-label="Self-Repair ${escapeHtml(s.name)}" data-tooltip="Run diagnostics and auto-repair for this service.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
         </div>
       </div>`;
     })
@@ -335,7 +335,7 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${readOnlyMode ? 'status-warn' : 'status-ok'}">
+            <div class="card overview-card ${readOnlyMode ? 'status-warn' : 'status-info'}">
               <h2>Security Posture</h2>
               <div class="metric" id="overview-sec-posture">${readOnlyMode ? 'READ-ONLY' : 'STANDARD'}</div>
               <div class="controls">
@@ -377,7 +377,7 @@ export function renderSharedDashboardView(state) {
             <div class="card overview-card">
               <h2>Master Controls</h2>
               <div class="controls">
-                <button type="button" class="btn warn" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
+                <button type="button" class="btn danger" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
                   ${ICONS.refreshCcw}<span>Restart Local MCP</span>
                 </button>
                 <button type="button" class="btn${runRepairWarn ? ' warn' : ''}" id="btn-run-self-repair" data-action="run-self-repair" data-tooltip="Re-check enabled services and connection and attempt automatic fixes.">
@@ -390,8 +390,8 @@ export function renderSharedDashboardView(state) {
               <div class="metric" id="overview-services-count">${activeServicesCount} / ${state.services.length}</div>
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart All</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart All</span></button>
+                <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload All</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart All</span></button>
               </div>
             </div>
             <div class="card overview-card">
@@ -399,7 +399,7 @@ export function renderSharedDashboardView(state) {
               <div class="metric" id="agent-status">—</div>
               <div class="meta" id="agent-meta">Scanning local &amp; cloud AI providers...</div>
               <div class="controls">
-                <button type="button" id="btn-agent-probe" class="btn primary" data-action="probe-agent" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">Scan Local AI</button>
+                <button type="button" id="btn-agent-probe" class="btn" data-action="probe-agent" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">Scan AI</button>
                 <button type="button" id="btn-agent-test" class="btn" data-action="test-agent" data-tooltip="Send a quick test prompt to check the active AI provider.">Test AI</button>
               </div>
               <div id="agent-test-result" class="inline-test-result" role="status">
@@ -444,18 +444,18 @@ export function renderSharedDashboardView(state) {
                 </div>${
                   isWindows
                     ? `
-                <div class="toggle-field" id="elevated-task-field">
+                <div class="toggle-field danger-state" id="elevated-task-field">
                   <div class="toggle-row">
                     <span class="toggle-title">Prompt-Free Elevated Worker Task</span>
-                    <span class="pill${elevatedTaskInstalled ? ' ok' : ''}" id="elevated-task-status">${elevatedTaskInstalled ? (elevatedTaskTerminal ? 'INSTALLED (DESKTOP + TERMINAL)' : 'INSTALLED (DESKTOP ONLY)') : 'NOT INSTALLED'}</span>
+                    <span class="pill${elevatedTaskInstalled ? ' ok' : ''}" id="elevated-task-status">${elevatedTaskInstalled ? 'INSTALLED' : 'NOT INSTALLED'}</span>
                   </div>
                   <label class="toggle-row mt-8" for="set-elevated-task-terminal">
                     <span class="muted">Allow Elevated Terminal in Task Policy</span>
                     <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" data-no-autosave="true"${elevatedTaskTerminal ? ' checked' : ''}${!isSameMachine || readOnlyMode ? ' disabled' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="row mt-8" style="gap:8px;flex-wrap:wrap;">
-                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task Policy' : 'Install Prompt-Free Task'}</button>
-                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskInstalled ? '' : ' hidden'}${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : ' data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file."'}>Remove Task</button>
+                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task' : 'Install Task'}</button>
+                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskInstalled ? '' : ' hidden'}${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : ' data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file."'}>Remove</button>
                   </div>
                   <div class="field-desc">Optional Windows Scheduled Task (<code>LocalMCP-ElevatedWorker</code>) with Admin-only <code>worker-policy.json</code> so Elevated Access starts without repeated UAC prompts.</div>
                 </div>`
@@ -495,7 +495,7 @@ export function renderSharedDashboardView(state) {
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field${dashboardLanEnabled ? ' danger-state' : ''}">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-shared-lan">
                     <span class="toggle-title">Allow Local Network (LAN) Access</span>
                     <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
@@ -527,7 +527,7 @@ export function renderSharedDashboardView(state) {
               <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
               <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
               <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
-              <button type="button" class="btn" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Send Test Alert</button>
+              <button type="button" class="btn btn-sm" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Test Alert</button>
             </div>
             ${webhookTargetsHtml}
             <div class="row mt-10" style="gap:8px;flex-wrap:wrap;">
@@ -540,7 +540,7 @@ export function renderSharedDashboardView(state) {
               <input id="new-webhook-url" type="url" aria-label="Webhook URL" placeholder="https://ntfy.sh/my-topic (optional for Telegram)" style="flex:1;min-width:200px;" />
               <input id="new-webhook-chat-id" type="text" aria-label="Telegram Chat ID" placeholder="Chat ID (Telegram only)" style="width:150px;" />
               <input id="new-webhook-secret" type="password" aria-label="Webhook token or signing secret" placeholder="Token / Secret (optional)" style="width:180px;" />
-              <button type="button" class="btn primary" data-action="add-webhook">Add Target</button>
+              <button type="button" class="btn" data-action="add-webhook">Add</button>
             </div>
             <script type="application/json" id="shared-webhooks-data">${JSON.stringify({ enabled: webhooksEnabled, events: [...webhookEvents], targets: webhookTargets }).replace(/</g, '\\u003c')}</script>
           </div>
@@ -557,7 +557,7 @@ export function renderSharedDashboardView(state) {
           <div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div id="shared-agent-summary" class="muted">Configure local AI apps and cloud providers used by Task Agents.</div>
             <div class="row" style="gap:8px;">
-              <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Scan this computer for running local AI apps.">Scan Local AI</button>
+              <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Scan this computer for running local AI apps.">Scan AI</button>
               <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready AI provider.">Test AI</button>
             </div>
           </div>
@@ -649,7 +649,7 @@ export function renderSharedDashboardView(state) {
                   </div>
                 </td>
                 <td>
-                  <button type="button" class="btn primary" data-action="add-key" data-tooltip="Generate a new scoped bearer key in the Master Keyring.">Add Key</button>
+                  <button type="button" class="btn" data-action="add-key" data-tooltip="Generate a new scoped bearer key in the Master Keyring.">Add</button>
                 </td>
               </tr>
             </tfoot>
@@ -675,7 +675,7 @@ export function renderSharedDashboardView(state) {
               <option value="all">All services</option>
               ${state.services.map((svc) => `<option value="${escapeHtml(svc.id)}">${escapeHtml(svc.name)}</option>`).join('')}
             </select>
-            <button type="button" id="btn-refresh-telemetry" class="btn">Refresh Charts</button>
+            <button type="button" id="btn-refresh-telemetry" class="btn btn-sm">Refresh</button>
             <span id="telemetry-summary-pill" class="pill muted">Loading…</span>
           </div>
           <div class="telemetry-charts-grid">
@@ -701,17 +701,17 @@ export function renderSharedDashboardView(state) {
             </div>
           </div>
           <div class="table-wrap mt-12" tabindex="0" role="region" aria-label="Top Tools Telemetry">
-            <table>
+            <table class="telemetry-tools-table">
               <thead>
                 <tr>
-                  <th>Tool</th>
-                  <th>Service</th>
-                  <th>Calls</th>
-                  <th>Error %</th>
-                  <th>Avg ms</th>
-                  <th>P95 ms</th>
-                  <th>Max ms</th>
-                  <th>Avg Payload</th>
+                  <th class="col-md">Tool</th>
+                  <th class="col-sm">Service</th>
+                  <th class="num nowrap">Calls</th>
+                  <th class="num nowrap">Error %</th>
+                  <th class="num nowrap">Avg ms</th>
+                  <th class="num nowrap">P95 ms</th>
+                  <th class="num nowrap">Max ms</th>
+                  <th class="num nowrap">Avg Payload</th>
                 </tr>
               </thead>
               <tbody id="telemetry-tools-tbody">
@@ -746,10 +746,10 @@ export function renderSharedDashboardView(state) {
               <option value="paused">Paused (503)</option>
               <option value="error">Errors</option>
             </select>
-            <button type="button" id="btn-toggle-live-audit" class="btn audit-live-badge" data-tooltip="Pause or resume live SSE audit updates.">Pause Live <span id="shared-audit-unread" class="pill" style="display:none;">0</span></button>
-            <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
-            <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button" id="btn-clear-shared-audit" class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
+            <button type="button" id="btn-toggle-live-audit" class="btn btn-sm audit-live-badge" data-tooltip="Pause or resume live SSE audit updates.">Pause <span id="shared-audit-unread" class="pill" style="display:none;">0</span></button>
+            <a class="btn btn-sm" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
+            <a class="btn btn-sm" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
+            <button type="button" id="btn-clear-shared-audit" class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
             <table class="audit-table">
@@ -776,7 +776,7 @@ export function renderSharedDashboardView(state) {
           </label>
           <div id="settings-io-status" role="status" aria-live="polite" class="muted mt-8"></div>
           <div class="row mt-10">
-            <button type="button" class="btn primary" id="btn-export-settings" data-action="export-settings" data-tooltip="Export current gateway and service settings to a JSON file.">Export Settings JSON</button>
+            <button type="button" class="btn" id="btn-export-settings" data-action="export-settings" data-tooltip="Export current gateway and service settings to a JSON file.">Export JSON</button>
             <label class="btn cursor-pointer">
               Import Settings JSON…
               <input type="file" id="import-settings-file" accept=".json,application/json" hidden />
@@ -823,19 +823,17 @@ export function renderSharedDashboardView(state) {
             } catch {}
           }
           const activeEl = document.activeElement;
+          const isFocusedTextControl = (node) =>
+            Boolean(
+              node &&
+              (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT') &&
+              (node.tagName !== 'INPUT' || (node.type !== 'checkbox' && node.type !== 'radio'))
+            );
           for (const id of ids) {
             const cur = document.getElementById(id);
             const next = doc.getElementById(id);
             if (!cur || !next) continue;
             if (cur.querySelector('dialog[open]')) {
-              continue;
-            }
-            if (
-              activeEl &&
-              cur.contains(activeEl) &&
-              (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT') &&
-              (activeEl.tagName !== 'INPUT' || (activeEl.type !== 'checkbox' && activeEl.type !== 'radio'))
-            ) {
               continue;
             }
             const curDetails = cur.querySelectorAll('details');
@@ -855,11 +853,17 @@ export function renderSharedDashboardView(state) {
                       if (oldNode.open) newNode.setAttribute('open', '');
                       else newNode.removeAttribute('open');
                     }
+                    if (activeEl && oldNode === activeEl && isFocusedTextControl(oldNode)) {
+                      return false;
+                    }
                     return true;
                   },
                 },
               });
             } else {
+              if (activeEl && cur.contains(activeEl) && isFocusedTextControl(activeEl)) {
+                continue;
+              }
               cur.replaceWith(next);
             }
           }
@@ -878,6 +882,10 @@ export function renderSharedDashboardView(state) {
           lastCloudGridKey = '';
           renderSharedProviderGrids();
           renderSharedConnector();
+          const telemetryDetails = document.querySelector('#sec-shared-telemetry details');
+          if (telemetryDetails instanceof HTMLDetailsElement && telemetryDetails.open) {
+            void loadTelemetry();
+          }
         } catch {
           // Ignore transient refresh errors.
         }
@@ -1026,6 +1034,23 @@ export function renderSharedDashboardView(state) {
         }
         if (st.settings && typeof st.settings === 'object') {
           sharedSettingsState = st.settings;
+          const globalRo = Boolean(st.settings.readOnlyMode);
+          const postureEl = document.getElementById('overview-sec-posture');
+          if (postureEl) {
+            postureEl.textContent = globalRo ? 'READ-ONLY' : 'STANDARD';
+            const postureCard = postureEl.closest('.overview-card');
+            if (postureCard) {
+              postureCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+              postureCard.classList.add(globalRo ? 'status-warn' : 'status-info');
+            }
+          }
+          const roBtn = document.getElementById('btn-overview-global-readonly');
+          if (roBtn) {
+            roBtn.classList.toggle('warn', globalRo);
+            roBtn.setAttribute('data-value', globalRo ? 'false' : 'true');
+            const roSpan = roBtn.querySelector('span');
+            if (roSpan) roSpan.textContent = 'Global Read-Only: ' + (globalRo ? 'ON' : 'OFF');
+          }
         }
         syncSharedSetupGuide(st);
         renderSharedProviderGrids();
@@ -1124,8 +1149,15 @@ export function renderSharedDashboardView(state) {
             }
             const toggleBtn = card.querySelector('[data-action="toggle-service"]');
             if (toggleBtn) {
-              toggleBtn.textContent = s.enabled ? 'Disable' : 'Enable';
-              toggleBtn.classList.toggle('danger', Boolean(s.enabled));
+              const verb = s.enabled ? 'Disable' : 'Enable';
+              const svcName = card.querySelector('.svc-card-link span')?.textContent || s.name || s.id;
+              const labelSpan = toggleBtn.querySelector('.btn-label-hide-sm');
+              if (labelSpan) labelSpan.textContent = verb;
+              else toggleBtn.textContent = verb;
+              toggleBtn.setAttribute('aria-label', verb + ' ' + svcName);
+              toggleBtn.setAttribute('data-tooltip', verb + ' ' + svcName);
+              toggleBtn.classList.toggle('btn-danger-hover', Boolean(s.enabled));
+              toggleBtn.classList.remove('danger');
               toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
             }
             const elevBtn = card.querySelector('[data-action="toggle-elevated"]');
@@ -1182,10 +1214,6 @@ export function renderSharedDashboardView(state) {
           if (lanEl instanceof HTMLInputElement && document.activeElement !== lanEl) {
             lanEl.checked = Boolean(st.settings.dashboardLanEnabled);
           }
-          if (lanEl instanceof HTMLInputElement) {
-            const lanField = lanEl.closest('.toggle-field');
-            if (lanField) lanField.classList.toggle('danger-state', Boolean(st.settings.dashboardLanEnabled));
-          }
           const lanAllowEl = document.getElementById('set-shared-lan-allowlist');
           if (lanAllowEl instanceof HTMLInputElement && document.activeElement !== lanAllowEl) {
             lanAllowEl.value = String(st.settings.dashboardLanAllowlist || '');
@@ -1205,20 +1233,15 @@ export function renderSharedDashboardView(state) {
         if (st.elevatedHelper && typeof st.elevatedHelper === 'object') {
           const eh = st.elevatedHelper;
           const taskInstalled = Boolean(eh.taskInstalled);
-          const taskTerm = Boolean(eh.taskAllowElevatedTerminal);
           const globalRo = Boolean(st.settings && st.settings.readOnlyMode);
           const statusEl = document.getElementById('elevated-task-status');
           if (statusEl) {
-            statusEl.textContent = taskInstalled
-              ? taskTerm
-                ? 'INSTALLED (DESKTOP + TERMINAL)'
-                : 'INSTALLED (DESKTOP ONLY)'
-              : 'NOT INSTALLED';
+            statusEl.textContent = taskInstalled ? 'INSTALLED' : 'NOT INSTALLED';
             statusEl.className = 'pill' + (taskInstalled ? ' ok' : '');
           }
           const installBtn = document.getElementById('btn-elevated-task-install');
           if (installBtn instanceof HTMLButtonElement) {
-            installBtn.textContent = taskInstalled ? 'Update Task Policy' : 'Install Prompt-Free Task';
+            installBtn.textContent = taskInstalled ? 'Update Task' : 'Install Task';
             installBtn.disabled = globalRo || installBtn.getAttribute('data-loopback-locked') === 'true';
           }
           const uninstallBtn = document.getElementById('btn-elevated-task-uninstall');
@@ -1348,11 +1371,20 @@ export function renderSharedDashboardView(state) {
                 const pill = card ? card.querySelector('h2 .pill') : null;
                 const prevPillText = pill ? pill.textContent : null;
                 const prevPillClass = pill ? pill.className : null;
-                const prevBtnText = el.textContent;
-                const prevDanger = el.classList.contains('danger');
+                const labelSpan = el.querySelector('.btn-label-hide-sm');
+                const svcName = card?.querySelector('.svc-card-link span')?.textContent || id;
+                const prevBtnText = labelSpan ? labelSpan.textContent : el.textContent;
+                const prevAria = el.getAttribute('aria-label') || '';
+                const prevTip = el.getAttribute('data-tooltip') || '';
+                const prevDangerHover = el.classList.contains('btn-danger-hover');
                 const prevDataEnabled = el.getAttribute('data-enabled') || '';
-                el.textContent = enabled ? 'Disable' : 'Enable';
-                el.classList.toggle('danger', enabled);
+                const nextVerb = enabled ? 'Disable' : 'Enable';
+                if (labelSpan) labelSpan.textContent = nextVerb;
+                else el.textContent = nextVerb;
+                el.setAttribute('aria-label', nextVerb + ' ' + svcName);
+                el.setAttribute('data-tooltip', nextVerb + ' ' + svcName);
+                el.classList.toggle('btn-danger-hover', enabled);
+                el.classList.remove('danger');
                 el.setAttribute('data-enabled', enabled ? 'false' : 'true');
                 if (pill && prevPillText !== 'STOPPED') {
                   pill.textContent = enabled ? 'RUNNING' : 'DISABLED';
@@ -1362,8 +1394,11 @@ export function renderSharedDashboardView(state) {
                   await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
                   window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
                 } catch (err) {
-                  el.textContent = prevBtnText;
-                  el.classList.toggle('danger', prevDanger);
+                  if (labelSpan) labelSpan.textContent = prevBtnText;
+                  else el.textContent = prevBtnText;
+                  if (prevAria) el.setAttribute('aria-label', prevAria);
+                  if (prevTip) el.setAttribute('data-tooltip', prevTip);
+                  el.classList.toggle('btn-danger-hover', prevDangerHover);
                   el.setAttribute('data-enabled', prevDataEnabled);
                   if (pill && prevPillText !== null && prevPillClass !== null) {
                     pill.textContent = prevPillText;
@@ -1798,7 +1833,7 @@ export function renderSharedDashboardView(state) {
         const btn = document.getElementById('btn-toggle-live-audit');
         const badge = document.getElementById('shared-audit-unread');
         if (!btn) return;
-        const label = sharedAuditLivePaused ? 'Resume Live ' : 'Pause Live ';
+        const label = sharedAuditLivePaused ? 'Resume ' : 'Pause ';
         if (btn.firstChild && btn.firstChild.nodeType === 3) {
           btn.firstChild.textContent = label;
         }
@@ -2179,17 +2214,17 @@ export function renderSharedDashboardView(state) {
         tbody.innerHTML = tools
           .map((t) => {
             const pct = Math.max(4, Math.round((t.calls / maxCalls) * 100));
-            const errCls = t.errorRate >= 10 ? ' class="text-amber"' : '';
+            const errCls = t.errorRate >= 10 ? ' class="num nowrap text-amber"' : ' class="num nowrap"';
             return (
               '<tr>' +
               '<td class="mono">' + window.escapeHtml(t.toolName) + '</td>' +
               '<td><span class="pill">' + window.escapeHtml(t.service) + '</span></td>' +
-              '<td><span class="mono">' + t.calls + '</span> <span class="telemetry-bar-track"><span class="telemetry-bar-fill" style="width:' + pct + '%;"></span></span></td>' +
+              '<td class="num nowrap"><span class="telemetry-calls-cell"><span class="mono">' + t.calls + '</span><span class="telemetry-bar-track"><span class="telemetry-bar-fill" style="width:' + pct + '%;"></span></span></span></td>' +
               '<td' + errCls + '>' + t.errorRate + '%</td>' +
-              '<td class="mono">' + t.avgMs + '</td>' +
-              '<td class="mono">' + t.p95Ms + '</td>' +
-              '<td class="mono">' + t.maxMs + '</td>' +
-              '<td class="mono">' + t.avgPayloadBytes + ' B</td>' +
+              '<td class="mono num nowrap">' + t.avgMs + '</td>' +
+              '<td class="mono num nowrap">' + t.p95Ms + '</td>' +
+              '<td class="mono num nowrap">' + t.maxMs + '</td>' +
+              '<td class="mono num nowrap">' + t.avgPayloadBytes + ' B</td>' +
               '</tr>'
             );
           })

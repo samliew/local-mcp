@@ -23,6 +23,7 @@ import {
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 import {
   DEFAULT_CONNECTOR_SETTINGS,
   mergeConnectorSettings,
@@ -96,8 +97,8 @@ function renderConnectionRowsHtml(connections) {
             ${
               authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials'
                 ? oauthConnected
-                  ? `<button type="button" class="btn btn-small warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
-                  : `<button type="button" class="btn btn-small primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
+                  ? `<button type="button" class="btn btn-sm warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
+                  : `<button type="button" class="btn btn-sm primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
                 : ''
             }
             <button type="button" class="btn btn-icon" data-action="conn-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit connection">${ICONS.pencil}</button>
@@ -456,9 +457,9 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-ok'}">
+            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-info'}">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'STANDARD'}</div>
               <div class="meta">Origin Lock: ON • Self-Port &amp; IMDS Guard: ON • Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
@@ -469,9 +470,9 @@ export function renderConnectorDashboardView(state) {
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick" data-tooltip="Reload Local Connector settings and connections.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
-                <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick" data-tooltip="Reload Local Connector settings and connections.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+                <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
               </div>
             </div>
             <div class="card overview-card">
@@ -479,7 +480,7 @@ export function renderConnectorDashboardView(state) {
               <div class="metric">${enabledCount} / ${connections.length}</div>
               <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount} • OAuth Redirect: <span class="mono">${escapeHtml(redirectUri)}</span></div>
               <div class="controls">
-                <a class="btn" href="#sec-connector-connections">Manage Connections</a>
+                <a class="btn" href="#sec-connector-connections">Connections</a>
               </div>
             </div>
             ${renderExtraToolsCardHtml(extraTools)}
@@ -529,11 +530,11 @@ export function renderConnectorDashboardView(state) {
             </table>
           </div>
 
-          <div id="conn-editor-panel" class="subpanel mt-10">
+          <div id="conn-editor-panel" class="subpanel">
             <div class="svc-subpanel-header">
               <div class="subpanel-title">Add / Edit Connection</div>
               <div class="controls mt-0">
-                <button type="button" class="btn" data-action="conn-form-reset">New Blank</button>
+                <button type="button" class="btn btn-sm" data-action="conn-form-reset">New</button>
               </div>
             </div>
             <div class="row mt-10">
@@ -730,11 +731,11 @@ export function renderConnectorDashboardView(state) {
             </div>
 
             <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="conn-save">Save Connection</button>
+              <button type="button" class="btn primary" data-action="conn-save">Save</button>
             </div>
           </div>
 
-          <div class="subpanel mt-10">
+          <div class="subpanel">
             <div class="subpanel-title">Credentials &amp; Secrets</div>
             <div id="conn-secret-hint" class="field-desc">Select a connection ID to set or replace credentials. Stored values are never displayed.</div>
             <div class="row mt-10">
@@ -762,11 +763,11 @@ export function renderConnectorDashboardView(state) {
               </div>
             </div>
             <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="conn-save-secrets">Save Credentials</button>
+              <button type="button" class="btn" data-action="conn-save-secrets">Save</button>
             </div>
           </div>
 
-          <div class="subpanel mt-10">
+          <div class="subpanel">
             <div class="subpanel-title">Saved Actions Editor</div>
             <div class="field-desc">Define named actions (e.g. <code>list-issues</code> → <code>GET /repos/{owner}/{repo}/issues</code>) so AI agents can call them via <code>connection_action_run</code>.</div>
             <div class="row mt-10">
@@ -804,8 +805,8 @@ export function renderConnectorDashboardView(state) {
               </div>
             </div>
             <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="conn-action-save">Save Action</button>
-              <button type="button" class="btn danger" data-action="conn-action-delete">Delete Action</button>
+              <button type="button" class="btn" data-action="conn-action-save">Save</button>
+              <button type="button" class="btn danger" data-action="conn-action-delete">Delete</button>
             </div>
           </div>
         </div>
@@ -894,7 +895,7 @@ export function renderConnectorDashboardView(state) {
                       <td class="nowrap">${(p.authTypes ?? []).length ? (p.authTypes ?? []).map((a) => `<span class="pill">${escapeHtml(a)}</span>`).join(' ') : '<span class="pill">none</span>'}</td>
                       <td class="mono">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</td>
                       <td class="text-right nowrap">
-                        <button type="button" class="btn" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}" data-tooltip="Load ${escapeHtml(p.name)} preset into the connection editor.">Use Preset</button>
+                        <button type="button" class="btn btn-sm" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}" data-tooltip="Load ${escapeHtml(p.name)} preset into the connection editor.">Use</button>
                       </td>
                     </tr>`
                   )
@@ -936,7 +937,7 @@ export function renderConnectorDashboardView(state) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveRo)}
+          ${renderToolTogglesHtml(tools, disabledTools, effectiveRo, undefined, undefined, { globalReadOnly: Boolean(state.globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS })}
         </div>
       </details>
     </div>
@@ -973,6 +974,7 @@ export function renderConnectorDashboardView(state) {
       'sec-connector-telemetry',
       'sec-connector-connections',
       'sec-connector-mcp',
+      'sec-connector-presets',
       'sec-connector-security',
       'sec-connector-agent',
       'sec-connector-audit',

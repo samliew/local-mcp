@@ -406,16 +406,25 @@ export class McpServiceBase {
   }
 
   /**
-   * Lists all registered tools with their categories and optional Read-Only override flags.
+   * Lists all registered tools with their categories, optional Read-Only override flags,
+   * and an optional short first-sentence description.
    *
-   * @returns {Array<{ name: string, category: string, readOnlyAllowed?: boolean }>}
+   * @returns {Array<{ name: string, category: string, readOnlyAllowed?: boolean, description?: string }>}
    */
   listRegisteredTools() {
-    return Array.from(this._tools.values()).map((t) => ({
-      name: t.name,
-      category: t.category,
-      ...(t.readOnlyAllowed ? { readOnlyAllowed: true } : {}),
-    }));
+    return Array.from(this._tools.values()).map((t) => {
+      const cleaned = String(t.description ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const firstMatch = cleaned ? cleaned.match(/^(.+?[.!?])(?:\s|$)/) : null;
+      const description = cleaned ? (firstMatch ? firstMatch[1] : cleaned).trim() : '';
+      return {
+        name: t.name,
+        category: t.category,
+        ...(t.readOnlyAllowed ? { readOnlyAllowed: true } : {}),
+        ...(description ? { description } : {}),
+      };
+    });
   }
 
   /**

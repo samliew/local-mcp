@@ -639,7 +639,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
 
     // 2. Overview compact Remote Plugin card + Open button enabled when running + online + writable
     assert.match(html, /<h2>Remote Plugin<\/h2>/);
-    assert.match(html, /data-action="launch-remote-desktop"[^>]*>Open Remote Desktop<\/button>/);
+    assert.match(html, /data-action="launch-remote-desktop"[^>]*>Open Desktop<\/button>/);
     assert.doesNotMatch(html, /data-action="launch-remote-desktop"\s+disabled/);
 
     // 3. #sec-desktop-security MUST exclude remote_desktop_* tools, while #sec-desktop-meshcentral MUST include them
@@ -671,10 +671,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.match(mcChunk, /data-action="uninstall-meshagent"/);
     assert.match(mcChunk, /<option value="none" disabled>/);
     assert.match(mcChunk, /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-enabled">/);
-    assert.doesNotMatch(
-      mcChunk,
-      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/
-    );
+    assert.match(mcChunk, /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/);
     assert.match(html, /title: 'Reinstall Remote Agent'/);
     assert.match(html, /title: 'Uninstall Remote Agent'/);
     assert.match(html, /title: 'Revoke All Active Sessions'/);
@@ -718,7 +715,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS, enabled: false, lanOnly: false },
     });
     assert.match(disabledMcHtml, /data-action="restart-meshcentral"\s+disabled/);
-    assert.doesNotMatch(
+    assert.match(
       disabledMcHtml,
       /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-enabled">/
     );

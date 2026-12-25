@@ -1,5 +1,6 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
+import { ICONS } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -29,6 +30,7 @@ import {
   mergeMeshCentralSettings,
   resolvePageSetupDismissed,
 } from '../shared/settings-store.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 
 /**
  * Renders the client-side MeshCentral remote desktop widgets script:
@@ -260,16 +262,9 @@ function renderDesktopWidgetsScript(opts) {
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
         if (!(el instanceof HTMLInputElement) || el.type !== 'checkbox') return;
-        if (el.id === 'set-mc-enabled') {
-          const field = el.closest('.toggle-field');
-          if (field) field.classList.toggle('danger-state', el.checked);
-        } else if (el.id === 'set-mc-lan-only') {
-          const field = el.closest('.toggle-field');
-          if (field) field.classList.toggle('danger-state', !el.checked);
-        } else if (el.id === 'set-mc-allow-power' || el.id === 'set-mc-allow-destructive-power') {
+        if (el.id === 'set-mc-allow-power' || el.id === 'set-mc-allow-destructive-power') {
           const isSleepToggle = el.id === 'set-mc-allow-power';
           const enabling = Boolean(el.checked);
-          const field = el.closest('.toggle-field');
           if (enabling) {
             const confirmed = await window.lmcpConfirm({
               title: isSleepToggle ? 'Enable Remote Power Actions (Sleep)?' : 'Enable Remote Reboot / Shutdown?',
@@ -285,13 +280,10 @@ function renderDesktopWidgetsScript(opts) {
             });
             if (!confirmed) {
               el.checked = false;
-              if (field) field.classList.remove('danger-state');
               return;
             }
           }
-          if (field) field.classList.toggle('danger-state', enabling);
           const destEl = document.getElementById('set-mc-allow-destructive-power');
-          const destField = destEl instanceof HTMLInputElement ? destEl.closest('.toggle-field') : null;
           const prevDestChecked = destEl instanceof HTMLInputElement ? destEl.checked : false;
           const prevDestDisabled = destEl instanceof HTMLInputElement ? destEl.disabled : false;
           const mcPatch = isSleepToggle
@@ -304,17 +296,14 @@ function renderDesktopWidgetsScript(opts) {
             destEl.title = enabling ? '' : 'Enable Allow Remote Power Actions (Sleep) first.';
             if (!enabling) {
               destEl.checked = false;
-              if (destField) destField.classList.remove('danger-state');
             }
           }
           const rollbackPowerToggles = () => {
             el.checked = !enabling;
-            if (field) field.classList.toggle('danger-state', el.checked);
             if (isSleepToggle && destEl instanceof HTMLInputElement) {
               destEl.checked = prevDestChecked;
               destEl.disabled = prevDestDisabled;
               destEl.title = prevDestDisabled ? 'Enable Allow Remote Power Actions (Sleep) first.' : '';
-              if (destField) destField.classList.toggle('danger-state', prevDestChecked && !prevDestDisabled);
             }
           };
           el.disabled = true;
@@ -528,6 +517,31 @@ export function renderDesktopDashboardView(state) {
       } Renewed automatically during setup and Remote Agent reinstall.`
     : `Serves the browser viewer over local HTTPS on port <span class="mono">${mcPort}</span>. Accept the one-time browser security warning on your local network, or enable Tailscale HTTPS for a trusted certificate.`;
 
+  const desktopBlockedReasons = /** @type {Record<string, string>} */ ({});
+  if (!state.allowScreenCapture) {
+    for (const n of [
+      'screen_capture',
+      'screen_displays',
+      'screen_ocr',
+      'desktop_analyze_screen',
+      'desktop_watch_screen',
+    ]) {
+      desktopBlockedReasons[n] = 'Blocked because Allow Screen Capture is OFF.';
+    }
+  }
+  if (!state.allowClipboardWrite) {
+    desktopBlockedReasons.clipboard_write = 'Blocked because Allow Clipboard Write is OFF.';
+  }
+  if (!state.allowDesktopInput) {
+    for (const n of ['desktop_mouse', 'desktop_keyboard', 'desktop_input_batch']) {
+      desktopBlockedReasons[n] = 'Blocked because Allow Desktop Input is OFF.';
+    }
+  }
+  const remoteBlockedReasons = /** @type {Record<string, string>} */ ({});
+  if (!mcSettings.allowPowerActions) {
+    remoteBlockedReasons.remote_desktop_power = 'Blocked because Allow Remote Power Actions (Sleep) is OFF.';
+  }
+
   const mcMetaJson = JSON.stringify({
     port: mcPort,
     agentEnrolled: mcAgentEnrolled,
@@ -585,7 +599,7 @@ export function renderDesktopDashboardView(state) {
           href: '#sec-desktop-meshcentral',
           linkLabel: 'Remote Plugin',
           linkTooltip: 'Jump to Remote Plugin section.',
-          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Remote Agent</button>`,
+          extraActionsHtml: `<button type="button" class="btn" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`,
           autoDone: mcAgentOnline,
         },
       ],
@@ -598,9 +612,9 @@ export function renderDesktopDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-info'}">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'STANDARD'}</div>
               <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${escapeHtml(state.inputBackend)})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${escapeHtml(state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct')}` : ''} • Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
@@ -612,13 +626,13 @@ ${
 }
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${deskStatusText === 'RUNNING' ? 'status-ok' : deskStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(deskStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${deskEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${deskEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick" data-tooltip="Reload Local Desktop handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full" data-tooltip="Fully stop and restart the Local Desktop service.">Full Restart</button>
+                <button type="button" class="btn${deskEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${deskEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick" data-tooltip="Reload Local Desktop handler without restarting the daemon.">Reload</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full" data-tooltip="Fully stop and restart the Local Desktop service.">Restart</button>
                 <button type="button" class="btn${deskHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Run diagnostics and auto-repair for Local Desktop and Remote Plugin.">Self-Repair</button>
               </div>
             </div>
@@ -632,7 +646,7 @@ ${
               <div class="metric">${escapeHtml(mcStatusText)}</div>
               <div class="meta">${mcState === 'not_installed' ? 'Remote Plugin not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
-                <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Remote Desktop</button>
+                <button type="button" class="btn" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Desktop</button>
                 <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">Self-Repair</button>
               </div>
             </div>
@@ -738,13 +752,18 @@ ${
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
-          ${renderToolTogglesHtml(standardTools, state.disabledTools ?? [], effectiveRo, [
-            ...(state.allowScreenCapture
-              ? []
-              : ['screen_capture', 'screen_displays', 'screen_ocr', 'desktop_analyze_screen', 'desktop_watch_screen']),
-            ...(state.allowClipboardWrite ? [] : ['clipboard_write']),
-            ...(state.allowDesktopInput ? [] : ['desktop_mouse', 'desktop_keyboard', 'desktop_input_batch']),
-          ])}
+          ${renderToolTogglesHtml(
+            standardTools,
+            state.disabledTools ?? [],
+            effectiveRo,
+            Object.keys(desktopBlockedReasons),
+            undefined,
+            {
+              globalReadOnly: Boolean(state.globalReadOnly),
+              blockedReasons: desktopBlockedReasons,
+              descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+            }
+          )}
         </div>
       </details>
     </div>
@@ -767,7 +786,7 @@ ${
                 mcAgentEnrolled
                   ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the Remote Agent on this computer.">Reinstall</button>
                      <button type="button" class="btn danger" data-action="uninstall-meshagent" data-tooltip="Uninstall the Remote Agent from this computer.">Uninstall</button>`
-                  : `<button type="button" class="btn primary" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`
+                  : `<button type="button" class="btn" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`
               }
             </div>
           </div>
@@ -785,13 +804,13 @@ ${
           </div>
 
           <div class="svc-action-bar">
-            <button type="button" class="btn primary" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Remote Desktop</button>
+            <button type="button" class="btn" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Desktop</button>
             <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (allowed even in Read-Only mode)."'}>Revoke All</button>
             <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Enable Remote Plugin first.'}"` : ' data-tooltip="Restart the Remote Plugin background process (revokes active shares first)."'}>Restart</button>
             <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">Self-Repair</button>
           </div>
 
-          <div id="mc-shares-panel" class="subpanel mt-10">
+          <div id="mc-shares-panel" class="subpanel">
             <div class="svc-subpanel-header">
               <div class="svc-subpanel-title-wrap">
                 <div class="subpanel-title">Active Remote Sessions</div>
@@ -819,7 +838,7 @@ ${
             </div>
           </div>
 
-          <div class="subpanel mt-10">
+          <div class="subpanel">
             <div class="subpanel-title">Session Defaults</div>
             <div class="field-desc">Changes apply to new sessions immediately.</div>
             <div class="row mt-10">
@@ -873,7 +892,7 @@ ${
             <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field${mcSettings.allowPowerActions ? ' danger-state' : ''}">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-mc-allow-power">
                       <span class="toggle-title">Allow Remote Power Actions (Sleep)</span>
                       <span class="switch"><input id="set-mc-allow-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''} /><span class="slider"></span></span>
@@ -884,7 +903,7 @@ ${
               </div>
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? ' danger-state' : ''}">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-mc-allow-destructive-power">
                       <span class="toggle-title">Allow Reboot / Shutdown</span>
                       <span class="switch"><input id="set-mc-allow-destructive-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''}${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''} /><span class="slider"></span></span>
@@ -896,13 +915,13 @@ ${
             </div>
           </div>
 
-          <div class="subpanel mt-10">
+          <div class="subpanel">
             <div class="subpanel-title">Plugin Settings</div>
             <div class="field-desc">Applied when you click <strong>Save &amp; Restart</strong>.</div>
             <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field${mcSettings.enabled ? ' danger-state' : ''}">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-mc-enabled">
                       <span class="toggle-title">Enable Remote Plugin</span>
                       <span class="switch"><input id="set-mc-enabled" type="checkbox" data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''} /><span class="slider"></span></span>
@@ -913,7 +932,7 @@ ${
               </div>
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field${mcSettings.lanOnly ? '' : ' danger-state'}">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-mc-lan-only">
                       <span class="toggle-title">LAN-Only Mode</span>
                       <span class="switch"><input id="set-mc-lan-only" type="checkbox" data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''} /><span class="slider"></span></span>
@@ -940,7 +959,7 @@ ${
             </div>
           </div>
 
-          <div id="mc-logs-panel" class="subpanel mt-10">
+          <div id="mc-logs-panel" class="subpanel">
             <div class="svc-subpanel-header">
               <div class="svc-subpanel-title-wrap">
                 <div class="subpanel-title">Plugin Logs</div>
@@ -967,7 +986,13 @@ ${
                   remoteDesktopTools,
                   state.disabledTools ?? [],
                   effectiveRo,
-                  mcSettings.allowPowerActions ? [] : ['remote_desktop_power']
+                  Object.keys(remoteBlockedReasons),
+                  undefined,
+                  {
+                    globalReadOnly: Boolean(state.globalReadOnly),
+                    blockedReasons: remoteBlockedReasons,
+                    descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+                  }
                 )
               : ''
           }

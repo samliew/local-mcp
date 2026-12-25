@@ -467,7 +467,7 @@ test('renderTerminalDashboardView covers paused, disabled, read-only, approval-o
     maxSessions: 3,
   });
   assert.match(htmlDefault, /RUNNING/);
-  assert.match(htmlDefault, /GATED/);
+  assert.match(htmlDefault, /PROTECTED/);
 });
 
 test('createTerminalTaskAgentTools covers error, read-only, disabled, watch timeout/match, and diagnose branches', async () => {

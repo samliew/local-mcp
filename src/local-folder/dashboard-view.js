@@ -1,5 +1,6 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
+import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   formatPresetCommandLine,
@@ -16,6 +17,7 @@ import {
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
 import { resolvePageSetupDismissed } from '../shared/settings-store.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 
 /**
  * Renders the `Local Folder` dashboard view (`/folder`).
@@ -96,13 +98,18 @@ export function renderFolderDashboardView(state) {
     { key: 'web', label: 'Web' },
   ];
   const effectiveReadOnly = Boolean(state.readOnly || state.globalReadOnly);
-  const blockedFolderTools = toolCatalog
-    .filter(
-      (t) =>
-        Boolean(effectiveReadOnly && writeToolCategories.has(t.category)) ||
-        Boolean(!state.shellEnabled && t.category === 'shell')
-    )
-    .map((t) => t.name);
+  /** @type {Record<string, string>} */
+  const folderBlockedReasons = {};
+  for (const t of toolCatalog) {
+    if (!state.shellEnabled && t.category === 'shell') {
+      folderBlockedReasons[t.name] = 'Blocked because Shell Execution is OFF.';
+    } else if (effectiveReadOnly && writeToolCategories.has(t.category)) {
+      folderBlockedReasons[t.name] = state.globalReadOnly
+        ? 'Blocked by Global Read-Only Mode on the Shared Dashboard.'
+        : 'Blocked by Read-Only Mode on Local Folder.';
+    }
+  }
+  const blockedFolderTools = Object.keys(folderBlockedReasons);
   const jobs = state.jobs ?? [];
   const folderService = state.services.find((s) => s.id === 'folder');
   const serviceState = folderService?.state ?? 'running';
@@ -190,7 +197,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
                   <td class="mono">${escapeHtml(p.mount ?? '(any mount)')}</td>
-                  <td class="text-right nowrap"><button type="button" class="btn primary" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td class="text-right nowrap"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
                 </tr>`
               )
               .join('\n')}
@@ -211,7 +218,7 @@ export function renderFolderDashboardView(state) {
                   <td><span class="pill ${j.status === 'running' ? 'info' : 'ok'}">${escapeHtml(j.status)}</span></td>
                   <td>${
                     j.status === 'running'
-                      ? `<button type="button" class="btn danger" data-action="stop-job" data-job-id="${escapeHtml(j.id)}">Stop Job</button>`
+                      ? `<button type="button" class="btn danger" data-action="stop-job" data-job-id="${escapeHtml(j.id)}">Stop</button>`
                       : '<span class="muted">—</span>'
                   }</td>
                 </tr>`
@@ -249,7 +256,11 @@ export function renderFolderDashboardView(state) {
   const toolTogglesHtml =
     toolCatalog.length === 0
       ? ''
-      : renderToolTogglesHtml(toolCatalog, state.disabledTools ?? [], false, blockedFolderTools, toolGroupsMeta);
+      : renderToolTogglesHtml(toolCatalog, state.disabledTools ?? [], false, blockedFolderTools, toolGroupsMeta, {
+          globalReadOnly: Boolean(state.globalReadOnly),
+          blockedReasons: folderBlockedReasons,
+          descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+        });
 
   const initialAuditEntries = (state.audit ?? []).slice(0, 150);
 
@@ -308,21 +319,21 @@ export function renderFolderDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${state.readOnly || state.globalReadOnly ? 'status-warn' : secretGuardEnabled ? 'status-ok' : 'status-info'}">
               <h2>Security Posture</h2>
-              <div class="metric" id="folder-sec-posture">${state.readOnly || state.globalReadOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'CUSTOM'}</div>
+              <div class="metric" id="folder-sec-posture">${state.readOnly || state.globalReadOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'STANDARD'}</div>
               <div class="meta">Secret Guard: ${secretGuardEnabled ? 'ON' : 'OFF'} • Shell: ${state.shellEnabled ? 'ON' : 'OFF'} • Tools: ${availableToolNames.length}</div>
               <div class="controls">
                 <button type="button" id="btn-folder-overview-readonly" class="btn${state.readOnly || state.globalReadOnly ? ' warn' : ''}" data-action="toggle-security" data-key="readOnly" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ' data-tooltip="Toggle Read-Only mode for Local Folder (blocks file writes, presets, and shell tools)."'}>Read-Only: ${state.readOnly || state.globalReadOnly ? 'ON' : 'OFF'}</button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${folderStatusText === 'RUNNING' ? 'status-ok' : folderStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric" id="folder-svc-status">${escapeHtml(folderStatusText)}</div>
               <div class="controls">
-                <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${folderEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Full Restart</button>
+                <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${ICONS.power}<span class="btn-label-hide-sm">${folderEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Reload</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Restart</button>
                 <button type="button" class="btn${folderHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="folder" data-tooltip="Run diagnostics and auto-repair for Local Folder mounts and watchers.">Self-Repair</button>
               </div>
             </div>
@@ -395,8 +406,8 @@ export function renderFolderDashboardView(state) {
           <div class="row mt-10">
             <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
             <label class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
-            <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount Path</button>
-            <button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Pick Folder…</button>
+            <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount</button>
+            <button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>
           </div>
         </div>
       </details>
@@ -430,7 +441,7 @@ export function renderFolderDashboardView(state) {
               : ''
           }
           <div class="row mt-10">
-            <button type="button" class="btn" id="btn-folder-index-rebuild" data-action="rebuild-folder-index" data-tooltip="Rebuild the BM25 and optional vector search index for all mounted folders.">Rebuild Index</button>
+            <button type="button" class="btn" id="btn-folder-index-rebuild" data-action="rebuild-folder-index" data-tooltip="Rebuild the BM25 and optional vector search index for all mounted folders.">Reindex</button>
           </div>
         </div>
       </details>
@@ -456,14 +467,14 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field${secretGuardEnabled ? '' : ' danger-state'}">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-folder-secret-guard">
                     <span class="toggle-title">Secret Guard${secretGuardEnabled ? '' : ' (OFF — Risk)'}</span>
                     <span class="switch"><input id="set-folder-secret-guard" type="checkbox" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks reading .env files, private keys, and other sensitive files.</div>
                 </div>
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-folder-write-approval">
                     <span class="toggle-title">Require Approval for File Writes</span>
                     <span class="switch"><input id="set-folder-write-approval" type="checkbox" data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''} /><span class="slider"></span></span>
@@ -474,7 +485,7 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field${state.shellEnabled ? ' danger-state' : ''}">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-folder-shell">
                     <span class="toggle-title">Shell Execution${state.shellEnabled ? ' (ON — High Risk)' : ''}</span>
                     <span class="switch"><input id="set-folder-shell" type="checkbox" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
@@ -506,8 +517,8 @@ export function renderFolderDashboardView(state) {
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" style="max-width:160px;" />
             <input type="text" id="preset-cmd" class="search-input" aria-label="Preset command" placeholder="Command (e.g. npm test)" />
             <input type="text" id="preset-cwd" aria-label="Optional mount alias" placeholder="Optional mount alias" style="max-width:160px;" />
-            <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add Preset</button>
-            <button type="button" class="btn" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest from Mount</button>
+            <button type="button" class="btn" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
+            <button type="button" class="btn btn-sm" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest</button>
           </div>
           <script type="application/json" id="folder-presets-data">${JSON.stringify(state.presets).replace(/</g, '\\u003c')}</script>
         </div>

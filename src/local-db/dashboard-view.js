@@ -22,6 +22,7 @@ import {
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 import { DEFAULT_DB_SETTINGS, mergeDbSettings, resolvePageSetupDismissed } from '../shared/settings-store.js';
 
 /**
@@ -341,9 +342,9 @@ export function renderDbDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
+            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-info'}">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'READ-FIRST'}</div>
+              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'STANDARD'}</div>
               <div class="meta">Approval-Gated Writes • Tools: ${availableCount} • Defaults: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local DB (blocks SQL writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
@@ -354,9 +355,9 @@ export function renderDbDashboardView(data) {
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="db" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="db" data-mode="full" data-tooltip="Fully stop and restart the Local DB service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
-                <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="db" data-mode="full" data-tooltip="Fully stop and restart the Local DB service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+                <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
               </div>
             </div>
             <div class="card overview-card">
@@ -364,7 +365,7 @@ export function renderDbDashboardView(data) {
               <div class="metric">${enabledCount} / ${connections.length}</div>
               <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount}</div>
               <div class="controls">
-                <a class="btn" href="#sec-db-connections">Manage Connections</a>
+                <a class="btn" href="#sec-db-connections">Connections</a>
               </div>
             </div>
             ${renderExtraToolsCardHtml(data.extraTools)}
@@ -413,11 +414,11 @@ export function renderDbDashboardView(data) {
             </table>
           </div>
 
-          <div id="db-editor-panel" class="subpanel mt-10">
+          <div id="db-editor-panel" class="subpanel">
             <div class="svc-subpanel-header">
               <div class="subpanel-title">Add / Edit Connection</div>
               <div class="controls mt-0">
-                <button type="button" class="btn" data-action="db-form-reset">New Blank</button>
+                <button type="button" class="btn btn-sm" data-action="db-form-reset">New</button>
               </div>
             </div>
             <div class="row mt-10">
@@ -543,11 +544,11 @@ export function renderDbDashboardView(data) {
             </div>
 
             <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="db-save">Save Connection</button>
+              <button type="button" class="btn primary" data-action="db-save">Save</button>
             </div>
           </div>
 
-          <div id="db-secrets-panel" class="subpanel mt-10">
+          <div id="db-secrets-panel" class="subpanel">
             <div class="subpanel-title">Credentials &amp; Secrets</div>
             <div class="field-desc">Select a PostgreSQL, MySQL, or Redis connection ID to update stored credentials. Values are write-only and never displayed.</div>
             <div class="row mt-10">
@@ -565,7 +566,7 @@ export function renderDbDashboardView(data) {
               </div>
             </div>
             <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
+              <button type="button" class="btn" data-action="db-save-secrets">Save</button>
             </div>
           </div>
         </div>
@@ -598,7 +599,7 @@ export function renderDbDashboardView(data) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi, openApiUrl })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
+          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly, undefined, undefined, { globalReadOnly: Boolean(globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS })}
         </div>
       </details>
     </div>

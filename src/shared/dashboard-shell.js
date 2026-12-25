@@ -222,10 +222,10 @@ export function renderDashboardShell(options) {
       </div>
       <div class="row">
         <div id="lmcp-diff-mode-toggle" class="row" style="display:none;">
-          <button type="button" class="btn btn-small primary" data-diff-mode="split">Side-by-Side</button>
-          <button type="button" class="btn btn-small" data-diff-mode="unified">Unified</button>
+          <button type="button" class="btn btn-sm primary" data-diff-mode="split">Side-by-Side</button>
+          <button type="button" class="btn btn-sm" data-diff-mode="unified">Unified</button>
         </div>
-        <button type="button" class="btn btn-small" id="lmcp-diff-close-btn">Close</button>
+        <button type="button" class="btn btn-sm" id="lmcp-diff-close-btn">Close</button>
       </div>
     </div>
     <div id="lmcp-diff-body" class="lmcp-diff-body" tabindex="0"></div>

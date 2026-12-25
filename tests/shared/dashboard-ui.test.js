@@ -977,11 +977,11 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(sharedHtml, /<button[^>]*class="btn warn"[^>]*id="btn-run-self-repair"/);
     assert.match(
       sharedHtml,
-      /<button[^>]*class="btn(?: btn-small)? warn"[^>]*data-action="self-repair-service"[^>]*data-service="folder"/
+      /<button[^>]*class="btn(?: btn-sm)? warn"[^>]*data-action="self-repair-service"[^>]*data-service="folder"/
     );
     assert.match(
       sharedHtml,
-      /<button[^>]*class="btn(?: btn-small)?"[^>]*data-action="self-repair-service"[^>]*data-service="desktop"/
+      /<button[^>]*class="btn(?: btn-sm)?"[^>]*data-action="self-repair-service"[^>]*data-service="desktop"/
     );
   });
 

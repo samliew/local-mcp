@@ -23,6 +23,7 @@ import {
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 import {
   DEFAULT_AUTOMATION_SETTINGS,
   mergeAutomationSettings,
@@ -134,7 +135,7 @@ function renderAuditMacroRowsHtml(recentToolCalls) {
         <td><input type="checkbox" class="audit-macro-check" value="${escapeHtml(callId)}" aria-label="Select ${escapeHtml(tool)}" /></td>
         <td><span class="pill">${escapeHtml(svc)}</span></td>
         <td class="mono">${escapeHtml(tool)}</td>
-        <td class="mono muted">${escapeHtml(summary || '—')}</td>
+        <td class="mono muted">${escapeHtml(summary || '—')} <button type="button" class="audit-payload-link" data-action="view-audit-payload" data-audit-idx="${idx}">View payload</button></td>
       </tr>`;
     })
     .join('\n');
@@ -380,7 +381,7 @@ export function renderAutomationDashboardView(data) {
           <div class="grid mb-0">
             <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'APPROVAL-GATED'}</div>
+              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED'}</div>
               <div class="meta">Fail-Closed Cron Writes • Tools: ${availableCount} • Static Scope Preflight</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Automation (blocks write steps and unattended cron writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
@@ -391,9 +392,9 @@ export function renderAutomationDashboardView(data) {
               <div class="metric">${escapeHtml(svcStatusText)}</div>
               <div class="controls">
                 <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="automation" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
-                <button type="button" class="btn${autoHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+                <button type="button" class="btn${autoHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
               </div>
             </div>
             <div class="card overview-card">
@@ -401,7 +402,7 @@ export function renderAutomationDashboardView(data) {
               <div class="metric">${workflows.length} / ${schedules.filter((s) => s.active).length} active</div>
               <div class="meta">Active Runs: ${activeRuns.length} • Recent Runs: ${recentRuns.length}</div>
               <div class="controls">
-                <a class="btn" href="#sec-automation-workflows">Manage Workflows</a>
+                <a class="btn" href="#sec-automation-workflows">Workflows</a>
               </div>
             </div>
             ${renderExtraToolsCardHtml(data.extraTools)}
@@ -427,7 +428,7 @@ export function renderAutomationDashboardView(data) {
     <div id="sec-automation-workflows" class="card section">
       <details class="sec-details" data-section-id="sec-automation-workflows"${sectionOpenAttr(collapsed, 'sec-automation-workflows')}>
         <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Workflows &amp; Macro Tools (${workflows.length})</span>
+          <span class="summary-left"><span class="chevron">▾</span>Workflows &amp; Macro Tools (<span id="wf-section-count">${workflows.length}</span>)</span>
         </summary>
         <div class="sec-body">
           <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
@@ -449,7 +450,7 @@ export function renderAutomationDashboardView(data) {
             </table>
           </div>
 
-          <div class="subpanel mt-10">
+          <div class="subpanel">
             <div class="subpanel-title">Create or Edit Workflow (YAML / JSON)</div>
             <div class="field mt-8">
               <label for="wf-editor-format">Format</label>
@@ -463,8 +464,8 @@ export function renderAutomationDashboardView(data) {
               <textarea id="wf-editor-source" class="mono" rows="12" data-no-autosave="true">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
             </div>
             <div class="controls">
-              <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
-              <button type="button" class="btn" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
+              <button type="button" class="btn primary" data-action="wf-save">Save</button>
+              <button type="button" class="btn btn-sm" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Add Webhook</button>
             </div>
             <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
           </div>
@@ -477,25 +478,25 @@ export function renderAutomationDashboardView(data) {
                 <label for="wf-webhook-endpoint-value">Inbound Endpoint Path</label>
                 <div class="controls mt-4">
                   <input id="wf-webhook-endpoint-value" type="text" readonly class="mono" style="flex:1" />
-                  <button type="button" class="btn" id="wf-webhook-endpoint-copy">Copy Path</button>
+                  <button type="button" class="btn btn-sm" id="wf-webhook-endpoint-copy">Copy</button>
                 </div>
               </div>
               <div class="field mt-10">
                 <label for="wf-webhook-secret-value">HMAC-SHA256 Secret</label>
                 <div class="controls mt-4">
                   <input id="wf-webhook-secret-value" type="text" readonly class="mono" style="flex:1" />
-                  <button type="button" class="btn primary" id="wf-webhook-secret-copy">Copy Secret</button>
+                  <button type="button" class="btn btn-sm" id="wf-webhook-secret-copy">Copy</button>
                 </div>
               </div>
               <div class="controls mt-12">
-                <button type="button" class="btn" id="wf-webhook-secret-close">Close</button>
+                <button type="button" class="btn btn-sm" id="wf-webhook-secret-close">Close</button>
               </div>
             </div>
           </dialog>
 
-          <div class="subpanel mt-10">
+          <div class="subpanel">
             <div class="subpanel-title">Audit-to-Macro Builder</div>
-            <div class="field-desc">Select 2 or more recent successful tool calls from any service and click <strong>Save as Macro</strong> to pre-fill a draft workflow above.</div>
+            <div class="field-desc">Select 2 or more recent successful tool calls from any service and click <strong>Save Macro</strong> to pre-fill a draft workflow above.</div>
             <div id="sec-automation-audit-macro" class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="Recent Tool Calls for Macro Builder">
               <table>
                 <thead>
@@ -506,13 +507,13 @@ export function renderAutomationDashboardView(data) {
                     <th>Arguments Summary</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody id="sec-automation-audit-macro-tbody">
                   ${renderAuditMacroRowsHtml(recentToolCalls)}
                 </tbody>
               </table>
             </div>
             <div class="controls mt-10">
-              <button type="button" class="btn" data-action="wf-from-audit">Save as Macro</button>
+              <button type="button" class="btn" data-action="wf-from-audit">Save Macro</button>
             </div>
           </div>
         </div>
@@ -589,7 +590,7 @@ export function renderAutomationDashboardView(data) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'automation', enableOpenApi, openApiUrl })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
+          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly, undefined, undefined, { globalReadOnly: Boolean(globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS })}
         </div>
       </details>
     </div>
@@ -631,6 +632,19 @@ export function renderAutomationDashboardView(data) {
         const pre = document.getElementById('wf-output-preview');
         if (pre) pre.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
       }
+      function syncAutoMetaView() {
+        const meta = readAutoMeta();
+        const tbody = document.getElementById('sec-automation-audit-macro-tbody');
+        if (tbody && typeof window.lmcpRegisterAuditEntries === 'function') {
+          window.lmcpRegisterAuditEntries(tbody, meta.recentToolCalls);
+        }
+        const countEl = document.getElementById('wf-section-count');
+        if (countEl && Array.isArray(meta.workflows)) {
+          countEl.textContent = String(meta.workflows.length);
+        }
+      }
+      window.addEventListener('lmcp:view-refreshed', syncAutoMetaView);
+      syncAutoMetaView();
     `,
     extraActionsJs: `
       if (action === 'wf-save') {
@@ -729,7 +743,7 @@ export function renderAutomationDashboardView(data) {
             textarea.value = lines.join('\\n') + '\\n';
           }
           textarea.focus();
-          window.showToast('Draft macro loaded into editor. Review and click Save Workflow.', { type: 'success' });
+          window.showToast('Draft macro loaded into editor. Review and click Save.', { type: 'success' });
         }
         return;
       }

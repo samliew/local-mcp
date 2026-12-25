@@ -57,7 +57,7 @@ test('Unified dashboard renders H1 service-selector dropdown for Shared and Loca
   assert.match(sharedHtml, /href="\/browser"/);
   assert.match(sharedHtml, /href="\/folder"/);
   assert.match(sharedHtml, /URL Only \(OAuth 2\.1\)/);
-  assert.match(sharedHtml, /Quick Restart All/);
+  assert.match(sharedHtml, /Reload All/);
 
   const folderHtml = renderFolderDashboardView({
     services,
@@ -303,12 +303,14 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
     refreshSectionIds: ['sec-overview'],
   });
   assert.match(svcScript, /metricEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
-  assert.match(svcScript, /btn\.textContent = enabled \? 'Disable' : 'Enable'/);
+  assert.match(svcScript, /targetSpan\.textContent = labelText/);
+  assert.match(svcScript, /btn\.classList\.toggle\('btn-danger-hover', isOn\)/);
   assert.match(svcScript, /if \(metricEl && prevMetricText !== null\) metricEl\.textContent = prevMetricText/);
 
   const browserHtml = renderDashboardHtml();
   assert.match(browserHtml, /svcStatusEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
-  assert.match(browserHtml, /btn\.textContent = enabled \? 'Disable' : 'Enable'/);
+  assert.match(browserHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
+  assert.match(browserHtml, /btn\.classList\.toggle\('btn-danger-hover', enabled\)/);
   assert.match(browserHtml, /if \(svcStatusEl && prevStatusText !== null\) svcStatusEl\.textContent = prevStatusText/);
 
   const sharedHtml = renderSharedDashboardView({
@@ -337,7 +339,8 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
     oauthClients: [],
   });
   assert.match(sharedHtml, /pill\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
-  assert.match(sharedHtml, /el\.textContent = enabled \? 'Disable' : 'Enable'/);
+  assert.match(sharedHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
+  assert.match(sharedHtml, /el\.classList\.toggle\('btn-danger-hover', enabled\)/);
   assert.match(sharedHtml, /pill\.className = prevPillClass/);
 });
 

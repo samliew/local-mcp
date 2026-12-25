@@ -72,7 +72,7 @@ export function scoreCommandMatch(query, item) {
  * @returns {string}
  */
 export function renderCommandPaletteTriggerHtml() {
-  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-small cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" aria-label="Search and Actions" title="Open Command Palette (Ctrl+K / Cmd+K)">
+  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-sm cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" aria-label="Search and Actions" title="Open Command Palette (Ctrl+K / Cmd+K)">
           <svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
           <span class="btn-label-hide-sm">Search / Actions</span>
           <kbd class="cmd-kbd btn-label-hide-sm">Ctrl+K</kbd>
@@ -100,7 +100,7 @@ export function renderCommandPaletteHtml() {
         aria-controls="lmcp-cmd-list"
         aria-label="Filter commands"
       />
-      <button type="button" id="lmcp-cmd-close" class="btn btn-small" aria-label="Close command palette">Esc</button>
+      <button type="button" id="lmcp-cmd-close" class="btn btn-sm" aria-label="Close command palette">Esc</button>
     </div>
     <div id="lmcp-cmd-list" class="cmd-palette-list" role="listbox" aria-label="Available commands"></div>
     <div class="cmd-palette-footer">

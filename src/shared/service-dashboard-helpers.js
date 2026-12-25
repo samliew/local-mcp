@@ -254,7 +254,7 @@ export function renderScreenshotGallerySectionHtml(opts) {
         </summary>
         <div class="sec-body">
           <div class="controls" style="margin-top:0;margin-bottom:10px;">
-            <button type="button" id="${idPrefix}btn-clear-shots" class="btn" data-tooltip="Clear all captured screenshots from this live gallery.">Clear Gallery</button>
+            <button type="button" id="${idPrefix}btn-clear-shots" class="btn btn-sm" data-tooltip="Clear all captured screenshots from this live gallery.">Clear</button>
           </div>
           <div id="${idPrefix}shots-empty" class="meta"${shots.length > 0 ? ' style="display:none"' : ''}>${escapeHtml(opts.emptyText)}</div>
           <div id="${idPrefix}shots-strip" class="shots-strip"></div>${dataScriptHtml}
@@ -521,7 +521,7 @@ export function renderExtraToolsCardHtml(extraTools) {
  */
 export function renderReopenSetupButton(setupDismissed, pageId = '') {
   const pageAttr = pageId ? ` data-setup-page="${escapeHtml(pageId)}"` : '';
-  return `<button type="button" class="btn btn-small" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} aria-label="Show Setup Guide" data-tooltip="Show the Setup Guide." style="${setupDismissed ? '' : 'display:none;'}"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span class="btn-label-hide-sm">Setup Guide</span></button>`;
+  return `<button type="button" class="btn btn-sm" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} aria-label="Show Setup Guide" data-tooltip="Show the Setup Guide." style="${setupDismissed ? '' : 'display:none;'}"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span class="btn-label-hide-sm">Setup Guide</span></button>`;
 }
 
 /**
@@ -595,7 +595,7 @@ export function renderSetupSection(opts) {
           </div>
           <div class="setup-step-actions">
             ${s.extraActionsHtml ?? ''}${linksHtml}
-            <button type="button" class="btn ${s.done ? '' : 'success'}" data-action="setup-step" data-step-id="${escapeHtml(s.id)}" data-step-val="${s.done ? 'pending' : 'done'}" data-tooltip="${s.done ? 'Mark this step as not done.' : 'Mark this step as done.'}">${s.done ? 'Undo' : 'Mark Done'}</button>
+            <button type="button" class="btn btn-sm ${s.done ? '' : 'success'}" data-action="setup-step" data-step-id="${escapeHtml(s.id)}" data-step-val="${s.done ? 'pending' : 'done'}" data-tooltip="${s.done ? 'Mark this step as not done.' : 'Mark this step as done.'}">${s.done ? 'Undo' : 'Done'}</button>
           </div>
         </div>`;
     })
@@ -609,7 +609,7 @@ export function renderSetupSection(opts) {
             <span class="summary-left">Getting Started — Setup Guide</span>
             <span id="setup-progress" class="pill ${doneCount === totalCount && totalCount > 0 ? 'ok' : ''} setup-progress-pill">${doneCount} / ${totalCount}</span>
           </span>
-          <button type="button" class="btn btn-small" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide Setup Guide. You can reopen it anytime from the top bar.">Hide</button>
+          <button type="button" class="btn btn-sm" id="btn-dismiss-setup" data-action="dismiss-setup"${pageAttr} aria-label="Hide Setup Guide" data-tooltip="Hide Setup Guide. You can reopen it anytime from the top bar.">Hide</button>
         </summary>
         <div class="setup-subtitle mt-6">${opts.subtitle}</div>
         <div${listIdAttr} class="setup-steps mt-8">${stepsHtml}</div>
@@ -765,7 +765,7 @@ export function renderOpenApiToggleHtml(opts) {
          <button type="button" class="btn btn-icon" data-copy-text="${escapeHtml(openApiUrl)}" title="Copy OpenAPI Schema URL" aria-label="Copy OpenAPI Schema URL">${COPY_ICON_SVG}</button>
        </div>`
       : '';
-  return `<div class="subpanel mt-10">
+  return `<div class="subpanel">
     <div class="subpanel-title">OpenAPI / REST Actions</div>
     <div class="toggle-list">
       <div class="toggle-field">
@@ -782,12 +782,14 @@ export function renderOpenApiToggleHtml(opts) {
 
 /**
  * Renders the Per-Tool Toggles grid grouped by category (defaults to `read` / `write`).
+ * Kept 100% self-contained (aside from `escapeHtml`) because `dashboard-ui.js` injects it via `.toString()`.
  *
- * @param {Array<{ name: string, category?: string, readOnlyAllowed?: boolean }>} registeredTools
+ * @param {Array<{ name: string, category?: string, readOnlyAllowed?: boolean, description?: string }>} registeredTools
  * @param {string[]} disabledTools
  * @param {boolean} readOnly
  * @param {string[]} [blockedTools]
  * @param {Array<{ key: string, label: string }>} [groups]
+ * @param {{ globalReadOnly?: boolean, blockedReasons?: Record<string, string>, descriptions?: Record<string, string> }} [options]
  * @returns {string}
  */
 export function renderToolTogglesHtml(
@@ -798,10 +800,14 @@ export function renderToolTogglesHtml(
   groups = [
     { key: 'read', label: 'Read' },
     { key: 'write', label: 'Write' },
-  ]
+  ],
+  options = {}
 ) {
   const disabledSet = new Set(disabledTools);
   const blockedSet = new Set(blockedTools);
+  const opts = options && typeof options === 'object' ? options : {};
+  const descs = opts.descriptions && typeof opts.descriptions === 'object' ? opts.descriptions : null;
+  const blockedReasons = opts.blockedReasons && typeof opts.blockedReasons === 'object' ? opts.blockedReasons : null;
   const groupsHtml = groups
     .map((g) => {
       const items = registeredTools
@@ -812,13 +818,28 @@ export function renderToolTogglesHtml(
         .map((t) => {
           const blocked = (readOnly && g.key !== 'read' && !t.readOnlyAllowed) || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
-          return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}">
+          const desc = (descs && descs[t.name]) || t.description || '';
+          let reason = '';
+          if (!enabled) {
+            if (blockedSet.has(t.name)) {
+              reason = (blockedReasons && blockedReasons[t.name]) || 'Disabled by service security policy.';
+            } else if (readOnly && g.key !== 'read' && !t.readOnlyAllowed) {
+              reason = opts.globalReadOnly
+                ? 'Disabled while Global Read-Only Mode is ON.'
+                : 'Disabled while Service Read-Only Mode is ON.';
+            } else if (disabledSet.has(t.name)) {
+              reason = 'Turned off manually in Per-Tool Access.';
+            }
+          }
+          const tooltip = desc && reason ? desc + ' ' + reason : reason || desc;
+          const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
+          return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
             <span class="switch switch-sm"><input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
         .join('\n');
-      return `<div class="subpanel mt-10">
+      return `<div class="subpanel">
         <div class="subpanel-title">${escapeHtml(g.label)} (${items.length})</div>
         <div class="tool-toggle-grid">${chips}</div>
       </div>`;
@@ -878,9 +899,9 @@ export function renderAuditSection(opts) {
               <option value="paused">Paused (503)</option>
               <option value="error">Errors</option>
             </select>
-            <a class="btn" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
-            <a class="btn" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
-            <button type="button"${clearBtnIdAttr} class="btn danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
+            <a class="btn btn-sm" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
+            <a class="btn btn-sm" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
+            <button type="button"${clearBtnIdAttr} class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
             <table class="audit-table">
@@ -1539,14 +1560,29 @@ export function renderServiceClientScript(opts) {
                 continue;
               }
               const active = document.activeElement;
-              if (
+              const activeState =
                 active &&
                 (active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement) &&
                 (!(active instanceof HTMLInputElement) || active.type !== 'checkbox') &&
                 curEl.contains(active)
-              ) {
-                continue;
-              }
+                  ? {
+                      el: active,
+                      value: active.value,
+                      checked: active instanceof HTMLInputElement ? active.checked : false,
+                      start:
+                        active instanceof HTMLTextAreaElement ||
+                        (active instanceof HTMLInputElement &&
+                          /^(text|search|url|tel|password)$/i.test(active.type || 'text'))
+                          ? active.selectionStart
+                          : null,
+                      end:
+                        active instanceof HTMLTextAreaElement ||
+                        (active instanceof HTMLInputElement &&
+                          /^(text|search|url|tel|password)$/i.test(active.type || 'text'))
+                          ? active.selectionEnd
+                          : null,
+                    }
+                  : null;
               if (curEl.className !== nextEl.className) {
                 curEl.className = nextEl.className;
               }
@@ -1568,6 +1604,9 @@ export function renderServiceClientScript(opts) {
                     restoreFocus: true,
                     callbacks: {
                       beforeNodeMorphed(oldNode, newNode) {
+                        if (activeState && oldNode === activeState.el) {
+                          return false;
+                        }
                         if (oldNode instanceof HTMLDetailsElement && newNode instanceof HTMLDetailsElement) {
                           if (oldNode.open) newNode.setAttribute('open', '');
                           else newNode.removeAttribute('open');
@@ -1576,7 +1615,24 @@ export function renderServiceClientScript(opts) {
                       },
                     },
                   });
-                } else {
+                  if (activeState && activeState.el && activeState.el.isConnected) {
+                    if (activeState.el.value !== activeState.value) activeState.el.value = activeState.value;
+                    if (activeState.el instanceof HTMLInputElement && activeState.el.checked !== activeState.checked) {
+                      activeState.el.checked = activeState.checked;
+                    }
+                    if (
+                      typeof activeState.start === 'number' &&
+                      typeof activeState.end === 'number' &&
+                      typeof activeState.el.setSelectionRange === 'function'
+                    ) {
+                      try {
+                        activeState.el.setSelectionRange(activeState.start, activeState.end);
+                      } catch {
+                        // Ignore inputs that disallow selection ranges.
+                      }
+                    }
+                  }
+                } else if (!activeState) {
                   curEl.innerHTML = nextEl.innerHTML;
                 }
               }
@@ -1766,13 +1822,33 @@ export function renderServiceClientScript(opts) {
           const card = btn.closest('.overview-card');
           const metricEl = card ? card.querySelector('.metric') : null;
           const prevMetricText = metricEl ? metricEl.textContent : null;
-          const prevBtnText = btn.textContent;
-          const prevDanger = btn.classList.contains('danger');
+          const labelSpan = btn.querySelector('.btn-label-hide-sm');
+          const hasSvg = Boolean(btn.querySelector('svg'));
+          const prevBtnText = labelSpan ? labelSpan.textContent : btn.textContent;
+          const prevAriaLabel = btn.getAttribute('aria-label');
+          const prevTooltip = btn.getAttribute('data-tooltip');
+          const prevDangerHover = btn.classList.contains('btn-danger-hover');
           const prevDataEnabled = btn.getAttribute('data-enabled') || '';
+          const setToggleBtnState = (isOn) => {
+            const labelText = isOn ? 'Disable' : 'Enable';
+            const targetSpan = btn.querySelector('.btn-label-hide-sm');
+            if (targetSpan) {
+              targetSpan.textContent = labelText;
+            } else if (hasSvg) {
+              const sp = document.createElement('span');
+              sp.className = 'btn-label-hide-sm';
+              sp.textContent = labelText;
+              btn.appendChild(sp);
+            } else {
+              btn.textContent = labelText;
+            }
+            btn.setAttribute('aria-label', labelText + ' ' + sid);
+            btn.setAttribute('data-tooltip', labelText + ' the ' + sid + ' service.');
+            btn.classList.toggle('btn-danger-hover', isOn);
+            btn.setAttribute('data-enabled', isOn ? 'false' : 'true');
+          };
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          btn.textContent = enabled ? 'Disable' : 'Enable';
-          btn.classList.toggle('danger', enabled);
-          btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+          setToggleBtnState(enabled);
           if (metricEl && prevMetricText !== 'STOPPED') {
             metricEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
           }
@@ -1780,9 +1856,7 @@ export function renderServiceClientScript(opts) {
             const resp = await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/enable', { enabled });
             const resObj = resp && resp.result ? resp.result : null;
             const actualEnabled = resObj && typeof resObj.enabled === 'boolean' ? resObj.enabled : enabled;
-            btn.textContent = actualEnabled ? 'Disable' : 'Enable';
-            btn.classList.toggle('danger', actualEnabled);
-            btn.setAttribute('data-enabled', actualEnabled ? 'false' : 'true');
+            setToggleBtnState(actualEnabled);
             if (metricEl && prevMetricText !== 'STOPPED') {
               const rawState =
                 resObj && resObj.status && typeof resObj.status.state === 'string'
@@ -1797,8 +1871,14 @@ export function renderServiceClientScript(opts) {
             }
             await refreshView();
           } catch (err) {
-            btn.textContent = prevBtnText;
-            btn.classList.toggle('danger', prevDanger);
+            const targetSpan = btn.querySelector('.btn-label-hide-sm');
+            if (targetSpan) targetSpan.textContent = prevBtnText;
+            else if (!hasSvg) btn.textContent = prevBtnText;
+            if (prevAriaLabel === null) btn.removeAttribute('aria-label');
+            else btn.setAttribute('aria-label', prevAriaLabel);
+            if (prevTooltip === null) btn.removeAttribute('data-tooltip');
+            else btn.setAttribute('data-tooltip', prevTooltip);
+            btn.classList.toggle('btn-danger-hover', prevDangerHover);
             btn.setAttribute('data-enabled', prevDataEnabled);
             if (metricEl && prevMetricText !== null) metricEl.textContent = prevMetricText;
             if (typeof window.showToast === 'function') {

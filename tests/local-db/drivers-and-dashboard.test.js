@@ -539,7 +539,7 @@ describe('Local DB dashboard view rendering branches', () => {
     });
     assert.ok(emptyHtml.includes('No database connections configured yet'));
     assert.ok(emptyHtml.includes('DISABLED'));
-    assert.ok(emptyHtml.includes('READ-FIRST'));
+    assert.ok(emptyHtml.includes('STANDARD'));
     assert.equal(emptyHtml.includes('data-autosave-key="services.db.'), false);
     assert.equal(emptyHtml.includes('lmcpPrompt('), false);
     assert.ok(emptyHtml.includes('data-autosave-key="readOnly"'));

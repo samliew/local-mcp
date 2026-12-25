@@ -1,4 +1,5 @@
 // @ts-check
+import { ICONS } from './dashboard-icons.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import {
   renderAuditSection,
@@ -10,6 +11,7 @@ import {
   renderToolTogglesHtml,
   TASK_AGENT_FALLBACK_CLIENT_JS,
 } from './service-dashboard-helpers.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
 
 /**
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
@@ -27,6 +29,10 @@ export function renderDashboardHtml(navItems, opts = {}) {
           { id: 'browser', label: 'Local Browser', href: '/browser' },
           { id: 'folder', label: 'Local Folder', href: '/folder' },
         ];
+
+  const browserToolDescriptions = Object.fromEntries(
+    Object.entries(TOOL_LAYMAN_DESCRIPTIONS).filter(([name]) => name.startsWith('browser_'))
+  );
 
   const topbarActionsHtml = renderReopenSetupButton(false, 'browser');
 
@@ -60,7 +66,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <h2>Service Status</h2>
               <div class="metric" id="browser-svc-status">—</div>
               <div class="controls">
-                <button type="button" id="btn-browser-toggle" class="btn danger" data-enabled="false" data-tooltip="Enable or disable the Local Browser MCP service.">Disable</button>
+                <button type="button" id="btn-browser-toggle" class="btn btn-danger-hover" data-enabled="false" aria-label="Disable Local Browser" data-tooltip="Disable Local Browser">${ICONS.power}<span class="btn-label-hide-sm">Disable</span></button>
                 <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
                 <button type="button" id="btn-browser-full-restart" class="btn danger" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
                 <button type="button" id="btn-browser-self-repair" class="btn${opts.hasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="browser" data-tooltip="Run diagnostics and auto-repair for Local Browser and Playwright.">Self-Repair</button>
@@ -72,53 +78,10 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <div class="meta" id="pw-meta">127.0.0.1:—</div>
               <div class="field-desc mt-6" id="pw-mode-note">Uses the Bridge extension when installed, or opens a managed browser window otherwise.</div>
               <div class="controls">
-                <a class="btn primary" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">Install Bridge Extension ↗</a>
+                <a class="btn" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">Install Bridge Extension ↗</a>
                 <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the browser engine.">Restart Browser</button>
                 <button type="button" id="btn-pw-launch-cdp" class="btn" data-tooltip="Launch local Chrome/Edge detached with --remote-debugging-port=9222 and a dedicated Chrome 136+ profile.">Launch Chrome (CDP)</button>
               </div>
-              <div class="controls mt-8">
-                <select id="pw-engine-select" aria-label="Browser Engine" style="min-width:110px;">
-                  <option value="chrome">Chrome</option>
-                  <option value="chromium">Chromium</option>
-                  <option value="msedge">Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="webkit">WebKit</option>
-                </select>
-                <select id="pw-profile-select" aria-label="Browser Profile" style="min-width:110px;">
-                  <option value="default">default</option>
-                </select>
-                <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" style="width:120px;" aria-label="New profile name" />
-                <button type="button" id="btn-pw-profile-create" class="btn" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
-                <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled data-tooltip="Delete the selected non-default browser profile.">Delete</button>
-                <select id="pw-mode-select" aria-label="Browser Mode">
-                  <option value="extension">Extension</option>
-                  <option value="profile">Managed Profile</option>
-                  <option value="isolated">Isolated</option>
-                  <option value="cdp">CDP Attach</option>
-                </select>
-                <select id="pw-stealth-select" aria-label="Stealth Preset">
-                  <option value="standard">Standard</option>
-                  <option value="reduced-fingerprint">Reduced Fingerprint</option>
-                </select>
-              </div>
-              <div class="controls mt-6">
-                <select id="pw-storage-state-select" aria-label="Saved Session State" style="min-width:160px;">
-                  <option value="">Session State: None</option>
-                </select>
-                <input id="pw-storage-state-file" type="file" accept=".json,application/json" hidden />
-                <button type="button" id="btn-pw-storage-state-import" class="btn" data-tooltip="Import a Playwright storageState JSON file (saved with 0600 permissions, loopback only).">Import State</button>
-                <button type="button" id="btn-pw-storage-state-export" class="btn" disabled data-tooltip="Export the selected storageState JSON file (loopback only).">Export</button>
-                <button type="button" id="btn-pw-storage-state-delete" class="btn danger" disabled data-tooltip="Delete the selected saved storageState file.">Delete</button>
-              </div>
-              <div id="pw-cdp-row" class="controls" hidden>
-                <input id="pw-cdp-endpoint" type="text" placeholder="http://127.0.0.1:9222" aria-label="CDP Endpoint URL" data-no-autosave="true" />
-                <button type="button" id="btn-pw-cdp-save" class="btn">Save CDP</button>
-                <label class="inline-check">
-                  <input id="pw-allow-remote-cdp" type="checkbox" data-no-autosave="true" />
-                  <span>Allow remote CDP</span>
-                </label>
-              </div>
-              <div class="field-desc" id="pw-cdp-hint" hidden></div>
             </div>
             <div class="card overview-card">
               <h2>Extra Tools</h2>
@@ -197,21 +160,21 @@ export function renderDashboardHtml(navItems, opts = {}) {
                     </label>
                     <div class="field-desc">Blocks clicks, typing, uploads, and page scripts.</div>
                   </div>
-                  <div class="toggle-field">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-ssrf">
                       <span class="toggle-title">Block Internal Network URLs</span>
                       <span class="switch"><input id="set-ssrf" type="checkbox" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Blocks opening localhost, private network addresses, Tailscale links, and local files.</div>
                   </div>
-                  <div class="toggle-field">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-approval">
                       <span class="toggle-title">Require Approval for High-Risk Actions</span>
                       <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Pauses high-risk actions until you approve or deny them in this dashboard.</div>
                   </div>
-                  <div class="toggle-field">
+                  <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-browser-openapi">
                       <span class="toggle-title">Enable OpenAPI / REST Actions</span>
                       <span class="switch"><input id="set-browser-openapi" type="checkbox" /><span class="slider"></span></span>
@@ -369,6 +332,56 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <div class="field-desc">In extension mode, bypasses the browser extension "Allow" approval prompt.</div>
               </div>
             </div>
+            <details class="mt-10" data-section-id="sec-browser-engine-controls">
+              <summary class="section-summary">
+                <span class="summary-left"><span class="chevron">▾</span>Engine, Profile &amp; Session Controls</span>
+              </summary>
+              <div class="sec-body">
+                <div class="controls mt-8">
+                  <select id="pw-engine-select" aria-label="Browser Engine" style="min-width:110px;">
+                    <option value="chrome">Chrome</option>
+                    <option value="chromium">Chromium</option>
+                    <option value="msedge">Edge</option>
+                    <option value="firefox">Firefox</option>
+                    <option value="webkit">WebKit</option>
+                  </select>
+                  <select id="pw-profile-select" aria-label="Browser Profile" style="min-width:110px;">
+                    <option value="default">default</option>
+                  </select>
+                  <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" style="width:120px;" aria-label="New profile name" />
+                  <button type="button" id="btn-pw-profile-create" class="btn" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
+                  <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled data-tooltip="Delete the selected non-default browser profile.">Delete</button>
+                  <select id="pw-mode-select" aria-label="Browser Mode">
+                    <option value="extension">Extension</option>
+                    <option value="profile">Managed Profile</option>
+                    <option value="isolated">Isolated</option>
+                    <option value="cdp">CDP Attach</option>
+                  </select>
+                  <select id="pw-stealth-select" aria-label="Stealth Preset">
+                    <option value="standard">Standard</option>
+                    <option value="reduced-fingerprint">Reduced Fingerprint</option>
+                  </select>
+                </div>
+                <div class="controls mt-6">
+                  <select id="pw-storage-state-select" aria-label="Saved Session State" style="min-width:160px;">
+                    <option value="">Session State: None</option>
+                  </select>
+                  <input id="pw-storage-state-file" type="file" accept=".json,application/json" hidden />
+                  <button type="button" id="btn-pw-storage-state-import" class="btn" data-tooltip="Import a Playwright storageState JSON file (saved with 0600 permissions, loopback only).">Import State</button>
+                  <button type="button" id="btn-pw-storage-state-export" class="btn" disabled data-tooltip="Export the selected storageState JSON file (loopback only).">Export</button>
+                  <button type="button" id="btn-pw-storage-state-delete" class="btn danger" disabled data-tooltip="Delete the selected saved storageState file.">Delete</button>
+                </div>
+                <div id="pw-cdp-row" class="controls" hidden>
+                  <input id="pw-cdp-endpoint" type="text" placeholder="http://127.0.0.1:9222" aria-label="CDP Endpoint URL" data-no-autosave="true" />
+                  <button type="button" id="btn-pw-cdp-save" class="btn">Save CDP</button>
+                  <label class="inline-check">
+                    <input id="pw-allow-remote-cdp" type="checkbox" data-no-autosave="true" />
+                    <span>Allow remote CDP</span>
+                  </label>
+                </div>
+                <div class="field-desc" id="pw-cdp-hint" hidden></div>
+              </div>
+            </details>
           </div>
 
           <div id="browser-tool-toggles" class="mt-10"></div>
@@ -442,7 +455,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
             actionHtml:
               (isExtension
                 ? ''
-                : '<a class="btn primary" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>')
+                : '<a class="btn" href="' + BRIDGE_EXT_URL + '" target="_blank" rel="noopener noreferrer">Open Web Store ↗</a>')
               + '<button type="button" class="btn" data-setup-action="restart-pw" data-tooltip="Restart the browser engine to detect the Bridge extension.">Restart Browser</button>',
             autoDone: isExtension,
           },
@@ -579,6 +592,8 @@ export function renderDashboardHtml(navItems, opts = {}) {
           .replace(/'/g, '&#39;');
       }
 
+      const browserToolDescriptions = ${JSON.stringify(browserToolDescriptions).replace(/</g, '\\u003c')};
+
       ${renderToolTogglesHtml.toString()}
 
       function fmtBytes(b) {
@@ -602,12 +617,8 @@ export function renderDashboardHtml(navItems, opts = {}) {
         roEl.title = globalRo ? 'Locked ON by Global Read-Only.' : '';
         const ssrfEl = $('set-ssrf');
         ssrfEl.checked = Boolean(s.blockInternalUrls);
-        const ssrfField = typeof ssrfEl.closest === 'function' ? ssrfEl.closest('.toggle-field') : null;
-        if (ssrfField) ssrfField.classList.toggle('danger-state', !ssrfEl.checked);
         const approvalEl = $('set-approval');
         approvalEl.checked = Boolean(s.approvalEnabled);
-        const approvalField = typeof approvalEl.closest === 'function' ? approvalEl.closest('.toggle-field') : null;
-        if (approvalField) approvalField.classList.toggle('danger-state', !approvalEl.checked);
         const browserOpenApi = Boolean(s.services?.browser?.enableOpenApi);
         const openApiCb = $('set-browser-openapi');
         if (openApiCb) openApiCb.checked = browserOpenApi;
@@ -817,7 +828,14 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const postureEl = $('browser-sec-posture');
         if (postureEl) {
-          postureEl.textContent = ro ? 'READ-ONLY' : (s.approvalEnabled ? 'PROTECTED' : (s.blockInternalUrls !== false ? 'STANDARD' : 'CUSTOM'));
+          const postureLabel = ro ? 'READ-ONLY' : (s.approvalEnabled ? 'PROTECTED' : 'STANDARD');
+          const postureClass = ro ? 'status-warn' : (s.approvalEnabled ? 'status-ok' : 'status-info');
+          postureEl.textContent = postureLabel;
+          const postureCard = typeof postureEl.closest === 'function' ? postureEl.closest('.overview-card') : null;
+          if (postureCard) {
+            postureCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+            postureCard.classList.add(postureClass);
+          }
         }
         const postureMetaEl = $('browser-sec-meta');
         if (postureMetaEl) {
@@ -829,11 +847,23 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const browserEnabled = browserSvc ? browserSvc.enabled !== false : true;
         const svcStatusEl = $('browser-svc-status');
         if (svcStatusEl) {
-          svcStatusEl.textContent = state.proxy?.paused
+          const nextStatusText = state.proxy?.paused
             ? 'STOPPED'
             : !browserEnabled
               ? 'DISABLED'
               : (pw.status === 'running' ? 'RUNNING' : (pw.status || 'running').toUpperCase());
+          svcStatusEl.textContent = nextStatusText;
+          const svcCard = typeof svcStatusEl.closest === 'function' ? svcStatusEl.closest('.overview-card') : null;
+          if (svcCard) {
+            svcCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+            svcCard.classList.add(
+              state.proxy?.paused || pw.status === 'error'
+                ? 'status-err'
+                : !browserEnabled || (pw.status && pw.status !== 'running')
+                  ? 'status-warn'
+                  : 'status-ok'
+            );
+          }
         }
         const browserRepairBtn = $('btn-browser-self-repair');
         if (browserRepairBtn) {
@@ -849,8 +879,14 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const browserToggleBtn = $('btn-browser-toggle');
         if (browserToggleBtn) {
-          browserToggleBtn.textContent = browserEnabled ? 'Disable' : 'Enable';
-          browserToggleBtn.classList.toggle('danger', browserEnabled);
+          const verb = browserEnabled ? 'Disable' : 'Enable';
+          const labelSpan = browserToggleBtn.querySelector('.btn-label-hide-sm');
+          if (labelSpan) labelSpan.textContent = verb;
+          else browserToggleBtn.textContent = verb;
+          browserToggleBtn.setAttribute('aria-label', verb + ' Local Browser');
+          browserToggleBtn.setAttribute('data-tooltip', verb + ' Local Browser');
+          browserToggleBtn.classList.toggle('btn-danger-hover', browserEnabled);
+          browserToggleBtn.classList.remove('danger');
           browserToggleBtn.setAttribute('data-enabled', browserEnabled ? 'false' : 'true');
         }
         $('pw-status').textContent = (pw.status || 'unknown').toUpperCase();
@@ -963,15 +999,19 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const disabledList = Array.isArray(state?.settings?.services?.browser?.disabledTools)
           ? state.settings.services.browser.disabledTools
           : [];
-        const readOnly = Boolean(state?.settings?.readOnlyMode || state?.settings?.services?.browser?.readOnly);
-        const sig = JSON.stringify({ tools, disabledList, readOnly });
+        const globalReadOnly = Boolean(state?.settings?.readOnlyMode);
+        const readOnly = Boolean(globalReadOnly || state?.settings?.services?.browser?.readOnly);
+        const sig = JSON.stringify({ tools, disabledList, readOnly, globalReadOnly });
         if (sig === lastBrowserToolsKey && (tools.length === 0 || host.children.length > 0)) return;
         lastBrowserToolsKey = sig;
         if (!tools.length) {
           host.replaceChildren();
           return;
         }
-        host.innerHTML = renderToolTogglesHtml(tools, disabledList, readOnly);
+        host.innerHTML = renderToolTogglesHtml(tools, disabledList, readOnly, [], undefined, {
+          globalReadOnly,
+          descriptions: browserToolDescriptions,
+        });
       }
 
       $('browser-tool-toggles')?.addEventListener('change', (ev) => {
@@ -1161,12 +1201,20 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const enabled = btn.getAttribute('data-enabled') === 'true';
         const svcStatusEl = $('browser-svc-status');
         const prevStatusText = svcStatusEl ? svcStatusEl.textContent : null;
-        const prevBtnText = btn.textContent;
-        const prevDanger = btn.classList.contains('danger');
+        const labelSpan = btn.querySelector('.btn-label-hide-sm');
+        const prevBtnText = labelSpan ? labelSpan.textContent : btn.textContent;
+        const prevAria = btn.getAttribute('aria-label') || '';
+        const prevTip = btn.getAttribute('data-tooltip') || '';
+        const prevDangerHover = btn.classList.contains('btn-danger-hover');
         const prevDataEnabled = btn.getAttribute('data-enabled') || '';
+        const nextVerb = enabled ? 'Disable' : 'Enable';
         btn.disabled = true;
-        btn.textContent = enabled ? 'Disable' : 'Enable';
-        btn.classList.toggle('danger', enabled);
+        if (labelSpan) labelSpan.textContent = nextVerb;
+        else btn.textContent = nextVerb;
+        btn.setAttribute('aria-label', nextVerb + ' Local Browser');
+        btn.setAttribute('data-tooltip', nextVerb + ' Local Browser');
+        btn.classList.toggle('btn-danger-hover', enabled);
+        btn.classList.remove('danger');
         btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
         if (svcStatusEl && prevStatusText !== 'STOPPED') {
           svcStatusEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
@@ -1176,8 +1224,11 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           await loadInitial();
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });
         } catch (err) {
-          btn.textContent = prevBtnText;
-          btn.classList.toggle('danger', prevDanger);
+          if (labelSpan) labelSpan.textContent = prevBtnText;
+          else btn.textContent = prevBtnText;
+          if (prevAria) btn.setAttribute('aria-label', prevAria);
+          if (prevTip) btn.setAttribute('data-tooltip', prevTip);
+          btn.classList.toggle('btn-danger-hover', prevDangerHover);
           btn.setAttribute('data-enabled', prevDataEnabled);
           if (svcStatusEl && prevStatusText !== null) svcStatusEl.textContent = prevStatusText;
           showToast('Error: ' + err.message, { type: 'error' });

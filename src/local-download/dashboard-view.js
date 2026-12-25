@@ -9,6 +9,7 @@
  * - Double-escaped regexes inside template-literal `<script>` blocks.
  * - Client-hydrated download table & log viewer re-hydrate cleanly on `lmcp:view-refreshed`.
  */
+import { ICONS } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -36,6 +37,7 @@ import {
   mergeDownloadSettings,
   resolvePageSetupDismissed,
 } from '../shared/settings-store.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 
 /**
  * Formats a byte count into a compact human-readable string (`B`, `KB`, `MB`, `GB`).
@@ -119,7 +121,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
             ${isDownloading ? `<button type="button" class="btn" data-action="download-item-action" data-dl-act="pause" data-dl-id="${id}" data-tooltip="Pause this download (allowed even in Read-Only mode).">Pause</button>` : ''}
             ${!isDownloading && !isComplete ? `<button type="button" class="btn" data-action="download-item-action" data-dl-act="start" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Start or resume this download.">Resume</button>` : ''}
             <button type="button" class="btn" data-action="download-item-action" data-dl-act="remove" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove from the download list (keeps file on disk).">Remove</button>
-            <button type="button" class="btn danger" data-action="download-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete File</button>
+            <button type="button" class="btn danger" data-action="download-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete</button>
           </div>
         </td>
       </tr>`;
@@ -267,7 +269,7 @@ function renderDownloadWidgetsScript(opts) {
               esc(name) +
               '"' +
               disAttr +
-              '>Delete File</button>' +
+              '>Delete</button>' +
               '</div></td>' +
               '</tr>'
             );
@@ -317,6 +319,7 @@ function renderDownloadWidgetsScript(opts) {
               if (typeof window.showToast === 'function') {
                 window.showToast('Updated allowed download folders', { type: 'success' });
               }
+              window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
             })
             .catch((err) => {
               if (typeof window.showToast === 'function') {
@@ -333,6 +336,7 @@ function renderDownloadWidgetsScript(opts) {
               if (typeof window.showToast === 'function') {
                 window.showToast('Updated minimum free disk floor', { type: 'success' });
               }
+              window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
             })
             .catch((err) => {
               if (typeof window.showToast === 'function') {
@@ -343,7 +347,6 @@ function renderDownloadWidgetsScript(opts) {
         }
         if (el instanceof HTMLInputElement && el.id === 'set-dl-ssrf') {
           const field = el.closest('.toggle-field');
-          if (field) field.classList.toggle('danger-state', !el.checked);
           const titleEl = field ? field.querySelector('.toggle-title') : null;
           if (titleEl) {
             titleEl.textContent = el.checked
@@ -430,6 +433,20 @@ export function renderDownloadDashboardView(state) {
   const freeBytes = typeof state.freeDiskBytes === 'number' ? state.freeDiskBytes : 0;
   const minFreeMiB = Math.max(0, Math.round((dlSettings.minFreeDiskBytes ?? 0) / (1024 * 1024)));
 
+  const downloadBlockedReasons = /** @type {Record<string, string>} */ ({});
+  if (!dlSettings.allowTorrents) {
+    downloadBlockedReasons.download_inspect_torrent = 'Blocked because Allow Torrent & Magnet Links is OFF.';
+  }
+  if (!dlSettings.allowMediaInspect) {
+    downloadBlockedReasons.download_inspect_video = 'Blocked because Allow Video & Audio Inspection is OFF.';
+  }
+  if (!dlSettings.allowMediaDownload) {
+    downloadBlockedReasons.download_video = 'Blocked because Allow Video & Audio Downloads is OFF.';
+  }
+  if (!dlSettings.allowArchiveExtract) {
+    downloadBlockedReasons.download_extract_archive = 'Blocked because Allow Safe Archive Extraction is OFF.';
+  }
+
   const pageMetaJson = JSON.stringify({
     effectiveRo,
     mdmState,
@@ -450,7 +467,7 @@ export function renderDownloadDashboardView(state) {
           href: '#sec-download-sidecar',
           linkLabel: 'Downloader Plugin',
           linkTooltip: 'Jump to Downloader Plugin.',
-          extraActionsHtml: `<button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${mdmInstalled ? 'Update Downloader Plugin' : 'Install Downloader Plugin'}</button>`,
+          extraActionsHtml: `<button type="button" class="btn" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${mdmInstalled ? 'Update Plugin' : 'Install Plugin'}</button>`,
           autoDone: mdmInstalled,
         },
         {
@@ -492,21 +509,21 @@ export function renderDownloadDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
+            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-info'}">
               <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'READ/WRITE'}</div>
+              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'STANDARD'}</div>
               <div class="meta">Block Internal URLs: ${dlSettings.blockInternalUrls ? 'ON' : 'OFF'} • Torrents: ${dlSettings.allowTorrents ? 'ON' : 'OFF'} • FTP: ${dlSettings.allowFtp ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
               <div class="controls">
                 <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Download (pause kill switches stay enabled)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card ${dlStatusText === 'RUNNING' ? 'status-ok' : dlStatusText === 'DISABLED' ? '' : 'status-err'}">
               <h2>Service Status</h2>
               <div class="metric">${escapeHtml(dlStatusText)}</div>
               <div class="controls">
-                <button type="button" class="btn${dlEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="download" data-enabled="${dlEnabled ? 'false' : 'true'}">${dlEnabled ? 'Disable' : 'Enable'}</button>
-                <button type="button" class="btn" data-action="restart-service" data-service="download" data-mode="quick" data-tooltip="Reload Local Download handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="download" data-mode="full" data-tooltip="Fully stop and restart the Local Download service.">Full Restart</button>
+                <button type="button" class="btn${dlEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="download" data-enabled="${dlEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${dlEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="download" data-mode="quick" data-tooltip="Reload Local Download handler without restarting the daemon.">Reload</button>
+                <button type="button" class="btn danger" data-action="restart-service" data-service="download" data-mode="full" data-tooltip="Fully stop and restart the Local Download service.">Restart</button>
                 <button type="button" class="btn${dlHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" data-tooltip="Run diagnostics and auto-repair for Local Download and Downloader Plugin.">Self-Repair</button>
               </div>
             </div>
@@ -523,7 +540,7 @@ export function renderDownloadDashboardView(state) {
               <div class="controls">
                 ${
                   !mdmInstalled
-                    ? `<button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">Install Downloader Plugin</button>`
+                    ? `<button type="button" class="btn" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">Install Plugin</button>`
                     : `<button type="button" class="btn danger" data-action="pause-all-downloads"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the active download queue immediately (allowed even in Read-Only mode).">Pause All</button>
                        <button type="button" class="btn" data-action="restart-mdm" data-tooltip="Restart the Downloader Plugin background process.">Restart</button>`
                 }
@@ -574,8 +591,8 @@ export function renderDownloadDashboardView(state) {
               <span class="pill" id="dl-queue-count">${downloads.length}</span>
             </div>
             <div class="controls mt-0">
-              <button type="button" class="btn" data-action="control-download-queue" data-queue-act="start_queue"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Start processing the main download queue.">Start Main Queue</button>
-              <button type="button" class="btn danger" data-action="control-download-queue" data-queue-act="stop_queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the main download queue immediately (always allowed even in Read-Only mode).">Stop Main Queue</button>
+              <button type="button" class="btn" data-action="control-download-queue" data-queue-act="start_queue"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Start processing the main download queue.">Start Queue</button>
+              <button type="button" class="btn danger" data-action="control-download-queue" data-queue-act="stop_queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the main download queue immediately (always allowed even in Read-Only mode).">Stop Queue</button>
               <button type="button" class="btn" aria-label="Refresh download queue" data-action="refresh-download-queue"${!mdmRunning ? ' disabled' : ''} data-tooltip="Refresh download queue status.">${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
           </div>
@@ -617,7 +634,7 @@ export function renderDownloadDashboardView(state) {
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks adding, resuming, deleting, or changing downloads (pause kill switches stay enabled).</div>
                 </div>
-                <div class="toggle-field${dlSettings.blockInternalUrls ? '' : ' danger-state'}">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-ssrf">
                     <span class="toggle-title">Block Internal Network URLs${dlSettings.blockInternalUrls ? '' : ' (OFF — Risk)'}</span>
                     <span class="switch"><input id="set-dl-ssrf" type="checkbox" data-autosave-key="blockInternalUrls" ${dlSettings.blockInternalUrls ? 'checked' : ''} /><span class="slider"></span></span>
@@ -636,21 +653,21 @@ export function renderDownloadDashboardView(state) {
 
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-ftp">
                     <span class="toggle-title">Allow FTP / FTPS</span>
                     <span class="switch"><input id="set-dl-ftp" type="checkbox" data-autosave-key="allowFtp" ${dlSettings.allowFtp ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Allows public <span class="mono">ftp://</span> and <span class="mono">ftps://</span> download links.</div>
                 </div>
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-torrents">
                     <span class="toggle-title">Allow Torrent &amp; Magnet Links</span>
                     <span class="switch"><input id="set-dl-torrents" type="checkbox" data-autosave-key="allowTorrents" ${dlSettings.allowTorrents ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Allows inspecting torrent files and adding <span class="mono">magnet:</span> links (requires approval).</div>
                 </div>
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-approval-add">
                     <span class="toggle-title">Require Approval for All New Downloads</span>
                     <span class="switch"><input id="set-dl-approval-add" type="checkbox" data-autosave-key="requireApprovalForAdd" ${dlSettings.requireApprovalForAdd ? 'checked' : ''} /><span class="slider"></span></span>
@@ -669,21 +686,21 @@ export function renderDownloadDashboardView(state) {
                   </label>
                   <div class="field-desc">Lets AI services check video and playlist details before downloading.</div>
                 </div>
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-media-dl">
                     <span class="toggle-title">Allow Video &amp; Audio Downloads</span>
                     <span class="switch"><input id="set-dl-media-dl" type="checkbox" data-autosave-key="allowMediaDownload" ${dlSettings.allowMediaDownload ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets AI services download video, audio, and subtitles.</div>
                 </div>
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-archive">
                     <span class="toggle-title">Allow Safe Archive Extraction</span>
                     <span class="switch"><input id="set-dl-archive" type="checkbox" data-autosave-key="allowArchiveExtract" ${dlSettings.allowArchiveExtract ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets AI services unpack zip and archive files with safety checks (requires approval).</div>
                 </div>
-                <div class="toggle-field">
+                <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-headers">
                     <span class="toggle-title">Allow Custom Request Headers</span>
                     <span class="switch"><input id="set-dl-headers" type="checkbox" data-autosave-key="allowCustomHeaders" ${dlSettings.allowCustomHeaders ? 'checked' : ''} /><span class="slider"></span></span>
@@ -700,12 +717,18 @@ export function renderDownloadDashboardView(state) {
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
-          ${renderToolTogglesHtml(allRegistered, state.disabledTools ?? [], effectiveRo, [
-            ...(dlSettings.allowTorrents ? [] : ['download_inspect_torrent']),
-            ...(dlSettings.allowMediaInspect ? [] : ['download_inspect_video']),
-            ...(dlSettings.allowMediaDownload ? [] : ['download_video']),
-            ...(dlSettings.allowArchiveExtract ? [] : ['download_extract_archive']),
-          ])}
+          ${renderToolTogglesHtml(
+            allRegistered,
+            state.disabledTools ?? [],
+            effectiveRo,
+            Object.keys(downloadBlockedReasons),
+            undefined,
+            {
+              globalReadOnly: Boolean(state.globalReadOnly),
+              blockedReasons: downloadBlockedReasons,
+              descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+            }
+          )}
           <script type="application/json" id="download-page-meta">${pageMetaJson}</script>
         </div>
       </details>
@@ -724,7 +747,7 @@ export function renderDownloadDashboardView(state) {
               ${mdm?.ipcPort ? `<span class="meta mono">Local port ${mdm.ipcPort}</span>` : ''}
             </div>
             <div class="controls mt-0">
-              <button type="button" class="btn primary" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${mdmInstalled ? 'Update' : 'Install'}</button>
+              <button type="button" class="btn btn-sm" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${mdmInstalled ? 'Update' : 'Install'}</button>
               <button type="button" class="btn" data-action="mdm-self-check"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Run a quick health check on the Downloader Plugin.">Health Check</button>
               <button type="button" class="btn" data-action="mdm-update-helpers"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Update video and audio download tools (this computer only).">Update Tools</button>
               <button type="button" class="btn" data-action="restart-mdm"${!mdmInstalled ? ' disabled' : ''} data-tooltip="Restart the Downloader Plugin.">Restart</button>
@@ -774,7 +797,7 @@ export function renderDownloadDashboardView(state) {
             </div>
           </div>
 
-          <div id="dl-logs-panel" class="subpanel mt-10">
+          <div id="dl-logs-panel" class="subpanel">
             <div class="svc-subpanel-header">
               <div class="svc-subpanel-title-wrap">
                 <div class="subpanel-title">Plugin Logs</div>
@@ -901,6 +924,7 @@ export function renderDownloadDashboardView(state) {
           if (typeof window.showToast === 'function') {
             window.showToast('Downloader Plugin health check passed' + warn, { type: 'success' });
           }
+          await refreshView();
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Self-check error: ' + (err && err.message ? err.message : String(err)), {
@@ -930,6 +954,7 @@ export function renderDownloadDashboardView(state) {
             window.showToast('Downloader Plugin tools updated', { type: 'success' });
           }
           await window.lmcpLogViewers?.dl?.load();
+          await refreshView();
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Helper update error: ' + (err && err.message ? err.message : String(err)), {
@@ -1044,6 +1069,7 @@ export function renderDownloadDashboardView(state) {
             window.showToast('Stopped download queue', { type: 'success' });
           }
           await window.__lmcpDownload?.loadDownloadStatus();
+          await refreshView();
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Stop queue failed: ' + (err && err.message ? err.message : String(err)), {
@@ -1074,6 +1100,7 @@ export function renderDownloadDashboardView(state) {
             });
           }
           await window.__lmcpDownload?.loadDownloadStatus();
+          await refreshView();
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Queue error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1110,6 +1137,7 @@ export function renderDownloadDashboardView(state) {
             return;
           }
           await window.__lmcpDownload?.loadDownloadStatus();
+          await refreshView();
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Action failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1134,6 +1162,7 @@ export function renderDownloadDashboardView(state) {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpLogViewers?.dl?.load();
+          await refreshView();
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
