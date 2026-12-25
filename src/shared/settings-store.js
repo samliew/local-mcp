@@ -165,6 +165,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} [enableOpenApi]
  * @property {boolean} approvalRequired
  * @property {boolean} allowElevated
+ * @property {boolean} persistSessionsAcrossRestarts
  * @property {number} maxSessions
  * @property {number} idleTimeoutMs
  * @property {string[]} allowedShells
@@ -781,6 +782,7 @@ export const DEFAULT_USER_SETTINGS = {
       enableOpenApi: false,
       approvalRequired: true,
       allowElevated: false,
+      persistSessionsAcrossRestarts: false,
       maxSessions: 8,
       idleTimeoutMs: 15 * 60_000,
       allowedShells: [],
@@ -2304,6 +2306,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof tp.enableOpenApi === 'boolean') next.services.terminal.enableOpenApi = tp.enableOpenApi;
       if (typeof tp.approvalRequired === 'boolean') next.services.terminal.approvalRequired = tp.approvalRequired;
       if (typeof tp.allowElevated === 'boolean') next.services.terminal.allowElevated = tp.allowElevated;
+      if (typeof tp.persistSessionsAcrossRestarts === 'boolean') {
+        next.services.terminal.persistSessionsAcrossRestarts = tp.persistSessionsAcrossRestarts;
+      }
       if (typeof tp.maxSessions === 'number' && Number.isFinite(tp.maxSessions)) {
         next.services.terminal.maxSessions = Math.min(32, Math.max(1, Math.round(tp.maxSessions)));
       }

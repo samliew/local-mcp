@@ -22,6 +22,7 @@ const DEFAULT_MAX_SESSIONS = 8;
  * @property {number | null} pid
  * @property {'pty' | 'pipe' | 'elevated-pipe'} backend
  * @property {boolean} [elevated]
+ * @property {boolean} [persistent]
  * @property {boolean} alive
  * @property {number | null} exitCode
  * @property {number} cols
@@ -57,6 +58,8 @@ export class PtyManager {
    *   allowFallbackSpawn?: boolean,
    *   getAllowedShells?: () => string[],
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
+   *   supervisor?: import('./pty-supervisor.js').PtySupervisorClient | null,
+   *   isPersistEnabled?: () => boolean,
    *   onChange?: () => void,
    * }} [options]
    */
@@ -69,6 +72,8 @@ export class PtyManager {
     this.allowFallbackSpawn = options.allowFallbackSpawn ?? true;
     this._getAllowedShells = options.getAllowedShells ?? null;
     this._elevatedHelper = options.elevatedHelper ?? null;
+    this._supervisor = options.supervisor ?? null;
+    this._isPersistEnabled = options.isPersistEnabled ?? (() => false);
     this._onChange = options.onChange ?? null;
     /** @type {Map<string, {
      *   id: string,
@@ -77,6 +82,7 @@ export class PtyManager {
      *   pid: number | null,
      *   backend: 'pty' | 'pipe' | 'elevated-pipe',
      *   elevated?: boolean,
+     *   persistent?: boolean,
      *   appendOutput?: (chunk: string) => void,
      *   markExited?: (exitCode: number | null) => void,
      *   alive: boolean,
@@ -118,6 +124,136 @@ export class PtyManager {
         }
       );
     }
+    if (this._supervisor) {
+      this._supervisor.on('data', (/** @type {string} */ sid, /** @type {string} */ chunk) => {
+        const sess = this._sessions.get(sid);
+        if (!sess || !sess.persistent) return;
+        sess.appendOutput?.(chunk);
+      });
+      this._supervisor.on('exit', (/** @type {string} */ sid, /** @type {number | null} */ code) => {
+        const sess = this._sessions.get(sid);
+        if (!sess || !sess.persistent) return;
+        sess.markExited?.(code);
+      });
+    }
+  }
+
+  /**
+   * Connects to an existing detached PTY supervisor and adopts any live sessions
+   * along with their buffered scrollback.
+   *
+   * @returns {Promise<number>} Number of sessions adopted
+   */
+  async adoptSupervisorSessions() {
+    if (!this._supervisor) return 0;
+    const connected = await this._supervisor.connectExisting();
+    if (!connected) return 0;
+    await this._supervisor.subscribe();
+    const remoteSessions = await this._supervisor.listSessions({ includeBuffer: true });
+    let adopted = 0;
+    for (const rs of remoteSessions) {
+      if (!rs || typeof rs.id !== 'string' || this._sessions.has(rs.id)) continue;
+      if (rs.elevated) continue;
+      const sid = rs.id;
+      const initialBuffer = typeof rs.buffer === 'string' ? rs.buffer : '';
+      const session = {
+        id: sid,
+        shell: String(rs.shell || defaultShell()),
+        cwd: String(rs.cwd || os.homedir()),
+        pid: typeof rs.pid === 'number' ? rs.pid : null,
+        backend: /** @type {'pty' | 'pipe'} */ (rs.backend === 'pty' ? 'pty' : 'pipe'),
+        persistent: true,
+        alive: Boolean(rs.alive),
+        exitCode: typeof rs.exitCode === 'number' ? rs.exitCode : null,
+        cols: Number(rs.cols) || 120,
+        rows: Number(rs.rows) || 32,
+        buffer: initialBuffer,
+        bufferBytes: Buffer.byteLength(initialBuffer, 'utf8'),
+        baseOffset: Number(rs.baseOffset) || 0,
+        nextOffset: Number(rs.nextOffset) || initialBuffer.length,
+        createdAt: typeof rs.createdAt === 'string' ? rs.createdAt : new Date().toISOString(),
+        lastActivityMs: Date.now(),
+        /** @type {(chunk: string) => void} */
+        appendOutput: (chunk) => {
+          if (!chunk) return;
+          session.lastActivityMs = Date.now();
+          session.buffer += chunk;
+          session.bufferBytes += Buffer.byteLength(chunk, 'utf8');
+          session.nextOffset += chunk.length;
+          if (session.bufferBytes > this.bufferLimitBytes) {
+            const buf = Buffer.from(session.buffer, 'utf8');
+            const targetBytes = Math.max(1024, Math.floor(this.bufferLimitBytes * 0.75));
+            let start = Math.max(0, buf.length - targetBytes);
+            while (start < buf.length && (buf[start] & 0xc0) === 0x80) start += 1;
+            const slicedBuf = buf.subarray(start);
+            const sliced = slicedBuf.toString('utf8');
+            session.baseOffset += Math.max(0, session.buffer.length - sliced.length);
+            session.buffer = sliced;
+            session.bufferBytes = slicedBuf.length;
+          }
+          const subs = this._subscribers.get(sid);
+          if (subs) {
+            for (const fn of subs) {
+              try {
+                fn(chunk);
+              } catch {
+                // Ignore.
+              }
+            }
+          }
+        },
+        /** @type {(code: number | null) => void} */
+        markExited: (code) => {
+          session.alive = false;
+          session.exitCode = code;
+          this._onChange?.();
+        },
+        write: (/** @type {string} */ data) => {
+          if (!session.alive) return;
+          session.lastActivityMs = Date.now();
+          void this._supervisor?.writeSession(sid, data).catch(() => {});
+        },
+        resize: (/** @type {number} */ c, /** @type {number} */ r) => {
+          session.cols = c;
+          session.rows = r;
+          if (!session.alive) return;
+          void this._supervisor?.resizeSession(sid, c, r).catch(() => {});
+        },
+        kill: async () => {
+          session.alive = false;
+          await this._supervisor?.killSession(sid).catch(() => {});
+        },
+      };
+      this._sessions.set(sid, session);
+      adopted += 1;
+    }
+    if (adopted > 0) {
+      this.startReaper();
+      this._onChange?.();
+    }
+    return adopted;
+  }
+
+  /**
+   * Explicitly terminates all persistent sessions hosted by the detached supervisor.
+   *
+   * @returns {Promise<number>}
+   */
+  async stopAllPersistentSessions() {
+    let count = 0;
+    for (const [sid, s] of this._sessions.entries()) {
+      if (s.persistent) {
+        s.alive = false;
+        this._sessions.delete(sid);
+        this._subscribers.delete(sid);
+        count += 1;
+      }
+    }
+    if (this._supervisor) {
+      await this._supervisor.shutdownSupervisor().catch(() => {});
+    }
+    if (count > 0) this._onChange?.();
+    return count;
   }
 
   /** Starts periodic idle session reaping and exited-session pruning. */
@@ -154,14 +290,30 @@ export class PtyManager {
     this._reapTimer.unref?.();
   }
 
-  /** Stops the idle reaper and terminates all active sessions. */
-  async stopAll() {
+  /**
+   * Stops the idle reaper and terminates active sessions.
+   * When `keepPersistent` is true, persistent supervisor sessions stay alive
+   * (elevated and in-process sessions are always terminated).
+   *
+   * @param {{ keepPersistent?: boolean }} [options]
+   */
+  async stopAll(options = {}) {
     if (this._reapTimer) {
       clearInterval(this._reapTimer);
       this._reapTimer = null;
     }
-    const ids = [...this._sessions.keys()];
-    await Promise.all(ids.map((id) => this.killSession(id)));
+    const keepPersistent = Boolean(options.keepPersistent);
+    const idsToKill = [];
+    for (const [id, sess] of this._sessions.entries()) {
+      if (keepPersistent && sess.persistent && !sess.elevated) continue;
+      idsToKill.push(id);
+    }
+    await Promise.all(idsToKill.map((id) => this.killSession(id)));
+    if (keepPersistent) {
+      this._supervisor?.disconnect();
+    } else if (this._supervisor?.isConnected()) {
+      await this._supervisor.shutdownSupervisor().catch(() => {});
+    }
     const oneShots = [...this._activeOneShotChildren];
     for (const child of oneShots) {
       if (child.pid) {
@@ -197,6 +349,7 @@ export class PtyManager {
       pid: s.pid,
       backend: s.backend,
       ...(s.elevated ? { elevated: true } : {}),
+      ...(s.persistent ? { persistent: true } : {}),
       alive: s.alive,
       exitCode: s.exitCode,
       cols: s.cols,
@@ -310,6 +463,7 @@ export class PtyManager {
      *   pid: number | null,
      *   backend: 'pty' | 'pipe' | 'elevated-pipe',
      *   elevated?: boolean,
+     *   persistent?: boolean,
      *   appendOutput?: (chunk: string) => void,
      *   markExited?: (exitCode: number | null) => void,
      *   alive: boolean,
@@ -434,6 +588,58 @@ export class PtyManager {
       this.startReaper();
       this._onChange?.();
       return /** @type {TerminalSessionInfo} */ (this.getSession(id));
+    }
+
+    if (this._supervisor && this._isPersistEnabled?.() && !opts?.elevated && args.length === 0) {
+      try {
+        const running = await this._supervisor.ensureRunning();
+        if (running) {
+          await this._supervisor.subscribe();
+          const created = await this._supervisor.createSession({
+            id,
+            shell,
+            cwd,
+            cols,
+            rows,
+            env: opts?.env,
+          });
+          if (created) {
+            session.backend = created.backend === 'pty' ? 'pty' : 'pipe';
+            session.persistent = true;
+            session.pid = typeof created.pid === 'number' ? created.pid : null;
+            session.appendOutput = appendOutput;
+            session.markExited = (code) => {
+              session.alive = false;
+              session.exitCode = code;
+              this._onChange?.();
+            };
+            session.write = (data) => {
+              if (!session.alive) return;
+              session.lastActivityMs = Date.now();
+              void this._supervisor?.writeSession(id, data).catch(() => {});
+            };
+            session.resize = (c, r) => {
+              session.cols = c;
+              session.rows = r;
+              if (!session.alive) return;
+              void this._supervisor?.resizeSession(id, c, r).catch(() => {});
+            };
+            session.kill = async () => {
+              session.alive = false;
+              await this._supervisor?.killSession(id).catch(() => {});
+            };
+            this._sessions.set(id, session);
+            this.startReaper();
+            this._onChange?.();
+            return /** @type {TerminalSessionInfo} */ (this.getSession(id));
+          }
+        }
+      } catch (err) {
+        console.warn(
+          '[local-terminal] Persistent PTY supervisor unavailable; falling back to in-process shell:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
     }
 
     /** @type {any} */

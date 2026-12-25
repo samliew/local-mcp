@@ -588,6 +588,8 @@ export class LocalBrowserMcpOrchestrator {
       readOnly: initialSettings.services.terminal.readOnly,
       approvalRequired: initialSettings.services.terminal.approvalRequired,
       allowElevated: false,
+      persistSessionsAcrossRestarts: Boolean(initialSettings.services.terminal.persistSessionsAcrossRestarts),
+      dataDir: this.config.dataDir,
       elevatedHelper: this.elevatedHelper,
       maxSessions: initialSettings.services.terminal.maxSessions,
       idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
@@ -1134,6 +1136,7 @@ export class LocalBrowserMcpOrchestrator {
             globalReadOnly: s.readOnlyMode,
             approvalRequired: this.terminalService.approvalRequired,
             allowElevated: this.terminalService.allowElevated,
+            persistSessionsAcrossRestarts: this.terminalService.persistSessionsAcrossRestarts,
             elevatedHelper: this.elevatedHelper.getStatus(),
             enableOpenApi: Boolean(s.services?.terminal?.enableOpenApi),
             maxSessions: this.terminalService.pty.maxSessions,
@@ -1166,6 +1169,9 @@ export class LocalBrowserMcpOrchestrator {
           if (typeof patch.readOnly === 'boolean') this.terminalService.readOnly = patch.readOnly;
           if (typeof patch.approvalRequired === 'boolean') {
             this.terminalService.approvalRequired = patch.approvalRequired;
+          }
+          if (typeof patch.persistSessionsAcrossRestarts === 'boolean') {
+            this.terminalService.persistSessionsAcrossRestarts = patch.persistSessionsAcrossRestarts;
           }
           if (typeof patch.maxSessions === 'number' && Number.isFinite(patch.maxSessions)) {
             this.terminalService.pty.maxSessions = Math.min(32, Math.max(1, Math.round(patch.maxSessions)));

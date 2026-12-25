@@ -29,6 +29,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
  *   globalReadOnly?: boolean,
  *   approvalRequired: boolean,
  *   allowElevated?: boolean,
+ *   persistSessionsAcrossRestarts?: boolean,
  *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
  *   isSameMachine?: boolean,
  *   isWindows?: boolean,
@@ -242,6 +243,17 @@ ${
                     <span class="switch"><input id="set-term-approval" type="checkbox" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">When off (default), asks for your approval in the dashboard before creating terminal sessions or running commands.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-term-persist">
+                    <span class="toggle-title">Persist Sessions Across Restarts</span>
+                    <span class="switch"><input id="set-term-persist" type="checkbox" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
                 </div>
               </div>
             </div>

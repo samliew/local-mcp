@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { PtyManager, defaultShell } from './pty-manager.js';
+import { PtySupervisorClient } from './pty-supervisor.js';
 import { createTerminalTaskAgentTools } from './task-agent.js';
 import { createTerminalTools } from './tools.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
@@ -43,6 +44,8 @@ export class LocalTerminalService extends McpServiceBase {
    *   readOnly?: boolean,
    *   approvalRequired?: boolean,
    *   allowElevated?: boolean,
+   *   persistSessionsAcrossRestarts?: boolean,
+   *   dataDir?: string | null,
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   approvalTimeoutMs?: number,
    *   maxSessions?: number,
@@ -78,6 +81,8 @@ export class LocalTerminalService extends McpServiceBase {
 
     this.approvalRequired = options.approvalRequired ?? true;
     this.allowElevated = options.allowElevated ?? false;
+    this.persistSessionsAcrossRestarts = options.persistSessionsAcrossRestarts ?? false;
+    this._supervisor = options.dataDir ? new PtySupervisorClient({ dataDir: options.dataDir }) : null;
     this._elevatedHelper = options.elevatedHelper ?? null;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this.allowedShells = options.allowedShells ? [...options.allowedShells] : [];
@@ -91,6 +96,8 @@ export class LocalTerminalService extends McpServiceBase {
       idleTimeoutMs: options.idleTimeoutMs,
       getAllowedShells: () => this.allowedShells,
       elevatedHelper: this._elevatedHelper,
+      supervisor: this._supervisor,
+      isPersistEnabled: () => this.persistSessionsAcrossRestarts,
       onChange: () => this.notifyResourcesListChanged(),
     });
 
