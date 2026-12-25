@@ -1,0 +1,232 @@
+// @ts-check
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { DEFAULT_SSH_SETTINGS, SshHostStore } from './host-store.js';
+import { ManagedSshClient } from './ssh-client.js';
+import { createSshTools } from './tools.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SSH_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
+
+export const MCP_APP_SSH_PANEL_URI = 'ui://local-ssh/panel.html';
+
+/** @type {string | null | undefined} */
+let cachedSshPanelHtml;
+function loadSshPanelHtml() {
+  if (cachedSshPanelHtml !== undefined) return cachedSshPanelHtml;
+  try {
+    cachedSshPanelHtml = fs.readFileSync(SSH_PANEL_HTML_PATH, 'utf8');
+  } catch {
+    cachedSshPanelHtml = null;
+  }
+  return cachedSshPanelHtml;
+}
+
+/**
+ * `Local SSH` MCP service (`id: 'ssh'`, `routePrefix: '/ssh'`).
+ */
+export class LocalSshService extends McpServiceBase {
+  /**
+   * @param {{
+   *   enabled?: boolean,
+   *   trayEnabled?: boolean,
+   *   readOnly?: boolean,
+   *   disabledTools?: string[],
+   *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
+   *   approvalTimeoutMs?: number,
+   *   settingsStore?: import('../shared/settings-store.js').SettingsStore | null,
+   *   hostStore?: SshHostStore | null,
+   *   sshClient?: ManagedSshClient | null,
+   *   getSshSettings?: () => import('./host-store.js').SshServiceSettings,
+   *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
+   *   getFolderReadOnly?: () => boolean,
+   *   getDashboardUrl?: () => string,
+   *   isGlobalReadOnly?: () => boolean,
+   *   isEnforceRemoteTargetOptIn?: () => boolean,
+   *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
+   *   onStatusChanged?: () => void,
+   * }} [options]
+   */
+  constructor(options = {}) {
+    super({
+      id: 'ssh',
+      name: 'Local SSH',
+      description:
+        'Managed SSH and SFTP execution with TOFU host-key pinning, ProxyJump chaining, ~/.ssh/config import, and multi-host fan-out.',
+      routePrefix: '/ssh',
+      dashboardPath: '/ssh',
+      scopes: ['ssh:read', 'ssh:exec', 'ssh:write'],
+      enabled: options.enabled ?? false,
+      trayEnabled: options.trayEnabled ?? false,
+      readOnly: options.readOnly ?? false,
+      isGlobalReadOnly: options.isGlobalReadOnly,
+      isEnforceRemoteTargetOptIn: options.isEnforceRemoteTargetOptIn,
+      auditLog: options.auditLog ?? null,
+      approvalQueue: options.approvalQueue ?? null,
+    });
+
+    this._settingsStore = options.settingsStore ?? null;
+    this._authCooldown = options.authCooldown ?? null;
+    this._getSshSettings =
+      options.getSshSettings ??
+      (() => {
+        const raw = /** @type {Record<string, unknown>} */ (this._settingsStore?.get().services || {}).ssh;
+        return { ...DEFAULT_SSH_SETTINGS, .../** @type {any} */ (raw || {}) };
+      });
+    this._getFolderMounts = options.getFolderMounts;
+    this._getFolderReadOnly = options.getFolderReadOnly;
+    this._getDashboardUrl = options.getDashboardUrl ?? (() => 'http://127.0.0.1:8933');
+    this._onStatusChanged = options.onStatusChanged ?? (() => {});
+
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
+    this.disabledTools = new Set(options.disabledTools ?? []);
+    /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
+    this.state = this.enabled ? 'running' : 'stopped';
+
+    this._telemetry = {
+      totalRequests: 0,
+      commandsExecuted: 0,
+      sftpReads: 0,
+      sftpWrites: 0,
+      blockedRequests: 0,
+    };
+
+    const notifyChange = () => {
+      this.notifyToolsListChanged();
+      this._onStatusChanged();
+    };
+
+    this._hostStore =
+      options.hostStore ??
+      (this._settingsStore
+        ? new SshHostStore({ settingsStore: this._settingsStore, onChanged: notifyChange })
+        : new SshHostStore({
+            settingsStore: /** @type {any} */ ({
+              get: () => ({ services: { ssh: this._getSshSettings() }, sshSecrets: {} }),
+              update: async () => {},
+            }),
+            onChanged: notifyChange,
+          }));
+
+    this._sshClient =
+      options.sshClient ??
+      new ManagedSshClient({
+        hostStore: this._hostStore,
+        authCooldown: this._authCooldown,
+      });
+
+    for (const t of createSshTools({
+      getHostStore: () => this._hostStore,
+      getClient: () => this._sshClient,
+      getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
+      isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
+      getFolderMounts: this._getFolderMounts,
+      getFolderReadOnly: this._getFolderReadOnly,
+      onMetric: (kind) => {
+        if (kind === 'exec') this._telemetry.commandsExecuted += 1;
+        else if (kind === 'sftpRead') this._telemetry.sftpReads += 1;
+        else if (kind === 'sftpWrite') this._telemetry.sftpWrites += 1;
+        else if (kind === 'blocked') this._telemetry.blockedRequests += 1;
+      },
+    })) {
+      this.registerTool(t);
+    }
+
+    this.registerUiResource({
+      uri: MCP_APP_SSH_PANEL_URI,
+      name: 'Local SSH',
+      title: 'Local SSH',
+      description: 'Interactive Local SSH panel for inspecting managed hosts, host-key pins, and AI permissions.',
+      loadHtml: loadSshPanelHtml,
+    });
+
+    const buildPanelState = (/** @type {Record<string, unknown>} */ ctx) => {
+      const cfg = this._getSshSettings();
+      const dashBase =
+        typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl ? ctx.dashboardUrl : this._getDashboardUrl();
+      return {
+        isLocalhost: Boolean(ctx.isLocalhost),
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        state: this.state,
+        dashboardUrl: `${dashBase.replace(/\/+$/, '')}/ssh`,
+        settings: {
+          allowAiCommands: Boolean(cfg.allowAiCommands),
+          allowAiFiles: Boolean(cfg.allowAiFiles),
+          defaultTimeoutMs: cfg.defaultTimeoutMs,
+        },
+        hosts: this._hostStore.listHosts({ forAi: true }),
+      };
+    };
+
+    const panelArgsSchema = z.object({});
+    this.registerTool({
+      name: 'open_ssh_panel',
+      category: 'ui',
+      requiredScope: 'ssh:read',
+      description: 'Open the interactive Local SSH MCP App panel.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: panelArgsSchema,
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { resourceUri: MCP_APP_SSH_PANEL_URI } },
+      handler: async (_args, ctx) => buildPanelState(ctx),
+    });
+
+    this.registerTool({
+      name: 'ssh_panel_state',
+      category: 'ui',
+      requiredScope: 'ssh:read',
+      description: 'Internal refresh tool for the Local SSH MCP App panel.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: panelArgsSchema,
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+      handler: async (_args, ctx) => buildPanelState(ctx),
+    });
+  }
+
+  /** @returns {SshHostStore} */
+  get hostStore() {
+    return this._hostStore;
+  }
+
+  /** @returns {ManagedSshClient} */
+  get sshClient() {
+    return this._sshClient;
+  }
+
+  async start() {
+    this.state = this.enabled ? 'running' : 'stopped';
+  }
+
+  async stop() {
+    this.state = 'stopped';
+  }
+
+  /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
+  getHealth() {
+    const cfg = this._getSshSettings();
+    return {
+      id: this.id,
+      name: this.name,
+      routePrefix: this.routePrefix,
+      port: null,
+      dashboardPath: this.dashboardPath,
+      enabled: this.enabled,
+      trayEnabled: this.trayEnabled,
+      state: this.state,
+      details: {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        hostCount: cfg.hosts.length,
+        pinnedHostCount: Object.keys(cfg.knownHostKeys || {}).length,
+        allowAiCommands: Boolean(cfg.allowAiCommands),
+        allowAiFiles: Boolean(cfg.allowAiFiles),
+        telemetry: { ...this._telemetry },
+      },
+    };
+  }
+}

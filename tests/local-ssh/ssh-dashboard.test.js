@@ -1,0 +1,83 @@
+// @ts-check
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import vm from 'node:vm';
+import { renderSshDashboardHtml } from '../../src/local-ssh/dashboard-view.js';
+import { SshHostStore } from '../../src/local-ssh/host-store.js';
+import { LocalSshService } from '../../src/local-ssh/service.js';
+import { SettingsStore } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
+
+describe('Local SSH Dashboard & Service', () => {
+  it('renders /ssh dashboard HTML with valid inline scripts and no native alert/confirm/prompt', () => {
+    const html = renderSshDashboardHtml({
+      services: [{ id: 'ssh', label: 'Local SSH', dashboardPath: '/ssh', running: true }],
+      paused: false,
+      settings: { allowAiCommands: false, allowAiFiles: false, disabledTools: [] },
+      hosts: [
+        {
+          id: 'pq-vps',
+          name: 'pq-vps',
+          hostname: '203.0.113.10',
+          port: 22,
+          username: 'ubuntu',
+          group: 'prod',
+          tags: ['web'],
+          knownHostPinned: true,
+          knownHostFingerprint: 'SHA256:abc123',
+          allowAiCommands: true,
+          allowAiFiles: false,
+          allowRemoteMcp: false,
+        },
+      ],
+      tools: [{ name: 'ssh_list_hosts', description: 'List SSH hosts' }],
+      telemetry: { totalRequests: 5, commandsExecuted: 2, sftpReads: 1, sftpWrites: 0 },
+      auditEntries: [],
+      dashboardSections: {},
+      sharedSettings: {},
+      readOnly: false,
+    });
+
+    assert.match(html, /pq-vps/);
+    assert.match(html, /203\.0\.113\.10/);
+    assert.doesNotMatch(html, /<style[\s>]/i);
+    assert.doesNotMatch(html, /\bwindow\.(alert|confirm|prompt)\s*\(/);
+
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scripts.length >= 1, 'must include inline script');
+    for (let i = 0; i < scripts.length; i += 1) {
+      assert.doesNotThrow(
+        () => new vm.Script(scripts[i][1], { filename: `ssh-dashboard-script-${i}.js` }),
+        `inline script #${i} must compile`
+      );
+    }
+  });
+
+  it('registers 7 SSH MCP tools plus MCP App panel tools on LocalSshService', async (t) => {
+    const tmpDir = await createTempDir('lmcp-ssh-svc-', t);
+    const settingsStore = new SettingsStore(path.join(tmpDir, 'settings.json'));
+    const hostStore = new SshHostStore({ settingsStore });
+    const service = new LocalSshService({ enabled: true, settingsStore, hostStore });
+    await service.start();
+    const tools = service.listActiveTools();
+    const names = tools.map((tool) => tool.name);
+    for (const expected of [
+      'ssh_list_hosts',
+      'ssh_exec',
+      'ssh_exec_batch',
+      'ssh_read_file',
+      'ssh_list_dir',
+      'ssh_upload_file',
+      'ssh_download_file',
+      'open_ssh_panel',
+      'ssh_panel_state',
+    ]) {
+      assert.ok(names.includes(expected), `missing tool ${expected}`);
+    }
+    const status = service.getStatus();
+    assert.equal(status.id, 'ssh');
+    assert.equal(status.state, 'running');
+    await service.stop();
+  });
+});

@@ -27,6 +27,8 @@ import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dash
 import { handleAutomationRoutes } from './dashboard-routes/automation-routes.js';
 import { handleConnectorRoutes } from './dashboard-routes/connector-routes.js';
 import { handleDbRoutes } from './dashboard-routes/db-routes.js';
+import { handleSshRoutes } from './dashboard-routes/ssh-routes.js';
+import { renderSshDashboardHtml } from '../local-ssh/dashboard-view.js';
 import { handleDownloadRoutes } from './dashboard-routes/download-routes.js';
 import { buildServiceNavItems, escapeHtml } from './dashboard-shell.js';
 import {
@@ -247,6 +249,14 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(id: string) => Promise<Record<string, unknown>>} [refreshConnectorMcp]
  * @property {(id: string) => Promise<Record<string, unknown>>} [disconnectConnectorMcp]
  * @property {() => Promise<Record<string, unknown>>} [getDbDashboardState]
+ * @property {() => Promise<Record<string, unknown>>} [getSshDashboardState]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSshSettings]
+ * @property {(host: Record<string, unknown>) => Promise<Record<string, unknown>>} [sshUpsertHost]
+ * @property {(id: string) => Promise<Record<string, unknown>>} [sshDeleteHost]
+ * @property {(id: string, secrets: Record<string, unknown>) => Promise<Record<string, unknown>>} [sshSetSecrets]
+ * @property {(id: string, opts?: { pinHostKey?: boolean }) => Promise<Record<string, unknown>>} [sshTestHost]
+ * @property {(opts: { format: 'ssh-config' | 'ansible', content?: string }) => Promise<Record<string, unknown>>} [sshImportConfig]
+ * @property {(hosts: string[], command: string) => Promise<Record<string, unknown>>} [sshExecBatch]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDbSettings]
  * @property {(connInput: Record<string, unknown>) => Promise<Record<string, unknown>>} [dbUpsert]
  * @property {(id: string, secrets: Record<string, unknown>) => Promise<Record<string, unknown>>} [dbSetSecrets]
@@ -796,6 +806,7 @@ function isLoopbackOnlyGetApiPath(pathname) {
     pathname.startsWith('/api/oauth') ||
     pathname.startsWith('/api/connector/secrets') ||
     pathname.startsWith('/api/db/secrets') ||
+    pathname.startsWith('/api/ssh/secrets') ||
     pathname.startsWith('/api/agent/secrets') ||
     pathname.startsWith('/api/elevated')
   );
@@ -1441,6 +1452,20 @@ export class DashboardServer {
             dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
             ...connectorState,
           })
+        );
+        await sendDashboardHtml(req, res, 200, html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/ssh') {
+        if (!this._controller.getSshDashboardState) {
+          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local SSH service'));
+          return;
+        }
+        const html = renderSshDashboardHtml(
+          /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ (
+            maybeRedactSsrState(await this._controller.getSshDashboardState())
+          )
         );
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -3394,6 +3419,7 @@ export class DashboardServer {
       };
       if (await handleConnectorRoutes(routeCtx)) return;
       if (await handleDbRoutes(routeCtx)) return;
+      if (await handleSshRoutes(routeCtx)) return;
       if (await handleAutomationRoutes(routeCtx)) return;
       if (await handleDownloadRoutes(routeCtx)) return;
 

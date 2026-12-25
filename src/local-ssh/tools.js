@@ -1,0 +1,365 @@
+// @ts-check
+import { readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
+import { zodToToolInputSchema } from '../shared/schemas.js';
+
+const MAX_TRANSFER_BYTES = 10 * 1024 * 1024;
+
+const sshListHostsSchema = z.object({
+  group: z.string().optional(),
+  tag: z.string().optional(),
+});
+
+const sshExecSchema = z.object({
+  host: z.string().min(1),
+  command: z.string().min(1),
+  timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
+});
+
+const sshExecBatchSchema = z.object({
+  hosts: z.array(z.string().min(1)).min(1).max(10),
+  command: z.string().min(1),
+  concurrency: z.number().int().min(1).max(5).optional(),
+  timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
+});
+
+const sshReadFileSchema = z.object({
+  host: z.string().min(1),
+  remotePath: z.string().min(1),
+  maxBytes: z.number().int().min(256).max(262_144).optional(),
+});
+
+const sshListDirSchema = z.object({
+  host: z.string().min(1),
+  remotePath: z.string().min(1),
+});
+
+const sshUploadFileSchema = z.object({
+  host: z.string().min(1),
+  mount: z.string().min(1),
+  localPath: z.string().min(1),
+  remotePath: z.string().min(1),
+});
+
+const sshDownloadFileSchema = z.object({
+  host: z.string().min(1),
+  remotePath: z.string().min(1),
+  mount: z.string().min(1),
+  localPath: z.string().min(1),
+});
+
+/**
+ * Ensures a resolved local path is strictly outside `~/.local-mcp/`.
+ *
+ * @param {string} absPath
+ */
+function assertNotInsideLocalMcpDataDir(absPath) {
+  const normalized = path.resolve(absPath);
+  const blockedDir = path.resolve(path.join(os.homedir(), '.local-mcp'));
+  const rel = path.relative(blockedDir, normalized);
+  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+    throw new Error('Transfers involving ~/.local-mcp/ are strictly forbidden.');
+  }
+}
+
+/**
+ * Creates the 7 MCP tools for `LocalSshService`.
+ *
+ * @param {{
+ *   getHostStore: () => import('./host-store.js').SshHostStore,
+ *   getClient: () => import('./ssh-client.js').ManagedSshClient,
+ *   getReadOnly: () => boolean,
+ *   isEnforceRemoteTargetOptIn: () => boolean,
+ *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
+ *   getFolderReadOnly?: () => boolean,
+ *   onMetric?: (kind: 'exec' | 'sftpRead' | 'sftpWrite' | 'blocked') => void,
+ * }} options
+ * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
+ */
+export function createSshTools(options) {
+  const onMetric = options.onMetric ?? (() => {});
+
+  /**
+   * Resolves and authorises a host for AI tool access.
+   *
+   * @param {string} hostRef
+   * @param {{ isRemoteClient?: boolean }} ctx
+   * @param {'commands' | 'files' | 'read'} mode
+   */
+  const resolveAuthorisedHost = (hostRef, ctx, mode) => {
+    const store = options.getHostStore();
+    const cfg = store.getSettings();
+    const host = store.resolveHost(hostRef);
+    if (!host || !host.enabled) {
+      onMetric('blocked');
+      throw new Error(`SSH host "${hostRef}" not found or disabled.`);
+    }
+    if (
+      !isTargetAllowedForCaller(
+        host,
+        { isRemoteClient: Boolean(ctx.isRemoteClient) },
+        { enforceRemoteTargetOptIn: options.isEnforceRemoteTargetOptIn() }
+      )
+    ) {
+      onMetric('blocked');
+      throw new Error(`SSH host "${host.name}" is not enabled for Remote MCP access.`);
+    }
+    if (mode === 'commands') {
+      if (options.getReadOnly()) {
+        onMetric('blocked');
+        throw new Error('SSH command execution is blocked in Read-Only mode.');
+      }
+      if (!cfg.allowAiCommands || !host.allowAiCommands) {
+        onMetric('blocked');
+        throw new Error(
+          `SSH command execution is disabled for "${host.name}". Enable both global AI Commands and per-host allowAiCommands in /ssh.`
+        );
+      }
+    } else if (mode === 'files') {
+      if (options.getReadOnly()) {
+        onMetric('blocked');
+        throw new Error('SSH file transfers are blocked in Read-Only mode.');
+      }
+      if (!cfg.allowAiFiles || !host.allowAiFiles) {
+        onMetric('blocked');
+        throw new Error(
+          `SSH file transfer is disabled for "${host.name}". Enable both global AI Files and per-host allowAiFiles in /ssh.`
+        );
+      }
+    } else if (mode === 'read') {
+      const canCmd = cfg.allowAiCommands && host.allowAiCommands;
+      const canFiles = cfg.allowAiFiles && host.allowAiFiles;
+      if (!canCmd && !canFiles) {
+        onMetric('blocked');
+        throw new Error(
+          `SSH read access is disabled for "${host.name}". Enable allowAiCommands or allowAiFiles in /ssh.`
+        );
+      }
+    }
+    return { host, cfg };
+  };
+
+  return [
+    {
+      name: 'ssh_list_hosts',
+      category: 'read',
+      requiredScope: 'ssh:read',
+      description:
+        'List enabled SSH hosts configured in Local SSH (excludes passwords, private keys, and operator notes).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: sshListHostsSchema,
+      inputSchema: zodToToolInputSchema(sshListHostsSchema),
+      handler: async (args, ctx) => {
+        const store = options.getHostStore();
+        const hosts = store.listHosts({
+          forAi: true,
+          isRemoteClient: Boolean(ctx.isRemoteClient),
+          enforceRemoteTargetOptIn: options.isEnforceRemoteTargetOptIn(),
+          group: typeof args.group === 'string' ? args.group : undefined,
+          tag: typeof args.tag === 'string' ? args.tag : undefined,
+        });
+        return { hosts };
+      },
+    },
+    {
+      name: 'ssh_exec',
+      category: 'exec',
+      requiredScope: 'ssh:exec',
+      description:
+        'Run a single command on an approved SSH host with pinned host-key verification and 64 KiB output cap.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: sshExecSchema,
+      inputSchema: zodToToolInputSchema(sshExecSchema),
+      handler: async (args, ctx) => {
+        const { host, cfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'commands');
+        await ctx.requireApproval('ssh_exec', { host: host.name, command: args.command });
+        const result = await options.getClient().execCommand(host, String(args.command || ''), {
+          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
+          maxBytes: cfg.maxOutputBytes,
+          signal: ctx.signal,
+        });
+        onMetric('exec');
+        return { hostId: host.id, host: host.name, ...result };
+      },
+    },
+    {
+      name: 'ssh_exec_batch',
+      category: 'exec',
+      requiredScope: 'ssh:exec',
+      description: 'Run a command across up to 10 approved SSH hosts with bounded concurrency and per-host results.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: sshExecBatchSchema,
+      inputSchema: zodToToolInputSchema(sshExecBatchSchema),
+      handler: async (args, ctx) => {
+        const hostRefs = Array.isArray(args.hosts) ? args.hosts.map((h) => String(h)) : [];
+        const command = String(args.command || '');
+        const concurrency = Math.min(5, Math.max(1, Number(args.concurrency) || 3));
+        const resolved = hostRefs.map((ref) => resolveAuthorisedHost(ref, ctx, 'commands'));
+        await ctx.requireApproval('ssh_exec_batch', {
+          hosts: resolved.map((r) => r.host.name),
+          command,
+        });
+
+        /** @type {Array<Record<string, unknown>>} */
+        const results = new Array(resolved.length);
+        let nextIdx = 0;
+        const workers = Math.min(concurrency, resolved.length);
+        await Promise.all(
+          Array.from({ length: workers }, async () => {
+            while (nextIdx < resolved.length) {
+              const i = nextIdx++;
+              const { host, cfg } = resolved[i];
+              try {
+                const r = await options.getClient().execCommand(host, command, {
+                  timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
+                  maxBytes: cfg.maxOutputBytes,
+                  signal: ctx.signal,
+                });
+                onMetric('exec');
+                results[i] = { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
+              } catch (err) {
+                results[i] = {
+                  ok: false,
+                  hostId: host.id,
+                  host: host.name,
+                  exitCode: -1,
+                  stdout: '',
+                  stderr: err instanceof Error ? err.message : String(err),
+                  truncated: false,
+                  durationMs: 0,
+                };
+              }
+            }
+          })
+        );
+        const failedHostIds = results.filter((r) => !r.ok).map((r) => String(r.hostId));
+        return {
+          ok: failedHostIds.length === 0,
+          total: results.length,
+          succeeded: results.length - failedHostIds.length,
+          failed: failedHostIds.length,
+          failedHostIds,
+          results,
+        };
+      },
+    },
+    {
+      name: 'ssh_read_file',
+      category: 'read',
+      requiredScope: 'ssh:read',
+      description: 'Read up to 64 KiB from a remote file over SFTP on an approved SSH host.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: sshReadFileSchema,
+      inputSchema: zodToToolInputSchema(sshReadFileSchema),
+      handler: async (args, ctx) => {
+        const { host, cfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
+        const result = await options.getClient().sftpReadFile(host, String(args.remotePath || ''), {
+          maxBytes: args.maxBytes !== undefined ? Number(args.maxBytes) : cfg.maxOutputBytes,
+        });
+        onMetric('sftpRead');
+        return { hostId: host.id, host: host.name, ...result };
+      },
+    },
+    {
+      name: 'ssh_list_dir',
+      category: 'read',
+      requiredScope: 'ssh:read',
+      description: 'List entries in a remote directory over SFTP on an approved SSH host.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: sshListDirSchema,
+      inputSchema: zodToToolInputSchema(sshListDirSchema),
+      handler: async (args, ctx) => {
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
+        const result = await options.getClient().sftpListDir(host, String(args.remotePath || ''));
+        onMetric('sftpRead');
+        return { hostId: host.id, host: host.name, ...result };
+      },
+    },
+    {
+      name: 'ssh_upload_file',
+      category: 'write',
+      requiredScope: 'ssh:write',
+      description:
+        'Upload a file from an approved Local Folder mount to a remote SSH host over SFTP (requires approval).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: sshUploadFileSchema,
+      inputSchema: zodToToolInputSchema(sshUploadFileSchema),
+      handler: async (args, ctx) => {
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
+        const mounts = options.getFolderMounts?.();
+        if (!mounts) {
+          throw new Error('Local Folder mounts are required for ssh_upload_file.');
+        }
+        const { absPath, mount } = await mounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.localPath || ''),
+        });
+        assertNotInsideLocalMcpDataDir(absPath);
+        await ctx.requireApproval('ssh_upload_file', {
+          host: host.name,
+          mount: mount.name,
+          localPath: args.localPath,
+          remotePath: args.remotePath,
+        });
+        const data = await readFile(absPath);
+        if (data.length > MAX_TRANSFER_BYTES) {
+          throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
+        }
+        const res = await options.getClient().sftpWriteFile(host, String(args.remotePath || ''), data);
+        onMetric('sftpWrite');
+        return { ok: true, hostId: host.id, host: host.name, ...res };
+      },
+    },
+    {
+      name: 'ssh_download_file',
+      category: 'write',
+      requiredScope: 'ssh:write',
+      description: 'Download a remote file over SFTP into a writable Local Folder mount (requires approval).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      zodSchema: sshDownloadFileSchema,
+      inputSchema: zodToToolInputSchema(sshDownloadFileSchema),
+      handler: async (args, ctx) => {
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
+        if (options.getFolderReadOnly?.()) {
+          throw new Error('Local Folder is in Read-Only mode; cannot write downloaded file.');
+        }
+        const mounts = options.getFolderMounts?.();
+        if (!mounts) {
+          throw new Error('Local Folder mounts are required for ssh_download_file.');
+        }
+        const { absPath, mount } = await mounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.localPath || ''),
+        });
+        if (mount.readOnly) {
+          throw new Error(`Mount "${mount.name}" is read-only.`);
+        }
+        assertNotInsideLocalMcpDataDir(absPath);
+        await ctx.requireApproval('ssh_download_file', {
+          host: host.name,
+          remotePath: args.remotePath,
+          mount: mount.name,
+          localPath: args.localPath,
+        });
+        const fetched = await options.getClient().sftpReadFile(host, String(args.remotePath || ''), {
+          maxBytes: 262_144,
+        });
+        await writeFile(absPath, Buffer.from(fetched.content, 'utf8'));
+        onMetric('sftpWrite');
+        return {
+          ok: true,
+          hostId: host.id,
+          host: host.name,
+          remotePath: fetched.path,
+          mount: mount.name,
+          localPath: args.localPath,
+          bytesWritten: fetched.bytesRead,
+          truncated: fetched.truncated,
+        };
+      },
+    },
+  ];
+}

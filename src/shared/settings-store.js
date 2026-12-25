@@ -361,6 +361,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {ConnectorServiceSettings} connector
  * @property {DbServiceSettings} db
  * @property {AutomationServiceSettings} automation
+ * @property {Record<string, any>} [ssh]
  */
 
 /**
@@ -496,6 +497,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} agentVertexModel
  * @property {string} agentAnthropicModel
  * @property {Partial<Record<SecretProviderId, string>>} agentSecrets
+ * @property {Record<string, Record<string, string>>} [sshSecrets]
  * @property {boolean} playwrightIgnoreRoots
  * @property {number} playwrightNavigationTimeoutMs
  * @property {number} playwrightActionTimeoutMs
@@ -647,6 +649,21 @@ export const DEFAULT_CONNECTOR_SETTINGS = {
     cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
   },
   connections: [],
+};
+
+export const DEFAULT_SSH_SETTINGS = {
+  enabled: false,
+  trayEnabled: false,
+  readOnly: false,
+  allowAiCommands: false,
+  allowAiFiles: false,
+  defaultTimeoutMs: 30_000,
+  maxOutputBytes: 65_536,
+  hosts: /** @type {Array<Record<string, unknown>>} */ ([]),
+  groups: /** @type {Record<string, Record<string, unknown>>} */ ({}),
+  knownHostKeys: /** @type {Record<string, Record<string, unknown>>} */ ({}),
+  disabledTools: /** @type {string[]} */ ([]),
+  enableOpenApi: false,
 };
 
 /** @type {DbServiceSettings} */
@@ -2117,6 +2134,26 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       connector: mergeConnectorSettings(base.services?.connector, DEFAULT_CONNECTOR_SETTINGS),
       db: mergeDbSettings(base.services?.db, DEFAULT_DB_SETTINGS),
       automation: mergeAutomationSettings(base.services?.automation, DEFAULT_AUTOMATION_SETTINGS),
+      ssh: {
+        ...DEFAULT_SSH_SETTINGS,
+        .../** @type {any} */ (base.services?.ssh ?? {}),
+        hosts: Array.isArray(/** @type {any} */ (base.services)?.ssh?.hosts)
+          ? [.../** @type {any} */ (base.services).ssh.hosts]
+          : [],
+        groups:
+          /** @type {any} */ (base.services)?.ssh?.groups &&
+          typeof (/** @type {any} */ (base.services).ssh.groups) === 'object'
+            ? { .../** @type {any} */ (base.services).ssh.groups }
+            : {},
+        knownHostKeys:
+          /** @type {any} */ (base.services)?.ssh?.knownHostKeys &&
+          typeof (/** @type {any} */ (base.services).ssh.knownHostKeys) === 'object'
+            ? { .../** @type {any} */ (base.services).ssh.knownHostKeys }
+            : {},
+        disabledTools: Array.isArray(/** @type {any} */ (base.services)?.ssh?.disabledTools)
+          ? [.../** @type {any} */ (base.services).ssh.disabledTools]
+          : [],
+      },
     },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
@@ -2124,6 +2161,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     agentDisabledProviders: [...base.agentDisabledProviders],
     agentLocalModels: { ...base.agentLocalModels },
     agentSecrets: { ...(base.agentSecrets ?? {}) },
+    sshSecrets: { .../** @type {any} */ (base.sshSecrets ?? {}) },
     agentLocalFallbackOrder: [...base.agentLocalFallbackOrder],
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
     dashboardCollapsedSections: { ...base.dashboardCollapsedSections },

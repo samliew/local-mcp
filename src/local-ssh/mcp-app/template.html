@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local SSH</title>
+    <style>
+      /* <!--BASE_CSS--> */
+      .host-sub {
+        font-size: 12px;
+        color: var(--color-text-secondary, #6b7280);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="title-wrap">
+        <h1 class="title">Local SSH</h1>
+        <div class="badges">
+          <span id="badge-status" class="badge">Connecting…</span>
+          <span id="badge-count" class="badge">0 hosts</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="readonly-notice" class="notice hidden" role="status"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Local SSH sections">
+      <button
+        id="tab-btn-hosts"
+        class="tab-btn active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-hosts"
+      >
+        Hosts
+      </button>
+      <button
+        id="tab-btn-safety"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-safety"
+        tabindex="-1"
+      >
+        Permissions
+      </button>
+    </nav>
+
+    <section id="panel-hosts" role="tabpanel" aria-labelledby="tab-btn-hosts">
+      <div class="card">
+        <div id="hosts-wrap" class="empty">Loading hosts…</div>
+      </div>
+    </section>
+
+    <section id="panel-safety" class="hidden" role="tabpanel" aria-labelledby="tab-btn-safety">
+      <div id="safety-kpi" class="kv-grid"></div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      /* <!--APP_SCRIPT--> */
+    </script>
+  </body>
+</html>

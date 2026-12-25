@@ -3,6 +3,8 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import open from 'open';
@@ -51,6 +53,8 @@ import { serializeWorkflowDocument } from '../local-automation/schema.js';
 import { verifyWorkflowApprovalGrant } from '../local-automation/workflow-runner.js';
 import { LocalAutomationService } from '../local-automation/service.js';
 import { LocalDbService } from '../local-db/service.js';
+import { LocalSshService } from '../local-ssh/service.js';
+import { parseAnsibleInventory, parseSshConfig } from '../local-ssh/config-importer.js';
 import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
@@ -752,6 +756,30 @@ export class LocalBrowserMcpOrchestrator {
     });
     this.registry.register(this.connectorService);
     this.registry.register(this.dbService);
+
+    const initialSshCfg = /** @type {any} */ (initialSettings.services)?.ssh || {};
+    /** @type {LocalSshService} */
+    this.sshService = new LocalSshService({
+      enabled: Boolean(initialSshCfg.enabled),
+      authCooldown: this.authCooldown,
+      trayEnabled: Boolean(initialSshCfg.trayEnabled),
+      readOnly: Boolean(initialSshCfg.readOnly),
+      disabledTools: Array.isArray(initialSshCfg.disabledTools) ? initialSshCfg.disabledTools : [],
+      auditLog: this.auditLog,
+      approvalQueue: this.approvalQueue,
+      settingsStore: this.settingsStore,
+      getFolderMounts: () => this.folderService.mounts,
+      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.get().readOnlyMode,
+      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
+      onStatusChanged: () => {
+        if (!this._stopping) {
+          this.dashboard?.broadcastEvent('ssh_status', this.sshService.getStatus());
+        }
+      },
+    });
+    this.registry.register(this.sshService);
 
     /** @type {LocalAutomationService} */
     this.automationService = new LocalAutomationService({
@@ -1817,6 +1845,82 @@ export class LocalBrowserMcpOrchestrator {
           return { connection };
         },
         dbTest: async (id) => this.dbService.testConnection(id),
+        getSshDashboardState: async () => {
+          const s = this.settingsStore.get();
+          const sshCfg = this.sshService.hostStore.getSettings();
+          return {
+            services: this.registry.list().map((svc) => svc.getStatus()),
+            enabled: this.sshService.enabled,
+            state: this.sshService.state,
+            readOnly: this.sshService.readOnly || s.readOnlyMode,
+            openApiEnabled: Boolean(/** @type {any} */ (sshCfg).enableOpenApi),
+            settings: sshCfg,
+            sharedSettings: this.settingsStore.getPublic(),
+            hosts: this.sshService.hostStore.listHosts({ forAi: false }),
+            tools: this.sshService.listRegisteredTools(),
+            telemetry: this.sshService.getHealth().details?.telemetry || {},
+            auditEntries: this.auditLog
+              .getRecent(80)
+              .filter((e) => String(e.transport) === 'ssh' || String(e.toolName || '').startsWith('ssh_')),
+            dashboardSections: s.dashboardCollapsedSections ?? {},
+            paused: this.proxy.isPaused(),
+          };
+        },
+        updateSshSettings: async (patch) => {
+          await this.applySettings(/** @type {any} */ ({ services: { ssh: patch } }));
+          return { ok: true, settings: this.sshService.hostStore.getSettings() };
+        },
+        sshUpsertHost: async (host) => {
+          const saved = await this.sshService.hostStore.upsertHost(host);
+          return /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (saved));
+        },
+        sshDeleteHost: async (id) => this.sshService.hostStore.deleteHost(id),
+        sshSetSecrets: async (id, secrets) => {
+          await this.sshService.hostStore.setHostSecrets(id, /** @type {any} */ (secrets));
+          return { ok: true };
+        },
+        sshTestHost: async (id, opts) => {
+          const host = this.sshService.hostStore.resolveHost(id);
+          if (!host) throw new Error(`Unknown SSH host "${id}".`);
+          return this.sshService.sshClient.testConnection(host, opts);
+        },
+        sshImportConfig: async (opts) => {
+          let rawText = opts.content;
+          if (!rawText && opts.format === 'ssh-config') {
+            rawText = await readFile(path.join(os.homedir(), '.ssh', 'config'), 'utf8');
+          }
+          if (!rawText) throw new Error('No SSH config or Ansible inventory content provided.');
+          if (opts.format === 'ansible') {
+            const parsed = parseAnsibleInventory(rawText);
+            const res = await this.sshService.hostStore.importHosts(parsed.hosts, parsed.groups);
+            return { ...res, warnings: parsed.warnings };
+          }
+          const parsed = await parseSshConfig(rawText);
+          const res = await this.sshService.hostStore.importHosts(parsed.hosts);
+          return { ...res, warnings: parsed.warnings };
+        },
+        sshExecBatch: async (hostIds, command) => {
+          const results = await Promise.all(
+            hostIds.slice(0, 10).map(async (ref) => {
+              const host = this.sshService.hostStore.resolveHost(ref);
+              if (!host) return { ok: false, hostId: ref, host: ref, stderr: 'Host not found', exitCode: -1 };
+              try {
+                const r = await this.sshService.sshClient.execCommand(host, command);
+                return { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
+              } catch (err) {
+                return {
+                  ok: false,
+                  hostId: host.id,
+                  host: host.name,
+                  stderr: err instanceof Error ? err.message : String(err),
+                  exitCode: -1,
+                };
+              }
+            })
+          );
+          const failedHostIds = results.filter((r) => !r.ok).map((r) => String(r.hostId));
+          return { ok: failedHostIds.length === 0, failedHostIds, results };
+        },
         getAutomationDashboardState: async () => {
           const s = this.settingsStore.get();
           const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
@@ -5211,6 +5315,7 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('gateway', () => this.gateway.stop());
     await safeStop('automationService', () => this.automationService.stop());
     await safeStop('dbService', () => this.dbService.stop());
+    await safeStop('sshService', () => this.sshService.stop());
     await safeStop('connectorService', () => this.connectorService.stop());
     await safeStop('folderService', () => this.folderService.stop());
     await safeStop('terminalService', () => this.terminalService.stop());
