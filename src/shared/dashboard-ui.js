@@ -332,7 +332,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <div class="field-desc">In extension mode, bypasses the browser extension "Allow" approval prompt.</div>
               </div>
             </div>
-            <details class="mt-10" data-section-id="sec-browser-engine-controls">
+            <details class="sec-details mt-10" data-section-id="sec-browser-engine-controls">
               <summary class="section-summary">
                 <span class="summary-left"><span class="chevron">▾</span>Engine, Profile &amp; Session Controls</span>
               </summary>

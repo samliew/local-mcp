@@ -28,6 +28,7 @@ import {
   mergeAutomationSettings,
   resolvePageSetupDismissed,
 } from '../shared/settings-store.js';
+import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 import { serializeWorkflowDocument } from './schema.js';
 
 const SAMPLE_WORKFLOW_YAML = `id: daily-health-check
@@ -593,7 +594,18 @@ export function renderAutomationDashboardView(data) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'automation', enableOpenApi, openApiUrl })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly)}
+          ${renderToolTogglesHtml(
+            tools,
+            disabledTools,
+            effectiveReadOnly,
+            [],
+            [
+              { key: 'automation', label: 'Workflows & Schedules' },
+              { key: 'macro', label: 'Exposed Macros' },
+              { key: 'panel', label: 'MCP App Panel' },
+            ],
+            { globalReadOnly, descriptions: TOOL_LAYMAN_DESCRIPTIONS }
+          )}
         </div>
       </details>
     </div>

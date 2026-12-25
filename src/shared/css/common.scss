@@ -3667,6 +3667,10 @@ dialog.lmcp-diff-dialog {
   margin-bottom: 16px;
 }
 
+.hub-panel > .hub-card + .hub-card {
+  margin-top: 16px;
+}
+
 .hub-update-actions {
   margin-top: 14px;
   flex-wrap: wrap;

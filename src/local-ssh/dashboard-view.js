@@ -84,7 +84,22 @@ export function renderSshDashboardHtml(state) {
   const auditEntries = Array.isArray(state.auditEntries) ? state.auditEntries : [];
   const collapsed = state.dashboardSections || {};
   const setupDismissed = resolvePageSetupDismissed(state.sharedSettings, 'ssh');
-  const effectiveReadOnly = Boolean(state.readOnly);
+  const globalReadOnly = Boolean(state.globalReadOnly ?? state.sharedSettings?.readOnlyMode);
+  const serviceReadOnly = Boolean(sshCfg.readOnly);
+  const effectiveReadOnly = globalReadOnly || serviceReadOnly || Boolean(state.readOnly);
+  const isPaused = Boolean(state.paused);
+  const svcEnabled = state.enabled !== false && sshCfg.enabled !== false;
+  const svcState = String(state.state || (svcEnabled ? 'running' : 'stopped'));
+  const svcStatusText = !svcEnabled ? 'DISABLED' : isPaused ? 'STOPPED' : svcState.toUpperCase();
+  const sshSvc = services.find((sv) => sv && sv.id === 'ssh');
+  const sshHasIssue = Boolean(
+    svcEnabled && (svcState !== 'running' || (sshSvc && sshSvc.state !== 'running') || sshSvc?.lastError)
+  );
+  const enabledHostCount = hosts.filter((h) => h.enabled !== false).length;
+  const pinnedCount = hosts.filter((h) => h.knownHostPinned).length;
+  const aiExecHostCount = hosts.filter((h) => h.allowAiCommands).length;
+  const aiSftpHostCount = hosts.filter((h) => h.allowAiFiles).length;
+  const availableToolCount = tools.filter((t) => !disabledTools.includes(t.name)).length;
 
   const bodyHtml = `
     ${renderSetupSection({
@@ -117,6 +132,44 @@ export function renderSshDashboardHtml(state) {
       ],
     })}
 
+    <div id="sec-overview" class="card section">
+      <details class="sec-details" data-section-id="sec-ssh-overview"${sectionOpenAttr(collapsed, 'sec-ssh-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid mb-0">
+            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
+              <h2>Security Posture</h2>
+              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED'}</div>
+              <div class="meta">TOFU Key Pinning • Tools: ${availableToolCount} • AI Exec: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}</div>
+              <div class="controls">
+                <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local SSH (blocks remote commands and SFTP writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
+              <h2>Service Status</h2>
+              <div class="metric">${escapeHtml(svcStatusText)}</div>
+              <div class="controls">
+                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="ssh" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
+                <button type="button" class="btn" data-action="restart-service" data-service="ssh" data-mode="quick" data-tooltip="Reload Local SSH service without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="ssh" data-mode="full" data-tooltip="Fully stop and restart the Local SSH service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+                <button type="button" class="btn${sshHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="ssh" data-tooltip="Run diagnostics and auto-repair for Local SSH.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
+              </div>
+            </div>
+            <div class="card overview-card">
+              <h2>SSH Hosts</h2>
+              <div class="metric">${enabledHostCount} / ${hosts.length}</div>
+              <div class="meta">Pinned: ${pinnedCount} • AI Exec: ${aiExecHostCount} • AI SFTP: ${aiSftpHostCount}</div>
+              <div class="controls">
+                <a class="btn" href="#sec-ssh-hosts">Host Library</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
     ${renderTelemetrySection({
       sectionId: 'sec-ssh-telemetry',
       collapsedMap: collapsed,
@@ -126,7 +179,7 @@ export function renderSshDashboardHtml(state) {
       p95Ms: 0,
       metrics: [
         { label: 'Hosts', value: hosts.length, id: 'ssh-kpi-hosts' },
-        { label: 'Pinned Keys', value: hosts.filter((h) => h.knownHostPinned).length, id: 'ssh-kpi-pinned' },
+        { label: 'Pinned Keys', value: pinnedCount, id: 'ssh-kpi-pinned' },
         { label: 'Commands Run', value: Number(telemetry.commandsExecuted ?? 0), id: 'ssh-kpi-exec' },
         {
           label: 'SFTP Transfers',
@@ -138,7 +191,7 @@ export function renderSshDashboardHtml(state) {
 
     <div id="sec-ssh-hosts" class="card section">
       <details class="sec-details" data-section-id="sec-ssh-hosts"${sectionOpenAttr(collapsed, 'sec-ssh-hosts')}>
-        <summary><span class="summary-left"><span class="chevron">▾</span>SSH Host Library (${hosts.length})</span></summary>
+        <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>SSH Host Library (${hosts.length})</span></summary>
         <div class="sec-body">
           <div class="table-wrap">
             <table>
@@ -167,10 +220,27 @@ export function renderSshDashboardHtml(state) {
               <label>ProxyJump (optional) <input type="text" id="ssh-host-jump" placeholder="bastion" /></label>
               <label>Notes (operator-only) <input type="text" id="ssh-host-notes" placeholder="Never sent to AI" /></label>
             </div>
-            <div class="controls mt-8">
-              <label class="inline-check"><input type="checkbox" id="ssh-host-allow-cmd" /> Allow AI Commands</label>
-              <label class="inline-check"><input type="checkbox" id="ssh-host-allow-files" /> Allow AI SFTP</label>
-              <label class="inline-check"><input type="checkbox" id="ssh-host-allow-remote" /> Allow Remote MCP</label>
+            <div class="toggle-list mt-10">
+              <div class="toggle-field">
+                <label class="toggle-row" for="ssh-host-allow-cmd">
+                  <span class="toggle-title">Allow AI Commands</span>
+                  <span class="switch"><input type="checkbox" id="ssh-host-allow-cmd" data-no-autosave="true" /><span class="slider"></span></span>
+                </label>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="ssh-host-allow-files">
+                  <span class="toggle-title">Allow AI SFTP</span>
+                  <span class="switch"><input type="checkbox" id="ssh-host-allow-files" data-no-autosave="true" /><span class="slider"></span></span>
+                </label>
+              </div>
+              <div class="toggle-field">
+                <label class="toggle-row" for="ssh-host-allow-remote">
+                  <span class="toggle-title">Allow Remote MCP (Tailscale / Cloudflare Tunnel)</span>
+                  <span class="switch"><input type="checkbox" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="controls mt-10">
               <button type="button" class="btn primary" data-action="ssh-add-host">Save Host</button>
             </div>
           </div>
@@ -192,7 +262,7 @@ export function renderSshDashboardHtml(state) {
 
     <div id="sec-ssh-batch" class="card section">
       <details class="sec-details" data-section-id="sec-ssh-batch"${sectionOpenAttr(collapsed, 'sec-ssh-batch')}>
-        <summary><span class="summary-left"><span class="chevron">▾</span>Multi-Host Command Runner</span></summary>
+        <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>Multi-Host Command Runner</span></summary>
         <div class="sec-body">
           <div class="controls">
             <input type="text" id="ssh-batch-hosts" class="search-input" aria-label="Target SSH hosts" placeholder="Comma-separated host names/IDs (e.g. web01, web02)" />
@@ -207,23 +277,48 @@ export function renderSshDashboardHtml(state) {
 
     <div id="sec-ssh-settings" class="card section">
       <details class="sec-details" data-section-id="sec-ssh-settings"${sectionOpenAttr(collapsed, 'sec-ssh-settings')}>
-        <summary><span class="summary-left"><span class="chevron">▾</span>Security &amp; Global AI Permissions</span></summary>
+        <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>Security &amp; Global AI Permissions</span></summary>
         <div class="sec-body">
-          <div class="controls">
-            <label class="inline-check">
-              <input type="checkbox" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''} data-ssh-setting="allowAiCommands" />
-              Global Allow AI Commands
-            </label>
-            <label class="inline-check">
-              <input type="checkbox" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''} data-ssh-setting="allowAiFiles" />
-              Global Allow AI SFTP File Transfers
-            </label>
+          <div class="toggle-list">
+            <div class="toggle-field">
+              <label class="toggle-row" for="set-ssh-readonly">
+                <span class="toggle-title">Read-Only Mode</span>
+                <span class="switch"><input id="set-ssh-readonly" type="checkbox" data-autosave-key="readOnly"${effectiveReadOnly ? ' checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+              </label>
+              <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks remote SSH command execution and SFTP uploads while keeping host listing and read-only inspection available.</div>
+            </div>
+            <div class="toggle-field">
+              <label class="toggle-row" for="ssh-global-allow-cmd">
+                <span class="toggle-title">Global Allow AI Commands</span>
+                <span class="switch"><input type="checkbox" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
+              </label>
+              <div class="field-desc">Allows AI clients to run SSH commands on hosts that also have per-host AI Commands enabled.</div>
+            </div>
+            <div class="toggle-field">
+              <label class="toggle-row" for="ssh-global-allow-files">
+                <span class="toggle-title">Global Allow AI SFTP File Transfers</span>
+                <span class="switch"><input type="checkbox" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
+              </label>
+              <div class="field-desc">Allows AI clients to read, download, or upload files over SFTP on hosts that also have per-host AI SFTP enabled.</div>
+            </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'ssh', enableOpenApi: Boolean(state.openApiEnabled) })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly, undefined, undefined, {
-            globalReadOnly: Boolean(state.globalReadOnly),
-            descriptions: TOOL_LAYMAN_DESCRIPTIONS,
-          })}
+          ${renderToolTogglesHtml(
+            tools,
+            disabledTools,
+            effectiveReadOnly,
+            [],
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'exec', label: 'Command Execution' },
+              { key: 'write', label: 'SFTP Transfers' },
+              { key: 'ui', label: 'MCP App Panel' },
+            ],
+            {
+              globalReadOnly,
+              descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+            }
+          )}
         </div>
       </details>
     </div>
@@ -244,7 +339,14 @@ export function renderSshDashboardHtml(state) {
     settingsEndpoint: '/api/ssh/settings',
     disabledTools,
     auditEntries,
-    refreshSectionIds: ['sec-setup', 'sec-ssh-telemetry', 'sec-ssh-hosts', 'sec-ssh-settings', 'sec-ssh-audit'],
+    refreshSectionIds: [
+      'sec-setup',
+      'sec-overview',
+      'sec-ssh-telemetry',
+      'sec-ssh-hosts',
+      'sec-ssh-settings',
+      'sec-ssh-audit',
+    ],
   })}
   <script>
     (function () {
@@ -359,7 +461,7 @@ export function renderSshDashboardHtml(state) {
   </script>`;
 
   return renderDashboardShell({
-    title: 'Local SSH — local-mcp',
+    title: 'Local SSH',
     activeId: 'ssh',
     navItems,
     topbarActionsHtml: renderReopenSetupButton(setupDismissed),

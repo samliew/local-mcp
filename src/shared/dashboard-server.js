@@ -71,6 +71,8 @@ const UPLOT_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'uplot.css');
 const UPLOT_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'uplot.bundle.js');
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
+const HUB_HTML_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
 
 /** @type {string | null} */
 let cachedPackageVersion = null;
@@ -711,11 +713,11 @@ function renderDisabledServiceHtml(serviceName) {
  * @param {http.ServerResponse} res
  * @param {number} statusCode
  * @param {string} html
- * @param {{ etag?: boolean }} [opts]
+ * @param {{ etag?: boolean, csp?: string }} [opts]
  */
 async function sendDashboardHtml(req, res, statusCode, html, opts = {}) {
   await sendCompressedHtml(req, res, statusCode, html, {
-    csp: DASHBOARD_HTML_CSP,
+    csp: opts.csp ?? DASHBOARD_HTML_CSP,
     etag: opts.etag ?? statusCode === 200,
   });
 }
@@ -1615,7 +1617,7 @@ export class DashboardServer {
           isSameMachine: isSameMachineRequest(req),
           canRunMaintenance: this._isMaintenanceAuthorized(req),
         });
-        await sendDashboardHtml(req, res, 200, html);
+        await sendDashboardHtml(req, res, 200, html, { csp: HUB_HTML_CSP });
         return;
       }
 

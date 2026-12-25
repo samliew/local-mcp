@@ -1864,6 +1864,7 @@ export class LocalBrowserMcpOrchestrator {
             enabled: this.sshService.enabled,
             state: this.sshService.state,
             readOnly: this.sshService.readOnly || s.readOnlyMode,
+            globalReadOnly: s.readOnlyMode,
             openApiEnabled: Boolean(/** @type {any} */ (sshCfg).enableOpenApi),
             settings: sshCfg,
             sharedSettings: this.settingsStore.getPublic(),
