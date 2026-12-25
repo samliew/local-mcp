@@ -244,25 +244,40 @@ export function validateRedisCommandArgs(command, args, blockedKeyPrefixes) {
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  * @returns {Record<string, unknown>}
  */
-function buildRedisOptions(conn) {
+export function buildRedisOptions(conn) {
   const dbIndex = Number.isInteger(Number(conn.database)) ? Math.max(0, Math.min(15, Number(conn.database))) : 0;
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   /** @type {Record<string, unknown>} */
   const base = {
-    host: conn.host || '127.0.0.1',
-    port: conn.port || 6379,
-    db: dbIndex,
     connectTimeout: timeoutMs,
     commandTimeout: timeoutMs,
     maxRetriesPerRequest: 1,
     lazyConnect: true,
   };
+  if (conn.secrets?.connectionString) {
+    const rawDsn = String(conn.secrets.connectionString).trim();
+    let parsed;
+    try {
+      parsed = new URL(rawDsn);
+    } catch {
+      throw new Error('Redis connectionString is not a valid URL.');
+    }
+    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+      throw new Error(`Unsupported Redis connectionString scheme "${parsed.protocol}".`);
+    }
+    if (conn.ssl && parsed.protocol === 'redis:') {
+      throw new Error('Redis connectionString uses plaintext redis:// while TLS is enabled; use rediss://.');
+    }
+    base.connectionString = rawDsn;
+    if (conn.ssl || parsed.protocol === 'rediss:') base.tls = {};
+    return base;
+  }
+  base.host = conn.host || '127.0.0.1';
+  base.port = conn.port || 6379;
+  base.db = dbIndex;
   if (conn.username) base.username = conn.username;
   if (conn.secrets?.password) base.password = conn.secrets.password;
   if (conn.ssl) base.tls = {};
-  if (conn.secrets?.connectionString) {
-    base.connectionString = conn.secrets.connectionString;
-  }
   return base;
 }
 
@@ -395,8 +410,15 @@ function capRedisOutput(value) {
     const out = [];
     let bytes = 2;
     for (const item of value) {
-      const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1;
-      if (out.length > 0 && bytes + itemBytes > MAX_REDIS_OUTPUT_BYTES) break;
+      const itemJson = JSON.stringify(item);
+      const itemBytes = Buffer.byteLength(itemJson ?? 'null', 'utf8') + 1;
+      if (bytes + itemBytes > MAX_REDIS_OUTPUT_BYTES) {
+        if (out.length === 0) {
+          const budget = Math.max(0, MAX_REDIS_OUTPUT_BYTES - 256);
+          out.push(`${String(itemJson ?? '').slice(0, budget)}... [truncated]`);
+        }
+        break;
+      }
       bytes += itemBytes;
       out.push(item);
     }

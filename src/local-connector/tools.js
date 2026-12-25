@@ -117,6 +117,7 @@ export function renderActionPath(template, params) {
  * @property {() => import('node:dns/promises').lookup | undefined} [getLookupFn]
  * @property {(event: 'apiCall' | 'writeBlocked' | 'approvalRequested') => void} [onMetric]
  * @property {() => void} [onConnectionsChanged]
+ * @property {(id: string) => Promise<void> | void} [onConnectionDeleted]
  */
 
 /**
@@ -444,6 +445,7 @@ export function createConnectorTools(deps) {
         if (!existing) throw new Error(`Connection "${args.id}" not found.`);
         await requireConfigApproval(ctx, 'connection_delete', { id: existing.id, name: existing.name });
         await store.delete(existing.id);
+        await deps.onConnectionDeleted?.(existing.id);
         deps.onConnectionsChanged?.();
         return { deleted: true, id: existing.id };
       },
@@ -859,7 +861,12 @@ export function createConnectorTools(deps) {
                 `Pagination next link origin "${nextUrl.origin}" does not match connection origin "${baseOrigin}".`
               );
             }
-            currentPath = `${nextUrl.pathname}${nextUrl.search}`;
+            const basePathClean = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
+            const relPathname =
+              basePathClean && basePathClean !== '/' && nextUrl.pathname.startsWith(basePathClean)
+                ? nextUrl.pathname.slice(basePathClean.length) || '/'
+                : nextUrl.pathname;
+            currentPath = `${relPathname}${nextUrl.search}`;
             currentQuery = undefined;
           } else if (mode === 'json_next_url') {
             const field = typeof args.nextUrlField === 'string' && args.nextUrlField ? args.nextUrlField : 'next';
@@ -871,7 +878,12 @@ export function createConnectorTools(deps) {
                 `Pagination next URL origin "${nextUrl.origin}" does not match connection origin "${baseOrigin}".`
               );
             }
-            currentPath = `${nextUrl.pathname}${nextUrl.search}`;
+            const basePathClean = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
+            const relPathname =
+              basePathClean && basePathClean !== '/' && nextUrl.pathname.startsWith(basePathClean)
+                ? nextUrl.pathname.slice(basePathClean.length) || '/'
+                : nextUrl.pathname;
+            currentPath = `${relPathname}${nextUrl.search}`;
             currentQuery = undefined;
           } else {
             const cursorField =
@@ -1009,7 +1021,11 @@ export function createConnectorTools(deps) {
                   : {}),
                 contentType,
                 maxBytes: Math.max(1, aggregateCap - totalBytes),
-                ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+                ...(typeof item.timeoutMs === 'number'
+                  ? { timeoutMs: item.timeoutMs }
+                  : typeof args.timeoutMs === 'number'
+                    ? { timeoutMs: args.timeoutMs }
+                    : {}),
                 signal: ctx?.signal,
               });
               totalBytes += res.bytes;
@@ -1056,11 +1072,6 @@ export function createConnectorTools(deps) {
           event: z.string().max(120).optional(),
           title: z.string().max(256).optional(),
           summary: z.string().max(2000).optional(),
-          details: z.record(z.string(), z.unknown()).optional(),
-          severity: z.enum(['info', 'warn', 'error']).optional(),
-          url: z.string().max(2048).optional(),
-          headers: HeadersSchema,
-          timeoutMs: z.number().int().min(500).max(60_000).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {

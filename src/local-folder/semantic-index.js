@@ -979,9 +979,16 @@ export class MountSemanticIndex {
       if (kind === 'doc') {
         const rawBuf = await fs.readFile(absPath);
         const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+        const docExt = path.extname(relPath).toLowerCase();
         const extracted = await runCpuTask(
           'extractDocument',
-          { filePath: absPath, buffer: ab, ext: path.extname(relPath).toLowerCase(), maxChars: 200_000 },
+          {
+            filePath: absPath,
+            buffer: ab,
+            ext: docExt,
+            kind: docExt === '.pdf' ? 'pdf' : 'office',
+            maxChars: 200_000,
+          },
           { signal, transferList: [ab] }
         );
         text = typeof extracted?.text === 'string' ? extracted.text : '';

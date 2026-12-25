@@ -365,10 +365,12 @@ export async function handleInboundWebhook(req, res, workflowId, deps) {
     if (typeof v === 'string') safeHeaders[hName] = v;
   }
 
+  const narrowScopes = (analysis.requiredScopes ?? []).filter((s) => s !== '*');
   const runOpts = {
     inputs,
     trigger: /** @type {'webhook'} */ ('webhook'),
     triggerMeta: { headers: safeHeaders, receivedAt: new Date().toISOString() },
+    callerScopes: narrowScopes,
     skipApproval: Boolean(webhookCfg.allowUnattendedWrite),
     clientIp,
   };

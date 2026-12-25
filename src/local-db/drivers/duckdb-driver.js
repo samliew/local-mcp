@@ -72,9 +72,44 @@ let duckdbModulePromise = null;
  */
 async function loadDuckDbModule() {
   if (!duckdbModulePromise) {
-    duckdbModulePromise = import('@duckdb/node-api');
+    duckdbModulePromise = import('@duckdb/node-api').catch((err) => {
+      duckdbModulePromise = null;
+      throw err;
+    });
   }
   return duckdbModulePromise;
+}
+
+/** @type {Map<string, Promise<unknown>>} */
+const pathLocks = new Map();
+
+/**
+ * Serialises DuckDB operations per database file path so `SET allowed_paths`
+ * and pool reopens never race across concurrent queries.
+ *
+ * @template T
+ * @param {string} resolvedPath
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withDuckDbPathLock(resolvedPath, fn) {
+  const prev = pathLocks.get(resolvedPath) ?? Promise.resolve();
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((r) => {
+    release = () => r(undefined);
+  });
+  const tail = prev.catch(() => {}).then(() => gate);
+  pathLocks.set(resolvedPath, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (pathLocks.get(resolvedPath) === tail) {
+      pathLocks.delete(resolvedPath);
+    }
+  }
 }
 
 /**
@@ -416,11 +451,31 @@ export async function closeDuckDbPools() {
  * @param {unknown[]} [params]
  * @returns {Promise<{ columns: string[], rows: Array<Record<string, unknown>> }>}
  */
-async function runDuckDbQuery(connection, sql, params = []) {
-  const reader =
-    Array.isArray(params) && params.length > 0
-      ? await connection.runAndReadAll(sql, params)
-      : await connection.runAndReadAll(sql);
+async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) {
+  const boundedTimeout = Math.max(1000, Math.min(60_000, Math.round(timeoutMs || 10_000)));
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      if (typeof connection.interrupt === 'function') connection.interrupt();
+    } catch {
+      // Ignore interrupt errors on already-closed connections.
+    }
+  }, boundedTimeout);
+  let reader;
+  try {
+    reader =
+      Array.isArray(params) && params.length > 0
+        ? await connection.runAndReadAll(sql, params)
+        : await connection.runAndReadAll(sql);
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`DuckDB query timed out after ${boundedTimeout}ms.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   const columns = typeof reader.columnNames === 'function' ? reader.columnNames().map(String) : [];
   const rawRows =
     typeof reader.getRowObjectsJS === 'function'
@@ -528,17 +583,25 @@ export async function queryDuckDb(conn, sql, params, maxRows, opts = {}) {
     allowMountedFiles: Boolean(conn.allowMountedFiles),
     mountedRoots: opts.mountedRoots ?? [],
   });
-  const { connection } = await acquireDuckDbPool(conn, {
-    requireExternalAccess: policy.usesMountedFiles,
-    allowedPaths: policy.allowedPaths,
+  const resolvedPath = conn.filePath && conn.filePath !== ':memory:' ? path.resolve(conn.filePath) : ':memory:';
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn, {
+      requireExternalAccess: policy.usesMountedFiles,
+      allowedPaths: policy.allowedPaths,
+    });
+    const cleanSql = sql.trim().replace(/;+\s*$/, '');
+    const isSelectLike = /^(?:SELECT|WITH)\b/i.test(cleanSql);
+    const boundedSql = isSelectLike
+      ? `SELECT * FROM (${cleanSql}\n) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`
+      : cleanSql;
+    const res = await runDuckDbQuery(connection, boundedSql, params, conn.timeoutMs);
+    const truncated = res.rows.length > maxRows;
+    return {
+      columns: res.columns,
+      rows: truncated ? res.rows.slice(0, maxRows) : res.rows,
+      truncated,
+    };
   });
-  const res = await runDuckDbQuery(connection, sql, params);
-  const truncated = res.rows.length > maxRows;
-  return {
-    columns: res.columns,
-    rows: truncated ? res.rows.slice(0, maxRows) : res.rows,
-    truncated,
-  };
 }
 
 /**
@@ -554,12 +617,15 @@ export async function explainDuckDb(conn, sql, params = [], opts = {}) {
     allowMountedFiles: Boolean(conn.allowMountedFiles),
     mountedRoots: opts.mountedRoots ?? [],
   });
-  const { connection } = await acquireDuckDbPool(conn, {
-    requireExternalAccess: policy.usesMountedFiles,
-    allowedPaths: policy.allowedPaths,
+  const resolvedPath = conn.filePath && conn.filePath !== ':memory:' ? path.resolve(conn.filePath) : ':memory:';
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn, {
+      requireExternalAccess: policy.usesMountedFiles,
+      allowedPaths: policy.allowedPaths,
+    });
+    const res = await runDuckDbQuery(connection, `EXPLAIN ${sql}`, params, conn.timeoutMs);
+    return res.rows;
   });
-  const res = await runDuckDbQuery(connection, `EXPLAIN ${sql}`, params);
-  return res.rows;
 }
 
 /**

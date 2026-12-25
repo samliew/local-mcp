@@ -208,6 +208,14 @@ export class LocalConnectorService extends McpServiceBase {
           else if (kind === 'approvalRequested') this._telemetry.approvalsRequested += 1;
         },
         onConnectionsChanged: () => this.notifyToolsListChanged(),
+        onConnectionDeleted: async (id) => {
+          await this._mcpFederation.disconnect(id).catch(() => {});
+          if (typeof (/** @type {any} */ (this._rateLimiter).reset) === 'function') {
+            /** @type {any} */ (this._rateLimiter).reset(id);
+          } else if (/** @type {any} */ (this._rateLimiter)._buckets instanceof Map) {
+            /** @type {any} */ (this._rateLimiter)._buckets.delete(id);
+          }
+        },
       }),
       ...createMcpFederationTools({
         getStore: () => this._connectionStore,

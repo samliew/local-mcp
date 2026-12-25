@@ -110,6 +110,7 @@ async function getOrCreatePgPool(conn) {
     pool.on('error', () => {
       if (pgPools.get(conn.id)?.pool === pool) {
         pgPools.delete(conn.id);
+        void pool.end?.().catch(() => {});
       }
     });
   }
@@ -149,15 +150,20 @@ export async function closePostgresPools() {
 async function withReadOnlyPgClient(conn, fn) {
   const pool = await getOrCreatePgPool(conn);
   const client = await pool.connect();
+  let dirty = false;
   try {
     await client.query('BEGIN TRANSACTION READ ONLY');
     try {
       return await fn(client);
     } finally {
-      await client.query('ROLLBACK').catch(() => {});
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        dirty = true;
+      }
     }
   } finally {
-    client.release();
+    client.release(dirty);
   }
 }
 
@@ -256,7 +262,7 @@ export async function describePostgresTable(conn, tableName, schemaName = 'publi
 export async function queryPostgres(conn, sql, params, maxRows) {
   return withReadOnlyPgClient(conn, async (client) => {
     const cleanSql = sql.trim().replace(/;+\s*$/, '');
-    const boundedSql = `SELECT * FROM (${cleanSql}) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`;
+    const boundedSql = `SELECT * FROM (${cleanSql}\n) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`;
     const res = await client.query(boundedSql, Array.isArray(params) ? params : []);
     const allRows = Array.isArray(res.rows) ? res.rows : [];
     const truncated = allRows.length > maxRows;

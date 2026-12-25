@@ -42,7 +42,6 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({
         onlyEnabled: z.boolean().optional().describe('When true, return only enabled workflows.'),
       }),
@@ -82,7 +81,6 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({
         id: z.string().min(1).describe('Workflow ID to dry-run.'),
         inputs: z.record(z.string(), z.unknown()).optional().describe('Optional input values to validate and preview.'),
@@ -107,7 +105,6 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:write',
       readOnlyAllowed: false,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({
         id: z.string().min(1).describe('Workflow ID to execute.'),
         inputs: z.record(z.string(), z.unknown()).optional().describe('Workflow input parameters.'),
@@ -133,7 +130,7 @@ export function createAutomationTools(deps) {
           callerScopes,
           signal: ctx?.signal,
           onProgress: (info) => {
-            ctx?.sendProgress?.(info.progress, info.total, info.message);
+            (ctx?.reportProgress ?? ctx?.sendProgress)?.(info.progress, info.total, info.message);
           },
         });
         return jsonResult(record);
@@ -146,7 +143,6 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({
         workflowId: z.string().optional().describe('Optional workflow ID filter.'),
         limit: z.number().int().min(1).max(200).optional().describe('Maximum runs to return (default 25).'),
@@ -170,7 +166,6 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({}),
       annotations: {
         readOnlyHint: true,
@@ -191,7 +186,6 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:write',
       readOnlyAllowed: false,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({
         id: z.string().min(1).describe('Workflow ID whose schedule should be toggled.'),
         enabled: z.boolean().describe('Set true to enable or false to pause the cron schedule.'),
@@ -244,7 +238,6 @@ export function createAutomationTools(deps) {
       category: 'panel',
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({}),
       _meta: { ui: { resourceUri: AUTOMATION_PANEL_URI } },
       annotations: {
@@ -263,7 +256,6 @@ export function createAutomationTools(deps) {
       category: 'panel',
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object({}),
       _meta: { ui: { resourceUri: AUTOMATION_PANEL_URI, visibility: ['app'] } },
       annotations: {
@@ -319,7 +311,6 @@ export function buildMacroTools(deps) {
       category: 'macro',
       requiredScope: isReadOnlyMacro ? 'automation:read' : 'automation:write',
       readOnlyAllowed: isReadOnlyMacro,
-      inputSchema: { type: 'object', properties: {} },
       zodSchema: z.object(shape),
       annotations: isReadOnlyMacro
         ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -340,7 +331,7 @@ export function buildMacroTools(deps) {
           callerScopes,
           signal: ctx?.signal,
           onProgress: (info) => {
-            ctx?.sendProgress?.(info.progress, info.total, info.message);
+            (ctx?.reportProgress ?? ctx?.sendProgress)?.(info.progress, info.total, info.message);
           },
         });
         return jsonResult(record);

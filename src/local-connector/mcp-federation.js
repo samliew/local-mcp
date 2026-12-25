@@ -16,6 +16,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -549,14 +550,15 @@ export class McpFederationManager {
     const headers = { ...(conn.defaultHeaders ?? {}) };
     const auth = conn.auth ?? { type: 'none' };
     const secrets = conn.secrets ?? {};
-    if (auth.type === 'bearer' && secrets.apiKey) {
-      headers.Authorization = `Bearer ${secrets.apiKey}`;
+    if (auth.type === 'bearer' && (secrets.apiKey || secrets.accessToken)) {
+      headers.Authorization = `Bearer ${secrets.apiKey || secrets.accessToken}`;
     } else if (auth.type === 'basic' && (secrets.username || secrets.password)) {
       const raw = `${secrets.username ?? ''}:${secrets.password ?? ''}`;
       headers.Authorization = `Basic ${Buffer.from(raw, 'utf8').toString('base64')}`;
     } else if (auth.type === 'apiKey' && secrets.apiKey && auth.apiKey?.in !== 'query') {
       const hdrName = auth.apiKey?.name || 'X-API-Key';
-      const prefix = auth.apiKey?.prefix ? `${auth.apiKey.prefix} ` : '';
+      const rawPrefix = auth.apiKey?.prefix ?? '';
+      const prefix = rawPrefix ? (/\s$/.test(rawPrefix) ? rawPrefix : `${rawPrefix} `) : '';
       headers[hdrName] = `${prefix}${secrets.apiKey}`;
     } else if (auth.type === 'oauth2') {
       const token = this._oauthManager ? await this._oauthManager.getAccessToken(conn) : secrets.accessToken;
@@ -646,6 +648,13 @@ export class McpFederationManager {
             ) {
               delete headers[k];
             }
+          }
+        }
+        if (parsedTarget.origin === baseOrigin && conn.auth?.type === 'oauth2' && this._oauthManager) {
+          const latestConn = this._store.get(conn.id) ?? conn;
+          const freshToken = await this._oauthManager.getAccessToken(latestConn);
+          if (freshToken) {
+            headers.Authorization = `Bearer ${freshToken}`;
           }
         }
         const stripAuthHeaders = customApiKeyHeader ? [customApiKeyHeader] : undefined;
@@ -794,11 +803,7 @@ export class McpFederationManager {
         // ignore close errors during failed startup cleanup
       }
       if (failedPid) {
-        try {
-          process.kill(failedPid);
-        } catch {
-          // process may already have exited
-        }
+        await killProcessTree(failedPid).catch(() => {});
       }
       throw connectErr;
     }
@@ -812,10 +817,12 @@ export class McpFederationManager {
     }
 
     const stderrStream = transport.stderr;
+    const stderrDecoder = new StringDecoder('utf8');
     if (stderrStream && typeof stderrStream.on === 'function') {
       stderrStream.on('data', (chunk) => {
         try {
-          const bounded = String(chunk).slice(-MAX_STDERR_BUFFER_CHARS * 2);
+          const decoded = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk);
+          const bounded = decoded.slice(-MAX_STDERR_BUFFER_CHARS * 2);
           const piece = String(scrubMcpPayload(bounded, secrets));
           stderrBuf = (stderrBuf + piece).slice(-MAX_STDERR_BUFFER_CHARS);
         } catch {

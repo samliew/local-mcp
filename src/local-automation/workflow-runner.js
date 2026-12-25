@@ -511,6 +511,7 @@ export class WorkflowRunner {
     const totalSteps = workflow.steps.length;
     let completedSteps = 0;
     let totalPayloadBytes = 0;
+    let failedByStep = false;
 
     try {
       for (const layer of layers) {
@@ -594,18 +595,33 @@ export class WorkflowRunner {
                     grantToken: !info.isReadOnly ? grantToken : null,
                     trigger,
                   });
+                  if (rawResult && typeof rawResult === 'object' && /** @type {any} */ (rawResult).isError === true) {
+                    const errOutput = unwrapToolOutput(rawResult);
+                    const errText =
+                      typeof errOutput === 'string'
+                        ? errOutput
+                        : errOutput && typeof errOutput === 'object' && 'error' in errOutput
+                          ? String(/** @type {any} */ (errOutput).error)
+                          : JSON.stringify(errOutput ?? 'Tool returned isError=true');
+                    throw new Error(errText || 'Tool returned isError=true');
+                  }
                   output = unwrapToolOutput(rawResult);
                   const serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
                   totalPayloadBytes += serializedBytes;
                   if (totalPayloadBytes > MAX_INTERMEDIATE_PAYLOAD_BYTES) {
-                    throw new Error(
+                    const capErr = new Error(
                       `Workflow "${workflow.id}" exceeded ${Math.round(MAX_INTERMEDIATE_PAYLOAD_BYTES / (1024 * 1024))} MiB intermediate payload cap.`
                     );
+                    /** @type {any} */ (capErr).nonRetryable = true;
+                    throw capErr;
                   }
                   succeeded = true;
                   break;
                 } catch (err) {
                   lastErr = err;
+                  if (/** @type {any} */ (err)?.nonRetryable || runController.signal.aborted) {
+                    break;
+                  }
                 } finally {
                   clearTimeout(stepTimer);
                   runController.signal.removeEventListener('abort', onRunAbort);
@@ -664,7 +680,12 @@ export class WorkflowRunner {
               opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Failed ${step.id}` });
 
               if (step.onError !== 'continue') {
-                throw new Error(`Step "${step.id}" failed: ${errMsg || 'unknown error'}`);
+                const fatalErr = new Error(`Step "${step.id}" failed: ${errMsg || 'unknown error'}`);
+                if (!runController.signal.aborted) {
+                  failedByStep = true;
+                  runController.abort(fatalErr);
+                }
+                throw fatalErr;
               }
             })
           );
@@ -674,7 +695,7 @@ export class WorkflowRunner {
       record.status = 'completed';
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      record.status = runController.signal.aborted ? 'cancelled' : 'failed';
+      record.status = runController.signal.aborted && !failedByStep ? 'cancelled' : 'failed';
       record.error = msg;
     } finally {
       clearTimeout(totalTimer);

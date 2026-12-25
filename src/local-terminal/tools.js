@@ -523,6 +523,8 @@ export function createTerminalTools(options = {}) {
         let failed = 0;
         let stoppedEarly = false;
         let nextIndex = 0;
+        const maxTotalChars = Math.min(200_000, Math.max(2000, Number(args.maxTotalChars) || 48_000));
+        let usedChars = 0;
 
         const runOne = async (/** @type {number} */ idx) => {
           const item = /** @type {Record<string, unknown>} */ (commands[idx] || {});
@@ -538,7 +540,16 @@ export function createTerminalTools(options = {}) {
             const ok = res.exitCode === 0 && !res.timedOut;
             if (ok) succeeded += 1;
             else failed += 1;
-            results[idx] = { index: idx, command, ok, ...res };
+            let output = typeof res.output === 'string' ? res.output : '';
+            let truncated = Boolean(res.truncated);
+            const remaining = Math.max(0, maxTotalChars - usedChars);
+            if (output.length > remaining) {
+              output =
+                remaining > 0 ? `${output.slice(0, remaining)}\n[batch output truncated]` : '[batch output truncated]';
+              truncated = true;
+            }
+            usedChars += output.length;
+            results[idx] = { index: idx, command, ok, ...res, output, truncated };
             return ok;
           } catch (err) {
             failed += 1;

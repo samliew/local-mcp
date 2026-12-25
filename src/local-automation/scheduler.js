@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 /**
  * CronScheduler for `Local Automation` backed by `croner`.
  *
@@ -76,7 +77,7 @@ export class CronScheduler {
     try {
       const dir = path.dirname(this._statePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const tmp = `${this._statePath}.${process.pid}.tmp`;
+      const tmp = `${this._statePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(this._state, null, 2), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, this._statePath);
     } catch {
@@ -130,24 +131,28 @@ export class CronScheduler {
             timezone: wf.schedule.timezone || 'UTC',
             protect: true,
           },
-          () => {
-            void this.executeScheduledWorkflow(wf.id, new Date()).catch((err) => {
-              const msg = err instanceof Error ? err.message : String(err);
-              this._state[wf.id] = {
-                ...(this._state[wf.id] ?? {}),
-                lastStatus: 'failed',
-                lastError: msg,
-              };
-              this._saveState();
-            });
-          }
+          () =>
+            this.executeScheduledWorkflow(wf.id, new Date()).then(
+              () => undefined,
+              (err) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                this._state[wf.id] = {
+                  ...(this._state[wf.id] ?? {}),
+                  lastStatus: 'failed',
+                  lastError: msg,
+                };
+                this._saveState();
+              }
+            )
         );
         this._jobs.set(wf.id, job);
         if (wf.schedule.missedRunPolicy === 'run_once') {
-          const prevRun = job.previousRun();
           const lastRunMs = this._state[wf.id]?.lastRunAt ? Date.parse(String(this._state[wf.id].lastRunAt)) : NaN;
-          if (prevRun && Number.isFinite(lastRunMs) && prevRun.getTime() > lastRunMs) {
-            void this.executeScheduledWorkflow(wf.id, prevRun).catch(() => {});
+          if (Number.isFinite(lastRunMs)) {
+            const nextAfterLast = job.nextRun(new Date(lastRunMs));
+            if (nextAfterLast && nextAfterLast.getTime() <= Date.now()) {
+              void this.executeScheduledWorkflow(wf.id, nextAfterLast).catch(() => {});
+            }
           }
         }
       } catch (err) {

@@ -500,7 +500,14 @@ export class ConnectorHttpClient {
       const rawText = res.body.toString('utf8');
       if (isJson && rawText.trim()) {
         try {
-          body = scrubJsonValue(JSON.parse(rawText), scrubList);
+          const parsedJson = scrubJsonValue(JSON.parse(rawText), scrubList);
+          const serialised = JSON.stringify(parsedJson);
+          if (serialised && serialised.length > MAX_TEXT_PREVIEW_CHARS) {
+            truncated = true;
+            body = `${serialised.slice(0, MAX_TEXT_PREVIEW_CHARS)}\n[truncated]`;
+          } else {
+            body = parsedJson;
+          }
         } catch {
           const scrubbed = scrubSecrets(rawText, scrubList);
           if (scrubbed.length > MAX_TEXT_PREVIEW_CHARS) {

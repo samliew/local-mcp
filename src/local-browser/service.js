@@ -109,7 +109,17 @@ export class LocalBrowserService {
     const proxyStats = this._proxy.getStats();
     const isRunning = pw.status === 'running';
     const effectiveState =
-      this.state === 'stopped' ? 'stopped' : this._proxy.isPaused() ? 'paused' : isRunning ? 'running' : this.state;
+      this.state === 'stopped'
+        ? 'stopped'
+        : this._proxy.isPaused()
+          ? 'paused'
+          : pw.status === 'crashed'
+            ? 'error'
+            : pw.status === 'starting'
+              ? 'starting'
+              : isRunning
+                ? 'running'
+                : this.state;
     return {
       id: this.id,
       name: this.name,

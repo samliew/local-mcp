@@ -158,26 +158,96 @@ function evalAtom(raw, context) {
  * @param {Record<string, unknown>} context
  * @returns {boolean}
  */
+/**
+ * Finds the first index of `op` outside single- or double-quoted string literals.
+ *
+ * @param {string} str
+ * @param {string} op
+ * @returns {number}
+ */
+function indexOfUnquoted(str, op) {
+  let quote = '';
+  for (let i = 0; i <= str.length - op.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < str.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (str.startsWith(op, i)) return i;
+  }
+  return -1;
+}
+
+/**
+ * Splits `str` on `sep` only outside single- or double-quoted string literals.
+ *
+ * @param {string} str
+ * @param {string} sep
+ * @returns {string[]}
+ */
+function splitUnquoted(str, sep) {
+  /** @type {string[]} */
+  const parts = [];
+  let quote = '';
+  let start = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < str.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (str.startsWith(sep, i)) {
+      parts.push(str.slice(start, i));
+      i += sep.length - 1;
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
+/**
+ * @param {string} clause
+ * @param {Record<string, unknown>} context
+ * @returns {boolean}
+ */
 function evalClause(clause, context) {
   const trimmed = clause.trim();
   if (!trimmed) return false;
-  const neqIdx = trimmed.indexOf('!=');
-  if (neqIdx !== -1) {
-    const left = evalAtom(trimmed.slice(0, neqIdx), context);
-    const right = evalAtom(trimmed.slice(neqIdx + 2), context);
-    return left !== right;
-  }
-  const eqIdx = trimmed.indexOf('==');
-  if (eqIdx !== -1) {
-    const left = evalAtom(trimmed.slice(0, eqIdx), context);
-    const right = evalAtom(trimmed.slice(eqIdx + 2), context);
-    return left === right;
+  for (const op of ['!==', '===', '!=', '==']) {
+    const idx = indexOfUnquoted(trimmed, op);
+    if (idx !== -1) {
+      const left = evalAtom(trimmed.slice(0, idx), context);
+      const right = evalAtom(trimmed.slice(idx + op.length), context);
+      return op === '!=' || op === '!==' ? left !== right : left === right;
+    }
   }
   for (const op of ['>=', '<=', '>', '<']) {
-    const idx = trimmed.indexOf(op);
+    const idx = indexOfUnquoted(trimmed, op);
     if (idx !== -1) {
-      const left = Number(evalAtom(trimmed.slice(0, idx), context));
-      const right = Number(evalAtom(trimmed.slice(idx + op.length), context));
+      const rawLeft = evalAtom(trimmed.slice(0, idx), context);
+      const rawRight = evalAtom(trimmed.slice(idx + op.length), context);
+      if (rawLeft === null || rawLeft === undefined || rawRight === null || rawRight === undefined) {
+        return false;
+      }
+      const left = Number(rawLeft);
+      const right = Number(rawRight);
       if (Number.isNaN(left) || Number.isNaN(right)) return false;
       if (op === '>=') return left >= right;
       if (op === '<=') return left <= right;
@@ -192,7 +262,7 @@ function evalClause(clause, context) {
 }
 
 /**
- * Evaluates a safe boolean `when` predicate supporting `||`, `&&`, `!`, `==`, and `!=`.
+ * Evaluates a safe boolean `when` predicate supporting `||`, `&&`, `!`, `==`, `===`, `!=`, and `!==`.
  *
  * @param {string | undefined | null} predicate
  * @param {Record<string, unknown>} context
@@ -203,9 +273,9 @@ export function evaluatePredicate(predicate, context) {
     return true;
   }
   const expr = String(predicate).trim();
-  const orBranches = expr.split('||');
+  const orBranches = splitUnquoted(expr, '||');
   for (const orBranch of orBranches) {
-    const andClauses = orBranch.split('&&');
+    const andClauses = splitUnquoted(orBranch, '&&');
     let branchOk = true;
     for (const clause of andClauses) {
       if (!evalClause(clause, context)) {

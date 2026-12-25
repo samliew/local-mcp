@@ -310,7 +310,7 @@ export class LocalDesktopService extends McpServiceBase {
    * @returns {Promise<void>}
    */
   async stop() {
-    this.inputAdapter.abortAll();
+    await this.inputAdapter.abortAll();
     await super.stop();
     if (this._meshcentral) {
       await this._meshcentral.stop();

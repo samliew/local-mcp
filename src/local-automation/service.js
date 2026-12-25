@@ -101,7 +101,7 @@ export class LocalAutomationService extends McpServiceBase {
 
     const dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
 
-    this._webhookSecrets = new WebhookSecretStore(path.join(dataDir, 'webhook-secrets.json'));
+    this._webhookSecrets = new WebhookSecretStore(path.join(dataDir, 'automation', 'webhook-secrets.json'));
     this._webhookNotifier = options.webhookNotifier ?? null;
     this._webhookInFlight = { count: 0 };
 
@@ -131,6 +131,14 @@ export class LocalAutomationService extends McpServiceBase {
       if (this._isGlobalReadOnly() || this.readOnly) return true;
       if (serviceId && serviceId !== 'automation' && this._isServiceReadOnly(serviceId)) return true;
       return false;
+    };
+
+    const origRecordRun = this._workflowStore.recordRun.bind(this._workflowStore);
+    this._workflowStore.recordRun = (record) => {
+      origRecordRun(record);
+      this._telemetry.workflowRuns += 1;
+      if (record.trigger === 'cron') this._telemetry.scheduledRuns += 1;
+      if (record.status === 'failed' || record.status === 'cancelled') this._telemetry.failedRuns += 1;
     };
 
     this._runner = new WorkflowRunner({

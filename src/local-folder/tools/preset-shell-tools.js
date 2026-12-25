@@ -479,8 +479,8 @@ export function createPresetAndShellTools(options) {
         const job = jobs.get(String(args.jobId || ''));
         if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
         if (job.status === 'running') {
-          await killChildProcessTree(job._child);
           job.status = 'stopped';
+          await killChildProcessTree(job._child);
         }
         return { ok: true, jobId: job.id, status: job.status };
       },

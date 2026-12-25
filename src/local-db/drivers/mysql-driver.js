@@ -156,16 +156,25 @@ async function withReadOnlyMysqlClient(conn, fn) {
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
+  let dirty = false;
   try {
     await connection.query('SET TRANSACTION READ ONLY');
     await connection.beginTransaction();
     try {
       return await fn(connection, timeoutMs);
     } finally {
-      await connection.rollback().catch(() => {});
+      try {
+        await connection.rollback();
+      } catch {
+        dirty = true;
+      }
     }
   } finally {
-    connection.release();
+    if (dirty && typeof connection.destroy === 'function') {
+      connection.destroy();
+    } else {
+      connection.release();
+    }
   }
 }
 
@@ -259,7 +268,7 @@ export async function describeMysqlTable(conn, tableName, schemaName) {
 export async function queryMysql(conn, sql, params, maxRows) {
   return withReadOnlyMysqlClient(conn, async (connection, timeoutMs) => {
     const cleanSql = sql.trim().replace(/;+\s*$/, '');
-    const boundedSql = `SELECT * FROM (${cleanSql}) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`;
+    const boundedSql = `SELECT * FROM (${cleanSql}\n) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`;
     const [rawRows, fields] = await connection.query({
       sql: boundedSql,
       values: Array.isArray(params) ? params : [],

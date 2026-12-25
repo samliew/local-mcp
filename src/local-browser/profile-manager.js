@@ -1,4 +1,5 @@
 // @ts-check
+import { randomBytes } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -251,7 +252,7 @@ export async function writeStorageState(dataDir, engine, name, stateObj) {
   }
   const filePath = resolveStorageStatePath(dataDir, engine, name);
   await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   await assertNotSymlink(filePath, 'storageState write');
   await writeFile(tmpPath, JSON.stringify(stateObj, null, 2), { encoding: 'utf8', mode: 0o600 });
   if (process.platform !== 'win32') {

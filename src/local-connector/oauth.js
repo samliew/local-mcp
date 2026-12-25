@@ -437,7 +437,7 @@ export class ConnectorOAuthManager {
     return {
       accessToken,
       ...(refreshToken ? { refreshToken } : {}),
-      ...(expiresAt ? { expiresAt } : {}),
+      expiresAt: expiresAt ?? 0,
     };
   }
 }

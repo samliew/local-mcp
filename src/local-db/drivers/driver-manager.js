@@ -156,7 +156,23 @@ export function sanitizeAndCapRows(
       }
     }
     const rowBytes = Buffer.byteLength(JSON.stringify(cleanRow), 'utf8') + 1;
-    if (outRows.length > 0 && bytes + rowBytes > maxOutputBytes) {
+    if (bytes + rowBytes > maxOutputBytes) {
+      if (outRows.length === 0) {
+        /** @type {Record<string, unknown>} */
+        const cappedRow = {};
+        const perFieldBudget = Math.max(
+          64,
+          Math.floor((maxOutputBytes - 256) / Math.max(1, Object.keys(cleanRow).length))
+        );
+        for (const [k, v] of Object.entries(cleanRow)) {
+          if (typeof v === 'string' && Buffer.byteLength(v, 'utf8') > perFieldBudget) {
+            cappedRow[k] = `${v.slice(0, perFieldBudget)}... [truncated]`;
+          } else {
+            cappedRow[k] = v;
+          }
+        }
+        outRows.push(cappedRow);
+      }
       truncated = true;
       break;
     }

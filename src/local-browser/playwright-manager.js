@@ -1268,6 +1268,8 @@ export class PlaywrightManager extends EventEmitter {
       accept: 'application/json, text/event-stream',
     };
 
+    /** @type {string | null} */
+    let sessionId = null;
     try {
       const initRes = await fetchFn(baseUrl, {
         method: 'POST',
@@ -1284,7 +1286,7 @@ export class PlaywrightManager extends EventEmitter {
           },
         }),
       });
-      const sessionId = initRes.headers.get('mcp-session-id');
+      sessionId = initRes.headers.get('mcp-session-id');
       await initRes.text();
       if (!initRes.ok) return false;
 
@@ -1308,6 +1310,11 @@ export class PlaywrightManager extends EventEmitter {
         }),
       });
       await navRes.text();
+      this._appendLog('system', 'Managed browser profile initialized and warmed up.');
+      return navRes.ok;
+    } catch {
+      return false;
+    } finally {
       if (sessionId) {
         await fetchFn(baseUrl, {
           method: 'DELETE',
@@ -1315,11 +1322,6 @@ export class PlaywrightManager extends EventEmitter {
           signal: controller.signal,
         }).catch(() => {});
       }
-      this._appendLog('system', 'Managed browser profile initialized and warmed up.');
-      return navRes.ok;
-    } catch {
-      return false;
-    } finally {
       clearTimeout(timer);
     }
   }

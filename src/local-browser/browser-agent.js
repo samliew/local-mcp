@@ -964,7 +964,11 @@ export class BrowserTaskAgent {
         await sleepHuman(randLog(humanCfg.click_aim_delay_input), ctx.signal);
         const text = typeof ctx.rawArgs.text === 'string' ? ctx.rawArgs.text : '';
         const hasSecretPlaceholder = /\{\{[^}]+\}\}/.test(text);
-        if (!text || hasSecretPlaceholder || text.length > 120 || ctx.rawArgs.slowly === false) {
+        const hasSecretValue =
+          ctx.secrets &&
+          typeof ctx.secrets === 'object' &&
+          Object.values(ctx.secrets).some((v) => typeof v === 'string' && v.length >= 2 && text.includes(v));
+        if (!text || hasSecretPlaceholder || hasSecretValue || text.length > 120 || ctx.rawArgs.slowly === false) {
           return this._executeGuardedTool({
             ...ctx,
             rawArgs: {
